@@ -39,7 +39,9 @@ RETRY_PREVIEW_PR = 13
 UI_PREVIEW_BRANCH = 'feat/mobile-sector-news-calendar-ui-20261126'
 UI_PREVIEW_PR = 14
 QUERY_PREVIEW_BRANCH = 'fix/verified-query-performance-20261126'
-APPROVED_SOURCE_BRANCHES = (SOURCE_BRANCH,PREVIEW_BRANCH,NEXT_PREVIEW_BRANCH,TIMING_PREVIEW_BRANCH,RETRY_PREVIEW_BRANCH,UI_PREVIEW_BRANCH,QUERY_PREVIEW_BRANCH)
+VALIDATED_BRANCH = 'fix/validated-candidate-20261129'
+VALIDATED_BASE_BRANCH = 'verify/synthetic-ci-base-20261129'
+APPROVED_SOURCE_BRANCHES = (SOURCE_BRANCH,PREVIEW_BRANCH,NEXT_PREVIEW_BRANCH,TIMING_PREVIEW_BRANCH,RETRY_PREVIEW_BRANCH,UI_PREVIEW_BRANCH,QUERY_PREVIEW_BRANCH,VALIDATED_BRANCH)
 
 
 class Stop(Exception):pass
@@ -161,11 +163,11 @@ def require_reviewed_preview(source_sha, source_branch):
         RETRY_PREVIEW_BRANCH:(RETRY_PREVIEW_PR,TIMING_PREVIEW_BRANCH),
         UI_PREVIEW_BRANCH:(UI_PREVIEW_PR,RETRY_PREVIEW_BRANCH),
     }
-    if source_branch == QUERY_PREVIEW_BRANCH:
+    if source_branch in (QUERY_PREVIEW_BRANCH, VALIDATED_BRANCH):
         from urllib.parse import urlencode
-        expected_base = UI_PREVIEW_BRANCH
+        expected_base = VALIDATED_BASE_BRANCH if source_branch == VALIDATED_BRANCH else UI_PREVIEW_BRANCH
         candidates = api('repos/kocoro97-corab/dashboard/pulls?' + urlencode({
-            'state':'open', 'head':'kocoro97-corab:' + QUERY_PREVIEW_BRANCH,
+            'state':'open', 'head':'kocoro97-corab:' + source_branch,
             'base':expected_base}))
         if not isinstance(candidates,list) or len(candidates)!=1:
             raise Stop('DEV_PREVIEW_PR_MISMATCH')
@@ -181,7 +183,7 @@ def require_reviewed_preview(source_sha, source_branch):
     repository=head.get('repo') or {}
     if head.get('ref') != source_branch or head.get('sha') != source_sha or        repository.get('full_name') != 'kocoro97-corab/dashboard' or base.get('ref') != expected_base:
         raise Stop('DEV_PREVIEW_PR_MISMATCH')
-    if source_branch == QUERY_PREVIEW_BRANCH:
+    if source_branch in (QUERY_PREVIEW_BRANCH, VALIDATED_BRANCH):
         number = pr.get('number')
         if type(number) is not int or number <= 0:
             raise Stop('DEV_PREVIEW_PR_MISMATCH')
@@ -263,6 +265,10 @@ def build_with_preserved_calendar(artifact, checkout, source_branch=SOURCE_BRANC
     """
     if source_branch == SOURCE_BRANCH:
         return build(artifact, public_data=checkout / 'data', **source)
+    if source_branch == VALIDATED_BRANCH:
+        return build(artifact, public_data=checkout / 'data', source_branch=source_branch,
+                     relay_endpoint='https://myinvest-v2-dev-relay.kocoro97.workers.dev/api',
+                     private_briefing_endpoint='https://myinvest-v2-private-original-preview.kocoro97.workers.dev/api', **source)
     if source_branch in (PREVIEW_BRANCH,NEXT_PREVIEW_BRANCH,TIMING_PREVIEW_BRANCH,RETRY_PREVIEW_BRANCH,UI_PREVIEW_BRANCH,QUERY_PREVIEW_BRANCH):
         return build(artifact, public_data=checkout / 'data', source_branch=source_branch, **source)
     raise Stop('DEV_SOURCE_BRANCH_NOT_APPROVED')
