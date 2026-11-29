@@ -42,6 +42,9 @@ QUERY_PREVIEW_BRANCH = 'fix/verified-query-performance-20261126'
 VALIDATED_BRANCH = 'fix/validated-candidate-20261129'
 VALIDATED_BASE_BRANCH = 'verify/synthetic-ci-base-20261129'
 APPROVED_SOURCE_BRANCHES = (SOURCE_BRANCH,PREVIEW_BRANCH,NEXT_PREVIEW_BRANCH,TIMING_PREVIEW_BRANCH,RETRY_PREVIEW_BRANCH,UI_PREVIEW_BRANCH,QUERY_PREVIEW_BRANCH,VALIDATED_BRANCH)
+# Accept the already deployed reader profile only as a prior marker, not as
+# a newly publishable branch through this tool.
+PRIOR_SOURCE_BRANCHES = APPROVED_SOURCE_BRANCHES + ('feat/private-original-briefing-read-20261126',)
 
 
 class Stop(Exception):pass
@@ -486,7 +489,7 @@ def publish(expected_source_sha=None, expected_dev_head=None, source_branch=SOUR
     previous = api(target + '/contents/development-only.json?ref=' + BRANCH, optional=True)
     if previous is not None:
         marker = json.loads(base64.b64decode(previous['content']))
-        if marker.get('myinvestDevelopmentOnly') is not True or marker.get('sourceBranch') not in APPROVED_SOURCE_BRANCHES:
+        if marker.get('myinvestDevelopmentOnly') is not True or marker.get('sourceBranch') not in PRIOR_SOURCE_BRANCHES:
             raise Stop('DEV_REPOSITORY_MARKER_MISMATCH')
     elif not (repo.get('size', 0) == 0 and repo.get('description') == DESCRIPTION):
         raise Stop('DEV_REPOSITORY_NOT_EMPTY_OR_OURS')

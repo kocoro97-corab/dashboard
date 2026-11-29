@@ -11,6 +11,15 @@ import publish_dev_pages as pub
 
 
 class ValidatedPublicationTests(unittest.TestCase):
+    def test_existing_private_marker_does_not_authorize_legacy_or_operating_publication(self):
+        prior='feat/private-original-briefing-read-20261126'
+        self.assertIn(prior,pub.PRIOR_SOURCE_BRANCHES)
+        self.assertNotIn(prior,pub.APPROVED_SOURCE_BRANCHES)
+        for branch in (prior,'main','release/pages','unapproved'):
+            self.assertNotIn(branch,pub.APPROVED_SOURCE_BRANCHES)
+            with patch.object(pub,'git',return_value=branch),self.assertRaises(pub.Stop):
+                pub.verified_source_commit('a'*40,branch)
+
     def pr(self, **changes):
         value={'number':99,'state':'open','draft':True,'merged_at':None,
                'head':{'ref':pub.VALIDATED_BRANCH,'sha':'a'*40,'repo':{'full_name':'kocoro97-corab/dashboard'}},
