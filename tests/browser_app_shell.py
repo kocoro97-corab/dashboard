@@ -107,7 +107,13 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
     go(path);page.wait_for_function("()=>!DashboardShell.getStatus().pages.some(p=>p.status==='loading')",timeout=30000)
     assert page.evaluate("LS('invest_session_token')")==token
     assert page.locator('#pageViewport .page-content').count()==1
-    if path=='/market':assert not page.locator('#marketSection').is_visible()
+    if path=='/market':
+     assert not page.locator('#marketSection').is_visible()
+     # This scenario tests reuse of a completed market visit. The visible
+     # adapter's 'ready' means mounted, not that network work has settled.
+     # This shell fixture returns no NH futures. Wait for completion, including
+     # the explicit partial-data state, without calling it full data readiness.
+     page.wait_for_function("()=>{const s=document.getElementById('pageStatus');return s&&!s.classList.contains('shell-error')&&(s.textContent.startsWith('연결됨')||s.textContent.startsWith('화면 표시됨 · 일부 최신 자료 미수신'))}",timeout=30000)
    if development:
     go('/diagnostics')
     panel=page.locator('#devBrowserPerformance')
@@ -176,6 +182,7 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
    page.reload(wait_until='domcontentloaded');page.wait_for_function("()=>DashboardShell.getStatus().path==='/home'");assert page.evaluate("LS('invest_session_token')")==token
    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
    page.evaluate('logout()');page.wait_for_function("()=>DashboardShell.getStatus().page===null");assert page.evaluate('EXT_ASSETS.length')==0
+   assert page.evaluate("()=>typeof FLOW_READ!=='undefined'&&FLOW_READ.token===undefined&&FLOW_READ.pending===null&&FLOW_READ.receivedAt===null&&INV===null"),'public flow session cache was not cleared'
    page.locator('#authId').fill('synthetic');page.locator('#authPw').fill('SYNTHETIC_PRIVATE_PASSWORD');page.locator('#authSubmitBtn').click();page.wait_for_function("()=>DashboardShell.getStatus().page==='home'")
    go('/accounts/ocr');page.locator('#externalOpenImport').click();assert page.locator('#externalImageFiles').is_visible();assert not errors and not unexpected,(errors,unexpected)
    page.get_by_role('button',name='닫기 ✕',exact=True).click()

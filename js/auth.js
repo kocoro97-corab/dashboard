@@ -113,6 +113,17 @@ async function approveUser(targetId){
 
 const SESSION_MS=300000;   // 5분. 절대 시각 기준이라 화면 꺼짐·백그라운드에서도 정확히 만료
 let sessionInterval=null,sessionBound=false,lastWrite=0;
+const sessionActivityEvents=['wheel','touchstart','touchmove','pointerdown','click','keydown','input'];
+const sessionResumeEvents=['visibilitychange','pageshow','focus'];
+function recheckVisibleSession(){if($('appContainer').style.display==='block')renderSession()}
+function stopSessionTimer(){
+  if(sessionInterval!==null)clearInterval(sessionInterval);
+  sessionInterval=null;
+  if(!sessionBound)return;
+  sessionBound=false;
+  sessionActivityEvents.forEach(ev=>window.removeEventListener(ev,resetSessionTime,true));
+  sessionResumeEvents.forEach(ev=>window.removeEventListener(ev,recheckVisibleSession));
+}
 const lastActive=()=>Number(AUTH_STORAGE.getItem('invest_last_active'))||0;
 function touchActive(force){
   const n=Date.now();
@@ -121,27 +132,29 @@ function touchActive(force){
 function sessionLeftMs(){return SESSION_MS-(Date.now()-lastActive())}
 
 function renderSession(){
-  if(!LS('invest_session_token')){logout();return}   // 다른 탭에서 로그아웃된 경우
+  if(!LS('invest_session_token')){logout();return false}   // 다른 탭에서 로그아웃된 경우
   const left=sessionLeftMs();
-  if(left<=0){logout();return}
+  if(left<=0){logout();return false}
   const sec=Math.ceil(left/1000);
   const m=String(Math.floor(sec/60)).padStart(2,'0'),s=String(sec%60).padStart(2,'0');
   $('sessionTimeTxt').textContent=`${m}:${s}`;
   $('sessionFill').style.width=(left/SESSION_MS*100)+'%';
+  return true;
 }
 
 function startSessionTimer(fresh){
   if(fresh)touchActive(true);
   $('sessionTimerBox').style.display='flex';
-  if(sessionInterval)clearInterval(sessionInterval);
-  renderSession();
+  if(sessionInterval!==null)clearInterval(sessionInterval);
+  sessionInterval=null;
+  if(!renderSession())return;
   sessionInterval=setInterval(renderSession,1000);
   if(!sessionBound){
     sessionBound=true;
     // 사용자가 직접 한 동작만 인정: 스크롤(휠·터치 이동), 클릭·터치, 키 입력, 입력창 입력. 마우스를 올려두기만 하거나 자동 갱신은 제외
-    ['wheel','touchstart','touchmove','pointerdown','click','keydown','input'].forEach(ev=>window.addEventListener(ev,resetSessionTime,{passive:true,capture:true}));
+    sessionActivityEvents.forEach(ev=>window.addEventListener(ev,resetSessionTime,{passive:true,capture:true}));
     // 탭 복귀·화면 켜짐 시 즉시 만료 확인 (타이머는 백그라운드에서 멈출 수 있음)
-    ['visibilitychange','pageshow','focus'].forEach(ev=>window.addEventListener(ev,()=>{if($('appContainer').style.display==='block')renderSession()}));
+    sessionResumeEvents.forEach(ev=>window.addEventListener(ev,recheckVisibleSession));
   }
 }
 function resetSessionTime(){
@@ -152,7 +165,7 @@ function resetSessionTime(){
 
 function logout(){
   AUTH_LOGIN_RUN++;
-  if(sessionInterval)clearInterval(sessionInterval);
+  stopSessionTimer();
   const tk=LS('invest_session_token');
   if(tk){try{post({action:'logout',token:tk}).catch(()=>{})}catch(e){}}   // 서버 세션도 즉시 폐기
   if(typeof clearAccountState==='function')clearAccountState();
@@ -202,8 +215,10 @@ function clearAccountState(){
   if(typeof NH_ACCOUNT_PENDING!=='undefined')NH_ACCOUNT_PENDING=null;
   if(typeof NH_ACCOUNTS!=='undefined'){NH_ACCOUNTS=[];NH_ACCOUNT_UPDATED='';NH_ACCOUNT_FETCHED_AT=0;NH_ACCOUNT_CACHE_READY=false;NH_ACCOUNT_SESSION='';NH_ACCOUNT_BUSY=false}
   if(typeof EXT_RUN_ID!=='undefined')EXT_RUN_ID++;
+  if(typeof resetNHPositionQuotes==='function')resetNHPositionQuotes();
+  if(typeof clearExtQuoteCache==='function')clearExtQuoteCache();
   if(typeof EXT_ASSETS!=='undefined'){EXT_ASSETS=[];EXT_PRICES={};EXT_PRICE_BUSY=false;EXT_PRICE_PENDING=false}
-  if(typeof EXT_AUTO_TIMER!=='undefined'&&EXT_AUTO_TIMER){clearInterval(EXT_AUTO_TIMER);EXT_AUTO_TIMER=null}
+  if(typeof stopExternalAutoRefresh==='function')stopExternalAutoRefresh();
   ['nhAccountCards','nhAccountRows','externalSummaryCards','externalAssetRows','externalOcrReview'].forEach(id=>{const el=$(id);if(el)el.replaceChildren()});
   if(typeof H!=='undefined')H.splice(0,H.length);
   ['hd','ps'].forEach(id=>{const el=$(id);if(el)el.replaceChildren()});

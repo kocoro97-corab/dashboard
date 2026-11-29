@@ -349,7 +349,7 @@ const modules = {};
       if(supplied?.linked&&isTime(supplied.observedAt))continue;
       try{
         const sample=typeof readSeries==='function'?await readSeries(def):null;
-        if(sample){raw[id]={...sample,receivedAt:now(),provenance,linked:true};continue;}
+        if(sample){raw[id]={...sample,receivedAt:sample.receivedAt??now(),provenance,linked:true};continue;}
         if(!marketData||supplied?.linked)continue;
         const read=def.symbol.startsWith('^')?marketData.index:marketData.quote;
         if(typeof read!=='function')continue;
@@ -364,11 +364,22 @@ const modules = {};
     return snapshot(raw,{...options,now:now(),provenance});
   }
 
-  function yahooSeries(readText){
-    return async def=>{
+  function yahooSeries(readText,readReceipt){
+    async function series(def){
       if(typeof def?.symbol!=='string'||!Object.hasOwn(catalog,def.id)||catalog[def.id]!==def)return null;
-      const body=await readText('https://query1.finance.yahoo.com/v8/finance/chart/'+
-        encodeURIComponent(def.symbol)+'?interval=1d&range=1y');
+      const url='https://query1.finance.yahoo.com/v8/finance/chart/'+encodeURIComponent(def.symbol)+'?interval=1d&range=1y';
+      const cached=readReceipt?.(url);
+      if(cached){
+        try{
+          const sample=parseSeries(def,cached.raw);
+          if(sample&&isTime(sample.observedAt)&&sample.observedAt<=cached.at&&
+             Number.isFinite(sample.value)&&(!['points','price'].includes(def.unit)||sample.value>0)&&sample.history.length>=2)
+            return {...sample,receivedAt:cached.at};
+        }catch{} // Macro-specific validation failed. Keep the original read/fallback path.
+      }
+      return parseSeries(def,await readText(url));
+    }
+    function parseSeries(def,body){
       if(typeof body!=='string'||!body.trim())return null;
       const parsed=JSON.parse(body);
       const result=parsed?.chart?.result?.[0],meta=result?.meta,series=result?.indicators?.quote?.[0];
@@ -391,7 +402,8 @@ const modules = {};
         source:'Y',unit:def.unit,currency:def.currency,delivery:closeConfirmed?'close':
           Number.isFinite(meta.exchangeDataDelayedBy)&&meta.exchangeDataDelayedBy>0?'delayed':'timestamped',
         volume:null,previousVolume:prior?.volume};
-    };
+    }
+    return series;
   }
   function legacyQuotes({quotes={},sources={},received={},futures={}}={}) {
     const sourcesByCode=new Set(['N','Y','D']);
@@ -714,14 +726,14 @@ const modules = {};
       content.replaceChildren(headline,changes,market,macro,signals,sectors,events,strategy,diagnostics);
     }
     marketSelect.addEventListener('change',()=>{if(current)render(current);});
-    async function refresh(){
+    async function refresh(force=false){
       const run=++revision;
       current=null;
       content.replaceChildren();
       status.textContent='시장 데이터를 준비하고 있습니다.';
       try{
         const mode=source.value;
-        const data=mode==='live'?await load():fixtures.find(x=>x.id===mode)?.snapshot();
+        const data=mode==='live'?await load(force):fixtures.find(x=>x.id===mode)?.snapshot();
         if(run!==revision)return;
         if(!data)throw new Error('NO_SNAPSHOT');
         render(data);
@@ -732,7 +744,7 @@ const modules = {};
         content.replaceChildren();status.textContent='시장 자료를 처리할 수 없습니다. 연결 상태를 확인한 뒤 다시 시도하세요.';
       }
     }
-    source.addEventListener('change',refresh);button.addEventListener('click',refresh);
+    source.addEventListener('change',()=>refresh());button.addEventListener('click',()=>refresh(true));
     void refresh();
     return {refresh,dispose(){revision++;current=null;target.replaceChildren();}};
   }
@@ -745,26 +757,38 @@ const modules = {};
   'use strict';
   const core=['SPX','NASDAQ','DOW','RUT','SOX','KOSPI','KOSDAQ','ES','NQ','YM','US10Y','DXY','KRW','VIX','WTI','GOLD','COPPER'];
   const extra=['EURUSD','USDJPY','XLK','XLF','XLE','XLY','XLP','XLV','XLI','XLU','XLC','XLB','XLRE'];
-  function connect(target,{readText,active,legacy,preferences,defaults,calendar,ids=core}){
+  function connect(target,{readText,active,legacy,preferences,defaults,calendar,readReceipt,ids=core}){
     if(typeof readText!=='function'||typeof active!=='function'||typeof legacy!=='function')throw new TypeError('TRANSPORT_REQUIRED');
-    let pending=null;
-    function load(){
-      if(pending)return pending;
+    let pending=null,queuedForce=null;
+    function load(force=false){
       // The host returns a scope identifier that changes on logout or relay change.
       const scope=active();
       if(!scope)return Promise.reject(new Error('AUTH_SCOPE_REQUIRED'));
+      if(pending){
+        if(!force||pending.force)return pending.result;
+        // A manual refresh following an automatic read must not inherit cached inputs.
+        return queuedForce??=(pending.result.catch(()=>null).then(()=>{
+          if(active()!==scope)throw new Error('AUTH_SCOPE_CHANGED');
+          return load(true);
+        }).finally(()=>{queuedForce=null;}));
+      }
       const guarded=async url=>{
         if(active()!==scope)throw new Error('AUTH_SCOPE_CHANGED');
         const text=await readText(url);
         if(active()!==scope)throw new Error('AUTH_SCOPE_CHANGED');
         return text;
       };
+      const cached=!force&&typeof readReceipt==='function'?url=>{
+        if(active()!==scope)throw new Error('AUTH_SCOPE_CHANGED');
+        return readReceipt(url);
+      }:undefined;
       const data=root.WorkMacroData;
-      pending=data.collect({ids,marketData:root.MarketDataV2.create({readText:guarded}),
-        readSeries:data.yahooSeries(guarded),staticRows:data.legacyQuotes(legacy()),calendar})
+      const result=data.collect({ids,marketData:root.MarketDataV2.create({readText:guarded}),
+        readSeries:data.yahooSeries(guarded,cached),staticRows:data.legacyQuotes(legacy()),calendar})
         .then(result=>{if(active()!==scope)throw new Error('AUTH_SCOPE_CHANGED');return result;})
         .finally(()=>{pending=null;});
-      return pending;
+      pending={force,result};
+      return result;
     }
     return root.WorkMacroView.mount(target,{load,analyze:root.WorkMacroAnalysis.analyze,response:root.WorkMacroAnalysis.response,
       preferences,defaults,settings:root.WorkMarketSettings});
@@ -811,6 +835,7 @@ const modules = {};
   let current = null;
   let scopeToken = null;
   let scopeEndpoint = null;
+  let scopeConfig = null;
   let scope = null;
   function canOpen() {
     const config = window.MYINVEST_TRANSPORT_CONFIG;
@@ -821,13 +846,15 @@ const modules = {};
   }
   function getScope() {
     if (!canOpen()) return null;
-    return LS('invest_session_token') === scopeToken && window.MYINVEST_TRANSPORT_CONFIG.endpoint === scopeEndpoint ? scope : null;
+    return LS('invest_session_token') === scopeToken && window.MYINVEST_TRANSPORT_CONFIG === scopeConfig &&
+      scopeConfig.endpoint === scopeEndpoint ? scope : null;
   }
   function clear() {
     current?.dispose();
     current = null;
     scopeToken = null;
     scopeEndpoint = null;
+    scopeConfig = null;
     scope = null;
     target.replaceChildren();
     open.hidden = false;
@@ -852,6 +879,7 @@ const modules = {};
     const config = window.MYINVEST_TRANSPORT_CONFIG;
     scopeToken = LS('invest_session_token');
     scopeEndpoint = config?.endpoint;
+    scopeConfig = config;
     scope = {};
     if (!getScope()) {
       status.textContent = '기존 개발 페이지에서 공개 시장 연결과 로그인을 완료한 후 다시 눌러 주세요.';
@@ -861,7 +889,17 @@ const modules = {};
     open.hidden = true;
     close.hidden = false;
     current = modules.WorkMacroIntegration.connect(target, {
-      readText: url => getTxt(url), active: getScope,
+      readText: url => {
+        const receipts=window.MYInvestPublicOhlcvReceiptsV1;
+        const initialScope=getScope();
+        return receipts?.readMacroDailyThrough
+          ? receipts.readMacroDailyThrough(url, u=>getTxt(u), ()=>Boolean(initialScope&&getScope()===initialScope))
+          : getTxt(url);
+      }, active: getScope,
+      readReceipt: url => {
+        const now=Date.now(),item=window.MYInvestPublicOhlcvReceiptsV1?.read(url,now);
+        return item&&now-item.at<30000?item:null;
+      },
       legacy: () => ({quotes: Q, sources: SRC, received: QT, futures: FQ}),
       preferences: () => CFG, defaults: DEF,
       ids: ['SPX', 'NASDAQ', 'SOX', 'KOSPI', 'KRW', 'VIX', 'US10Y']

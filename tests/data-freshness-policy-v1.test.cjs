@@ -1,0 +1,73 @@
+'use strict';
+const {test}=require('node:test'),assert=require('node:assert/strict');
+const p=require('../js/data-freshness-policy-v1.js');
+const base={now:1000000000,trigger:'automatic',marketState:'regular',integrity:true,
+ currentScope:'US:2026-11-25',storedScope:'US:2026-11-25'};
+const opts=(category,age=0)=>({...base,category,verifiedAt:base.now-age});
+test('all approved TTL values share one table and expire exactly at threshold',()=>{
+ const expected={indices:60,quotes:30,industryDay:60,swing5:600,swing20:1200,swing60:1800,
+  global:300,strategyAnalysis:300,news:300,fxFutures:60,instrumentMetadata:86400,accountHoldings:86400,sectorHistory:600,extendedQuotes:30,fx:60,futures:60,disclosures:300};
+ assert.deepEqual(p.TTL_MS,Object.fromEntries(Object.entries(expected).map(([k,v])=>[k,v*1000])));
+ for(const [id,n] of Object.entries(p.TTL_MS)){
+  assert.equal(p.level(opts(id,n-1)),'fresh');assert.equal(p.level(opts(id,n)),'expired');
+ }
+ assert.equal(p.level(opts('toString')),'unknown');
+});
+test('age alone does not expire confirmed closes or closing snapshots',()=>{
+ for(const category of ['finalDaily','finalAnalysis']){
+  const o={...opts(category,900000000),expectedRevision:'r1',storedRevision:'r1',ageIndependentProof:true};
+  assert.equal(p.request(o),'reuse');
+  assert.equal(p.request({...o,trigger:'manual'}),'revalidate');
+  assert.equal(p.request({...o,currentScope:'US:other'}),'revalidate');
+  assert.equal(p.request({...o,expectedRevision:undefined}),'revalidate');
+  assert.equal(p.request({...o,expectedRevision:'r2'}),'revalidate');
+  assert.equal(p.request({...o,integrity:false}),'revalidate');
+  assert.equal(p.request({...o,ageIndependentProof:false}),'revalidate');
+ }
+});
+test('separate market scopes, closed waiting, and user-scoped account refresh',()=>{
+ for(const marketState of ['closed','unknown','extended'])
+  assert.equal(p.request({...opts('quotes',30000),marketState}),'defer');
+ assert.equal(p.request({...opts('quotes',30000),marketState:'closed',hasAuthoritativeDelta:true}),'revalidate');
+ assert.equal(p.request({...opts('quotes'),currentScope:'KR:2026-11-26'}),'revalidate');
+ const o={...opts('accountHoldings'),authorized:true,marketState:'closed'};
+ assert.equal(p.request(o),'reuse');assert.equal(p.request({...o,authorized:false,trigger:'manual'}),'blocked');
+ assert.equal(p.request({...o,trigger:'manual'}),'revalidate');
+ assert.equal(p.request({...o,now:o.now+86400000}),'revalidate');
+});
+test('read decision does not grant storage, recalc or onscreen promotion',()=>{
+ assert.equal(p.request(opts('quotes',30000)),'revalidate');
+ assert.equal(p.storage({category:'quotes',publicOnly:true,verified:true,versionChanged:true,finalProof:true}),'skip');
+ assert.equal(p.storage({category:'finalDaily',publicOnly:true,verified:true,versionChanged:true,finalProof:true}),'save-confirmed');
+ assert.equal(p.storage({category:'accountHoldings',verified:true,versionChanged:true,userScoped:true}),'private-only');
+ assert.equal(p.storage({category:'accountHoldings',verified:true,versionChanged:true,publicOnly:true}),'skip');
+ assert.equal(p.analysis({verified:true,alreadyComputed:true,changedInputs:['a'],affectedKeys:['x']}),'recompute-affected');
+ assert.equal(p.analysis({verified:true,alreadyComputed:true,changedInputs:['a']}),'reuse');
+ assert.equal(p.screen({verified:false,datedPrevious:true,waiting:true}),'previous-updating');
+ assert.equal(p.screen({verified:false,datedPrevious:true,failed:true}),'previous-failed');
+ assert.equal(p.screen({verified:true,revision:'r2',shownRevision:'r2'}),'keep-verified');
+});
+
+test('markets have independent windows; off-hours remain open for eligible feeds only',()=>{
+ const closed=category=>({...opts(category,86400001),marketState:'closed'});
+ assert.equal(p.request(closed('news')),'revalidate');
+ assert.equal(p.request(closed('disclosures')),'revalidate');
+ for(const kind of ['fx','futures']){
+  assert.equal(p.request({...closed(kind),venueState:'open'}),'revalidate');
+  assert.equal(p.request({...closed(kind),venueState:'closed'}),'defer');
+ }
+ const extended={...opts('extendedQuotes',30000),marketState:'extended'};
+ assert.equal(p.request(extended),'defer');
+ assert.equal(p.request({...extended,extendedEligible:true}),'revalidate');
+ assert.equal(p.request({...opts('indices',60000),marketState:'extended'}),'defer');
+ assert.equal(p.request({...closed('quotes'),currentScope:'KR:2026-11-26'}),'defer');
+ assert.equal(p.request({...opts('quotes',30000),currentScope:'US:2026-11-25'}),'revalidate');
+});
+
+test('stock re-entry expires at 30 seconds without expiring index and FX receipts',()=>{
+ const now=100000,ids=['005930','005930.KS','SPY','^KS11','DX-Y.NYB','KRW=X','NQ=F'];
+ const received=Object.fromEntries(ids.map(id=>[id,now-30000]));
+ assert.deepEqual(p.resumeMarketSymbols(ids,received,now),ids.slice(0,3));
+ assert.deepEqual(p.resumeMarketSymbols(ids,received,now-1),[]);
+ assert.deepEqual(p.resumeMarketSymbols(ids,received,now+30000),ids);
+});

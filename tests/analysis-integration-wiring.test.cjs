@@ -17,7 +17,7 @@ assert.equal(strategy.includes('integration.mount(view,currentPublic)'),true,'st
 assert.equal(strategy.includes('readinessPanel?.update()'),true,'panel must follow cached workflow analysis');
 assert.equal(strategy.includes('readinessPanel?.destroy?.()'),true,'panel must destroy on route change');
 assert.equal(strategy.includes("received:typeof QT!=='undefined'?QT:null"),true,'use existing quote timestamp cache');
-assert.equal(strategy.includes("analysis:latestData"),true,'use existing workflow data, never repeat fetch');
+assert.equal(strategy.includes("analysis:fresh(latestData,s,now)?latestData:null"),true,'use existing unexpired workflow data, never repeat fetch');
 assert.equal(strategy.includes('MYInvestEventContext.collect'),true,'reuse only cached public official event context');
 assert.equal(strategy.includes('InvestWorkflow.holdings(ctx,s,latestData)'),true,'reuse already validated private holdings transiently');
 assert.equal(strategy.slice(strategy.indexOf('const currentPublic=()=>'),strategy.indexOf(' legacy.mount(container,ctx)')).includes('MYInvestEventContext?.refreshAll'),false,'the new evidence bridge must not add calendar refreshes; existing earnings UI refresh remains independent');

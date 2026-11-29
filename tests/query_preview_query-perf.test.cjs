@@ -13,7 +13,7 @@ test('benchmark and independent markets metadata begin concurrently, preserving 
  for(const [market,category,expected] of [
  ['KR','industry',['^KS11','industry','master']],['US','theme',['SPY','universe']],['US','industry',['SPY']]]){
   const trace=[],b=deferred(),g=deferred(),c=deferred(),u=deferred();
-  const ctx={market,category,PERIODS:{'5d':5},period:'5d',force:false,industryRows:[],context:{},series:(_c,key)=>{trace.push(key);return b.promise},
+  const ctx={market,category,ordinary:null,PERIODS:{'5d':5},period:'5d',force:false,industryRows:[],chart:(key)=>{trace.push(key);return b.promise},
    loadIndustries:()=>{trace.push('industry');return g.promise},loadExternalMaster:()=>{trace.push('master');return c.promise},
    usUniverse:()=>{trace.push('universe');return u.promise},ret:()=>42};
   const run=vm.runInNewContext('(async()=>{'+text+'return {base,universeJob}})()',ctx);

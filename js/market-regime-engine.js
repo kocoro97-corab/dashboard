@@ -86,7 +86,9 @@ function historyMetrics(history,now,zone){
  const b=checked.bars,close=b.at(-1).close;
  const ret5=b.length>=6?pct(close,b.at(-6).close):null;
  const ret20=b.length>=21?pct(close,b.at(-21).close):null;
- const ma20=b.length>=20?b.slice(-20).reduce((sum,x)=>sum+x.close,0)/20:null;
+ const common=root.MYInvestPublicTechnicalIndicatorsV1;
+ const ma20=common?common.averageClose(b,20,'close'):
+  b.length>=20?b.slice(-20).reduce((sum,x)=>sum+x.close,0)/20:null;
  return {status:ret5===null||ret20===null?'partial':'ready',
   basis:b.at(-1).date,ret5,ret20,aboveMA20:ma20!==null?close>ma20:null,
   count:b.length,source:'검증된 일봉 종가'};

@@ -41,6 +41,7 @@
   if(fixed&&(saved?.kind!=='persistent'||saved?.endpoint!==persistent.endpoint)){for(let i=sessionStorage.length-1;i>=0;i--){const key=sessionStorage.key(i);if(key?.startsWith('myinvest_v2_dev:'))sessionStorage.removeItem(key)}}
   const config={mode:'relay',endpoint:fixedValid?persistent.endpoint:'',devSession:true,persistentRelay:fixed};
   if(!fixed&&saved&&valid(saved.endpoint)&&/^[A-Za-z0-9_-]{16,128}$/.test(saved.code))Object.assign(config,{endpoint:saved.endpoint,devAccessCode:saved.code});
+  config.connectionPending=!!(config.endpoint||fixed);
   window.MYINVEST_TRANSPORT_CONFIG=config;
   const panel=document.createElement('div');panel.id='devConnect';
   panel.style.cssText='position:fixed;inset:0;z-index:20000;background:#0f172a;color:#eee;display:grid;place-items:center;padding:16px';
@@ -60,7 +61,7 @@
       for(let i=sessionStorage.length-1;i>=0;i--){const k=sessionStorage.key(i);if(k&&k.startsWith('myinvest_v2_dev:'))sessionStorage.removeItem(k)}
     }
     config.endpoint=endpoint;if(!fixed)config.devAccessCode=code;
-    panel.querySelector('button').disabled=true;status.textContent='격리 환경 확인 중…';
+    config.connectionPending=true;panel.querySelector('button').disabled=true;status.textContent='격리 환경 확인 중…';
     let stage='network',http=null;
     try{
       const response=await DashboardTransport.post({action:'appVersion'});
@@ -78,7 +79,6 @@
       config.externalTestStore=config.accountReads&&data.developmentExternalTestStore===true;
       config.externalStore=config.accountReads&&data.developmentExternalStore===true;
       config.googleCalendarReadOnly=fixed&&data.developmentGoogleCalendarReadOnly===true;
-      // A separate fixed reader reuses the same isolated GAS login authority.
       // No credential is replayed on a fallback route, and primary capabilities stay intact.
       config.privateBriefings=false;
       if(window.MYINVEST_PRIVATE_BRIEFING_RELAY){
@@ -112,7 +112,7 @@
       if(fixed)panel.querySelector('button').hidden=false;
       status.textContent=errors[reason]+' ('+reason+(http?' · HTTP '+http:'')+')';
     }
-    finally{panel.querySelector('button').disabled=false}
+    finally{config.connectionPending=false;window.dispatchEvent(new Event('myinvest:development-connection-settled'));panel.querySelector('button').disabled=false}
   }
   if(fixed)panel.querySelector('button').addEventListener('click',connect);else{panel.querySelector('form').addEventListener('submit',connect);panel.querySelector('#devEndpoint').value=config.endpoint;panel.querySelector('#devCode').value=config.devAccessCode||'';}
   // Initialize existing local screens only. Auth/transport and the server-side
@@ -124,4 +124,3 @@
   // Defer until transport.js exists, and preserve session reload in this tab.
   if(config.endpoint||fixed)window.addEventListener('DOMContentLoaded',()=>connect(),{once:true});
 })();
-

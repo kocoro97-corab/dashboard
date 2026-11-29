@@ -32,6 +32,10 @@ function infer({market,meta,timestamps,now=Date.now()}={}){
  const sessionEndSec=Number.isFinite(regular?.end)?regular.end:null;
  const sessionDay=Number.isFinite(regular?.start)?localDay(regular.start*1000,sourceZone):null;
  const regularMarketTime=Number.isFinite(meta.regularMarketTime)?meta.regularMarketTime:null;
+ const endDay=sessionEndSec===null?null:localDay(sessionEndSec*1000,sourceZone);
+ const regularEndClock=!endDay?null:new Intl.DateTimeFormat('en-GB',{
+  timeZone:sourceZone,hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(sessionEndSec*1000);
+ let sourceCloseDay=null;
  for(const seconds of timestamps){
   if(!Number.isSafeInteger(seconds)||seconds<=previous||seconds*1000>now+300000)
    return {status:'unavailable',reason:'일봉 순서·미래시각 오류'};
@@ -42,15 +46,16 @@ function infer({market,meta,timestamps,now=Date.now()}={}){
   // Before today's session, a historical session is already over.
   // Today's candle only passes if Yahoo supplies a matching explicit
   // session end + observed regular-session price at the close.
-  const currentConfirmed=d===today&&sessionDay===today&&sessionEndSec!==null&&
-    now>=sessionEndSec*1000+5*60000&&regularMarketTime!==null&&
-    regularMarketTime>=sessionEndSec-900&&regularMarketTime<=sessionEndSec+300&&
-    seconds<=regularMarketTime;
+  const sourceClose=d===sessionDay&&d===endDay&&sessionEndSec!==null&&
+    localDay(regularMarketTime*1000,sourceZone)===d&&now>=sessionEndSec*1000+5*60000&&regularMarketTime!==null&&
+    regularMarketTime>=sessionEndSec-900&&regularMarketTime<=sessionEndSec+300&&seconds<=regularMarketTime;
+  if(sourceClose)sourceCloseDay=d;
+  const currentConfirmed=d===today&&sourceClose;
   if(d<today||currentConfirmed)closedDates.push(d);
   else openDates.push(d);
  }
  return {status:'ready',market,zone:sourceZone,asOf:dates.at(-1),dates,closedDates,openDates,
-  currentSessionVerified:closedDates.includes(today),verification:'Yahoo 거래소 현지 시간대 + 현재 정규장 종료·원천 관측시각 확인',
+  currentSessionVerified:closedDates.includes(today),sourceCloseDay,sourceCloseClock:sourceCloseDay?regularEndClock:null,verification:'Yahoo 거래소 현지 시간대 + 현재 정규장 종료·원천 관측시각 확인',
   note:'최종 거래일 장중봉/메타데이터 미확인 시 자동 제외 · 실시간 거래소 확정 공시가 아님'};
 }
 const api=Object.freeze({infer,localDay});

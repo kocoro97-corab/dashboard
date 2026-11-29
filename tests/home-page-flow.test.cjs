@@ -4,11 +4,14 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
 const load=s=>fs.readFileSync(path.join(__dirname,'..','js',s),'utf8');
-const policy=load('home-market-policy.js'),home=load('page-home.js');
+const policy=load('home-market-policy.js'),home=load('page-home.js'),adapter=load('page-adapter.js');
 class Node{
  constructor(tag){this.tagName=tag.toUpperCase();this.children=[];this.parent=null;this.attrs={};this.dataset={};this.listeners={};this.className='';this.textContent='';this.classList={add:(x)=>{this.className=[this.className,x].filter(Boolean).join(' ')}};}
  append(...items){for(const el of items){if(el instanceof Node)el.parent=this;this.children.push(el)}}
  replaceChildren(...items){this.children=[];this.append(...items)}
+ removeChild(el){this.children.splice(this.children.indexOf(el),1);el.parent=null}
+ insertBefore(el,next){if(el.parent)el.parent.removeChild(el);this.children.splice(next===null?this.children.length:this.children.indexOf(next),0,el);el.parent=this}
+ getAttribute(k){return this.attrs[k]??null}
  setAttribute(k,v){this.attrs[k]=String(v)}
  addEventListener(k,fn){this.listeners[k]=fn}
  remove(){if(this.parent)this.parent.children=this.parent.children.filter(x=>x!==this)}
@@ -26,8 +29,9 @@ function setup(savedState={}){
  const Q={'^KS11':{p:102,prev:100},'^KQ11':{p:103,prev:100},'^GSPC':{p:104,prev:100},'^IXIC':{p:105,prev:100},'^DJI':{p:106,prev:100},'^SOX':{p:107,prev:100},'KRW=X':{p:1336,prev:1338},'^VIX':{p:28.52,prev:27},'k3':{p:1100,prev:1080,contractVerified:true}},SRC={},QT={};
  for(const k of Object.keys(Q)){SRC[k]='N';QT[k]=Date.now()}
  const node=(tag,t,cls)=>{const n=new Node(tag);if(t!=null)n.textContent=t;if(cls)n.className=cls;return n};
+ new Function('globalThis',adapter)(root);
  const DashboardPages={
-  node,
+  ...root.DashboardPages,node,
   register:(id,fn)=>{pages[id]=fn},
   legacy:({build,update,refresh})=>{
    let view=null,ctx=null;
@@ -41,7 +45,7 @@ function setup(savedState={}){
  };
  const scheduled=[];let clock=0;
  new Function('window','DashboardPages','Q','SRC','QT','setTimeout','clearTimeout','localStorage',home)(root,DashboardPages,Q,SRC,QT,(fn,delay)=>{scheduled.push({fn,delay});return ++clock},()=>{},localStorage);
- const ctx={market:async(force,ids)=>{ctx.calls.push({force,ids})},calls:[],snapshot:()=>({knownSubtotal:17727973,complete:false})};
+ const ctx={market:async(force,ids,options)=>{ctx.calls.push({force,ids,options})},calls:[],snapshot:()=>({knownSubtotal:17727973,complete:false})};
  const container=node('main'),instance=pages.home();instance.mount(container,ctx);
  return{container,instance,ctx,root,store,storage:localStorage,policy:root.HomeMarketPolicy,findButton:t=>descendants(container).find(x=>x.tagName==='BUTTON'&&x.textContent===t),find:cls=>descendants(container).find(x=>x.className.split(' ').includes(cls))};
 }
@@ -60,7 +64,11 @@ test('home controls switch markets without changing account settings',async()=>{
  assert.equal(x.instance.getStatus().market,'US');
  assert.equal(x.find('homev4-main').children[0].children[0].textContent,'S&P 500');
  await Promise.resolve();await Promise.resolve();
- assert.ok(x.ctx.calls.some(v=>v.force===true&&v.ids.includes('^GSPC')));
+ assert.ok(x.ctx.calls.some(v=>v.force===false&&v.ids.includes('^GSPC')&&v.options?.homeOnly===true));
+ const count=x.ctx.calls.length;
+ await x.instance.refresh(x.ctx,true);
+ assert.equal(x.ctx.calls.length,count+1);
+ assert.ok(x.ctx.calls.at(-1).force===true&&x.ctx.calls.at(-1).ids.includes('^GSPC')&&x.ctx.calls.at(-1).options.homeOnly===true,'explicit refresh still bypasses in-memory reuse');
  x.findButton('한국').click();assert.equal(x.instance.getStatus().market,'KR');
  assert.equal(x.find('homev4-main').children[0].children[0].textContent,'KOSPI');
  x.findButton('자동').click();

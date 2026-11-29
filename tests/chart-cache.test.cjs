@@ -3,7 +3,7 @@ function setup(enabled=true){
   const state={token:'a'.repeat(64),remaining:300000,now:1000,calls:[],fail:false},nodes={};
   const config={devSession:enabled,publicMarket:enabled,endpoint:'https://synthetic-chart.trycloudflare.com/api'};
   class Clock extends Date{static now(){return state.now}}
-  const node=id=>nodes[id]??={textContent:'',innerHTML:'',style:{},classList:{toggle(){}},addEventListener(){},clientWidth:0};
+  const node=id=>nodes[id]??={textContent:'',innerHTML:'',style:{},classList:{toggle(){}},addEventListener(type,fn){this[type]=fn},clientWidth:0};
   const ctx=vm.createContext({Date:Clock,window:{MYINVEST_TRANSPORT_CONFIG:config,addEventListener(){}},document:{querySelectorAll:()=>[]},
     $:node,LS:()=>state.token,sessionLeftMs:()=>state.remaining,isKR:x=>/^\d{6}$/.test(x),KY:{},CFG:{KR:[],US:[]},nf:x=>String(x),
     nnum:x=>x==null?null:Number(String(x).replace(/,/g,'')),getJSON:async url=>{
@@ -54,4 +54,45 @@ test('a response started under an old session is not cached for the next login',
   const loading=f.load();f.state.token='b'.repeat(64);
   for(const resolve of release)resolve([{localTradedAt:'2026-11-12',closePrice:'100'},{localTradedAt:'2026-11-13',closePrice:'102'}]);
   await loading;assert.equal(vm.runInContext('Q_CACHE.size',f.ctx),0);
+});
+test('legacy Yahoo daily fallback publishes complete receipt without changing chart rows',async()=>{
+ const f=setup(),published=[];const scope={};
+ f.ctx.window.MYInvestPublicOhlcvReceiptsV1={supportsIndexChart:()=>false,completeDailyUrl:u=>u.endsWith('interval=1d&range=1y'),begin:()=>scope,read:()=>null,rememberCompleteDaily:(...args)=>published.push(args)};
+ f.ctx.getTxt=async u=>{f.state.calls.push(u);return JSON.stringify({chart:{result:[{timestamp:[1794441600,1794528000],indicators:{quote:[{open:[99,100],high:[101,103],low:[98,99],close:[100,102]}]}}]}})};
+ await f.load('AAPL');assert.equal(published.length,1);assert.strictEqual(published[0][2],scope);assert.equal(published[0][3],f.state.now);
+ assert.equal(vm.runInContext('QD.length',f.ctx),2);assert.equal(vm.runInContext('QD[1].c',f.ctx),102);
+});
+test('only the latest selected period starts after receipt hydration',async()=>{
+  const f=setup(),ready=[];
+  f.ctx.window.MYInvestPublicOhlcvReceiptsV1={supportsIndexChart:()=>false,waitUntilReady:()=>new Promise(resolve=>ready.push(resolve))};
+  const first=f.load('SYNTH',1);
+  const latest=vm.runInContext('loadQ(2)',f.ctx);
+  assert.equal(f.state.calls.length,0);
+  ready.forEach(resolve=>resolve());
+  await Promise.all([first,latest]);
+  assert.equal(f.state.calls.length,1);
+  assert.match(f.state.calls[0],/interval=1mo&range=10y$/);
+  assert.equal(vm.runInContext('qrg',f.ctx),2);
+});
+test('an old chart response cannot overwrite a new period after leaving the screen',async()=>{
+  const f=setup(),base=f.ctx.getJSON;let finish;
+  f.ctx.getJSON=url=>url.includes('interval=1wk')?new Promise(resolve=>{finish=resolve}):base(url);
+  const old=f.load('SYNTH',1);
+  f.nodes.chartsec['dashboard:pageleave']();
+  assert.equal(vm.runInContext('qInterrupted',f.ctx),true);
+  await vm.runInContext('loadQ(2)',f.ctx);
+  finish({chart:{result:[{timestamp:[1794441600],indicators:{quote:[{open:[9],high:[11],low:[8],close:[10]}]}}]}});
+  await old;
+  assert.equal(f.nodes.qp.textContent,'102');
+  assert.equal(vm.runInContext('qrg',f.ctx),2);
+  assert.equal(vm.runInContext('qPending || qInterrupted',f.ctx),false);
+});
+test('leaving before receipt hydration starts no chart read and retains the requested period',async()=>{
+  const f=setup();let ready;
+  f.ctx.window.MYInvestPublicOhlcvReceiptsV1={waitUntilReady:()=>new Promise(resolve=>{ready=resolve})};
+  const abandoned=f.load('SYNTH',2);
+  f.nodes.chartsec['dashboard:pageleave']();
+  ready();await abandoned;
+  assert.equal(f.state.calls.length,0);
+  assert.equal(vm.runInContext('qInterrupted && qRequested===2 && qrg===0',f.ctx),true);
 });

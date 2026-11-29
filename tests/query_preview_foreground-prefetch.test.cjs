@@ -62,7 +62,7 @@ test('aborted speculative chart cannot override or clear a foreground chart cach
 test('shell arms warming only in successful data completion and no legacy fan-out',()=>{
  const shell=fs.readFileSync('js/app-shell.js','utf8'),init=fs.readFileSync('js/init.js','utf8');
  assert.equal((shell.match(/idlePrefetch\?\.schedule/g)||[]).length,1);
- assert.match(shell,/refreshing\.then[\s\S]*?if\(!degraded\)\{root\.DevelopmentDiagnostics[\s\S]*?idlePrefetch\?\.schedule\(route\.page\)/);
+ assert.match(shell,/refreshing\.then[\s\S]*?if\(!degraded\)\s*idlePrefetch\?\.schedule\(route\.page\)/);
  const legacy=init.slice(init.indexOf('async function initDashboard'),init.indexOf('async function loadProtectedHoldings'));
  assert.doesNotMatch(legacy,/loadNHAccounts|loadExternalAssets|fetchTopThemes|loadNews/);
 });

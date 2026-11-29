@@ -7,11 +7,14 @@ let CFG=LS('invest_cfg_v4')||JSON.parse(JSON.stringify(DEF)),MAN=LS('invest_man'
 }));
 const FQ={},FST={},NQ={};
 // ----- 나무증권(NH PLUG) 선물 시세: 서버(GAS)가 대신 조회, 로그인 토큰 필요 -----
-async function nhFetch(items){
+async function nhFetch(items,{signal}={}){
   const tk=LS('invest_session_token');
   if(!tk)return{ok:false,msg:'로그인 토큰 없음',code:'NH_AUTH_MISSING',layer:'browser'};
   const controller=new AbortController();
-  const timeout=setTimeout(()=>controller.abort(),25000);
+  const cancel=()=>controller.abort();
+  if(signal?.aborted)return {ok:false,code:'NH_TIMEOUT'};
+  signal?.addEventListener('abort',cancel,{once:true});
+  const timeout=setTimeout(cancel,25000);
   try{
     const r=await post({action:'nhQuotes',token:tk,items:items},{signal:controller.signal});
     const raw=await r.text();let j;
@@ -27,7 +30,7 @@ async function nhFetch(items){
   }catch(e){
     const timedOut=e&&e.name==='AbortError';
     return{ok:false,msg:timedOut?'NH 중계 시간 초과':'NH 중계 통신 실패',code:timedOut?'NH_TIMEOUT':'NH_NETWORK_ERROR',layer:'browser'};
-  }finally{clearTimeout(timeout)}
+  }finally{clearTimeout(timeout);signal?.removeEventListener('abort',cancel)}
 }
 const FUTURE_SAFE_CODES=new Set('NH_NO_PRICE NH_CONTRACT NH_CONTRACT_CODE NH_CONTRACT_NAME NH_CONTRACT_EXPIRY NH_OBSERVATION NH_STALE NH_TOKEN NH_RSP NH_HTTP NH_NETWORK NH_TIMEOUT NH_UPSTREAM NH_IDENTITY_UNVERIFIED NH_IDENTITY_AMBIGUOUS NH_SYMBOL_MISMATCH NH_REFERENCE_UNAVAILABLE NH_REFERENCE_INVALID NH_NO_BLOCK NH_UNSUPPORTED NH_PATH NH_CURRENCY_MISMATCH'.split(' '));
 function futureErrorCode(value){
@@ -40,11 +43,13 @@ function rootFutureStatus(id,error){
  if(error===null){ReadStatus.clear('future:'+id);return}
  ReadStatus.note({code:futureErrorCode(error)},{scope:'public',key:'future:'+id});
 }
-async function fillNH(requested=Object.keys(NHF)){
+async function fillNH(requested=Object.keys(NHF),{isCurrent,signal}={}){
   const validContract=d=>{if(d?.contractVerified!==true||!/^\d{8}$/.test(d.expiry||''))return false;const y=Number(d.expiry.slice(0,4)),m=Number(d.expiry.slice(4,6)),day=Number(d.expiry.slice(6,8)),date=new Date(Date.UTC(y,m-1,day)),today=new Date(Date.now()+9*3600000).toISOString().slice(0,10).replace(/-/g,'');return date.toISOString().slice(0,10).replace(/-/g,'')===d.expiry&&d.expiry>=today&&String(y%10)===d.code?.[3]&&'123456789ABC'[m-1]===d.code?.[4]};
   const ids=[...new Set(requested.filter(id=>Object.prototype.hasOwnProperty.call(NHF,id)))],t=hms(new Date());if(!ids.length)return {ok:0,fail:0};
-  const current=typeof publicReadScope==='function'?publicReadScope():()=>true;
-  const scope=LS('invest_session_token'),r=await nhFetch(ids.map(id=>({k:id,t:'fut',c:NHF[id]})));if(scope!==LS('invest_session_token')||!current())return {ok:0,fail:0,discarded:true};
+  const guard=typeof publicReadScope==='function'?publicReadScope(isCurrent):()=>true;
+  const current=()=>guard()&&!signal?.aborted;
+  if(!current())return {ok:0,fail:0,discarded:true};
+  const scope=LS('invest_session_token'),r=await nhFetch(ids.map(id=>({k:id,t:'fut',c:NHF[id]})),{signal});if(scope!==LS('invest_session_token')||!current())return {ok:0,fail:0,discarded:true};
   if(!r.ok){ids.forEach(id=>{delete NQ[id];if(SRC[id]==='H'){delete Q[id];delete SRC[id];delete QT[id]};window.ReadStatus?.note({code:r.code,http:r.http,verifiedLayer:r.layer},{scope:'public',key:'future:'+id})});NH_STATUS='실패 · '+r.msg+' · '+t;return{ok:0,fail:ids.length}}
   let ok=0;const ds=[],er=[];
   ids.forEach(id=>{const d=r.data[id],validObservation=d&&Number.isFinite(d.observedAt)&&d.observedAt>0&&d.observedAt<=Date.now()+300000&&Date.now()-d.observedAt<=4*86400000;
@@ -56,8 +61,8 @@ async function fillNH(requested=Object.keys(NHF)){
 // Read-only fallback priority: only adapters backed by approved provider credentials are attempted.
 // NH PLUG remains the primary futures source. No quote is copied from a visual iframe.
 let MARKET_SOURCE_ATTEMPTS={futures:[],tick:[]};
-async function fillAuthorizedMarketSources(needFuture=true){
- const current=publicReadScope(),scope=LS('invest_session_token'),resolver=window.MyInvestMarketSourcePriority;
+async function fillAuthorizedMarketSources(needFuture=true,isCurrent){
+ const current=publicReadScope(isCurrent),scope=LS('invest_session_token'),resolver=window.MyInvestMarketSourcePriority;
  if(!resolver)return;
  if(needFuture){
   if(['W','F','K','C'].includes(SRC.k4)){delete Q.k4;delete SRC.k4;delete QT.k4}
@@ -70,6 +75,7 @@ async function fillAuthorizedMarketSources(needFuture=true){
   }
   }
  }
+ if(!current())return;
  const tick=await resolver.resolve('tick');if(scope!==LS('invest_session_token')||!current())return;
  MARKET_SOURCE_ATTEMPTS.tick=tick.attempts;
  if(tick.quote&&!tick.quote.stale){
@@ -79,12 +85,12 @@ async function fillAuthorizedMarketSources(needFuture=true){
   delete Q.TICK;delete SRC.TICK;delete QT.TICK;
  }
 }
-async function fillFutures(skip){
-  const current=publicReadScope();let ok=0,fail=0;
-  await Promise.all(Object.keys(FUT).filter(id=>!(skip&&skip.has(id))).map(async id=>{
+async function fillFutures(skip,requested=Object.keys(FUT),{isCurrent,signal}={}){
+  const scope=publicReadScope(isCurrent),current=()=>scope()&&!signal?.aborted;let ok=0,fail=0;
+  await Promise.all(requested.filter(id=>Object.hasOwn(FUT,id)&&!(skip&&skip.has(id))).map(async id=>{
     const t=hms(new Date());
     try{
-      const j=await getJSON('https://finance.daum.net/api/home/sec?path='+encodeURIComponent('/api/futures/'+FUT[id]));
+      const j=await getJSON('https://finance.daum.net/api/home/sec?path='+encodeURIComponent('/api/futures/'+FUT[id]),signal?{signal}:undefined);
       if(!current())return;
       const p=j&&nnum(j.tradePrice),prev=j&&nnum(j.prevClosingPrice);
       if(p==null||prev==null)throw 0;
@@ -108,10 +114,10 @@ const TABS=[['코스피','^KS11'],['코스닥','^KQ11'],['S&P500','^GSPC'],['나
 $('tabs').innerHTML=TABS.map(t=>`<button data-y="${t[1]}" onclick="showQ('${t[1]}','${t[0]}','')">${t[0]}</button>`).join('');
 
 const NET={log:[],ok:0,fail:0};
-function publicReadScope(){
+function publicReadScope(isCurrent){
   const token=LS('invest_session_token'),route=window.location?.hash;
   const generation=typeof DashboardTransport!=='undefined'?DashboardTransport.readState?.().generation:null;
-  return ()=>token===LS('invest_session_token')&&route===window.location?.hash&&generation===(typeof DashboardTransport!=='undefined'?DashboardTransport.readState?.().generation:null);
+  return ()=>(!isCurrent||isCurrent())&&token===LS('invest_session_token')&&route===window.location?.hash&&generation===(typeof DashboardTransport!=='undefined'?DashboardTransport.readState?.().generation:null);
 }
 async function getTxt(targetUrl,options={}){
   const relay=typeof DashboardTransport!=='undefined'&&DashboardTransport.isRelay();
@@ -122,15 +128,15 @@ async function getTxt(targetUrl,options={}){
   try{
     const c=relay||options.signal?null:new AbortController();t=c?setTimeout(()=>c.abort(),9000):null;
     const signal=options.signal||c?.signal;
-    const requestOptions=signal?{signal}:options.sharedPublic===true?{sharedPublic:true,sharedTag:options.sharedTag}:{};
+    const requestOptions={...(signal?{signal}:options.sharedPublic===true?{sharedPublic:true,sharedTag:options.sharedTag}:{}),waitForCooldown:false};
     const r=await (typeof DashboardTransport!=='undefined'?DashboardTransport.publicRead(targetUrl,requestOptions):fetch(fullUrl,{signal}));
     if(r.ok){const x=await r.text();if(typeof x==='string'&&x.trim()){NET.ok++;return x}}
     NET.fail++;
   }catch(e){
-    if(['SESSION_CHANGED','READ_CANCELLED'].includes(e?.code))return null;
-    NET.fail++;
+    if(options.signal?.aborted||['SESSION_CHANGED','READ_CANCELLED'].includes(e?.code))return null;
+    if(e?.code!=='READ_COOLDOWN')NET.fail++;
     const family=String(targetUrl).startsWith('https://news.google.com/')?'뉴스':String(targetUrl).startsWith('https://query1.finance.yahoo.com/')?'Yahoo OHLCV':String(targetUrl).startsWith('https://m.stock.naver.com/api/stocks/theme')?'네이버 테마':'공개 시세';
-    const safe=new Set(['AUTH_REQUIRED','RELAY_PUBLIC_URL_DENIED','RELAY_PUBLIC_FAILED','RELAY_RATE_LIMIT','RELAY_BUSY','RELAY_UPSTREAM_NETWORK','RELAY_REDIRECT_DENIED','RELAY_GAS_ACCESS_REQUIRED','RELAY_TARGET_MISMATCH','RELAY_ACCESS_CLOSED']);
+    const safe=new Set(['AUTH_REQUIRED','RELAY_PUBLIC_URL_DENIED','RELAY_PUBLIC_FAILED','RELAY_RATE_LIMIT','RELAY_BUSY','READ_COOLDOWN','RELAY_UPSTREAM_NETWORK','RELAY_REDIRECT_DENIED','RELAY_GAS_ACCESS_REQUIRED','RELAY_TARGET_MISMATCH','RELAY_ACCESS_CLOSED']);
     NET.log.push(family+' · '+(safe.has(e?.code)?e.code:e?.name==='AbortError'?'TIMEOUT':'NETWORK_OR_RESPONSE')+(Number.isInteger(e?.http)&&e.http>=100&&e.http<=599?' · HTTP '+e.http:''));
     if(NET.log.length>30)NET.log.shift();
   }finally{if(t!==null)clearTimeout(t)}
@@ -145,9 +151,35 @@ function saveProxy(){if(typeof DashboardTransport!=='undefined'&&DashboardTransp
 const nnum=v=>{const n=parseFloat(String(v==null?'':v).replace(/[,+\s]/g,''));return isFinite(n)?n:null};
 function nsgn(o,ch){if(ch==null)return ch;const c=(o&&(o.compareToPreviousPrice||o.fluctuationsType))||{},cd=String(c.code||''),tx=String(c.name||'')+String(c.text||'');
 const dn=cd==='4'||cd==='5'||/FALL|하락|하한/.test(tx),up=cd==='1'||cd==='2'||/RIS|상승|상한/.test(tx);return dn?-Math.abs(ch):up?Math.abs(ch):ch}
-function nq(o){if(!o)return null;const p=nnum(o.closePrice??o.calcPrice);if(p==null)return null;const ch=nsgn(o,nnum(o.compareToPreviousClosePrice??o.fluctuations));return{p:p,prev:ch==null?null:p-ch}}
+function nq(o){if(!o)return null;const p=nnum(o.closePrice??o.calcPrice);if(p==null||p<=0)return null;const ch=nsgn(o,nnum(o.compareToPreviousClosePrice??o.fluctuations));return{p:p,prev:ch==null?null:p-ch}}
 const narr=j=>Array.isArray(j)?j:j?(j.datas||j.result||j.data||j.items||Object.values(j).find(Array.isArray)||((j.closePrice||j.calcPrice)?[j]:[])):[];
 let INV=null;const SRC={};
+const FLOW_READ={token:undefined,receivedAt:null,attemptedAt:null,status:'not-run',pending:null};
+function clearMarketFlow(){INV=null;Object.assign(FLOW_READ,{token:undefined,receivedAt:null,attemptedAt:null,status:'not-run',pending:null})}
+function marketFlowState(){
+  const token=LS('invest_session_token');
+  if(FLOW_READ.token!==token){INV=null;Object.assign(FLOW_READ,{token,receivedAt:null,attemptedAt:null,status:'not-run',pending:null})}
+  const now=Date.now(),ttl=window.MYInvestDataFreshnessPolicyV1?.TTL_MS.indices||60000;
+  const fresh=INV&&Number.isFinite(FLOW_READ.receivedAt)&&now>=FLOW_READ.receivedAt&&now-FLOW_READ.receivedAt<ttl;
+  return {status:FLOW_READ.pending?.current()?'loading':INV?fresh&&FLOW_READ.status==='ready'?'ready':'stale':FLOW_READ.status,
+    receivedAt:FLOW_READ.receivedAt,attemptedAt:FLOW_READ.attemptedAt};
+}
+async function readMarketFlow(read,current,force=false){
+  const state=marketFlowState(),now=Date.now(),retryMs=window.MYInvestDataFreshnessPolicyV1?.TTL_MS.quotes||30000;
+  if(FLOW_READ.pending?.current())return FLOW_READ.pending.promise;
+  if(!force&&(state.status==='ready'||Number.isFinite(state.attemptedAt)&&now>=state.attemptedAt&&now-state.attemptedAt<retryMs))return;
+  const job={current,promise:null};FLOW_READ.pending=job;
+  job.promise=(async()=>{
+    if(!current())return;const j=await read('https://stock.naver.com/api/securityFe/api/index/KOSPI/integration');
+    if(!current()||FLOW_READ.pending!==job)return;
+    FLOW_READ.attemptedAt=Date.now();const d=j?.dealTrendInfo;
+    if(d&&[d.foreignValue,d.institutionalValue,d.personalValue].some(v=>nnum(v)!==null)){
+      INV={f:d.foreignValue,i:d.institutionalValue,p:d.personalValue,d:d.bizdate};FLOW_READ.receivedAt=Date.now();FLOW_READ.status='ready';
+    }else FLOW_READ.status='failed';
+  })().catch(()=>{if(current()&&FLOW_READ.pending===job){FLOW_READ.attemptedAt=Date.now();FLOW_READ.status='failed'}})
+    .finally(()=>{if(FLOW_READ.pending===job)FLOW_READ.pending=null});
+  return job.promise;
+}
 // ----- 시세 출처 표시: N=네이버 · Y=Yahoo · D=다음 · H=NH(나무증권) · M=수동 -----
 const QT={};   // 종목별 마지막 수신 시각
 const SRC_NAME={N:'네이버',Y:'Yahoo',D:'다음',H:'NH 나무증권',W:'NH PLUG 실시간',F:'NH선물',K:'한국투자증권',C:'코스콤',I:'IBKR',X:'dxFeed',M:'수동'},SRC_SHORT={N:'네',Y:'Y',D:'다',H:'NH',W:'NH-WSS',F:'NH선물',K:'KIS',C:'코스콤',I:'IBKR',X:'dx',M:'수'};
@@ -156,68 +188,162 @@ const srcTag=(k,full)=>{const s=SRC[k];if(!s||!Q[k])return '';return full?(SRC_N
 const srcSummary=keys=>{const c={};keys.forEach(k=>{const s=SRC[k];if(Q[k]&&s)c[s]=(c[s]||0)+1});return Object.keys(c).map(s=>(SRC_NAME[s]||s)+' '+c[s]).join(' · ')||'수신 없음'};
 const srcLine=t=>t?`<div class="mini" style="font-size:9px;margin-top:2px;opacity:.75">출처 ${t}</div>`:'';
 
-async function fillNaver(want,fr,onQuote=null){
-  const current=publicReadScope(),W=new Set(want),T=[];let n=0;
+async function fillNaver(want,fr,onQuote=null,{includeFlow=true,forceFlow=false,signal,isCurrent}={}){
+  const scope=publicReadScope(isCurrent),current=()=>scope()&&!signal?.aborted,W=new Set(want),T=[];let n=0;
+  // A display lease can outlive this refresh owner but not its route or login.
+  const displayCurrent=publicReadScope();
+  const read=url=>signal?getJSON(url,{signal}):getJSON(url);
+  // Only an explicitly enabled, already running saved read may get a short
+  // head start. Missing, disabled or incompatible data keeps the legacy route.
+  if(includeFlow)T.push(readMarketFlow(read,current,forceFlow));
+  let headStart;try{headStart=window.MYInvestMarketSavedPanelV1?.waitForNativeQuotes?.(want);}catch{}
+  if(headStart)try{await headStart;}catch{}
+  if(!current()){await Promise.allSettled(T);return n;}
+  for(const k of want){if(!W.has(k)||!current())continue;let used=false;
+    try{used=(window.MYInvestMarketSavedPanelV1?.useNativeQuote??window.MYInvestMarketSavedPanelV1?.useNativeIndex)?.(k,v=>{
+      if(!current()||!v?.quote||!Number.isFinite(v.quote.p)||v.quote.p<=0||!Number.isFinite(v.quote.prev)||v.quote.prev<=0||!['N','Y'].includes(v.source)||!Number.isSafeInteger(v.receivedAt)||!Number.isSafeInteger(v.until)||v.until<=Date.now()||(Number.isFinite(Q[k]?.observedAt)?Q[k].observedAt>v.quote.observedAt:Q[k]&&Number.isFinite(QT[k])&&QT[k]>v.receivedAt))return null;
+      const record={...v.quote};Q[k]=record;SRC[k]=v.source;QT[k]=v.receivedAt;
+      return ()=>{if(Q[k]!==record)return;delete Q[k];delete SRC[k];delete QT[k];if(displayCurrent()){try{renderCards();window.dispatchEvent?.(new Event('myinvest:market-lane'));}catch{}}};
+    })===true;}catch{}
+    if(used){W.delete(k);fr.add(k);n++;if(typeof onQuote==='function')onQuote(k)}
+  }
   const put=(k,o)=>{const q=nq(o);if(current()&&q&&W.has(k)){Q[k]=q;SRC[k]='N';QT[k]=Date.now();fr.add(k);n++;if(typeof onQuote==='function')onQuote(k)}};
-  [['^KS11','KOSPI'],['^KQ11','KOSDAQ']].forEach(([k,c])=>{if(W.has(k))T.push(getJSON('https://polling.finance.naver.com/api/realtime/domestic/index/'+c).then(j=>put(k,narr(j)[0])))});
+  [['^KS11','KOSPI'],['^KQ11','KOSDAQ']].forEach(([k,c])=>{if(W.has(k))T.push(read('https://polling.finance.naver.com/api/realtime/domestic/index/'+c).then(j=>put(k,narr(j)[0])))});
   const wi={'.INX':'^GSPC','.IXIC':'^IXIC','.DJI':'^DJI','.SOX':'^SOX','.VIX':'^VIX'},wk=Object.keys(wi).filter(c=>W.has(wi[c]));
-  if(wk.length)T.push(getJSON('https://stock.naver.com/api/polling/worldstock/index?reutersCodes='+wk.join(',')).then(j=>narr(j).forEach((o,i)=>{const rc=o.reutersCode||o.symbolCode||wk[i];if(wi[rc])put(wi[rc],o)})));
+  if(wk.length)T.push(read('https://stock.naver.com/api/polling/worldstock/index?reutersCodes='+wk.join(',')).then(j=>narr(j).forEach(o=>{const rc=o?.reutersCode??o?.symbolCode;if(Object.hasOwn(wi,rc))put(wi[rc],o)})));
   [['majors/rpc',{FX_USDKRW:'KRW=X','.DXY':'DX-Y.NYB'}],['majors/bond',{'US10YT=RR':'^TNX'}],['energy',{CLcv1:'CL=F',LCOcv1:'BZ=F'}]].forEach(([ep,m])=>{
-  if(Object.values(m).some(k=>W.has(k)))T.push(getJSON('https://stock.naver.com/api/securityService/marketindex/'+ep).then(j=>narr(j).forEach(o=>{const k=m[o.reutersCode];if(k)put(k,o)})))});
-  const kr=want.filter(isKR);for(let i=0;i<kr.length;i+=20){const g=kr.slice(i,i+20);
-  T.push(getJSON('https://polling.finance.naver.com/api/realtime/domestic/stock/'+g.join(',')).then(j=>{const a=narr(j);g.forEach((c,k)=>put(c,a.find(d=>Object.values(d).some(v=>v===c))||(a.length===g.length?a[k]:null)))}))}
-  T.push(getJSON('https://stock.naver.com/api/securityFe/api/index/KOSPI/integration').then(j=>{const d=j&&j.dealTrendInfo;if(d)INV={f:d.foreignValue,i:d.institutionalValue,p:d.personalValue,d:d.bizdate}}));
+  if(Object.values(m).some(k=>W.has(k)))T.push(read('https://stock.naver.com/api/securityService/marketindex/'+ep).then(j=>narr(j).forEach(o=>{const k=m[o.reutersCode];if(k)put(k,o)})))});
+  const kr=[...W].filter(isKR);for(let i=0;i<kr.length;i+=20){const g=kr.slice(i,i+20);
+  T.push(read('https://polling.finance.naver.com/api/realtime/domestic/stock/'+g.join(',')).then(j=>{const a=narr(j);g.forEach(c=>put(c,a.find(d=>(d?.itemCode??d?.stockCode??d?.symbolCode)===c)))}))}
   await Promise.all(T.map(t=>t.catch(e=>{})));
   return n;
 }
 
-async function quote(s){
-  const j=await getJSON('https://query1.finance.yahoo.com/v8/finance/chart/'+encodeURIComponent(s)+'?interval=1d&range=1d');
+async function quote(s,signal){
+  const j=await getJSON('https://query1.finance.yahoo.com/v8/finance/chart/'+encodeURIComponent(s)+'?interval=1d&range=1d',signal?{signal}:undefined);
   const m=j&&j.chart&&j.chart.result&&j.chart.result[0]&&j.chart.result[0].meta;if(!m||String(m.symbol||'').toUpperCase()!==s.toUpperCase()||!Number.isFinite(m.regularMarketPrice)||m.regularMarketPrice<=0)return null;
   return{p:m.regularMarketPrice,prev:m.chartPreviousClose!=null?m.chartPreviousClose:m.previousClose,observedAt:Number.isFinite(m.regularMarketTime)?m.regularMarketTime*1000:null};
 }
 const KY={};
-async function quoteKR(c){for(const x of['.KS','.KQ']){const q=await quote(c+x);if(q){KY[c]=c+x;return q}}return null}
+async function quoteKR(c,signal,current=()=>true){for(const x of['.KS','.KQ']){if(signal?.aborted||!current())return null;const q=await quote(c+x,signal);if(signal?.aborted||!current())return null;if(q){KY[c]=c+x;return q}}return null}
 
-async function fillQuotes(list,onQuote=null){
-  const current=publicReadScope();let i=0;
+async function fillQuotes(list,onQuote=null,schedule=fn=>fn(),signal,isCurrent){
+  const current=publicReadScope(isCurrent);let i=0;
   await Promise.all(Array.from({length:4},async()=>{
     while(i<list.length){
-      if(!current())return;
+      if(!current()||signal?.aborted)return;
       const c=list[i++];
-      const q=await(isKR(c)?quoteKR(c):quote(c));
-      if(!current())return;
-      if(q){Q[c]=q;SRC[c]='Y';QT[c]=Date.now();if(typeof onQuote==='function')onQuote(c)}else if(Q[c])Q[c].refreshFailed=true;
+      const q=await schedule(()=>current()&&!signal?.aborted?(isKR(c)?quoteKR(c,signal,current):quote(c,signal)):null);
+      if(!current()||signal?.aborted)return;
+      if(q){
+        const last=Q[c]?.observedAt;
+        if(Number.isFinite(last)&&Number.isFinite(q.observedAt)&&q.observedAt<last)continue;
+        Q[c]=q;SRC[c]='Y';QT[c]=Date.now();if(typeof onQuote==='function')onQuote(c);
+      }else if(Q[c])Q[c].refreshFailed=true;
     }
   }));
 }
 
-let MK_BUSY=false;
-async function refreshMarket(requested=[]){   // '시장 종합' 카드(지수·선물·수급)만 갱신
-  if(MK_BUSY)return;MK_BUSY=true;const current=publicReadScope();
-  const btn=$('mkBtn'),st=$('mkSt');
+// Await each source group independently: a stalled Naver equity read must
+// not block the existing Yahoo FX/global-futures fallback. Keep the same
+// four-slot cap for all Yahoo fallbacks combined.
+const quoteLane=s=>s?.endsWith('=X')||s==='DX-Y.NYB'?'fx':s?.endsWith('=F')?'futures':/^(?:\^KS11|\^KQ11|[0-9]{6}(?:\.(?:KS|KQ))?)$/.test(s)?'krEquity':'equity';
+async function refreshPublicQuoteLanes(want,onQuote,{includeFlow=true,forceFlow=false,signal,isCurrent}={}){
+ const groups={equity:[],krEquity:[],fx:[],futures:[]};
+ for(const symbol of want)groups[quoteLane(symbol)].push(symbol);
+ const current=publicReadScope(isCurrent),queue=[];let running=0;
+ const pump=()=>{
+  while(running<4&&queue.length){
+   const {fn,resolve,reject}=queue.shift();running++;
+   Promise.resolve().then(fn).then(resolve,reject).finally(()=>{running--;pump()});
+  }
+ };
+ const schedule=fn=>new Promise((resolve,reject)=>{queue.push({fn,resolve,reject});pump()});
+ const tasks=[[groups.krEquity,includeFlow],[groups.equity,false],[groups.fx,false],[groups.futures,false]];
+ const states=await Promise.allSettled(tasks.filter(([symbols,flow])=>symbols.length||flow).map(async([symbols,flow])=>{
+  const found=new Set();
+  await fillNaver(symbols,found,onQuote,{includeFlow:flow,forceFlow,signal,isCurrent:current});
+  if(current()&&!signal?.aborted)await fillQuotes(symbols.filter(s=>!found.has(s)),onQuote,schedule,signal,current);
+ }));
+ if(states.length&&states.every(x=>x.status==='rejected'))throw Error('PUBLIC_MARKET_LANES_UNAVAILABLE');
+}
+
+const HOME_MARKET_READ_BUDGET_MS=12000;
+let MK_BUSY=false, marketRefreshOwner=null;
+async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,force=false,isCurrent}={}){   // '시장 종합' 카드(지수·선물·수급)만 갱신
+  const scoped=publicReadScope(isCurrent);
+  if(!scoped()||marketRefreshOwner?.current())return;
+  const owner={current:()=>marketRefreshOwner===owner&&scoped()};
+  marketRefreshOwner=owner;MK_BUSY=true;
+  const current=owner.current,btn=$('mkBtn'),st=$('mkSt');
+  const gate=homeOnly&&typeof AbortController==='function'?new AbortController():null;
+  let budget=null;
+  function releaseHomeBudget(){
+    if(budget!==null){clearTimeout(budget);budget=null}
+    if(gate){window.removeEventListener?.('myinvest:read-cooldown',stop);window.removeEventListener?.('myinvest:cancel-reads',stop)}
+  }
+  function stop(){releaseHomeBudget();gate?.abort()}
+  if(gate){
+    budget=setTimeout(stop,HOME_MARKET_READ_BUDGET_MS);
+    window.addEventListener?.('myinvest:read-cooldown',stop);
+    window.addEventListener?.('myinvest:cancel-reads',stop);
+  }
   if(btn){btn.disabled=true;btn.textContent='갱신 중...'}
   try{
     const extra=Array.isArray(requested)?requested.filter(s=>typeof s==='string'&&/^[A-Za-z0-9^=.-]{1,32}$/.test(s)&&!['k3','k4','TICK'].includes(s)).slice(0,24):[];
-    const list=CFG[sess()],want=[...new Set([...list.filter(x=>x.y).map(x=>x.y),...extra])],fr=new Set();
+    const list=resumeOnly||homeOnly?[]:CFG[sess()],want=[...new Set([...list.filter(x=>x.y).map(x=>x.y),...extra])];
+    const now=Date.now(),policy=window.MYInvestDataFreshnessPolicyV1;
+    const usable=id=>Number.isFinite(Q[id]?.p)&&Q[id].p>0&&Q[id].refreshFailed!==true&&Q[id].stale!==true;
+    const ttl=id=>policy?.marketQuoteTtl(id)??0;
+    const fresh=id=>!force&&usable(id)&&policy?.ageExpired(QT[id],ttl(id),now)===false;
+    const due=want.filter(id=>!fresh(id));
+    const requestedFutures=Array.isArray(requested)?requested.filter(id=>id==='k3'||id==='k4'):[];
+    const futures=[...new Set([...requestedFutures,...list.filter(x=>NHF[x.id]||x.fut).map(x=>x.id)])];
+    const dueFutures=futures.filter(id=>!fresh(id));
+    const priorFutures=new Map(dueFutures.map(id=>[id,Q[id]]));
+    const cooling=()=>gate?.signal.aborted||homeOnly&&typeof DashboardTransport!=='undefined'&&DashboardTransport.readState?.().pausedMs>0;
+    if(cooling()&&(due.length||dueFutures.length))return {dataState:'degraded'};
     // Paint the first verified quote while the slower sources continue.
     // A route/session change must not update the old screen.
-    let firstVisible=false;
-    const firstQuote=()=>{if(firstVisible||!current())return;firstVisible=true;renderCards();updateTickGauge()};
-    await fillNaver(want,fr,firstQuote);if(!current())return;
-    await fillQuotes(want.filter(c=>!fr.has(c)),firstQuote);if(!current())return;
-    if(!firstVisible&&want.some(c=>Q[c]))firstQuote();
-    const requestedNH=[...new Set([...list.filter(x=>NHF[x.id]).map(x=>x.id),...(Array.isArray(requested)?requested:[]).filter(id=>NHF[id])])],hasNH=requestedNH.length>0,nh=hasNH?await fillNH(requestedNH):{ok:0,fail:0};if(!current())return;
-    const hasFut=list.some(x=>x.fut)||Array.isArray(requested)&&requested.includes('k3'),fu=hasFut?await fillFutures(new Set(Object.keys(NQ))):{ok:0,fail:0};if(!current())return;
-    await fillAuthorizedMarketSources(requestedNH.includes('k4'));
-    const got=want.filter(c=>Q[c]).length;
+    const visibleLanes=new Set(),received=new Set();
+    const firstQuote=symbol=>{
+     if(symbol)received.add(symbol);
+     const lane=quoteLane(symbol);
+     if(visibleLanes.has(lane)||!current())return;
+     visibleLanes.add(lane);renderCards();updateTickGauge();
+     if(typeof window.dispatchEvent==='function')window.dispatchEvent(new Event('myinvest:market-lane'));
+    };
+    await refreshPublicQuoteLanes(due,firstQuote,{includeFlow:!resumeOnly&&!homeOnly,forceFlow:force,signal:gate?.signal,isCurrent:current});
+    if(!current())return;
+    if(!visibleLanes.size&&want.some(c=>Q[c]))firstQuote();
+    if(cooling())return {dataState:'degraded'};
+    const requestedNH=dueFutures.filter(id=>NHF[id]), hasNH=requestedNH.length>0;
+    const nh=hasNH?await fillNH(requestedNH,{isCurrent:current,signal:gate?.signal}):{ok:0,fail:0};if(!current())return;
+    if(cooling())return {dataState:'degraded'};
+    const daum=dueFutures.filter(id=>Object.hasOwn(FUT,id));
+    const fu=daum.length?await fillFutures(new Set(Object.keys(NQ)),daum,{isCurrent:current,signal:gate?.signal}):{ok:0,fail:0};
+    if(!current())return;
+    if(!resumeOnly&&!homeOnly)await fillAuthorizedMarketSources(dueFutures.includes('k4'),current);
+    if(!current())return;
+    for(const id of due)if(!received.has(id)&&Q[id]&&Q[id].refreshFailed!==true)Q[id]={...Q[id],refreshFailed:true};
+    for(const id of dueFutures)if(Q[id]&&Q[id]===priorFutures.get(id))Q[id]={...Q[id],refreshFailed:true};
+    const required=[...new Set([...want,...futures])], finishedAt=Date.now();
+    const valid=id=>usable(id)&&(policy?policy.ageExpired(QT[id],ttl(id),finishedAt)===false:true);
+    const got=required.filter(valid).length;
+    const degraded=cooling()||got!==required.length;
     renderCards();updateTickGauge();generateScenario();
-    st.textContent='갱신 '+hms(new Date())+' · 성공 '+got+'/'+want.length+(hasNH?' · 선물 NH '+nh.ok+'/'+(nh.ok+nh.fail):'')+(fu.ok+fu.fail?' · 다음 '+fu.ok+'/'+(fu.ok+fu.fail):'')+' · 출처 '+srcSummary(want);
+    st.textContent='갱신 '+hms(new Date())+' · '+(degraded?'일부 미수신 · ':'')+'성공 '+got+'/'+required.length+(hasNH?' · 선물 NH '+nh.ok+'/'+(nh.ok+nh.fail):'')+(fu.ok+fu.fail?' · 다음 '+fu.ok+'/'+(fu.ok+fu.fail):'')+' · 출처 '+srcSummary(required);
+    if(degraded)return {dataState:'degraded'};
+    return {dataState:'ready',expiresAt:required.length&&policy?Math.min(...required.map(id=>QT[id]+ttl(id))):finishedAt};
   }catch(e){
-    if(st)st.textContent='갱신 실패 '+hms(new Date());
+    if(st&&current())st.textContent='갱신 실패 '+hms(new Date());
+    if(current())return {dataState:'degraded'};
   }finally{
-    MK_BUSY=false;
-    if(btn){btn.disabled=false;btn.textContent='↻ 지수 갱신'}
+    releaseHomeBudget();
+    if(marketRefreshOwner===owner){
+      marketRefreshOwner=null;MK_BUSY=false;
+      if(btn){btn.disabled=false;btn.textContent='↻ 지수 갱신'}
+    }
   }
 }
 function manualRefresh(){THM_AT=0;refresh();loadNews()}
@@ -239,15 +365,21 @@ async function refresh(){
 const nf=(v,d=2)=>v==null?'—':Number(v).toLocaleString('ko-KR',{maximumFractionDigits:d});
 const sess=()=>{const h=new Date().getHours();return h>=7&&h<21?'KR':'US'};
 
+let lastLegacyCards=null;
 function renderCards(){
-  const s=sess(),b=$('sessionBadge');
-  if(s==='KR'){b.className='badge badge-kr';b.textContent='🇰🇷 한국장';$('mt').textContent='시장 종합 · 코스피, 코스닥, 선물, 나스닥';$('ms').textContent='지수, 선물, 달러/원, 수급'}
-  else{b.className='badge badge-us';b.textContent='🇺🇸 미국장';$('mt').textContent='시장 종합 · S&P500, 나스닥, SOX, VIX';$('ms').textContent='지수, 선물, 금리, 유가'}
-  $('cards').innerHTML=CFG[s].filter(x=>x.vis).map(x=>{
+  const flow=marketFlowState();
+  const s=sess(),b=$('sessionBadge'),kr=s==='KR',badgeClass=kr?'badge badge-kr':'badge badge-us';
+  if(b.className!==badgeClass)b.className=badgeClass;
+  const text=(el,value)=>{if(el.textContent!==value)el.textContent=value};
+  text(b,kr?'🇰🇷 한국장':'🇺🇸 미국장');
+  text($('mt'),kr?'시장 종합 · 코스피, 코스닥, 선물, 나스닥':'시장 종합 · S&P500, 나스닥, SOX, VIX');
+  text($('ms'),kr?'지수, 선물, 달러/원, 수급':'지수, 선물, 금리, 유가');
+  const target=$('cards'),html=CFG[s].filter(x=>x.vis).map(x=>{
     let v='—',c='불러오는 중',d=0;
     if(x.inv){
       const r=INV?nnum(INV[{foreign:'f',inst:'i',personal:'p'}[x.inv]]):null;
-      if(r!=null){v=(r>=0?'+':'')+nf(r,0)+'억';c=(r>=0?'순매수':'순매도')+' · '+(INV.d||'');d=r>0?1:r<0?-1:0}
+      if(r!=null){v=(r>=0?'+':'')+nf(r,0)+'억';c=(flow.status==='ready'?'':'이전 수급 · ')+(r>=0?'순매수':'순매도')+' · '+(INV.d||'');d=r>0?1:r<0?-1:0}
+      else c=flow.status==='failed'?'수급 미수신 · 재조회 대기':flow.status==='not-run'?'수급 미조회':'수급 조회 중';
     }else if(NQ[x.id]){
       const f=NQ[x.id],df=f.p-f.prev,pc=f.prev?df/f.prev*100:0;d=df>0?1:df<0?-1:0;v=nf(f.p);c=(pc>=0?'+':'')+nf(pc)+'%'+(f.basis!=null?' · 베이시스 '+(f.basis>=0?'+':'')+nf(f.basis):'')+' · '+f.t;
     }else if(x.fut){
@@ -257,14 +389,19 @@ function renderCards(){
     }else if(NHF[x.id]){const q=Q[x.id];if(q&&Number.isFinite(q.p)&&Number.isFinite(q.prev)&&q.prev>0){v=nf(q.p);const pc=(q.p/q.prev-1)*100;d=pc>0?1:pc<0?-1:0;c=(pc>=0?'+':'')+nf(pc)+'% · '+(q.stale?'마지막 관측(지연 가능)':'관측 시각 확인')}else c='선물 시세 미수신 · 연결 진단에서 사유 확인'}
     else if(x.m){v=MAN[x.id]||'입력';c='직접 입력'}
     else{
-      const q=Q[x.y];if(q){const df=q.p-q.prev,pc=df/q.prev*100;d=df>0?1:df<0?-1:0;
-      if(x.t==='yld'){v=nf(q.p)+'%';c=(df>=0?'+':'')+nf(df)+'p'}
-      else if(x.t==='fx'){v=nf(q.p);c=(df>=0?'+':'')+nf(df)+' ('+nf(pc)+'%)'}
-      else{v=nf(q.p);c=(pc>=0?'+':'')+nf(pc)+'%'}}
+      const q=Q[x.y];if(q){v=nf(q.p)+(x.t==='yld'?'%':'');
+      if(!Number.isFinite(q.prev)||q.prev<=0)c='등락 미확인';
+      else{const df=q.p-q.prev,pc=df/q.prev*100;d=df>0?1:df<0?-1:0;
+        if(x.t==='yld')c=(df>=0?'+':'')+nf(df)+'p';
+        else if(x.t==='fx')c=(df>=0?'+':'')+nf(df)+' ('+nf(pc)+'%)';
+        else c=(pc>=0?'+':'')+nf(pc)+'%';
+      }}
     }
     const tag=x.inv?(INV?'네이버':''):NQ[x.id]?'NH 나무증권 · '+NQ[x.id].at:x.fut?(FQ[x.id]?'다음':''):NHF[x.id]?(SRC_NAME[SRC[x.id]]||'NH 선물 미수신'):x.m?'수동 입력':srcTag(x.y,true);
     return `<div class="card" style="cursor:pointer" onclick="${x.inv||x.fut||NHF[x.id]||NQ[x.id]?'':x.m?`manIn('${x.id}')`:`openQ('${x.id}')`}"><div class="cl"><span>${x.name}</span><span>${x.inv||x.fut||NQ[x.id]?'':x.m?'✎':'📈'}</span></div><div class="value">${v}</div><div class="change ${d>0?'up':d<0?'down':'neutral'}">${c}</div>${srcLine(tag)}</div>`
-  }).join('')
+  }).join('');
+  if(lastLegacyCards?.target===target&&lastLegacyCards.html===html&&lastLegacyCards.first===target.firstChild&&lastLegacyCards.last===target.lastChild)return;
+  target.innerHTML=html;lastLegacyCards={target,html,first:target.firstChild,last:target.lastChild};
 }
 
 function manIn(id){const v=prompt('값을 입력하세요',MAN[id]||'');if(v===null)return;MAN[id]=v;LS('invest_man',MAN);renderCards()}
@@ -325,16 +462,12 @@ async function fetchNews(q){
   return[...d.querySelectorAll('item')].map(i=>{const g=t=>{const e=i.querySelector(t);return e?e.textContent:''};return{t:g('title'),l:g('link'),s:g('source'),d:new Date(g('pubDate')||NaN)}})
 }
 
+const newsFeedMarkup=new WeakMap();
+let newsFeedRun=0;
 async function loadNews(){
-  const session=LS('invest_session_token');
+  const session=LS('invest_session_token'),run=++newsFeedRun;
+  const current=()=>!!session&&session===LS('invest_session_token')&&run===newsFeedRun;
   $('nst_mk').textContent='불러오는 중...';$('nst_hd').textContent='불러오는 중...';
-  // Independent read-only feeds can load concurrently; each retains its own failure state.
-  const feeds=await Promise.allSettled([
-    fetchNews('코스피 OR 증시 OR 나스닥 when:2d'),
-    fetchNews('(삼성전자 OR SK하이닉스 OR 한미반도체 OR 알테오젠) when:2d')
-  ]);
-  const [mks,hds]=feeds.map(result=>result.status==='fulfilled'?result.value:null);
-  if(session!==LS('invest_session_token'))return false;
   const renderN=(list,el,stEl)=>{
     if(!Array.isArray(list)){
       const previous=$(el).querySelector('.news');
@@ -343,11 +476,26 @@ async function loadNews(){
     }
     const m={};list.forEach(a=>{const k=a.t.replace(/\s-\s[^-]+$/,'');if(!m[k]||a.d>m[k].d)m[k]={t:k,l:a.l,s:a.s,d:a.d}});
     const arr=Object.values(m).sort((a,b)=>b.d-a.d).slice(0,6);
-    $(el).innerHTML=arr.length?arr.map(a=>`<div class="news" data-news-published="${Number.isFinite(a.d.getTime())&&a.d.getTime()<=Date.now()+300000?a.d.toISOString():''}"><strong><a href="${escA(/^https:\/\//i.test(String(a.l))?a.l:'#')}" target="_blank" rel="noopener" style="color:inherit;text-decoration:none">${esc(a.t)}</a></strong><span class="mini">${esc(a.s)} · ${Number.isFinite(a.d.getTime())&&a.d.getTime()<=Date.now()+300000?esc(a.d.toLocaleString('ko-KR',{timeZone:'Asia/Seoul'}))+' KST':'게시시각 미확인'}</span></div>`).join(''):'<div class="mini">기사 없음</div>';
+    const target=$(el),html=arr.length?arr.map(a=>`<div class="news" data-news-published="${Number.isFinite(a.d.getTime())&&a.d.getTime()<=Date.now()+300000?a.d.toISOString():''}"><strong><a href="${escA(/^https:\/\//i.test(String(a.l))?a.l:'#')}" target="_blank" rel="noopener" style="color:inherit;text-decoration:none">${esc(a.t)}</a></strong><span class="mini">${esc(a.s)} · ${Number.isFinite(a.d.getTime())&&a.d.getTime()<=Date.now()+300000?esc(a.d.toLocaleString('ko-KR',{timeZone:'Asia/Seoul'}))+' KST':'게시시각 미확인'}</span></div>`).join(''):'<div class="mini">기사 없음</div>';
+    const old=newsFeedMarkup.get(target);
+    if(old?.html!==html||old.first!==target.firstChild||old.last!==target.lastChild){
+      target.innerHTML=html;newsFeedMarkup.set(target,{html,first:target.firstChild,last:target.lastChild});
+    }
     $(stEl).textContent=arr.length?arr.length+'건':'없음';
   };
-  renderN(mks,'nl_mk','nst_mk');renderN(hds,'nl_hd','nst_hd');
-  return Array.isArray(mks)||Array.isArray(hds);
+  // Publish each source as it settles. Never wait for the sibling to paint.
+  const feeds=[
+    ['코스피 OR 증시 OR 나스닥 when:2d','nl_mk','nst_mk'],
+    ['(삼성전자 OR SK하이닉스 OR 한미반도체 OR 알테오젠) when:2d','nl_hd','nst_hd']
+  ];
+  const outcomes=await Promise.allSettled(feeds.map(async([q,target,status])=>{
+    let result;try{result=await fetchNews(q)}catch{result=null}
+    if(!current())return false;
+    renderN(result,target,status);
+    window.dispatchEvent?.(new Event('myinvest:news-feed'));
+    return Array.isArray(result);
+  }));
+  return current()&&outcomes.some(outcome=>outcome.status==='fulfilled'&&outcome.value===true);
 }
 
 function setTick(){
@@ -398,7 +546,10 @@ function loadNHAccounts({force=true,sessionRead=false}={}){
  const token=LS('invest_session_token');
  if(!token)return Promise.resolve(false);
  if(NH_ACCOUNT_PENDING?.token===token)return NH_ACCOUNT_PENDING.job;
- if(!force&&sessionRead&&hasRecentNHAccountRead(token))return Promise.resolve(true);
+ if(!force&&NH_ACCOUNT_CACHE_READY&&NH_ACCOUNT_SESSION===token&&NH_ACCOUNT_FETCHED_AT>0&&NH_ACCOUNT_FETCHED_AT<=Date.now()){
+  const sameDay=typeof MYInvestDataFreshnessPolicyV1!=='undefined'&&!MYInvestDataFreshnessPolicyV1.balanceRefreshDue(NH_ACCOUNT_FETCHED_AT);
+  if(sameDay||(sessionRead&&typeof MYInvestDataFreshnessPolicyV1==='undefined'&&hasRecentNHAccountRead(token)))return Promise.resolve(true);
+ }
  const job=fetchNHAccounts({sessionRead}).finally(()=>{if(NH_ACCOUNT_PENDING?.job===job)NH_ACCOUNT_PENDING=null});
  NH_ACCOUNT_PENDING={token,job};return job;
 }
@@ -421,7 +572,7 @@ async function fetchNHAccounts({sessionRead=false}={}){
     NH_ACCOUNT_FETCHED_AT=Date.now();
     NH_ACCOUNT_SESSION=tk;
     renderNHAccounts();
-    if(typeof extSyncWithNH==='function')extSyncWithNH({refreshPrices:!sessionRead});
+    if(typeof extSyncWithNH==='function')extSyncWithNH({refreshPrices:false});
     const count=NH_ACCOUNTS.length;
     if(st)st.textContent='조회 '+(NH_ACCOUNT_UPDATED||hms(new Date()))+' · 일반계좌 '+count+'개 · 모의계좌 제외'+(NH_ACCOUNTS.some(a=>['domestic','overseas'].some(k=>a[k]&&(a[k].stale||a[k].partial)))?' · 일부 이전 조회값 유지':'')+(data.gatewayVersion===2?' · ISA·연금저축·IRP: OCR·수동 관리(직접조회 미검증)':'');
     NH_ACCOUNT_CACHE_READY=!data.partial&&data.accounts.every(a=>!(Array.isArray(a.errors)&&a.errors.length)&&['domestic','overseas'].every(k=>!a[k]?.partial&&!a[k]?.stale));
@@ -432,9 +583,77 @@ async function fetchNHAccounts({sessionRead=false}={}){
 let NH_ACCOUNT_UPDATED='';
 let NH_ACCOUNT_FETCHED_AT=0;
 let NH_ACCOUNT_SESSION='';
+let NH_HOLDING_QUOTES=new Map(),NH_HOLDING_QUOTE_JOB=null,NH_HOLDING_QUOTE_TIMER=null;
+function resetNHPositionQuotes(){
+  NH_HOLDING_QUOTES.clear();NH_HOLDING_QUOTE_JOB=null;clearTimeout(NH_HOLDING_QUOTE_TIMER);NH_HOLDING_QUOTE_TIMER=null;
+  const status=$('nhQuoteStatus'),button=$('nhQuoteBtn');
+  if(status)status.textContent='';
+  if(button)button.disabled=true;
+}
+function nhHoldingQuoteCode(h){
+  const code=String(h?.code??'');
+  return h?.currency==='KRW'&&/^[A-Z0-9]{6}$/.test(code)?code:null;
+}
+function renderNHPositionQuotes(){
+  clearTimeout(NH_HOLDING_QUOTE_TIMER);NH_HOLDING_QUOTE_TIMER=null;
+  const lane=extQuoteScope(),now=Date.now(),tbody=$('nhAccountRows');
+  let firstExpiry=Infinity;
+  if(!tbody)return;
+  for(const cell of tbody.querySelectorAll('[data-nh-quote-code]')){
+    const q=NH_HOLDING_QUOTES.get(cell.dataset.nhQuoteCode);
+    const validName=typeof ExternalCore!=='undefined'&&ExternalCore.match({
+      code:cell.dataset.nhQuoteCode,name:cell.closest('tr')?.querySelector('.name')?.textContent
+    },EXT_MASTER).status==='matched';
+    const fresh=validName&&lane&&NH_ACCOUNT_SESSION===lane.token&&q?.lane===lane.tag&&extQuoteFresh(q.receivedMs,now);
+    const label=fresh?'별도 시세 '+nhMoney(q.price)+' KRW':'';
+    if(cell.textContent!==label)cell.textContent=label;
+    cell.hidden=!fresh;
+    if(fresh)firstExpiry=Math.min(firstExpiry,q.receivedMs+EXT_NH_QUOTE_TTL_MS);
+  }
+  if(firstExpiry!==Infinity)NH_HOLDING_QUOTE_TIMER=setTimeout(renderNHPositionQuotes,Math.max(1,firstExpiry-now));
+}
+function refreshNHPositionQuotes(){
+  const lane=extQuoteScope(),status=$('nhQuoteStatus'),button=$('nhQuoteBtn');
+  const config=window.MYINVEST_TRANSPORT_CONFIG;
+  if(!lane||lane.token!==NH_ACCOUNT_SESSION||config?.devSession===true&&config.accountReads!==true)return Promise.resolve(false);
+  if(NH_HOLDING_QUOTE_JOB?.lane===lane)return NH_HOLDING_QUOTE_JOB.promise;
+  const current=()=>NH_HOLDING_QUOTE_JOB?.lane===lane&&extQuoteScope()===lane&&NH_ACCOUNT_SESSION===lane.token;
+  const job={lane,promise:null};
+  NH_HOLDING_QUOTE_JOB=job;
+  if(button)button.disabled=true;
+  if(status)status.textContent='국내 보유종목 시세 확인 중…';
+  job.promise=(async()=>{
+    await loadExternalMaster();
+    if(!current())return false;
+    const holdings=NH_ACCOUNTS.flatMap(a=>a.domestic?.holdings||[]);
+    const codes=[...new Set(holdings
+      .filter(h=>nhHoldingQuoteCode(h)&&ExternalCore.match(h,EXT_MASTER).status==='matched')
+      .map(nhHoldingQuoteCode))];
+    const results=await readAccountDomesticQuotes(codes,lane);
+    if(!current())return false;
+    const complete=new Map();
+    for(const [code,result] of results){
+      if(result.entry&&extQuoteFresh(result.entry.receivedMs))complete.set(code,result.entry);
+    }
+    NH_HOLDING_QUOTES=complete;
+    renderNHPositionQuotes();
+    const unverified=holdings.some(h=>!nhHoldingQuoteCode(h)||ExternalCore.match(h,EXT_MASTER).status!=='matched');
+    if(status)status.textContent='별도 조회 확인 '+complete.size+'/'+codes.length+'종목'+
+      (complete.size<codes.length?' · 일부 미수신':'')+(unverified?' · 종목 마스터로 확인되지 않은 보유종목은 제외':'')+
+      ' · 별도 시세는 30초 동안 표시되며 잔고 평가값에 반영하지 않습니다.';
+    return codes.length>0&&codes.length===complete.size;
+  })().catch(()=>{
+    if(current()&&status)status.textContent='별도 시세 조회 실패 · 잔고 조회값 유지';
+    return false;
+  }).finally(()=>{
+    if(NH_HOLDING_QUOTE_JOB===job){NH_HOLDING_QUOTE_JOB=null;if(button)button.disabled=!NH_ACCOUNTS.some(a=>a.domestic?.holdings?.length)}
+  });
+  return job.promise;
+}
 function renderNHAccounts(){
-  const cards=$('nhAccountCards'),tbody=$('nhAccountRows');if(!cards||!tbody)return;
-  if(!NH_ACCOUNTS.length){cards.innerHTML='';tbody.innerHTML='<tr><td colspan="10" style="text-align:center">조회된 일반계좌가 없습니다.</td></tr>';if(typeof renderExternalAssets==='function')renderExternalAssets();return}
+  const cards=$('nhAccountCards'),tbody=$('nhAccountRows'),button=$('nhQuoteBtn');if(!cards||!tbody)return;
+  if(button)button.disabled=!!NH_HOLDING_QUOTE_JOB||!NH_ACCOUNT_SESSION||NH_ACCOUNT_SESSION!==LS('invest_session_token')||!NH_ACCOUNTS.some(a=>a.domestic?.holdings?.length);
+  if(!NH_ACCOUNTS.length||NH_ACCOUNT_SESSION!==LS('invest_session_token')){cards.innerHTML='';tbody.innerHTML='<tr><td colspan="10" style="text-align:center">조회된 일반계좌가 없습니다.</td></tr>';renderNHPositionQuotes();if(typeof renderExternalAssets==='function')renderExternalAssets();return}
   const filter=$('nhAssetFilter')?$('nhAssetFilter').value:'all';
   const rows=[];let cardHtml='';
   NH_ACCOUNTS.forEach(a=>{
@@ -443,12 +662,13 @@ function renderNHAccounts(){
       const sm=d.summary||{},hs=Array.isArray(d.holdings)?d.holdings:[];
       const money=sm.evalAmount,profit=sm.profit,dep=sm.deposit;
       cardHtml+=`<div class="card"><div class="cl"><span>일반계좌 · ${label}</span><span>${hs.length}종목${d.stale?' · 이전 조회값':d.partial?' · 부분 조회':''}</span></div><div class="value">${nhMoney(money)}<span class="mini"> 원 평가금액</span></div><div class="change ${profit>0?'up':profit<0?'down':'neutral'}">손익 ${nhMoney(profit)}원${sm.returnRate!=null?' · '+Number(sm.returnRate).toFixed(2)+'%':''}</div><div class="mini">예수금 ${nhMoney(dep)}원 · 계좌유형 ${a.acctType==='02'?'주문대리인':'일반'}</div></div>`;
-      if(filter==='all'||filter===key)hs.forEach(h=>rows.push({a:'일반계좌',market:label,h:h}));
+      if(filter==='all'||filter===key)hs.forEach(h=>rows.push({a:'일반계좌',market:label,h:h,quoteCode:key==='domestic'?nhHoldingQuoteCode(h):null}));
     });
     if(a.errors&&a.errors.length)cardHtml+=`<div class="mini" style="grid-column:1/-1;color:var(--amber)">일반계좌 조회 안내: ${nhSafe(a.errors.map(x=>SafeDiagnostics.message(x,'NH_UPSTREAM')).join(' / '))}</div>`;
   });
   cards.innerHTML=cardHtml||'<div class="mini">표시할 계좌 요약이 없습니다.</div>';
-  tbody.innerHTML=rows.length?rows.map(x=>{const h=x.h,cl=v=>v>0?'up':v<0?'down':'neutral';return `<tr><td>${nhSafe(x.a)}</td><td>${x.market}</td><td class="name">${nhSafe(h.name)}</td><td>${nhSafe(h.code)}</td><td>${nhMoney(h.quantity)}</td><td>${nhMoney(h.avgPrice)} ${nhSafe(h.currency||'')}</td><td>${nhMoney(h.currentPrice)} ${nhSafe(h.currency||'')}</td><td>${nhMoney(h.evalAmount)}</td><td class="${cl(h.profit)}">${nhMoney(h.profit)}</td><td class="${cl(h.returnRate)}">${h.returnRate==null?'—':Number(h.returnRate).toFixed(2)+'%'}</td></tr>`}).join(''):'<tr><td colspan="10" style="text-align:center">해당 구분의 보유종목이 없습니다.</td></tr>';
+  tbody.innerHTML=rows.length?rows.map(x=>{const h=x.h,cl=v=>v>0?'up':v<0?'down':'neutral';return `<tr><td>${nhSafe(x.a)}</td><td>${x.market}</td><td class="name">${nhSafe(h.name)}</td><td>${nhSafe(h.code)}</td><td>${nhMoney(h.quantity)}</td><td>${nhMoney(h.avgPrice)} ${nhSafe(h.currency||'')}</td><td>${nhMoney(h.currentPrice)} ${nhSafe(h.currency||'')}${x.quoteCode?'<div class="mini" data-nh-quote-code="'+x.quoteCode+'" hidden></div>':''}</td><td>${nhMoney(h.evalAmount)}</td><td class="${cl(h.profit)}">${nhMoney(h.profit)}</td><td class="${cl(h.returnRate)}">${h.returnRate==null?'—':Number(h.returnRate).toFixed(2)+'%'}</td></tr>`}).join(''):'<tr><td colspan="10" style="text-align:center">해당 구분의 보유종목이 없습니다.</td></tr>';
+  renderNHPositionQuotes();
   if(typeof renderExternalAssets==='function')renderExternalAssets();
 }
 

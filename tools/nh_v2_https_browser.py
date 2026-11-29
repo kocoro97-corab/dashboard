@@ -358,7 +358,7 @@ def diagnose_market_proxy(gateway,username,password):
             except Exception:pass
 
 
-def verify(endpoint, access_code, username, password, synthetic=False, route=None, width=1440, dashboard_check=None):
+def verify(endpoint, access_code, username, password, synthetic=False, route=None, width=1440, dashboard_check=None, *, synthetic_revision=None):
     from playwright.sync_api import sync_playwright
     report = {'status': 'FAIL', 'scope': 'SIMULATED_HTTPS_PAGES' if synthetic else 'LIVE_HTTPS_PAGES_TO_TEST_GAS',
               'https': 'NOT_RUN', 'login': 'NOT_RUN', 'unauthenticatedBlocked': 'NOT_RUN',
@@ -386,7 +386,8 @@ def verify(endpoint, access_code, username, password, synthetic=False, route=Non
                 page.goto(PAGE, wait_until='domcontentloaded')
                 report['phase'] = 'SOURCE_METADATA'
                 marker = page.evaluate("async()=>{const r=await fetch('development-only.json',{cache:'no-store'});return r.json()}")
-                revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+                revision = (synthetic_revision if synthetic_revision is not None and synthetic and route
+                            else subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip())
                 if marker.get('myinvestDevelopmentOnly') is not True or marker.get('sourceCommit') != revision:
                     report['code'] = 'DEV_PAGES_SOURCE_MISMATCH';return report
                 before = page.evaluate('()=>JSON.stringify(Object.entries(localStorage).sort())')

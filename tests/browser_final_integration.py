@@ -4,7 +4,7 @@ Synthetic sessions/prices/holdings; no actual NH, orders or external-store write
 import argparse,asyncio,json,sys,tempfile
 from pathlib import Path
 from urllib.parse import quote
-from playwright.async_api import async_playwright
+from playwright.async_api import async_playwright, expect
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT/'tools'))
 from build_dev_pages import build
 from public_integration_support import Harness,synthetic_feeds,ENDPOINT
@@ -35,7 +35,30 @@ async def main():
      try:
       await h.page.clock.set_fixed_time('2026-11-17T03:00:00Z');await h.login('sectors')
       async def industries():
-       await choose_industry(h.page);await h.page.wait_for_selector('.stv2-industries');assert '50.00%' in await h.page.locator('.stv2-industries').inner_text();await h.page.get_by_role('button',name='합성 산업',exact=True).click();await h.page.wait_for_selector('.stv2-kr-members');assert '123,000,000' in await h.page.locator('.stv2-kr-members').inner_text();await h.page.locator('.stv2-kr-members button').first.click();await h.page.wait_for_selector('#stockSearch');assert await h.page.evaluate('InvestWorkflow.current().industry')=='합성 산업';assert await h.page.evaluate('InvestWorkflow.current().source')=='industry';assert await h.page.evaluate('InvestWorkflow.current().dataScope')=='kr_industry_sample';assert await h.page.evaluate('InvestWorkflow.current().benchmark')=='^KS11';await h.go('sectors');await choose_industry(h.page);await h.page.get_by_role('button',name='스윙',exact=True).click();await h.page.wait_for_selector('.stv2-insights');await h.page.locator('.stv2-insights summary').first.click();assert '60일' in await h.page.locator('.stv2-insights').inner_text() or '60' in await h.page.locator('.stv2-insights').inner_text();assert '수신 또는 검증 실패' not in await h.page.locator('.stv2').inner_text();await h.page.locator('.stv2-toolbar .stv2-tabs').first.get_by_role('button',name='미국',exact=True).click();await h.page.wait_for_selector('.stv2-insights');await h.page.locator('.stv2-insights summary').first.click();assert '통계적 동행' in await h.page.locator('.stv2-insights').inner_text();assert await h.page.locator('.stv2-insights table').count()==2;await h.page.screenshot(path=str(OUT/(str(width)+'-industries.png')));assert await h.page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
+       page=h.page
+       await choose_industry(page)
+       await expect(page.locator('.stv2-industries')).to_contain_text('50.00%')
+       await page.get_by_role('button',name='합성 산업',exact=True).click()
+       await expect(page.locator('.stv2-kr-members')).to_contain_text('123,000,000')
+       await page.locator('.stv2-kr-members button').first.click()
+       await page.wait_for_selector('#stockSearch')
+       selection=await page.evaluate('()=>InvestWorkflow.current()')
+       assert [selection.get(k) for k in ('industry','source','dataScope','benchmark')]==['합성 산업','industry','kr_industry_sample','^KS11'], 'industry selection provenance mismatch'
+       await h.go('sectors')
+       await choose_industry(page)
+       await page.get_by_role('button',name='스윙',exact=True).click()
+       insights=page.locator('.stv2-insights')
+       await insights.wait_for()
+       await insights.locator('summary').first.click()
+       await expect(insights).to_contain_text('60')
+       await expect(page.locator('.stv2')).not_to_contain_text('수신 또는 검증 실패')
+       await page.locator('.stv2-toolbar .stv2-tabs').first.get_by_role('button',name='미국',exact=True).click()
+       # Wait for the requested US result, not the still-mounted Korean report.
+       await expect(insights).to_contain_text('통계적 동행',timeout=12000)
+       await insights.locator('summary').first.click()
+       await expect(insights.locator('table')).to_have_count(2)
+       await page.screenshot(path=str(OUT/(str(width)+'-industries.png')))
+       assert await page.evaluate('document.documentElement.scrollWidth<=innerWidth+1'), 'industry layout overflows viewport'
       await check('INDUSTRY_BREADTH_RAW_AMOUNTS_ANALYSIS_LINK_AND_MOMENTUM',industries)
       async def briefing():
        await h.go('news');assert await h.page.locator('.nev5-brief').count()==1;assert await h.page.locator('.nev5-news-top #newsSection').count()==1

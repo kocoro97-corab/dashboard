@@ -201,28 +201,3 @@ test('cancelled route releases its UI result but still reports occupied physical
  assert.equal(f.api.readState().active,0);
  assert.equal(f.api.readState().maxPhysicalReadMs,1500);
 });
-
-test('foreground account read preserves the published two-slot physical limit',async()=>{
- const f=fixture();f.location.hash='#/news';const first=f.api.publicRead(newsUrl,{sharedPublic:true,sharedTag:'news'});await f.tick();
- f.location.hash='#/sectors';f.api.cancelReads({keepSharedPublic:true});const second=f.api.publicRead(sectorUrl,{sharedPublic:true,sharedTag:'sectors'});await f.tick();
- f.location.hash='#/accounts';f.api.cancelReads({keepSharedPublic:true});const foreground=f.api.post({action:'nhAccounts',token});await f.tick();
- assert.equal(f.calls.length,2);assert.equal(f.api.readState().active,2);
- f.releases[0]();await f.tick();await f.tick();assert.equal(f.calls.length,3);assert.equal(f.calls[2].action,'nhAccounts');assert.equal(f.api.readState().active,2);
- f.releases[1]();f.releases[2]();await Promise.all([first,second,foreground]);assert.equal(f.api.readState().active,0);
-});
-test('production retains its existing two-slot concurrency limit',async()=>{
- const f=fixture({development:false});
- f.location.hash='#/news';
- const first=f.api.publicRead(newsUrl);
- const second=f.api.publicRead(sectorUrl);
- await f.tick();await f.tick();
- assert.equal(f.calls.length,2);
- const third=f.api.post({action:'nhAccounts',token});
- await f.tick();
- assert.equal(f.calls.length,2,'production normal concurrency remains two');
- f.releases[0]();await f.tick();await f.tick();
- assert.equal(f.calls.length,3);
- f.releases[1]();f.releases[2]();
- await Promise.all([first,second,third]);
- assert.equal(f.api.readState().active,0);
-});

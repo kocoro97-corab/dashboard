@@ -1,0 +1,8 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict');
+const {createRecovery}=require('../server/provider-recovery-v1.cjs');
+test('three physical failures open provider; half open one read after cooldown',()=>{let t=100;const r=createRecovery({now:()=>t,cooldownMs:50});for(let i=0;i<3;i++)r.begin('A')('failure');assert.equal(r.available('A'),false);assert.equal(r.available('B'),true);t+=49;assert.equal(r.begin('A'),null);t++;const complete=r.begin('A');assert.equal(r.begin('A'),null);complete('valid');assert.equal(r.available('A'),true);assert.equal(r.inspect('A').failures,0);});
+test('late success from older generation cannot reopen failed provider',()=>{let t=100;const r=createRecovery({now:()=>t,threshold:1,cooldownMs:50});const old=r.begin('A');r.begin('A')('failure');old('valid');assert.equal(r.available('A'),false);});
+test('idle explicit check is bounded to one and recent activity suppresses probes',()=>{let t=100;const r=createRecovery({now:()=>t,idleMs:30});assert.equal(r.due('A'),true);const f=r.begin('A',{probe:true});assert.equal(r.due('A'),false);assert.equal(r.begin('A'),null);f('valid');assert.equal(r.due('A'),false);t+=30;assert.equal(r.due('A'),true);});
+test('unconfirmed half open result remains held for another cooldown',()=>{let t=100;const r=createRecovery({now:()=>t,threshold:1,cooldownMs:50});r.begin('A')('failure');t+=50;r.begin('A')('neutral');assert.equal(r.available('A'),false);t+=50;assert.equal(r.available('A'),true);});
+test('normal cancellation alone does not open provider',()=>{const r=createRecovery({threshold:1});r.begin('A')('neutral');assert.equal(r.available('A'),true);});

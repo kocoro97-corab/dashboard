@@ -10,7 +10,7 @@ const data=fs.readFileSync(path.join(root,'js/data.js'),'utf8');
 const market=fs.readFileSync(path.join(root,'js/market.js'),'utf8');
 const page=fs.readFileSync(path.join(root,'js/page-market.js'),'utf8');
 const a=market.indexOf('async function fillNH(');
-const b=market.indexOf('async function fillFutures(skip)',a);
+const b=market.indexOf('async function fillFutures(',a);
 assert.ok(a>=0&&b>a,'fillNH must exist in market.js');
 const extracted=market.slice(a,b);
 function simulate(reply,stale=false){
@@ -50,7 +50,7 @@ test('external chart is a labeled reference, not an injected quote',()=>{
 });
 
 
-const startFetch=market.indexOf('async function nhFetch(items){');
+const startFetch=market.indexOf('async function nhFetch(');
 const endFetch=market.indexOf('function rootFutureStatus(',startFetch);
 assert.ok(startFetch>=0&&endFetch>startFetch,'nhFetch should remain isolated');
 const relaySource=market.slice(startFetch,endFetch);

@@ -64,7 +64,7 @@ test('unverified or missing quote stays missing, not zero or fabricated',()=>{
 });
 test('home removes duplicate six-page menu, exposes region control and segregates assets',()=>{
  assert.ok(homeSource.includes("['AUTO','자동']"));
- assert.ok(homeSource.includes('marketRegime(region,Q,SRC,QT)'));
+ assert.ok(homeSource.includes('marketRegime(region,Q,SRC,QT,now)'));
  assert.match(homeSource,/homev4-assets/);
  assert.match(homeSource,/homev4-main/);
  assert.ok(!homeSource.includes('주도 산업 TOP 3·경제 이벤트'));

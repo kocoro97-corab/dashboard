@@ -27,7 +27,7 @@ async def main():
        await h.page.clock.set_fixed_time('2026-11-18T03:00:00Z');await h.login('accounts');await h.page.wait_for_function('()=>DashboardShell.getStatus().running===0')
        await h.page.evaluate('''()=>{NH_ACCOUNTS=[{accountKey:'a'.repeat(64),domestic:{holdings:[{code:'035720',name:'합성 국내 종목',currency:'KRW',quantity:123,avgPrice:15000,currentPrice:18000,evalAmount:2214000,profit:369000}]},overseas:{holdings:[{code:'AAPL',name:'AAPL',instrumentId:'US:XNAS:AAPL',currency:'USD',quantity:1234,avgPrice:123.45,currentPrice:178.9,evalAmount:300000000,profit:10000000}]},errors:[]}];EXT_ASSETS=[];EXT_SAVED_ROWS=[];NH_ACCOUNT_UPDATED=new Date().toISOString();NH_ACCOUNT_SESSION=LS('invest_session_token');NH_ACCOUNT_FETCHED_AT=Date.now()}''')
        for page in a.pages or PAGES:
-        status='PASS';reason=''
+        status='PASS';reason='';metrics={}
         try:
          await h.page.evaluate('(p)=>DashboardShell.navigate("/"+p)',page);await h.page.wait_for_function('(p)=>DashboardShell.getStatus().path==="/"+p',arg=page);await h.page.wait_for_timeout(150)
          if page=='accounts/holdings':assert '합성 국내 종목' in await h.page.locator('.account-report').inner_text()
@@ -38,7 +38,10 @@ async def main():
           if page=='market' and width==1440 and scale==1:assert metrics['marketCards']==9;assert await h.page.locator('.miv-grid').evaluate('e=>getComputedStyle(e).gridTemplateColumns.split(" ").length')==3
           if page=='sectors':assert await h.page.get_by_role('heading',name='내 보유·관심종목 연계',exact=True).count()==0;assert await h.page.get_by_placeholder('국내 6자리 코드 / 미국 티커').count()==0
          path=a.output/(str(width)+'-'+str(scale)+'-'+page.replace('/','-')+'.png');await h.page.screenshot(path=str(path))
-        except Exception as e:status='FAIL';reason=(str(e).splitlines() or [type(e).__name__])[0][:250];metrics={}
+        except Exception as e:
+         status='FAIL';reason=(str(e).splitlines() or [type(e).__name__])[0][:250]
+         metrics['overflowElements']=await h.page.evaluate('''()=>{const v=document.getElementById('pageViewport'),b=v.getBoundingClientRect();return [...v.querySelectorAll('*')].filter(e=>e.getBoundingClientRect().right>b.right+1).slice(0,15).map(e=>({tag:e.tagName,className:e.className,width:e.getBoundingClientRect().width}))}''')
+         await h.page.screenshot(path=str(a.output/(str(width)+'-'+str(scale)+'-'+page.replace('/','-')+'-FAIL.png')))
         row={'page':page,'width':width,'zoom':scale,'status':status,'reason':reason,**metrics};rows.append(row);print(json.dumps(row),flush=True)
        assert not h.errors,h.errors;assert not any(r['action'] in ['saveExternalHoldings','restoreExternalHoldings','order'] for r in h.requests)
       finally:await h.close()

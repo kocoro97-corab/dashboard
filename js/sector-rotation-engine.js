@@ -36,8 +36,37 @@ function series(raw,{maxBars=370}={}){
  }
  return {status:'ready',bars:out,asOf:out.at(-1).date};
 }
+let validated=new WeakMap(),comparisons=new WeakMap();
+const plainBar=(bar)=>!!bar&&Object.isFrozen(bar)&&['date','close','volume','turnover'].every(key=>{
+ const d=Object.getOwnPropertyDescriptor(bar,key);
+ return d?'value' in d&&(d.value==null||['number','string'].includes(typeof d.value)):!(key in bar);
+});
+function memoSeries(raw){
+ const cached=validated.get(raw);if(cached)return cached;
+ const result=series(raw);
+ if(result.status==='ready'&&Object.isFrozen(raw)&&raw.every((bar,i)=>Object.hasOwn(Object.getOwnPropertyDescriptor(raw,i)??{},'value')&&plainBar(bar))){
+  result.bars.forEach(Object.freeze);Object.freeze(result.bars);validated.set(raw,result);
+ }
+ return result;
+}
 function compareAtDays(bars,reference,periods=PERIODS){
  const index=new Map(bars.map(e=>[e.date,e])),out={};
+ if(periods===PERIODS){
+  const end=index.get(reference.at(-1)?.date);
+  // Find the full contiguous matching suffix once for all four horizons.
+  const cap=Math.min(reference.length,PERIODS.at(-1)+1);
+  const suffix=end?[end]:[];
+  for(let i=1;end&&i<cap;i++){
+   const row=index.get(reference.at(-1-i).date);if(!row)break;suffix.push(row);
+  }
+  for(const n of PERIODS){
+   if(reference.length<n+1)out[n]={status:'insufficient',reason:'기준지수 거래일 부족'};
+   else if(suffix.length<n+1)out[n]={status:'insufficient',reason:'구성자산 거래일 누락'};
+   else out[n]={status:'ready',returnPct:pct(end.close,suffix[n].close),asOf:end.date,startDate:suffix[n].date,
+    observations:n+1,turnover:end.turnover??null,turnoverUnit:null};
+  }
+  return out;
+ }
  for(const n of periods){
   if(reference.length<n+1){out[n]={status:'insufficient',reason:'기준지수 거래일 부족'};continue}
   const days=reference.slice(-(n+1)).map(x=>x.date);
@@ -50,10 +79,17 @@ function compareAtDays(bars,reference,periods=PERIODS){
  }
  return out;
 }
+function compareValidated(bars,reference){
+ if(!Object.isFrozen(bars)||!Object.isFrozen(reference))return compareAtDays(bars,reference);
+ let byRef=comparisons.get(bars);if(!byRef){byRef=new WeakMap();comparisons.set(bars,byRef)}
+ let result=byRef.get(reference);
+ if(!result){result=compareAtDays(bars,reference);Object.values(result).forEach(Object.freeze);Object.freeze(result);byRef.set(reference,result)}
+ return result;
+}
 function normalizeBenchmark(input,market){
  if(!input||typeof input!=='object'||input.market!==market||typeof input.symbol!=='string'||
     !SYMBOL.test(input.symbol)||input.verified!==true)return {status:'unavailable',reason:'기준지수 식별/검증 실패'};
- const result=series(input.bars);
+ const result=memoSeries(input.bars);
  if(result.status!=='ready')return result;
  return {status:'ready',symbol:input.symbol,bars:result.bars,
   source:typeof input.source==='string'&&input.source.length<150?input.source:'출처 미확인',
@@ -128,14 +164,14 @@ function assess({market,benchmark,candidates=[],nowDay=null}={}){
   const age=(Date.parse(requested+'T00:00:00Z')-Date.parse(benchmarkDay+'T00:00:00Z'))/86400000;
   if(age>10)return {status:'insufficient',market,reason:'기준지수 일봉 오래됨 · 최신 시장 국면 판단 불가',candidates:[],rotation:[],coverage:{benchmark:false}};
  }
- const benchmarkChanges=compareAtDays(observed,observed);
+ const benchmarkChanges=Object.fromEntries(Object.entries(compareValidated(observed,observed)).map(([n,x])=>[n,{...x}]));
  const results=[],ids=new Set();
  for(const item of candidates){
   if(!identity(item,market)||ids.has(item.id)){results.push({id:typeof item?.id==='string'?item.id:'UNKNOWN',status:'unavailable',reason:'산업/테마 식별·출처 오류 또는 ID 중복'});continue}
   ids.add(item.id);
-  const value=series(item.bars);
+  const value=memoSeries(item.bars);
   if(value.status!=='ready'){results.push({id:item.id,name:item.name,status:'unavailable',reason:value.reason});continue}
-  const aligned=compareAtDays(value.bars,observed);
+  const aligned=compareValidated(value.bars,observed);
   const period={};for(const n of PERIODS){
    const v=aligned[n],b=benchmarkChanges[n],ready=v.status==='ready'&&b.status==='ready';
    period[n+'d']=ready?{status:'ready',returnPct:v.returnPct,benchmarkPct:b.returnPct,
@@ -177,6 +213,6 @@ function assess({market,benchmark,candidates=[],nowDay=null}={}){
   warnings:['개별 일봉과 기준지수 동일 거래일 기준 비교','미조회 구간·주식 우주 전체의 상대강도는 추정하지 않음',
    '표본 거래대금은 순매수·자금유입이 아님','추천·주문·수익 예측 기능 아님']};
 }
-const api=Object.freeze({assess,series,compareAtDays,breadth,turnover,memberRank,PERIODS});
+const api=Object.freeze({assess,series,compareAtDays,breadth,turnover,memberRank,PERIODS,clear(){validated=new WeakMap();comparisons=new WeakMap()}});
 if(typeof module==='object'&&module.exports)module.exports=api;else root.MYInvestSectorRotation=api;
 })(globalThis);

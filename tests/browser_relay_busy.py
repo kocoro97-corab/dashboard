@@ -15,8 +15,9 @@ class BusyHarness(Harness):
    body=json.loads(r.request.post_data or '{}');action=body.get('action');url=body.get('url','');self.readActive+=int(action=='publicFetch');self.maxRead=max(self.maxRead,self.readActive)
    try:
     if action=='publicFetch' and url==self.faultUrl and self.remaining:
-     self.remaining-=1;now=round((time.perf_counter()-self.start)*1000);self.faultTimes.append(now);self.requests.append({'action':action,'url':url,'startMs':now,'endMs':now,'http':503,'phase':self.phase,'injected':True})
-     return await r.fulfill(status=503,headers={'Content-Type':'application/json','Access-Control-Allow-Origin':'https://kocoro97-corab.github.io','Access-Control-Expose-Headers':'Retry-After','Retry-After':'1'},body=json.dumps({'success':False,'code':'RELAY_BUSY','layer':'relay'}))
+     self.remaining-=1;now=round((time.perf_counter()-self.start)*1000);self.faultTimes.append(now);self.requests.append({'action':action,'url':url,'startMs':now,'endMs':now,'http':getattr(self,'faultStatus',503),'phase':self.phase,'injected':True})
+     status=getattr(self,'faultStatus',503)
+     return await r.fulfill(status=status,headers={'Content-Type':'application/json','Access-Control-Allow-Origin':'https://kocoro97-corab.github.io','Access-Control-Expose-Headers':'Retry-After','Retry-After':getattr(self,'faultRetryAfter','1')},body=json.dumps({'success':False,'code':'RELAY_RATE_LIMIT' if status==429 else 'RELAY_BUSY','layer':'relay'}))
     index=len(self.requests);await super()._route(r)
     if index<len(self.requests):self.requests[index]['phase']=self.phase
    finally:self.readActive-=int(action=='publicFetch')
@@ -50,6 +51,24 @@ async def main():
       await h.page.get_by_role('button',name='현재 페이지 갱신',exact=True).click();await h.page.wait_for_function('()=>!MK_BUSY&&Q["^KS11"]?.refreshFailed===true');assert await h.page.evaluate('Q["^KS11"].p')==prior['price'];assert await h.page.evaluate('QT["^KS11"]')==prior['received'];assert '이전 자료' in await h.page.locator('.miv-indicator').filter(has=h.page.get_by_text('KOSPI',exact=True)).inner_text();attempts=[r for r in h.requests if r.get('phase')==h.phase and r.get('url')==h.faultUrl];assert len(attempts)==3;await h.page.screenshot(path=str(a.output/(str(width)+'-retained-observation.png')))
       h.remaining=0;await h.page.get_by_role('button',name='현재 페이지 갱신',exact=True).click();await h.page.wait_for_function('()=>!MK_BUSY&&Q["^KS11"]?.refreshFailed!==true');assert '이전 자료' not in await h.page.locator('.miv-indicator').filter(has=h.page.get_by_text('KOSPI',exact=True)).inner_text()
      await check('THREE_ATTEMPTS_SAFE_FAILURE_RETAINED_TIME_RECOVERY',stale)
+     if width==1440:
+      async def deferred_recovery():
+       h.phase='deferred-auto';h.faultUrl=history_url('^KS11','1d','1d');h.remaining=1;h.faultStatus=429;h.faultRetryAfter='2'
+       await h.page.clock.install(time='2026-11-17T03:00:10Z')
+       await h.page.get_by_role('button',name='현재 페이지 갱신',exact=True).click()
+       await h.page.wait_for_function('()=>DashboardTransport.readState().pausedMs>0')
+       # A UI read made during cooldown must settle without a physical request.
+       assert await h.page.evaluate('url=>getTxt(url)',h.faultUrl) is None
+       await h.page.wait_for_function('()=>!MK_BUSY')
+       count=lambda:sum(r.get('phase')==h.phase and r.get('url')==h.faultUrl for r in h.requests)
+       before=count();assert before==1
+       await h.page.clock.fast_forward(1900);assert count()==before
+       await h.page.clock.fast_forward(250)
+       await h.page.wait_for_function('()=>!MK_BUSY&&Q["^KS11"]?.refreshFailed!==true')
+       assert count()==before+1
+       await h.page.clock.fast_forward(5000);assert count()==before+1,'one deferred retry must not become polling'
+       h.faultStatus=503;h.faultRetryAfter='1'
+      await check('DEFERRED_PUBLIC_READ_RESUMES_ONCE_AFTER_COOLDOWN',deferred_recovery)
      async def cleanup():
       h.phase='cancel';urls=[history_url(s) for s in ['XLK','XLF','XLE','XLV','XLI','XLY','XLP','XLC','XLU','XLB','XLRE']]
       for url in urls:h.overrides[url]={'text':synthetic_feeds()[url],'delayMs':250}

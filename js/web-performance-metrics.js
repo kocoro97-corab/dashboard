@@ -59,14 +59,25 @@ function browserSnapshot(){
   memoryOnly:true,networkCalls:0,containsPrivateFields:false
  };
 }
-function dataStart(view,market,mode){
+function dataStart(view,market,mode,options){
  const eligible=['sectors','themes','stocks','strategy','accounts'].includes(view)&&['KR','US','MIX','ANY'].includes(market)&&['day','swing','general'].includes(mode);
- const start=now(),epoch=dataEpoch;let first=null,ended=false;
+ const detailed=eligible&&['sectors','themes','strategy'].includes(view)&&[1,5,20,60].includes(options?.period);
+ const start=now(),epoch=dataEpoch;let first=null,complete=null,dom=null,ended=false;
+ const analysisId=detailed?++serial:null;
+ const earlier=options?.requestedAt;
+ const requestedAt=detailed&&Number.isFinite(earlier)&&earlier>=0&&earlier<=start?earlier:start;
  const elapsed=()=>Math.max(0,Math.min(86400000,Math.round(now()-start)));
+ const current=()=>eligible&&epoch===dataEpoch&&!ended;
  return Object.freeze({
-  first(){if(eligible&&epoch===dataEpoch&&!ended&&first===null)first=elapsed()},
-  end(status){if(!eligible||epoch!==dataEpoch||ended)return;ended=true;
-   dataRows.push({view,market,mode,firstMs:first,totalMs:elapsed(),status:['ready','partial','failed','cancelled'].includes(status)?status:'failed'});
+  analysisId,
+  first(){if(current()&&first===null)first=elapsed()},
+  complete(){if(current()&&detailed&&complete===null)complete=elapsed()},
+  finalDom(){if(current()&&detailed&&complete!==null&&dom===null)dom=elapsed()},
+  end(status){if(!current())return;ended=true;
+   dataRows.push({view,market,mode,firstMs:first,totalMs:elapsed(),status:['ready','partial','failed','stale','cancelled'].includes(status)?status:'failed',
+    ...(detailed?{analysisId,period:options.period,existingValid:options.existingValid===true,
+     refreshRequestedAtMs:Math.round(requestedAt),analysisStartedAtMs:Math.round(start),
+     firstNewValidMs:first,analysisCompleteMs:complete,finalDomMs:dom}:{})});
    if(dataRows.length>50)dataRows.shift();
   }
  });

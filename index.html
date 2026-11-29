@@ -73,10 +73,10 @@
       <div class="grid three" id="themes"></div>
     </section>
     <section class="card" id="nhAccountSection">
-      <div class="sh"><div><h2>일반계좌 · NH 나무 조회 전용</h2><p>일반계좌(01·02)만 조회 · ISA·연금저축·IRP 및 모의계좌 제외 · 주문 기능 없음</p><div class="mini" id="nhAccountStatus">계좌 조회 대기</div></div>
-        <div class="hr"><select id="nhAssetFilter" onchange="renderNHAccounts()"><option value="all">국내+해외 전체</option><option value="domestic">국내주식</option><option value="overseas">해외주식</option></select><button id="nhAccountBtn" onclick="loadNHAccounts({force:true})">↻ 계좌 잔고 조회</button></div></div>
+      <div class="sh"><div><h2>일반계좌 · NH 나무 조회 전용</h2><p>일반계좌(01·02)만 조회 · ISA·연금저축·IRP 및 모의계좌 제외 · 주문 기능 없음</p><div class="mini" id="nhAccountStatus" role="status">계좌 조회 대기</div><div class="mini" id="nhQuoteStatus" role="status"></div></div>
+        <div class="hr"><select id="nhAssetFilter" onchange="renderNHAccounts()"><option value="all">국내+해외 전체</option><option value="domestic">국내주식</option><option value="overseas">해외주식</option></select><button id="nhAccountBtn" onclick="loadNHAccounts({force:true})">↻ 계좌 잔고 조회</button><button type="button" id="nhQuoteBtn" onclick="refreshNHPositionQuotes()" disabled>↻ 국내 현재가만 조회</button></div></div>
       <div class="grid three" id="nhAccountCards" style="margin-bottom:8px"></div>
-      <div class="tw"><table class="account-line-table"><thead><tr><th>계좌</th><th>구분</th><th>종목</th><th>코드</th><th>수량</th><th>평단가</th><th>현재가</th><th>평가금액(원)</th><th>평가손익(원)</th><th>수익률</th></tr></thead><tbody id="nhAccountRows"><tr><td colspan="10" style="text-align:center">조회 버튼을 눌러 NH 계좌 잔고를 불러오세요.</td></tr></tbody></table></div>
+      <div class="tw account-table-scroll" role="region" aria-label="일반계좌 보유종목 표" tabindex="0"><table class="account-row-table"><thead><tr><th>계좌</th><th>구분</th><th>종목</th><th>코드</th><th>수량</th><th>평단가</th><th>현재가 (잔고 기준)</th><th>평가금액(원)</th><th>평가손익(원)</th><th>수익률</th></tr></thead><tbody id="nhAccountRows"><tr><td colspan="10" style="text-align:center">조회 버튼을 눌러 NH 계좌 잔고를 불러오세요.</td></tr></tbody></table></div>
     </section>
     <section class="card" id="externalAssetSection">
       <div class="sh"><div><h2>외부계좌 · 증권사별 계좌 관리</h2><p>캡처 이미지 인식 → 종목·수량 확인 → NH 현재가 조회 · 주문 기능 없음</p><div class="mini" id="externalStatus">외부계좌 자료를 불러오는 중...</div></div>
@@ -108,7 +108,7 @@
       <div class="mini" style="line-height:1.6;margin:4px 0 8px">이미지 인식 결과와 직접 입력한 종목은 아래 외부계좌 표에서 확인·수정한 뒤 저장하세요. Google Drive 가져오기는 추후 활성화합니다.</div>
       <div id="externalOcrProgress" class="mini" style="margin:6px 0"></div>
       </div></div>
-      <div class="tw"><table class="account-line-table" style="min-width:760px"><thead><tr><th>계좌</th><th>종목명</th><th>종목코드</th><th>보유수량</th><th>평균매입가</th><th>현재가(NH)</th><th>평가금액</th><th>평가손익</th><th>관리</th></tr></thead><tbody id="externalAssetRows"><tr><td colspan="9" style="text-align:center">등록된 외부계좌 종목이 없습니다.</td></tr></tbody></table></div>
+      <div class="tw"><table style="min-width:760px"><thead><tr><th>계좌</th><th>종목명</th><th>종목코드</th><th>보유수량</th><th>평균매입가</th><th>현재가(NH)</th><th>평가금액</th><th>평가손익</th><th>관리</th></tr></thead><tbody id="externalAssetRows"><tr><td colspan="9" style="text-align:center">등록된 외부계좌 종목이 없습니다.</td></tr></tbody></table></div>
       <div class="hr" style="justify-content:space-between;margin-top:8px"><div class="hr"><label class="mini"><input type="checkbox" id="externalAutoRefresh"> 자동갱신 사용</label><label class="mini">간격 <select id="externalAutoMinutes"><option value="5">5분</option><option value="10" selected>10분</option><option value="30">30분</option><option value="60">60분</option></select></label></div><button onclick="saveExternalSettings()">갱신 설정 저장</button></div>
       <div class="mini" style="margin-top:5px">기본 설정은 자동갱신 꺼짐입니다. 대시보드 접속 시 1회 조회하며, 이후에는 수동 새로고침을 사용합니다. 자동갱신을 켜면 선택한 간격으로 현재가만 갱신합니다.</div>
     </section>
@@ -145,44 +145,58 @@
 <script defer src="js/debug.js?v=3-safe"></script>
 <script defer src="js/read-status.js?v=1"></script>
 <script defer src="js/transport.js?v=1"></script>
-<script defer src="js/auth.js?v=14-transport"></script>
+<script defer src="js/auth.js?v=16-account-lifecycle"></script>
 <script defer src="js/data.js?v=10-security"></script>
 <script defer src="js/market-source-priority.js?v=1"></script>
-<script defer src="js/market.js?v=15-transport"></script>
-<script defer src="js/chart.js?v=4"></script>
-<script defer src="js/themes.js?v=5-safe"></script>
+<script defer src="js/market.js?v=12-saved-lease-expiry"></script>
+<script defer src="js/chart.js?v=8-gpt-integration"></script>
+<script defer src="js/themes.js?v=3-phase3"></script>
 <!-- Tesseract.js is requested only when image OCR starts (external_accounts.js). -->
 <script defer src="js/external_core.js?v=12-real-ocr"></script>
-<script defer src="js/external_accounts.js?v=15-transport"></script>
+<script defer src="js/external_accounts.js?v=19-account-lifecycle"></script>
 <script defer src="js/dev_accounts.js?v=1"></script>
-<script defer src="js/external-account-ui.js?v=1"></script>
+<script defer src="js/external-account-ui.js?v=2-reentry"></script>
 <script defer src="js/work-portfolio.js?v=1"></script>
 <script defer src="js/account-overview.js?v=1"></script>
 <script defer src="js/app-router.js?v=1"></script>
-<script defer src="js/app-context.js?v=1"></script>
-<script defer src="js/page-adapter.js?v=1"></script>
+<script defer src="js/app-context.js?v=10-bounded-jobs"></script>
+<script defer src="js/page-adapter.js?v=2-card-reuse"></script>
 <script defer src="js/instrument-names.js?v=1"></script>
-<script defer src="js/invest-workflow.js?v=1"></script>
+<script defer src="js/invest-workflow.js?v=10-evidence-gates"></script>
 <script defer src="js/home-market-policy.js?v=1"></script>
-<script defer src="js/page-home.js?v=2"></script>
-<script defer src="js/page-market.js?v=1"></script>
-<script defer src="js/industry-data.js?v=1"></script>
-<script defer src="js/sector-insights.js?v=1"></script>
-<script defer src="js/exchange-session-proof.js?v=1"></script>
+<script defer src="js/page-home.js?v=7-card-reuse"></script>
+<script defer src="js/page-market.js?v=12-card-reuse"></script>
+<script defer src="js/industry-data.js?v=3-bounded-members"></script>
+<script defer src="js/public-technical-indicators-v1.js?v=2"></script>
+<script defer src="js/public-ohlcv-receipts-v1.js?v=5-gpt-integration"></script>
+<script defer src="js/sector-insights.js?v=3"></script>
+<script defer src="js/exchange-session-proof.js?v=2-special-close"></script>
+<script defer src="js/data-freshness-policy-v1.js?v=6-phase2"></script>
+<script defer src="js/final-public-series-policy-v1.js?v=1"></script>
+<script defer src="js/final-public-series-record-v1.js?v=1"></script>
+<script defer src="js/final-public-analysis-record-v1.js?v=1"></script>
+<script defer src="js/sector-public-preview-v1.js?v=5-closed-display-ttl"></script>
+<script defer src="js/final-daily-revision-v2.js?v=2-archive"></script>
+<script defer src="js/final-public-ohlcv-record-v1.js?v=2-archive"></script>
+<script defer src="js/public-daily-technical-record-v1.js?v=2-gpt-integration"></script>
+<script defer src="js/final-public-series-idb-v1.js?v=13-gpt-integration"></script>
 <script defer src="js/sector-rotation-adapter.js?v=1"></script>
-<script defer src="js/sector-rotation-engine.js?v=1"></script>
-<script defer src="js/sector-cache-rotation-bridge.js?v=1"></script>
-<script defer src="js/page-sectors.js?v=1"></script>
-<script defer src="js/page-stocks.js?v=1"></script>
-<script defer src="js/market-regime-engine.js?v=1"></script>
+<script defer src="js/sector-rotation-engine.js?v=11-strict"></script>
+<script defer src="js/sector-cache-rotation-bridge.js?v=11-strict"></script>
+<script defer src="js/public-sector-evidence-v1.js?v=8-phase3"></script>
+<script defer src="js/sector-closed-preview-v1.js?v=3-close-proof"></script>
+<script defer src="js/public-kr-theme-presentation-v1.js?v=1"></script>
+<script defer src="js/page-sectors.js?v=19-view-reuse"></script>
+<script defer src="js/page-stocks.js?v=6-gpt-integration"></script>
+<script defer src="js/market-regime-engine.js?v=2"></script>
 <script defer src="js/stock-setup-adapter.js?v=1"></script>
-<script defer src="js/stock-setup-engine.js?v=1"></script>
+<script defer src="js/stock-setup-engine.js?v=8-phase3"></script>
 <script defer src="js/integrated-strategy-engine.js?v=1"></script>
 <script defer src="js/integrated-event-adapter.js?v=1"></script>
 <script defer src="js/opportunity-review-queue.js?v=1"></script>
 <script defer src="js/cached-strategy-bridge.js?v=1"></script>
 <script defer src="js/analysis-integration-panel-v1.js?v=1"></script>
-<script defer src="js/page-strategy.js?v=1"></script>
+<script defer src="js/page-strategy.js?v=8-risk-decimal"></script>
 <script defer src="js/invest-calendar-policy.js?v=1"></script>
 <script defer src="js/calendar-market-holidays.js?v=1"></script>
 <script defer src="js/calendar-korean-holidays.js?v=1"></script>
@@ -207,12 +221,12 @@
 <script defer src="js/news-briefing-public-feed-v1.js?v=1"></script>
 <script defer src="js/private-briefing-viewer.js?v=1"></script>
 <script defer src="js/private-original-briefing.js?v=1"></script>
-<script defer src="js/page-news.js?v=2"></script>
-<script defer src="js/page-accounts.js?v=1"></script>
+<script defer src="js/page-news.js?v=4-news-progressive"></script>
+<script defer src="js/page-accounts.js?v=4-account-lifecycle"></script>
 <script defer src="js/page-settings.js?v=1"></script>
-<script defer src="js/work-macro-live-preview.js?v=2"></script>
-<script defer src="js/web-performance-metrics.js?v=1"></script>
-<script defer src="js/app-shell.js?v=2"></script>
+<script defer src="js/work-macro-live-preview.js?v=4-gpt-integration"></script>
+<script defer src="js/web-performance-metrics.js?v=2-kr-state"></script>
+<script defer src="js/app-shell.js?v=7-account-lifecycle"></script>
 <script defer src="js/init.js?v=13-safe"></script>
 
 <script defer src="js/dashboard-presentation.js?v=1"></script>

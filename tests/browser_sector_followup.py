@@ -92,9 +92,13 @@ async def boundaries(browser,artifact,tmp):
  for stamp,initial,target in [('2026-11-17T21:59:58Z','US','KR'),('2026-11-17T11:59:58Z','KR','US')]:
   h=await Harness(browser,artifact,synthetic_feeds(),1440).start_browser(tmp)
   try:
-   await h.page.clock.install(time=stamp);await h.login('sectors')
+   boundary_at=round(datetime.fromisoformat(stamp.replace('Z','+00:00')).timestamp()*1000)+2000
+   # Leave enough setup time: login must not itself cross the boundary under load.
+   await h.page.clock.install(time=datetime.fromtimestamp((boundary_at-45000)/1000,tz=timezone.utc));await h.login('sectors')
    async def boundary():
-    assert await selected_market(h)==initial;await h.page.clock.fast_forward(3000)
+    assert await selected_market(h)==initial,'login crossed the synthetic market boundary'
+    remaining=await h.page.evaluate('at=>at-Date.now()',boundary_at)
+    await h.page.clock.fast_forward(max(0,remaining)+1000)
     wanted='한국' if target=='KR' else '미국';await h.page.wait_for_function('(label)=>document.querySelector(".stv2-toolbar .stv2-tabs button[aria-pressed=true]")?.textContent===label',arg=wanted);assert await selected_market(h)==target
     await region(h,initial);await h.page.clock.fast_forward(61000);assert await selected_market(h)==initial;await h.go('news');await h.go('sectors');assert await selected_market(h)==initial;assert await h.page.get_by_role('button',name='단타',exact=True).get_attribute('aria-pressed')=='true';assert await h.page.get_by_role('button',name='5일',exact=True).count()==0
    await check(h,'KST_BOUNDARY_'+initial+'_TO_'+target+'_MANUAL_OVERRIDE_REENTRY',boundary)

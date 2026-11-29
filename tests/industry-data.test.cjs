@@ -14,3 +14,21 @@ test('industry constituents de-duplicate listing IDs and never use negative raw 
  assert.equal(rows[0].val,null);assert.equal(rows[0].vol,null);assert.equal(rows[0].price,100000);
  assert.equal(rows[1].price,null);assert.equal(rows[1].val,1200);assert.equal(rows[1].vol,300);
 });
+
+test('completed constituent retention is bounded and does not evict active shared requests',async()=>{
+ const api=fixture(),calls=[];let done;
+ const ctx={data:{publicRead:async url=>{
+  const id=/industry\/(\d+)\?/.exec(url)?.[1];
+  calls.push(id||'groups');
+  if(id==='500')return new Promise(resolve=>{done=()=>resolve(JSON.stringify({groupInfo:{no:id},stocks:[]}))});
+  return JSON.stringify(id?{groupInfo:{no:id},stocks:[]}:groups);
+ }}};
+ const a=api.read(ctx,'500');
+ await api.read(ctx);
+ for(let i=1;i<=90;i++)await api.read(ctx,String(i));
+ const b=api.read(ctx,'500');
+ assert.equal(calls.filter(x=>x==='500').length,1);done();await Promise.all([a,b]);
+ await api.read(ctx,'90');await api.read(ctx);assert.equal(calls.filter(x=>x==='90').length,1);
+ assert.equal(calls.filter(x=>x==='groups').length,1);
+ await api.read(ctx,'1');assert.equal(calls.filter(x=>x==='1').length,2);
+});

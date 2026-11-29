@@ -127,5 +127,13 @@ test('domestic and overseas mapping survives boundary and partial failure',()=>{
 test('all NH network calls use the single guarded transport',()=>{
   assert.equal((source.match(/UrlFetchApp\.fetch\(/g)||[]).length,1);assert.ok(source.includes('createNhGatewayV2_'));
   const workflow=fs.readFileSync(path.join(__dirname,'../.github/workflows/pr-tests.yml'),'utf8');
-  assert.ok(workflow.includes("github.head_ref != 'feat/nh-integration-v2'"));
+  assert.match(workflow,/^  pull_request:$/m);
+  assert.doesNotMatch(workflow,/nh-staging-live|NH_STAGING_|nh_staging_test\.py|--allow-staging-write/);
+});
+
+test('integrated PR regression CI is read-only, checks server syntax and has no live NH job',()=>{
+  const workflow=fs.readFileSync(path.join(__dirname,'../.github/workflows/pr-tests.yml'),'utf8');
+  assert.match(workflow,/^permissions:\s*\n  contents: read\s*$/m);
+  assert.doesNotMatch(workflow,/secrets\.|nh-staging-live|NH_STAGING_|nh_staging_test\.py|--allow-staging-write/);
+  assert.match(workflow,/for file in server\/\*\.cjs; do node --check/);
 });

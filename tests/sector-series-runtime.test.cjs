@@ -1,6 +1,6 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
-function setup(){const window={},context=vm.createContext({window,DashboardPages:{register(){}}});const source=fs.readFileSync('js/page-sectors.js','utf8').replace('function create(){','root.__seriesReview={series,ret,comparableWindow,alignedWindow,defaultMarketAt,SERIES_CACHE};function create(){');vm.runInContext(source,context);return window.__seriesReview}
-function doc(symbol='XLK',currency='USD',exchangeName='PCX'){const start=Math.floor(Date.now()/1000)-100*86400,closes=Array.from({length:81},(_,i)=>100+i);return {chart:{result:[{meta:{symbol,currency,exchangeName},timestamp:closes.map((_,i)=>start+i*86400),indicators:{quote:[{close:closes,volume:closes.map(()=>1000)}]}}]}}}
+function setup(DateClass=Date){const window={MYInvestDataFreshnessPolicyV1:require('../js/data-freshness-policy-v1.js')},context=vm.createContext({window,Date:DateClass,AbortController,DashboardPages:{register(){}}});const source=fs.readFileSync('js/page-sectors.js','utf8').replace('function create(){','root.__seriesReview={series,ret,comparableWindow,alignedWindow,defaultMarketAt,SERIES_CACHE};function create(){');vm.runInContext(source,context);return window.__seriesReview}
+function doc(symbol='XLK',currency='USD',exchangeName='PCX',now=Date.now()){const start=Math.floor(now/1000)-100*86400,closes=Array.from({length:81},(_,i)=>100+i);return {chart:{result:[{meta:{symbol,currency,exchangeName},timestamp:closes.map((_,i)=>start+i*86400),indicators:{quote:[{close:closes,volume:closes.map(()=>1000)}]}}]}}}
 test('history reuses permitted 1y and independently verifies 1/5/20/60 trading-day returns',async()=>{const f=setup();let url;const data=await f.series({data:{publicRead:async u=>{url=u;return JSON.stringify(doc())}}},'XLK');assert.match(url,/interval=1d&range=1y$/);for(const [n,expected] of [[1,(180/179-1)*100],[5,(180/175-1)*100],[20,12.5],[60,50]])assert.ok(Math.abs(f.ret(data.bars,n)-expected)<1e-10);assert.equal(f.ret([100],1),null)});
 test('duplicate pending public reads share one request and retain observed trading dates',async()=>{const f=setup();let count=0,release;const ctx={data:{publicRead:async()=>{count++;return new Promise(r=>{release=r})}}};const a=f.series(ctx,'XLK'),b=f.series(ctx,'XLK');assert.equal(count,1);release(JSON.stringify(doc()));const [x,y]=await Promise.all([a,b]);assert.equal(x.last,y.last);assert.equal(x.times.length,81);await f.series(ctx,'XLK');assert.equal(count,1)});
 test('wrong identity/currency/exchange and future/duplicate/reversed times are rejected before analysis',async()=>{for(const kind of ['symbol','currency','exchange','future','duplicate','reverse']){const f=setup(),d=doc('005930.KS','KRW','KSC'),r=d.chart.result[0];if(kind==='symbol')r.meta.symbol='WRONG';if(kind==='currency')r.meta.currency='USD';if(kind==='exchange')r.meta.exchangeName='KOE';if(kind==='future')r.timestamp[80]=Math.floor(Date.now()/1000)+3600;if(kind==='duplicate')r.timestamp[80]=r.timestamp[79];if(kind==='reverse')r.timestamp.reverse();await assert.rejects(f.series({data:{publicRead:async()=>JSON.stringify(d)}},'005930.KS'));assert.equal(f.SERIES_CACHE.size,0)}});
@@ -9,3 +9,18 @@ test('forming session candle is excluded from close-based relative-strength wind
 
 test('missing latest benchmark close uses actual shared dates without dropping valid constituents',async()=>{const f=setup(),value=await f.series({data:{publicRead:async()=>JSON.stringify(doc())}},'XLK');const benchmark={...value,bars:value.bars.slice(0,-1),times:value.times.slice(0,-1),volume:value.volume.slice(0,-1)};assert.equal(f.comparableWindow(value,benchmark,5),false);const result=f.alignedWindow(value,benchmark,5);assert.ok(Math.abs(result.change-(179/174-1)*100)<1e-10);assert.equal(result.relative,0);assert.equal(result.asof,benchmark.times.at(-1)*1000);const missing={...value,times:value.times.filter((_,i)=>i!==77),bars:value.bars.filter((_,i)=>i!==77)};assert.equal(f.alignedWindow(missing,benchmark,5),null)});
 test('sector defaults match market KST 07/21 boundaries',()=>{const f=setup();for(const [stamp,expected] of [['2026-11-17T21:59:00Z','US'],['2026-11-17T22:00:00Z','KR'],['2026-11-17T11:59:00Z','KR'],['2026-11-17T12:00:00Z','US']])assert.equal(f.defaultMarketAt(new Date(stamp)),expected)});
+test('warm public reads rerun only the expired symbol until a market bucket changes',async()=>{
+ let now=Date.parse('2026-11-17T14:34:00Z');const start=now;
+ class Clock extends Date{static now(){return now}}
+ const f=setup(Clock),calls=[];
+ const ctx={data:{publicRead:async url=>{const symbol=url.match(/\/chart\/([^?]+)/)[1];calls.push(symbol);return JSON.stringify(doc(symbol,'USD','PCX',start))}}};
+ await f.series(ctx,'SPY');
+ now+=120000;await f.series(ctx,'XLK');
+ now=start+600001;await f.series(ctx,'SPY');await f.series(ctx,'XLK');
+ assert.deepEqual(calls,['SPY','XLK','SPY']);
+ now=Date.parse('2026-11-17T17:59:00Z');await f.series(ctx,'SPY');
+ now+=120000;await f.series(ctx,'SPY'); // same day, original TTL valid; 13:00 NY bucket crossed
+ assert.deepEqual(calls,['SPY','XLK','SPY','SPY','SPY']);
+ now-=1000;await f.series(ctx,'SPY'); // never accept a receipt after the current clock
+ assert.equal(calls.at(-1),'SPY');assert.equal(calls.length,6);
+});

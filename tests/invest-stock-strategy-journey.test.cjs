@@ -4,6 +4,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
 const read=name=>fs.readFileSync(path.join(__dirname,'..','js',name),'utf8');
+const indicators=require('../js/public-technical-indicators-v1.js');
 const sources={workflow:read('invest-workflow.js'),stocks:read('page-stocks.js'),strategy:read('page-strategy.js'),sectors:read('page-sectors.js')};
 
 class Node {
@@ -28,7 +29,7 @@ function environment(){
  const storage=m=>({getItem:k=>m.get(k)||null,setItem:(k,v)=>m.set(k,String(v)),removeItem:k=>m.delete(k)});
  const localStorage=storage(local),sessionStorage=storage(session);
  const document={createElement:t=>new Node(t),createTextNode:t=>{const n=new Node('text');n.textContent=t;return n}};
- const root={location:{hash:''},InstrumentNames:{
+ const root={location:{hash:''},setTimeout:()=>1,clearTimeout:()=>{},MYInvestPublicTechnicalIndicatorsV1:indicators.create(),InstrumentNames:{
   lookup:s=>s==='SERV'?{symbol:s,nameEn:'Serve Robotics'}:s==='AAPL'?{symbol:s,nameEn:'Apple Inc.'}:null,
   node:(s,n)=>{const t=new Node('span');t.textContent=n+' ('+s+')';return t},
   label:(s,n)=>n+' ('+s+')',ingest:()=>true,load:async()=>{},
@@ -58,7 +59,7 @@ function environment(){
   snapshot:()=>({details:[{code:'SERV',name:'Serve Robotics',market:'overseas',currency:'USD',instrumentId:'NH:XNAS:SERV',draft:false,quantity:172,avgPrice:7.5,broker:'NH',accountLabel:'일반계좌'},{code:'000660',name:'SK하이닉스',market:'domestic',currency:'KRW',draft:false,quantity:12,avgPrice:180000,broker:'NH',accountLabel:'국내계좌'}],result:{rows:[{identity:true,issues:[],returnPct:12.4},{identity:true,issues:[],returnPct:4.2}]}}),
   subscribe:()=>()=>{},chart:async()=>{},sectors:async()=>{},publicConnected:()=>false,development:()=>true
  };
- function mount(page){const container=new Node('main'),instance=pages[page]();instance.mount(container,ctx);return{container,instance}}
+ function mount(page){const container=new Node('main'),instance=pages[page]();instance.mount(container,ctx);return{container,instance,entry:page==='strategy'?instance.refresh(ctx,false):Promise.resolve()}}
  return{root,ctx,mount};
 }
 
@@ -71,21 +72,23 @@ test('sector stock selection carries the same US symbol through analysis and str
  assert.match(texts(stock.container),/종합 판단/);
  assert.match(texts(stock.container),/테마 미국 로봇/);
  assert.match(texts(stock.container),/스윙 · 선택기간 20일/);
+ assert.equal(x.root.MYInvestPublicTechnicalIndicatorsV1.stats().calls,9,'display must not rerun the analyzer');
  byButton(stock.container,'이 종목 투자전략').click();assert.equal(x.root.location.hash,'#/strategy');
  const selection=x.root.InvestWorkflow.current();
  assert.equal(selection.symbol,'SERV');assert.equal(selection.theme,'미국 로봇');assert.equal(selection.period,'20d');
  stock.instance.unmount();
- const strategy=x.mount('strategy');await flush();
+ const strategy=x.mount('strategy');await strategy.entry;await flush();
  assert.match(texts(strategy.container),/선택 종목: Serve Robotics \(SERV\)/);
  assert.match(texts(strategy.container),/스윙 20일 관찰/);
  assert.match(texts(strategy.container),/기존 보유종목 관리/);
+ assert.equal(x.root.MYInvestPublicTechnicalIndicatorsV1.stats().calls,9,'strategy consumes the same inputs without recalculation');
  assert.match(texts(strategy.container),/평균매입가 7.5 USD/);
  byButton(strategy.container,'종목분석 보기').click();assert.equal(x.root.location.hash,'#/stocks');
  strategy.instance.unmount();
 });
 test('strategy symbol switch removes old company and requests the new analysis',async()=>{
  const x=environment();x.root.InvestWorkflow.select('SERV',{name:'Serve Robotics',mode:'swing',source:'holding'});
- const strategy=x.mount('strategy');await flush();
+ const strategy=x.mount('strategy');await strategy.entry;await flush();
  const search=desc(strategy.container).find(x=>x.tagName==='INPUT'&&x.attrs['aria-label']==='국내 6자리 코드 또는 미국 티커');
  assert.ok(search);search.value='Apple';
  search.listeners.input?.({});await flush();
@@ -127,10 +130,11 @@ test('domestic industry stock keeps its 5-day sector context and verified holdin
  assert.equal(x.root.InvestWorkflow.current().symbol,'000660');
  assert.equal(x.root.InvestWorkflow.current().period,'5d');
  stock.instance.unmount();
- const strategy=x.mount('strategy');await flush();
+ const strategy=x.mount('strategy');await strategy.entry;await flush();
  assert.match(texts(strategy.container),/스윙 5일 관찰/);
  assert.match(texts(strategy.container),/선택 종목: SK하이닉스 \(000660\)/);
  assert.match(texts(strategy.container),/기존 보유종목 관리/);
+ assert.equal(x.root.MYInvestPublicTechnicalIndicatorsV1.stats().calls,9,'strategy consumes the same inputs without recalculation');
  assert.match(texts(strategy.container),/평균매입가 180,000 KRW/);
  strategy.instance.unmount();
 });

@@ -89,10 +89,10 @@ test('fresh domestic NH prices are reused, overseas holdings are excluded',async
   assert.equal(f.run("EXT_PRICES['035720'].price"),100);
   assert.match(f.element('externalStatus').textContent,/일반계좌 재사용 1종목/);
 });
-test('NH price reuse expires after five minutes and is isolated to the session',()=>{
+test('NH price reuse expires after thirty seconds and is isolated to the session',()=>{
   const f=frontend();
   f.ctx.NH_ACCOUNTS=[{domestic:{holdings:[{code:'035720',currentPrice:100}]}}];
-  f.ctx.NH_ACCOUNT_FETCHED_AT=Date.now()-300001;
+  f.ctx.NH_ACCOUNT_FETCHED_AT=Date.now()-30001;
   assert.equal(f.run('Object.keys(extNHPrices()).length'),0);
   f.ctx.NH_ACCOUNT_FETCHED_AT=Date.now();f.storage.invest_session_token='other-session';
   assert.equal(f.run('Object.keys(extNHPrices()).length'),0);
@@ -135,10 +135,12 @@ test('NH completion during a quote request queues one refresh and reuses its res
   f.ctx.fetch=()=>new Promise(resolve=>{release=resolve});
   f.run("EXT_ASSETS=[{name:'카카오',code:'035720',quantity:2,avgPrice:80,accountType:'ISA'}]");
   const request=f.run('refreshExternalPrices(true)');
+  await Promise.resolve();
   f.ctx.NH_ACCOUNTS=[{domestic:{holdings:[{code:'035720',currentPrice:100}]}}];
   f.run('extSyncWithNH()');
   release({text:async()=>JSON.stringify({success:true,prices:{},errors:{'035720':'failed'}})});
   await request;
+  await new Promise(resolve=>setImmediate(resolve));
   assert.equal(f.run("EXT_PRICES['035720'].price"),100);
   assert.equal(f.run('EXT_PRICE_BUSY'),false);
 });
@@ -224,4 +226,158 @@ test('V2 unconfirmed NH amounts are excluded and integrated totals are explicitl
   const f=frontend();f.ctx.NH_ACCOUNTS=[{domestic:{summary:{evalAmount:null,profit:null},holdings:[{code:'035720',evalAmount:null,profit:null}]},overseas:null}];
   f.run("EXT_ASSETS=[{accountType:'ISA',code:'035720',name:'카카오',quantity:2,avgPrice:80}];EXT_PRICES={};renderExternalAssets()");
   assert.match(f.element('externalSummaryCards').innerHTML,/부분 합계/);assert.match(f.element('externalSummaryCards').innerHTML,/평가손익 미확인/);
+});
+test('deduplicate domestic external quote pulls across accounts and local 30-second receipt window',async()=>{
+ const f=frontend(),requests=[];let now=Date.now();
+ class Clock extends Date{static now(){return now}}
+ f.ctx.Date=Clock;
+ f.ctx.fetch=async(_,opt)=>{
+  const q=JSON.parse(opt.body);requests.push([q.action,q.codes]);
+  return {text:async()=>JSON.stringify({success:true,prices:{'035720':{price:100}}})};
+ };
+ f.run("EXT_ASSETS=[{name:'카카오',code:'035720',quantity:2,avgPrice:80,accountType:'ISA'},{name:'카카오',code:'035720',quantity:1,avgPrice:90,accountType:'IRP'}]");
+ await f.run('refreshExternalPrices(true)');
+ now+=29999;await f.run('refreshExternalPrices(true)');
+ assert.deepEqual(requests,[['nhExternalQuotes',['035720']]]);
+ assert.equal(f.run("extValuationPrices()['035720'].price"),100);
+ now++;assert.equal(f.run('Object.keys(extValuationPrices()).length'),0);
+ await f.run('refreshExternalPrices(true)');
+ assert.equal(requests.length,2);
+ f.storage.invest_session_token='new-fixture-user';
+ assert.equal(f.run('Object.keys(extValuationPrices()).length'),0);
+ await f.run('refreshExternalPrices(true)');
+ assert.equal(requests.length,3);
+ f.ctx.window.MYINVEST_TRANSPORT_CONFIG={endpoint:'other-synthetic-relay'};
+ await f.run('refreshExternalPrices(true)');
+ assert.equal(requests.length,4);
+});
+test('same-receipt contradictory NH quote inputs are withheld, including wrong currency and old observation',()=>{
+ const f=frontend();
+ f.ctx.NH_ACCOUNTS=[
+  {domestic:{holdings:[{code:'035720',currentPrice:100},{code:'123456',currentPrice:123,currency:'USD'}]}},
+  {domestic:{holdings:[{code:'035720',currentPrice:101},{code:'344820',currentPrice:22,observedAt:new Date(Date.now()-31000).toISOString()}]}}
+ ];
+ assert.equal(f.run('Object.keys(extNHPrices()).length'),0);
+});
+test('expired last price is explicitly prior-only after failed isolated quote refresh',async()=>{
+ const f=frontend();let now=Date.now(),good=true;class Clock extends Date{static now(){return now}}f.ctx.Date=Clock;
+ f.ctx.fetch=async()=>({text:async()=>JSON.stringify({success:true,prices:good?{'035720':{price:100}}:{}})});
+ f.run("EXT_ASSETS=[{name:'카카오',code:'035720',quantity:2,avgPrice:80,accountType:'ISA'}]");
+ await f.run('refreshExternalPrices(true)');
+ now+=30000;good=false;
+ await f.run('refreshExternalPrices(true)');
+ assert.match(f.element('externalAssetRows').innerHTML,/이전 시세 100원 · 합계 제외/);
+ assert.equal(f.run('Object.keys(extValuationPrices()).length'),0);
+ assert.doesNotMatch(f.element('externalSummaryCards').innerHTML,/>200</);
+});
+
+test('overlapping NH and external readers share matching codes and serialize remaining codes',async()=>{
+  const f=frontend(),calls=[],releases=[];
+  f.ctx.fetch=(_url,options)=>new Promise(resolve=>{
+    const codes=JSON.parse(options.body).codes;calls.push(codes);
+    releases.push(()=>resolve({text:async()=>JSON.stringify({success:true,prices:Object.fromEntries(codes.map(x=>[x,{price:211,currency:'KRW'}]))})}));
+  });
+  const a=f.run("readAccountDomesticQuotes(['035720','035720'],extQuoteScope())");
+  const b=f.run("readAccountDomesticQuotes(['035720','344820'],extQuoteScope())");
+  await Promise.resolve();assert.deepEqual(calls,[['035720']]);
+  releases[0]();await a;await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(calls,[['035720'],['344820']]);releases[1]();
+  assert.equal((await b).get('035720').entry.price,211);
+  assert.equal((await b).get('344820').entry.price,211);
+});
+
+test('late domestic quote does not restore data into the replacement user session',async()=>{
+  const f=frontend();let release;
+  f.ctx.fetch=()=>new Promise(resolve=>{release=resolve});
+  const a=f.run("readAccountDomesticQuotes(['035720'],extQuoteScope())");
+  await Promise.resolve();f.storage.invest_session_token='another-session';
+  f.run('clearExtQuoteCache()');
+  release({text:async()=>JSON.stringify({success:true,prices:{'035720':{price:211,currency:'KRW'}}})});
+  assert.equal((await a).get('035720').entry,undefined);
+  assert.equal(f.run('EXT_QUOTE_CACHE.size'),0);
+});
+
+test('external ledger receipt is different from quote TTL and scoped to session and endpoint',()=>{
+ const f=frontend();
+ const stamp=Date.now();
+ f.ctx.stamp=stamp;
+ f.run('EXT_SNAPSHOT_RECEIPT={lane:extQuoteScope().tag,at:stamp-299000}');
+ assert.equal(f.run('externalAssetsCurrent()'),true);
+ f.run('EXT_SNAPSHOT_RECEIPT.at=stamp-300000');
+ assert.equal(f.run('externalAssetsCurrent()'),false);
+ f.run('EXT_SNAPSHOT_RECEIPT.at=stamp');
+ f.ctx.window.MYINVEST_TRANSPORT_CONFIG={endpoint:'/different'};
+ assert.equal(f.run('externalAssetsCurrent()'),false);
+ f.run('EXT_SNAPSHOT_RECEIPT={lane:extQuoteScope().tag,at:stamp}');
+ f.storage.invest_session_token='replacement';
+ assert.equal(f.run('externalAssetsCurrent()'),false);
+});
+
+test('partial external ledger does not replace previous holdings or get reused',async()=>{
+ const f=frontend();
+ f.run("loadExternalMaster=async()=>{};EXT_ASSETS=[{name:'보존할 자료',code:'035720'}];EXT_SNAPSHOT_RECEIPT={lane:extQuoteScope().tag,at:Date.now()}");
+ f.ctx.fetch=async()=>({text:async()=>JSON.stringify({success:true,partial:true,holdings:[]})});
+ assert.equal(await f.run('loadExternalAssets()'),false);
+ assert.equal(f.run('EXT_ASSETS[0].name'),'보존할 자료');
+ assert.equal(f.run('externalAssetsCurrent()'),false);
+ assert.match(f.element('externalStatus').textContent,/자료 조회 실패/);
+});
+
+test('external ledger read cannot roll back a newer local save or publish after logout',async()=>{
+ for(const replace of ["EXT_SAVED_REV='new-local-revision'","clearExtQuoteCache();EXT_LOAD_RUN++"]){
+  const f=frontend();let release;
+  f.run("loadExternalMaster=async()=>{};EXT_ASSETS=[{name:'최신 편집'}];EXT_SAVED_REV='r1'");
+  f.ctx.fetch=()=>new Promise(resolve=>{release=resolve});
+  const pending=f.run('loadExternalAssets()');
+  await new Promise(resolve=>setImmediate(resolve));
+  f.run(replace);
+  release({text:async()=>JSON.stringify({success:true,storeVersion:2,revision:'remote-old',holdings:[]})});
+  assert.equal(await pending,false);
+  assert.equal(f.run('EXT_ASSETS[0].name'),'최신 편집');
+  assert.equal(f.run('externalAssetsCurrent()'),false);
+ }
+});
+
+test('hidden/retired automatic quote leaves the previous visible snapshot untampered',async()=>{
+ const f=frontend();
+ const scheduled=new Map();let seq=0,release;
+ f.ctx.setInterval=fn=>{const id=++seq;scheduled.set(id,fn);return id};
+ f.ctx.clearInterval=id=>scheduled.delete(id);
+ f.ctx.fetch=()=>new Promise(resolve=>{release=resolve});
+ f.storage.invest_external_settings={auto:true,minutes:5};
+ f.run("EXT_ASSETS=[{name:'카카오',code:'035720',quantity:2,avgPrice:80,accountType:'ISA'}];EXT_PRICES={'035720':{price:99}}");
+ f.element('externalStatus').textContent='existing display';
+ f.run('applyExternalAutoRefresh();applyExternalAutoRefresh()');
+ assert.equal(scheduled.size,1);
+ const timer=scheduled.values().next().value;
+ f.ctx.document.hidden=true;timer();await Promise.resolve();assert.equal(release,undefined);
+ f.ctx.document.hidden=false;timer();await Promise.resolve();assert.equal(typeof release,'function');
+ f.run('stopExternalAutoRefresh()');
+ f.ctx.document.hidden=true;
+ release({text:async()=>JSON.stringify({success:true,prices:{'035720':{price:211,currency:'KRW'}}})});
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(f.run("EXT_PRICES['035720'].price"),99);
+ assert.equal(f.run('EXT_QUOTE_CACHE.size'),0);
+ assert.equal(f.element('externalStatus').textContent,'existing display');
+ assert.equal(scheduled.size,0);
+});
+
+test('queued quote chunks require a live consumer; overlapping manual work stays useful',async()=>{
+ const f=frontend(),calls=[];
+ let release;
+ f.ctx.fetch=(_url,options)=>{const codes=JSON.parse(options.body).codes;calls.push(codes);
+  const response={text:async()=>JSON.stringify({success:true,prices:Object.fromEntries(codes.map(x=>[x,{price:123,currency:'KRW'}]))})};
+  return calls.length===1?new Promise(resolve=>{release=()=>resolve(response)}):Promise.resolve(response);
+ };
+ f.ctx.codes=Array.from({length:42},(_,i)=>String(i+100000));
+ f.ctx.keep=true;
+ const auto=f.run('readAccountDomesticQuotes(codes,extQuoteScope(),()=>keep)');
+ await Promise.resolve();
+ const manual=f.run("readAccountDomesticQuotes(['100041'],extQuoteScope())");
+ f.ctx.keep=false;release();
+ assert.equal((await auto).get('100039').entry,undefined);
+ assert.equal((await manual).get('100041').entry.price,123);
+ assert.deepEqual(calls.map(x=>x.length),[40,1]);
+ assert.deepEqual(calls[1],['100041']);
+ assert.equal(f.run('extQuoteScope().pending.size'),0);
 });

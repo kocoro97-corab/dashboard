@@ -4,7 +4,7 @@ const TH_API='https://stock.naver.com/api/domestic/market/theme/';
 const TH_LIST_URL='https://m.stock.naver.com/api/stocks/theme?page=1&pageSize=100';
 const TH_CAND=12,TH_TOP=6;
 const TH_CACHE_MS=10*60*1000;   // 자동 갱신 아님: 설정 저장 등으로 곧바로 다시 불릴 때 재수신을 막는 캐시 (↻ 버튼은 THM_AT=0 으로 무시)
-let THM=[],THM_MSG='',THM_BUSY=false,THM_AT=0,THM_SCOPE=null,THM_RUN=0,THM_PREVIEW=[];
+let THM=[],THM_MSG='',THM_BUSY=false,THM_AT=0,THM_SCOPE=null,THM_RUN=0,THM_PREVIEW=[],THM_COMPLETE_READ=null,THM_STATUS=null,THM_RECOVERY=null;
 
 const sm=a=>a.reduce((s,x)=>s+(x||0),0);
 const escA=v=>esc(v).replace(/"/g,'&quot;').replace(/'/g,'&#39;');
@@ -53,61 +53,91 @@ async function themeStocks(no,logIt){
   const urls=TH_STOCK_URLS(no);
   for(let k=0;k<urls.length;k++){
     const i=(TH_URL_IDX+k)%urls.length;
-    const raw=rowsOf(await getJSON(urls[i],{sharedPublic:true,sharedTag:'sectors'}));
+    const data=await getJSON(urls[i],{sharedPublic:true,sharedTag:'sectors'}),raw=rowsOf(data);
     const rows=raw.map(parseStock).filter(r=>/^\d{6}$/.test(r.code)&&r.name&&r.rate!=null);
     if(logIt){
       if(raw[0])dbg('테마종목(주소'+(i+1)+')',raw[0]);
       NET.log.push('테마종목 주소'+(i+1)+': 원본 '+raw.length+'행 · 사용 '+rows.length+'행');
       if(NET.log.length>30)NET.log.shift();
     }
-    if(rows.length){TH_URL_IDX=i;return rows}
+    if(rows.length){TH_URL_IDX=i;const total=data?.totalCount,id=data?.groupInfo?.no??data?.themeInfo?.no;return {rows,complete:rows.length===raw.length&&(id==null||String(id)===String(no))&&(total==null||Number(total)===raw.length)}}
   }
-  return [];
+  return {rows:[],complete:false};
 }
 const prank=(list,f)=>{const v=list.map(f);return v.map(x=>list.length>1?v.filter(y=>y<x).length/(list.length-1):1)};
 
-async function fetchTopThemes(){
+async function fetchTopThemes({maxAge=TH_CACHE_MS,force=false,scopeKey=null}={}){
   const session=LS('invest_session_token');
-  if(THM_BUSY&&THM_SCOPE!==session)THM_BUSY=false;
-  if(THM_BUSY||(THM_SCOPE===session&&THM.length&&Date.now()-THM_AT<TH_CACHE_MS))return;   // 수동 갱신(↻) 시 THM_AT=0
-  THM_BUSY=true;THM_SCOPE=session;THM_PREVIEW=[];const run=++THM_RUN;$('thS').textContent='테마 분석 중...';
+  if(THM_SCOPE!==session){
+    THM=[];THM_AT=0;THM_COMPLETE_READ=null;THM_STATUS=null;THM_RECOVERY=null;THM_BUSY=false;
+  }
+  if(THM_BUSY)return;
+  if(!force&&THM_STATUS?.kind==='ready'&&THM.length&&Date.now()-THM_AT<maxAge)return true;
+  THM_BUSY=true;THM_SCOPE=session;THM_PREVIEW=[];const run=++THM_RUN,startedAt=Date.now();
+  const current=()=>session===LS('invest_session_token')&&run===THM_RUN;
+  const old=THM_RECOVERY;
+  const recovering=scopeKey&&old?.scopeKey===scopeKey&&startedAt>=old.startedAt&&startedAt-old.startedAt<maxAge;
+  let receiptAt=recovering?old.startedAt:startedAt;
+  THM_STATUS={kind:'loading',rows:[]};$('thS').textContent='테마 분석 중...';
+  function finish(kind,rows=[],reason=''){
+    if(!current())return false;
+    THM_STATUS={kind,rows};
+    const holding=THM.length?' · 이전 수신 자료 유지':'';
+    THM_MSG=kind==='partial'?'테마 구성종목 일부 수신 실패 · 순위 미확정'+holding:
+      kind==='failed'?(reason||'테마 데이터 수신 실패')+holding:'';
+    return kind==='ready'||kind==='partial';
+  }
   try{
-    const raw=rowsOf(await getJSON(TH_LIST_URL,{sharedPublic:true,sharedTag:'sectors'}));
-    if(session!==LS('invest_session_token')||run!==THM_RUN)return false;
+    const doc=recovering?old.doc:await getJSON(TH_LIST_URL,{sharedPublic:true,sharedTag:'sectors'}),raw=rowsOf(doc);
+    if(!current())return false;
     dbg('테마목록',raw[0]);
-    const all=raw.map(parseTheme).filter(t=>t.no!=null&&t.name&&t.rate!=null);
+    const all=raw.map(parseTheme).filter(t=>/^\d{1,6}$/.test(String(t.no))&&t.name&&Number.isFinite(t.rate));
+    const listVerified=Array.isArray(doc?.groups)&&doc.groups===raw&&raw.length===all.length&&
+       new Set(all.map(t=>String(t.no))).size===all.length&&
+       (doc.totalCount==null||Number(doc.totalCount)===raw.length);
+    if(!all.length){THM_RECOVERY=null;return finish('failed')}
     const cand=all.filter(t=>t.rate>0).sort((a,b)=>b.rate-a.rate).slice(0,TH_CAND);
-    // The approved source has supplied verified theme names/rates. Display these
-    // early without claiming any composite/constituent scoring is complete.
     THM_PREVIEW=cand.map(t=>({name:t.name,rate:t.rate}));
     renderThemes();
-    // The legacy theme panel is hidden in the routed V2 shell; notify the
-    // visible sectors view now, before slow constituent requests settle.
     if(typeof window!=='undefined'&&typeof window.dispatchEvent==='function'&&typeof window.Event==='function')
       window.dispatchEvent(new window.Event('myinvest:theme-preview'));
     if(!cand.length){
-      if(all.length){THM=[];THM_AT=Date.now();THM_MSG='현재 상승 중인 테마가 없습니다.'}
-      else THM_MSG='테마 데이터 수신 실패'+(THM.length?' · 이전 수신 자료 유지':' · 미확인');
-      return all.length>0;
+      THM_RECOVERY=null;
+      if(!listVerified)return finish('failed');
+      THM=[];THM_AT=Date.now();THM_COMPLETE_READ=null;
+      finish('ready');THM_MSG='현재 상승 중인 테마가 없습니다.';return true;
     }
+    const done=recovering?new Map(old.done):new Map();
     await pool(cand,4,async t=>{
-      const rs=await themeStocks(t.no,t===cand[0]);
-      t.rows=rs;t.val=sm(rs.map(r=>r.val));t.vol=sm(rs.map(r=>r.vol));
+      const key=String(t.no);
+      if(!done.has(key)){
+        const {rows,complete}=await themeStocks(t.no,t===cand[0]);
+        if(complete&&new Set(rows.map(r=>r.code)).size===rows.length)done.set(key,rows);
+      }
+      const rs=done.get(key)||[];
+      t.rows=rs;t.complete=done.has(key);t.val=sm(rs.map(r=>r.val));t.vol=sm(rs.map(r=>r.vol));
     });
-    if(session!==LS('invest_session_token')||run!==THM_RUN)return false;
+    if(!current())return false;
+    if(!listVerified||!cand.every(t=>t.complete)){
+      THM_RECOVERY=scopeKey&&listVerified?{scopeKey,startedAt:receiptAt,doc,done}:null;
+      return finish('partial',cand.map(t=>({name:t.name,rate:t.rate,complete:t.complete})));
+    }
+    THM_RECOVERY=null;
     const rr=prank(cand,t=>t.rate),rv=prank(cand,t=>t.val||0),rq=prank(cand,t=>t.vol||0),tot=sm(cand.map(t=>t.val));
     cand.forEach((t,i)=>{t.sc=Math.round(100*(.35*rr[i]+.45*rv[i]+.2*rq[i]));t.share=tot?t.val/tot*100:null});
     const top=cand.sort((a,b)=>b.sc-a.sc||b.rate-a.rate).slice(0,TH_TOP);
-    top.forEach(t=>{t.top=(t.rows||[]).slice().sort((a,b)=>b.rate-a.rate).slice(0,5)});
-    THM=top;THM_MSG='';THM_AT=Date.now();
+    top.forEach(t=>{
+      t.top=Object.freeze(t.rows.slice().sort((a,b)=>b.rate-a.rate).slice(0,5));
+      t.rows.forEach(Object.freeze);Object.freeze(t.rows);Object.freeze(t);
+    });
+    Object.freeze(top);
+    THM=top;THM_AT=Date.now();THM_COMPLETE_READ={rows:top,startedAt:receiptAt,received:THM_AT};
     $('thS').textContent=(openKR()?'장중':'장마감')+' · 상승률·거래대금·거래량 종합 · '+new Date().toLocaleTimeString('ko-KR');
-    return true;
+    return finish('ready');
   }catch(e){
-    if(session===LS('invest_session_token')&&run===THM_RUN)THM_MSG='테마 분석 중 오류가 발생했습니다.'+(THM.length?' 이전 수신 자료 유지':'');
-    return false;
+    return finish('failed',[],'테마 분석 중 오류가 발생했습니다.');
   }finally{
-    if(run===THM_RUN){THM_BUSY=false;THM_PREVIEW=[];if(session===LS('invest_session_token')){if(THM_MSG)$('thS').textContent=THM_MSG;renderThemes()}}
-
+    if(run===THM_RUN){THM_BUSY=false;THM_PREVIEW=[];if(current()){if(THM_MSG)$('thS').textContent=THM_MSG;renderThemes()}}
   }
 }
 

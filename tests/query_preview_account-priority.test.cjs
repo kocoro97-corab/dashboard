@@ -65,3 +65,22 @@ test('a warmed NH result cannot fan out into external account quote requests',()
  run({refreshPrices:false});assert.deepEqual({render,quotes},{render:1,quotes:0});
  run();assert.deepEqual({render,quotes},{render:2,quotes:1});
 });
+
+test('completed balance is reused within a KST day, and explicit refresh/new day/partial result still query',async()=>{
+ const src=fs.readFileSync('js/market.js','utf8');
+ const code=src.slice(src.indexOf('let NH_ACCOUNT_PENDING'),src.indexOf('async function fetchNHAccounts('));
+ let now=Date.parse('2026-11-27T14:55:00Z'),calls=0;
+ const realm={LS:()=>token,Date:{now:()=>now},NH_ACCOUNT_SESSION:token,NH_ACCOUNT_FETCHED_AT:now-10*60*1000,
+   MYInvestDataFreshnessPolicyV1:{balanceRefreshDue:at=>Math.floor((now+32400000)/86400000)>Math.floor((at+32400000)/86400000)},
+   fetchNHAccounts:async()=>{calls++;realm.NH_ACCOUNT_FETCHED_AT=now;return true}};
+ vm.createContext(realm);
+ const load=vm.runInContext(code+'\nNH_ACCOUNT_CACHE_READY=true;loadNHAccounts',realm);
+ assert.equal(await load({force:false,sessionRead:true}),true);
+ assert.equal(await load({force:false,sessionRead:false}),true);
+ assert.equal(calls,0);
+ assert.equal(await load({force:true}),true);assert.equal(calls,1);
+ now+=6*60*1000;
+ assert.equal(await load({force:false,sessionRead:true}),true);assert.equal(calls,2);
+ vm.runInContext('NH_ACCOUNT_CACHE_READY=false',realm);
+ assert.equal(await load({force:false}),true);assert.equal(calls,3);
+});

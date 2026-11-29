@@ -29,3 +29,20 @@ test('relative leaders and laggards are not inferred from turnover or arbitrary 
  const partial=api.sampleBreadth([{symbol:'AAA',change:3,relative:2}],10);
  assert.equal(partial.rankable,false);
 });
+
+test('frozen industry sources build one return series each, redraw none, correction only rebuilds that side',()=>{
+ const freeze=x=>Object.freeze({times:Object.freeze(x.times),bars:Object.freeze(x.bars),volume:Object.freeze(x.volume)});
+ const a=freeze(data()),b=freeze(data(85,2)),c=freeze(data(85,3));
+ const before=api.stats();
+ const first=api.correlation(a,b);api.correlation(a,c);assert.equal(api.correlation(a,b),first);
+ const after=api.stats();
+ assert.equal(after.seriesBuilds-before.seriesBuilds,3);
+ assert.equal(after.pairCalls-before.pairCalls,2);
+ const corrected=freeze({...a,bars:a.bars.map((v,i)=>i===a.bars.length-2?v+9:v)});
+ const expected=api.correlation(data(85,2),{...corrected});
+ const actual=api.correlation(b,corrected);
+ assert.deepEqual(actual,expected);
+ assert.notEqual(api.correlation(corrected,b).value,first.value);
+ const metrics=api.metrics(a,b);assert.equal(api.metrics(a,b),metrics);
+ assert.notEqual(api.metrics(corrected,b),metrics);
+});
