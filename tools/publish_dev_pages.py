@@ -335,13 +335,14 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def public_read(url, maximum):
-    # No credentials, redirects, proxies or cache-busting aliases.
+    # No application credentials, redirects or cache-busting aliases. Keep
+    # the environment's managed network route and normal TLS verification.
     # maximum=None asserts the *actual* public response reports 404/410.
     if not url.startswith(PAGE) or not receipt_url(url[len(PAGE):]):
         return None
     request = Request(url,headers={'Cache-Control':'no-cache','Accept-Encoding':'identity'})
     try:
-        with build_opener(ProxyHandler({}),NoRedirect()).open(request,timeout=4) as response:
+        with build_opener(ProxyHandler(),NoRedirect()).open(request,timeout=4) as response:
             if response.status != 200 or response.geturl() != url or maximum is None:
                 return None
             return response.read(maximum)

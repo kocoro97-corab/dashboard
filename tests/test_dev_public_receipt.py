@@ -117,6 +117,19 @@ class PublicReceiptTests(unittest.TestCase):
         self.assertIsNone(request.get_header('Authorization'))
         self.assertIsNone(open_fn.call_args.args[1].redirect_request(None,None,302,None,None,'https://other.invalid'))
 
+    def test_public_receipt_retains_managed_route_without_application_authorization(self):
+        response=MagicMock(status=200)
+        response.geturl.return_value=pub.PAGE
+        response.read.return_value=b'entry index'
+        opener=MagicMock()
+        opener.open.return_value.__enter__.return_value=response
+        with patch.object(pub,'ProxyHandler') as proxy,patch.object(pub,'build_opener',return_value=opener):
+            self.assertEqual(pub.public_read(pub.PAGE,12),b'entry index')
+            proxy.assert_called_once_with()
+        request=opener.open.call_args.args[0]
+        self.assertEqual(request.full_url,pub.PAGE)
+        self.assertIsNone(request.get_header('Authorization'))
+
     def test_expectations_bind_index_urls_to_manifest_bytes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);(root/'js').mkdir()
