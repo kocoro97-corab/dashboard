@@ -5,7 +5,7 @@
 ## 공식 근거와 실제 확인
 - BLS 공식 구독 안내 https://www.bls.gov/help/hlpiCAL.htm 에서 Google Calendar 사용자는 https://www.bls.gov/schedule/news_release/bls.ics 를 추가하도록 안내한다. 파일 일회성 가져오기와 URL 구독은 다르다.
 - Google 증분 동기화 지침 https://developers.google.com/workspace/calendar/api/guides/sync : 모든 페이지를 마친 뒤 nextSyncToken 저장, 취소 포함, 토큰410 시 전체 재조회.
-- 사용자: URL 구독 추가 완료. 연결 도구의 목록은 아직 BLS 캘린더를 반환하지 않았다. 등록 실패로 단정하지 않고 BLS 캘린더 ID 확인 대기. 개인 일정은 조회하지 않았다.
+- 사용자: 공식 URL 구독 추가와 정확한 BLS 캘린더 ID 제공 완료. 목록에는 나타나지 않았지만 지정 ID로 실제 읽기는 성공했다. 개인 일정은 조회하지 않았다.
 - Google API 읽기 시각, 개별 이벤트 updated, Google의 원천 피드 갱신시각은 다르다. Google 구독 갱신 지연의 실제 상한은 미검증이며 실시간을 보장하지 않는다. 커뮤니티 글의 ‘24시간’을 서비스 보장으로 사용하지 않는다.
 
 ## 변경 파일
@@ -27,7 +27,8 @@ store.read와 store.compareAndSwap(revision,nextState,changes)는 같은 사용�
 ## 시험 구분
 - 합성 Node 회귀: 아래 명령 33 PASS. 기존 OAuth/사용자 격리/개인 캘린더/공통 투자 이벤트 회귀 포함. 일부 기존 파일은 자체 assert 스크립트이므로33은 Node runner 결과 단위다.
 - 실제 수집한 BLS102건을 Google 형태로 변환한 로컬 재생: 내용 변경0건, 원본 유지 PASS. **Google 실제102건 조회 성공이 아니다.**
-- 실제 Google BLS 조회, upstream 변경·취소 전파 및 갱신 지연 실측: NOT_RUN.
+- 실제 Google BLS 조회: PASS(2026년12월 한정). 일정14건, 페이지 종료 확인. 이 중 기존 분석 범위 JOLTS/NFP/CPI/PPI4건 모두 저장된 공식 BLS 원본과 발표시각 일치. JOLTS12/2 00:00, NFP12/4 22:30, CPI12/10 22:30, PPI12/15 22:30 KST. 다른10건을 기존 분석기가 지원하는 것으로 표시하지 않는다.
+- 실제 upstream 변경·취소 전파 및 갱신 지연 실측: NOT_RUN. 현재 연결 도구의 search/read 응답에는 iCalUID/updated/nextSyncToken이 없어 서버용 증분 모듈 실검증에는 사용할 수 없다. Google event ID를 원본 UID로 추정하거나 변경시각을 만들어 넣지 않았다.
 - 기존 OAuth 부트스트랩 합성 브라우저: 1440/690/344px PASS. 콜백 쿠키 왕복·삭제, URL 세션 토큰 노출 없음. 실제 Google/NH 호출0. 구독 전용 UI 배선과 원격 CI는 NOT_RUN. 기존 동작 시험을 신규 구현의 실환경 성공으로 계산하지 않는다.
 - 직접 GitHub BLS403은 미해결. Google 구독 검증 완료 전 기존 경로를 임의 비활성화하거나 공개 JSON을 대체하지 않는다.
 
@@ -39,3 +40,7 @@ node --test tests/bls-google-subscription.test.cjs tests/calendar-google-api.tes
 운영/개발 게시, GAS/Worker/Sheets/Properties, 기존 뉴스 예약, 공유 권한, NH·주문은 변경하지 않았다. 공식 BLS 문의 초안은 기존 release-readiness 보고서에 있으며 발송하지 않았다. 실제 BLS 캘린더 식별 후 그 캘린더만 제한된 읽기로 대조하고, Google 구독 갱신 지연을 확인한 뒤 활성화 범위를 제시한다. 임의 권한 확대·우회·반복 수집은 하지 않는다.
 
 코드 검증 커밋: 645c1404db0ad52ea095c1cf9d4ce7cfddbb1e76. Node33 PASS 및 OAuth 브라우저3폭 PASS. 원격 push/PR/게시·실제 백엔드 활성화 없음.
+
+
+## 실제 조회 후 남은 연결 단계
+기존 서버 Google OAuth 연결의 읽기 전용 토큰으로, 권한 검증된 고정 BLS 캘린더의 Calendar API `events.list`를 읽어 원본 iCalUID/updated/nextSyncToken이 실제 제공되는지 검증해야 한다. 현재 Codex Calendar 연결 도구의 토큰을 추출·재사용하지 않는다. 이 단계와 비공개 CAS 저장소 연결이 완료되지 않아 기존 GitHub 자동 수집 실행 위치 및 공개 자료를 변경하지 않았다. 기준4건은 변경0건으로 확인되므로 재작성하지 않았다. 성공한 Google 조회시각을 BLS 원천 갱신시각으로 바꾸지 않았다. 실제 Google 신규/수정/취소 전파는 공식 원천의 실제 변화가 관측될 때 별도 확인하며, 테스트 목적으로 원천/구독 일정을 수정하지 않는다.
