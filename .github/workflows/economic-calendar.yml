@@ -39,19 +39,26 @@ jobs:
           import hashlib,json,urllib.request,urllib.error
           class NoRedirect(urllib.request.HTTPRedirectHandler):
               def redirect_request(self,*args):return None
-          url='https://www.bls.gov/schedule/news_release/bls.ics'
-          agents=[('identified-calendar-client','MY-INVEST-V2/2.0 (+https://github.com/kocoro97-corab/dashboard)'),
-                  ('compatible-calendar-client','Mozilla/5.0 (compatible; MY-INVEST-V2/2.0; +https://github.com/kocoro97-corab/dashboard)')]
-          for name,agent in agents:
+          urls=[('calendar-feed','https://www.bls.gov/schedule/news_release/bls.ics'),
+                ('official-year-schedule','https://www.bls.gov/schedule/2026/home.htm'),
+                ('official-december-schedule','https://www.bls.gov/schedule/2026/12_sched.htm')]
+          for name,url in urls:
               try:
-                  request=urllib.request.Request(url,headers={'Accept':'text/calendar','User-Agent':agent})
+                  request=urllib.request.Request(url,headers={'Accept':'text/calendar, text/html;q=0.9','User-Agent':'MY-INVEST-V2/2.0 (+https://github.com/kocoro97-corab/dashboard)'})
                   with urllib.request.build_opener(NoRedirect()).open(request,timeout=15) as response:
                       raw=response.read(1500001)
-                      print(json.dumps({'client':name,'http':response.status,'bytes':len(raw),
+                      print(json.dumps({'source':name,'http':response.status,'bytes':len(raw),
+                          'contentType':response.headers.get('Content-Type'),
                           'calendarHeader':raw.lstrip().startswith(b'BEGIN:VCALENDAR'),
                           'sha256':hashlib.sha256(raw).hexdigest()}))
-              except urllib.error.HTTPError as error:print(json.dumps({'client':name,'http':error.code}))
-              except Exception:print(json.dumps({'client':name,'code':'NETWORK_UNCONFIRMED'}))
+              except urllib.error.HTTPError as error:
+                  body=error.read(4096).decode('utf-8',errors='replace').lower()
+                  print(json.dumps({'source':name,'http':error.code,
+                      'accessDenied': 'access denied' in body,
+                      'robotsMentioned': 'robot' in body,
+                      'policyMentioned': 'policy' in body,
+                      'contentType':error.headers.get('Content-Type')}))
+              except Exception:print(json.dumps({'source':name,'code':'NETWORK_UNCONFIRMED'}))
           PY
       - name: Fetch official BLS schedule and validate it
         run: node scripts/collect-economic-calendar.cjs
