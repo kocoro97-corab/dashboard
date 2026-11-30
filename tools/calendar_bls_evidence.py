@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import tempfile
 import urllib.request
+import urllib.error
 import calendar_connection_activate as connection
 import calendar_connection_resume as previous
 import calendar_pending_review as review
@@ -19,19 +20,45 @@ ACTIVE=previous.CANDIDATE
 CALENDAR='fim7c9qc56q875in52o5ha04sg1re175@import.calendar.google.com'
 
 
-def calendar_request(action,token,calendar_ids=None):
+SAFE_RESPONSE_CODES=set(connection.check.RELAY_CODES)|{'AUTH_REQUIRED','CALENDAR_ACCESS_DENIED','CALENDAR_RANGE_INVALID','GOOGLE_NOT_CONNECTED','GOOGLE_CONNECTION_CHANGED','CALENDAR_RUNTIME_UNAVAILABLE','CALENDAR_REQUEST_REJECTED','GOOGLE_CALENDAR_LIMIT','GOOGLE_EVENT_LIMIT','GOOGLE_PAGINATION_INCOMPLETE'}
+
+
+class RequestStop(connection.Stop):
+    def __init__(self,code,action,http=None,response_code=None,content_type=None):
+        super().__init__(code)
+        self.diagnostic={'requestStage':action}
+        if type(http) is int and 100<=http<=599:self.diagnostic['http']=http
+        if isinstance(response_code,str) and response_code in SAFE_RESPONSE_CODES:self.diagnostic['responseCode']=response_code
+        if content_type:self.diagnostic['responseFormat']='JSON' if 'application/json' in content_type.lower() else 'HTML' if 'text/html' in content_type.lower() else 'OTHER'
+
+
+def request_diagnostic(error):
+    return dict(error.diagnostic) if isinstance(error,RequestStop) else {}
+
+
+def calendar_request(action,token,calendar_ids=None,*,opener=None):
     if action not in ('googleCalendarStatus','googleCalendarBlsEvidence'):raise connection.Stop('BLS_ACTION_DENIED')
     body={'action':action}
     if calendar_ids is not None:body['calendarIds']=calendar_ids
-    request=urllib.request.Request(connection.check.ENDPOINT,data=json.dumps(body).encode(),headers={'Content-Type':'application/json','Origin':connection.check.ORIGIN,'X-MyInvest-Dev-Client':'dashboard-v2-dev','Authorization':'Bearer '+token})
+    request=urllib.request.Request(connection.check.ENDPOINT,data=json.dumps(body).encode(),headers={'Content-Type':'application/json','Accept':'application/json','User-Agent':connection.check.USER_AGENT,'Origin':connection.check.ORIGIN,'X-MyInvest-Dev-Client':'dashboard-v2-dev','Authorization':'Bearer '+token})
+    http=None;kind=None
     try:
-        with urllib.request.build_opener(worker.NoRedirect()).open(request,timeout=120) as response:
+        with (opener or urllib.request.build_opener(worker.NoRedirect())).open(request,timeout=120) as response:
+            http=response.status;kind=response.headers.get('Content-Type','')
             raw=response.read(1048577)
-            if len(raw)>1048576:raise connection.Stop('BLS_RESPONSE_TOO_LARGE')
+            if len(raw)>1048576:raise RequestStop('BLS_RESPONSE_TOO_LARGE',action,http,content_type=kind)
             result=json.loads(raw)
-    except connection.Stop:raise
-    except Exception:raise connection.Stop('BLS_PRIVATE_REQUEST_UNCONFIRMED') from None
-    if not isinstance(result,dict) or result.get('success') is not True:raise connection.Stop('BLS_PRIVATE_REQUEST_REJECTED')
+    except urllib.error.HTTPError as error:
+        try:
+            detail=json.loads(error.read(16385));response_code=detail.get('code') if isinstance(detail,dict) else None
+        except Exception:response_code=None
+        finally:error.close()
+        raise RequestStop('BLS_PRIVATE_HTTP_REJECTED',action,error.code,response_code,(error.headers or {}).get('Content-Type','')) from None
+    except RequestStop:raise
+    except (TimeoutError,urllib.error.URLError):raise RequestStop('BLS_PRIVATE_NETWORK_UNCONFIRMED',action) from None
+    except (ValueError,UnicodeError):raise RequestStop('BLS_PRIVATE_RESPONSE_INVALID',action,http,content_type=kind) from None
+    except Exception:raise RequestStop('BLS_PRIVATE_REQUEST_UNCONFIRMED',action,http,content_type=kind) from None
+    if not isinstance(result,dict) or result.get('success') is not True:raise RequestStop('BLS_PRIVATE_REQUEST_REJECTED',action,http,result.get('code') if isinstance(result,dict) else None,kind)
     return result
 
 
@@ -67,7 +94,7 @@ def code_update(api,base,before,settings,bindings,code,verify,save):
             if current not in (candidate,before['version']) or worker.recent_versions(api,base)[0]['id']!=candidate or not worker.settings_equivalent(settings,api('GET',base+'/settings')):raise connection.Stop('CONCURRENT_CALENDAR_NO_ROLLBACK')
             if current==candidate:activate(before['version'])
             if worker.active(api,base)['version']!=before['version'] or not worker.settings_equivalent(settings,api('GET',base+'/settings')):raise connection.Stop('CALENDAR_RECOVERY_UNCONFIRMED')
-            return {'status':'FAIL','phase':'BLS_SERVER_EVIDENCE','code':previous.safe_error(error),'recovery':'PASS_PREVIOUS_VERSION_RESTORED','deploymentAttempted':True}
+            return {'status':'FAIL','phase':'BLS_SERVER_EVIDENCE','code':previous.safe_error(error),'recovery':'PASS_PREVIOUS_VERSION_RESTORED','deploymentAttempted':True,**request_diagnostic(error)}
         except Exception:raise connection.Stop('CALENDAR_MANUAL_RECOVERY_REQUIRED') from None
 
 
@@ -107,7 +134,7 @@ def run(environment,account,token,user,password):
             result=code_update(api,base,before,settings,bindings,code,verify,lambda doc:connection.private_json(journal,doc))
     except Exception as error:
         attempted=journal.exists()
-        result={'status':'PARTIAL' if attempted else 'NOT_RUN','phase':'BLS_CODE_UPDATE_STOPPED' if attempted else 'BLS_PREFLIGHT','code':previous.safe_error(error),'deploymentAttempted':attempted,'recovery':'REVIEW_REQUIRED' if attempted else 'NOT_NEEDED'}
+        result={'status':'PARTIAL' if attempted else 'NOT_RUN','phase':'BLS_CODE_UPDATE_STOPPED' if attempted else 'BLS_PREFLIGHT','code':previous.safe_error(error),'deploymentAttempted':attempted,'recovery':'REVIEW_REQUIRED' if attempted else 'NOT_NEEDED',**request_diagnostic(error)}
     finally:
         try:
             news.request('logout',token=session);news.blocked_receipt(session)
@@ -129,7 +156,7 @@ def main():
         account=getpass.getpass('Existing Cloudflare Account ID (hidden): ');token=getpass.getpass('Existing Cloudflare token (hidden): ')
         user=getpass.getpass('MY INVEST owner ID (hidden): ');password=getpass.getpass('MY INVEST password (hidden): ')
         result=run(args.environment,account,token,user,password)
-    except Exception as error:result={'status':'NOT_RUN','code':previous.safe_error(error),'credentialsIncluded':False,'nhCalls':0,'accountCalls':0,'orderCalls':0}
+    except Exception as error:result={'status':'NOT_RUN','code':previous.safe_error(error),'credentialsIncluded':False,'nhCalls':0,'accountCalls':0,'orderCalls':0,**request_diagnostic(error)}
     print(json.dumps(result));return 0 if result.get('status')=='PASS' else 1
 
 if __name__=='__main__':raise SystemExit(main())

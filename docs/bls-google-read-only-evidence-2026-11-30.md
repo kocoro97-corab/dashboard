@@ -38,3 +38,11 @@ Cloud Shell ownership and its existing private checkout are required. Codex has 
 - Automated publication / future real cancellation observation / upstream refresh SLA: not verified or activated.
 
 No production changes. BLS direct GitHub runner collection remains blocked separately; this evidence path does not silently relocate the scheduled collector.
+
+## Preflight HTTP rejection follow-up
+
+Owner run stopped before upload, `BLS_PRIVATE_REQUEST_UNCONFIRMED`, deploymentAttempted false; temporary session logout passed. Independent credential-free appVersion requests reproduced Python's default request receiving HTTP 403 while the existing identified MYInvest owner client header received HTTP 200 with the read-only capability. The new tool had omitted that established User-Agent header; it now reuses it and requests JSON explicitly. This is an honest application client identifier, not browser impersonation or an access-control bypass.
+
+HTTP status, a fixed request action, response format and allowlisted backend codes now survive the failure report. Response bodies, credentials, arbitrary provider messages and untrusted codes are not logged. Network failures, malformed JSON, excessive response size and HTTP rejections are distinguished. Full read and live incremental proof remain NOT_RUN until a successful owner run; the public capability probe is not Google authentication evidence.
+
+Scoped regression rerun: 37 Python tests pass (12 BLS operator/transport tests plus existing connection and news preservation tests). The prior source CI at 6cd0695 passed. The earlier full Node/Python and browser evidence remains applicable to unchanged runtime modules; new-source CI runs the complete regression workflow again.
