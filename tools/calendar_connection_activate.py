@@ -84,7 +84,7 @@ def settings_preserved(before,after,old_bindings,new_bindings):
         return value
     return worker.settings_equivalent(clean(before,old_bindings),clean(after,new_bindings))
 
-def coordinated(stage,activate_gas,configure,activate_worker,verify,restore_worker,restore_gas):
+def coordinated(stage,activate_gas,configure,activate_worker,verify,restore_worker,restore_gas,*,classify_error=None):
     """Only caller-owned versions are restored; rollback routines must refuse other actors."""
     phase='PREPARED';gas_attempted=False;worker_attempted=False
     try:
@@ -95,12 +95,13 @@ def coordinated(stage,activate_gas,configure,activate_worker,verify,restore_work
         phase='READBACK';verify()
         return {'status':'PASS','phase':'ISOLATED_CALENDAR_RUNTIME_READY','recovery':'NOT_NEEDED'}
     except Exception as error:
-        failed={'status':'FAIL','phase':phase,'requestStage':LAST_STAGE,'code':safe_code(error),'calendarKeysRetainedPrivately':True}
+        failed={'status':'FAIL','phase':phase,'requestStage':LAST_STAGE,'code':(classify_error or safe_code)(error),'calendarKeysRetainedPrivately':True}
+        if isinstance(error,worker.Stop):failed.update(http=error.http,providerRequestStage=error.stage,providerCodes=error.provider_codes)
         try:
             if worker_attempted:restore_worker()
             if gas_attempted:restore_gas()
             return {**failed,'recovery':'PASS_PREVIOUS_CONNECTION_RESTORED'}
-        except Exception:return {**failed,'recovery':'OWNER_REVIEW_REQUIRED_NO_BLIND_ROLLBACK'}
+        except Exception as recovery_error:return {**failed,'recovery':'OWNER_REVIEW_REQUIRED_NO_BLIND_ROLLBACK','recoveryCode':(classify_error or safe_code)(recovery_error)}
 
 def safe_code(error):
     if isinstance(error,worker.Stop):return error.code

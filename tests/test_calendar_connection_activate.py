@@ -40,6 +40,12 @@ class CalendarConnectionTransactionTest(unittest.TestCase):
         self.assertEqual(calls,[])
 
 
+    def test_provider_failure_reports_http_and_codes_without_provider_text(self):
+        def fail():raise m.worker.Stop('CLOUDFLARE_REQUEST_REJECTED',400,'VERSION_UPLOAD',[10057])
+        result=m.coordinated(fail,lambda:None,lambda:None,lambda:None,lambda:None,lambda:None,lambda:None)
+        self.assertEqual(result['http'],400);self.assertEqual(result['providerCodes'],[10057]);self.assertEqual(result['providerRequestStage'],'VERSION_UPLOAD')
+
+
 class CalendarConnectionMetadataTest(unittest.TestCase):
     def settings(self):
         return {'compatibility_date':'2026-11-01','compatibility_flags':['existing_flag'],'observability':{'enabled':False},'usage_model':'standard','bindings':[
