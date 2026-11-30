@@ -63,3 +63,10 @@ Python명령 python -m unittest discover -s tests -p test_calendar_pending_revie
 사용자 점검 결과: pending5687c074-e99d-4083-8473-29d1edea9915, 현재 활성 바로 다음 버전이며 활성/배포ID 유지, 기존 비공개 calendar 체크포인트 정확히1개 일치. 바인딩 변경 이름은 CALENDAR_IDENTITY_BRIDGE_KEY, GOOGLE_CALENDAR_ENABLED, GOOGLE_CALENDAR_ENCRYPTION_KEY이며 그 외 변경0. 코드ETag는 다르다. 이 결과를 코드 내용 검증이나 활성화 준비 완료로 간주하지 않는다.
 
 동일 도구에 --verify-code 읽기 전용 단계를 추가했다. 명시할 때만 기존 격리 Worker의 /content/v2를 읽어 메모리에서 multipart 단일 worker.mjs를 확인하고 기존 비공개 calendar-worker.mjs와 바이트 비교한다. 원문/키는 출력·저장하지 않는다. 기존 private checkpoint oldPlan과 fresh-plan, owner bundle과 original, target의 변경 모듈이 StagingBridge/CalendarIdentityBridge뿐인지, 인증manifest 불변을 함께 검토한다. 실제 GAS 원문/구성은 조회하지 않으므로 일치해도 liveGasSourceVerified=false 및 readyForActivation=false를 유지한다. 새로운 키/버전/배포/자동 롤백을 만들지 않는다. Python 회귀13 PASS. 실제 후보 바이트 대조 결과는 아직 대기다.
+
+## 후보 코드와 로컬 계획 실검증 수신
+사용자 결과는 후보 바이트=기존 private candidate 일치, ownerPlan 불변, 현재 owner bundle=original 일치, 로컬 계획 변경 CalendarIdentityBridge/StagingBridge만, 인증manifest 불변으로 PASS다. phase=CANDIDATE_UPLOADED. 실제 GAS 소스·Identity설정은 미검증이며 후보의 빌드 소스를 이번 점검에서 재컴파일한 것은 아니다. 이 후보는 기존 Google 기본 연결용이며 오늘 작성한 BLS 증분 모듈의 실배포 성공과는 다르다.
+
+동일 도구의 --verify-readiness 단계는 위 검증 후 기존 격리 GAS의 appVersion만1회 읽는다. 운영 script/deployment 및 비HTTPS/다른호스트 리디렉션을 거부하고, scriptHash/sheetHash 및 nh-staging 격리 근거를 확인한다. 로그인·키설정·Calendar/NH·소스수정·배포는 없다. 정상시 gasCalls1은 appVersion 요청 수이며 NH호출0과 구분한다. 실패 시 요청 수를0으로 단정하지 않는다. UI gate도 코드 검증 다음 실제 메타데이터 확인으로 전진하도록 수정했다. 로컬 Python17 PASS. 실제 readiness는 소유자 Cloud Shell 실행 대기다.
+
+기존 활성화 도구는 현재 상태에서 그대로 재실행하지 않는다. 현재 중단 상태와 기존 내부 키를 보존한 복구안이 필요하다. 출처/코드 검증, 실제 격리 GAS 일치와 identity 상태, 기존 설정 동시 변경 검사를 완료하기 전 후보를 활성화하거나 새 키를 만들지 않는다.

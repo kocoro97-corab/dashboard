@@ -89,4 +89,37 @@ class CandidateProofTests(unittest.TestCase):
         bad=body.replace(b'filename="worker.mjs"',b'filename="other.mjs"')
         with self.assertRaisesRegex(pending.Stop,'MODULE_UNCONFIRMED'):pending.code_bytes({'body':bad,'contentType':'multipart/form-data; boundary=synthetic'})
 
+
+
+class IsolatedReadinessTests(unittest.TestCase):
+    def fixture(self, changes=None):
+        import hashlib
+        plan={'scriptId':'SYNTHETIC_ISOLATED_SCRIPT_12345','sheetHash':'1'*64,'sourceDigest':'2'*64,'revision':'3'*40,'url':'https://script.google.com/macros/s/SYNTHETIC_DEPLOYMENT/exec'}
+        doc={'success':True,'freshTestEnvironment':True,'testEnvironment':'nh-staging','scriptHash':hashlib.sha256(plan['scriptId'].encode()).hexdigest(),'sheetHash':plan['sheetHash'],'sourceDigest':plan['sourceDigest'],'revision':plan['revision'],'sessionIdleMs':3600000}
+        doc.update(changes or {})
+        class Response:
+            def __enter__(self):return self
+            def __exit__(self,*args):pass
+            def read(self,n):return json.dumps(doc).encode()
+        class Opener:
+            calls=[]
+            def open(self,request,timeout):self.calls.append(request);return Response()
+        return plan,Opener()
+    def test_only_metadata_action_and_no_secrets_while_bridge_is_unconfigured(self):
+        plan,opener=self.fixture();r=pending.isolated_metadata(plan,opener)
+        self.assertTrue(r['liveGasMatchesOriginalPlan']);self.assertFalse(r['liveCalendarIdentityConfigured']);self.assertFalse(r['liveGasSourceVerified']);self.assertTrue(r['liveServerHourPolicy'])
+        self.assertEqual(json.loads(opener.calls[0].data),{'action':'appVersion'});self.assertNotIn('token',dict(opener.calls[0].header_items()));self.assertNotIn(plan['scriptId'],json.dumps(r))
+    def test_wrong_live_identity_is_not_a_pass(self):
+        plan,opener=self.fixture({'scriptHash':'WRONG'})
+        with self.assertRaisesRegex(pending.Stop,'TARGET_MISMATCH'):pending.isolated_metadata(plan,opener)
+    def test_no_redirect_to_arbitrary_host_or_credentials(self):
+        from urllib.request import Request
+        guard=pending.IsolatedRedirect()
+        for url in ['http://script.google.com/','https://unrelated.invalid/','https://user:pass@script.google.com/']:
+            with self.assertRaisesRegex(pending.Stop,'REDIRECT_DENIED'):guard.redirect_request(Request('https://script.google.com/'),None,302,'',{},url)
+    def test_unverified_or_production_target_is_refused_before_network(self):
+        plan,opener=self.fixture();plan['url']='https://unrelated.invalid/'
+        with self.assertRaisesRegex(pending.Stop,'ISOLATED_PLAN_TARGET_REQUIRED'):pending.isolated_metadata(plan,opener)
+        self.assertEqual(opener.calls,[])
+
 if __name__=='__main__':unittest.main()

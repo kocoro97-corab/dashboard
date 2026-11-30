@@ -7,11 +7,13 @@ Never prints private source or provider values.
 import argparse
 import copy
 import getpass
+import hashlib
 import json
 import re
 import sys
 import urllib.error
 import urllib.request
+import urllib.parse
 from pathlib import Path
 from email.parser import BytesParser
 from email.policy import default as email_policy
@@ -201,7 +203,43 @@ def candidate_proof(read, owner, pending, active):
             'candidateBuiltFromReviewedSource':'NOT_RECOMPILED_IN_THIS_READ_ONLY_CHECK'}
 
 
-def review(read, owner='/home/kocoro97/myinvest-v2-fresh-private-r2', *, verify_code=False):
+class IsolatedRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, message, headers, url):
+        u=urllib.parse.urlsplit(url)
+        if u.scheme!='https' or u.hostname not in ('script.google.com','script.googleusercontent.com') or u.username or u.password or u.port not in (None,443):
+            raise Stop('ISOLATED_METADATA_REDIRECT_DENIED')
+        return super().redirect_request(request,fp,code,message,headers,url)
+
+
+def isolated_metadata(plan, opener=None):
+    # An appVersion request only. No session, identity initialization, scopes or NH.
+    script=plan.get('scriptId',''); url=plan.get('url','')
+    if not re.fullmatch(r'[A-Za-z0-9_-]{20,200}',script) or script=='1WwqTZuH36L3sYdwmz8POXLmW-1Xw4oC4AGkFPSeueaEVBMB31ua_CkYL':
+        raise Stop('ISOLATED_PLAN_TARGET_REQUIRED')
+    m=re.fullmatch(r'https://script\.google\.com/macros/s/([A-Za-z0-9_-]+)/exec',url)
+    denied={'AKfycbxySfUKUai418Ar7C8RI6gwBJpjSZXH4y8EX2JhJZG9nGz7RVB0WCZGl3H1wHxOWGVd'}
+    if not m or m[1] in denied: raise Stop('ISOLATED_PLAN_TARGET_REQUIRED')
+    if not re.fullmatch(r'[a-f0-9]{64}',plan.get('sourceDigest','')) or not re.fullmatch(r'[a-f0-9]{64}',plan.get('sheetHash','')) or not re.fullmatch(r'[a-f0-9]{40}',plan.get('revision','')):
+        raise Stop('ISOLATED_PLAN_TARGET_REQUIRED')
+    request=urllib.request.Request(url,method='POST',data=b'{"action":"appVersion"}',headers={'Content-Type':'text/plain;charset=utf-8','User-Agent':'MYInvest-Isolated-Calendar-Readiness/1.0'})
+    try:
+        with (opener or urllib.request.build_opener(IsolatedRedirect())).open(request,timeout=30) as response:
+            raw=response.read(1048577)
+            if len(raw)>1048576: raise Stop('ISOLATED_METADATA_UNCONFIRMED')
+            meta=json.loads(raw)
+    except Stop: raise
+    except Exception: raise Stop('ISOLATED_METADATA_UNCONFIRMED') from None
+    if not isinstance(meta,dict) or meta.get('success') is not True or meta.get('freshTestEnvironment') is not True or meta.get('testEnvironment')!='nh-staging' or meta.get('scriptHash')!=hashlib.sha256(script.encode()).hexdigest() or meta.get('sheetHash')!=plan['sheetHash']:
+        raise Stop('ISOLATED_METADATA_TARGET_MISMATCH')
+    return {'liveIsolatedMetadataVerified':True,
+            'liveGasMatchesOriginalPlan':meta.get('revision')==plan['revision'] and meta.get('sourceDigest')==plan.get('sourceDigest'),
+            'liveCalendarIdentityVersion1':meta.get('calendarIdentityVersion')==1,
+            'liveCalendarIdentityConfigured':meta.get('calendarIdentityConfigured') is True,
+            'liveServerHourPolicy':meta.get('sessionIdleMs')==3600000,
+            'liveGasSourceVerified':False}
+
+
+def review(read, owner='/home/kocoro97/myinvest-v2-fresh-private-r2', *, verify_code=False, verify_readiness=False, metadata_reader=isolated_metadata):
     before = copy.deepcopy(read('/deployments')); identity = deployment(before)
     if identity[1] != EXPECTED_ACTIVE:
         raise Stop('ACTIVE_VERSION_CHANGED_REVIEW_REQUIRED')
@@ -218,7 +256,8 @@ def review(read, owner='/home/kocoro97/myinvest-v2-fresh-private-r2', *, verify_
     new_script = new.get('resources', {}).get('script', {})
     same_code = bool(old_script.get('etag')) and bool(new_script.get('etag')) and old_script['etag'] == new_script['etag']
     checks = checkpoint_summary(owner, pending, identity[1])
-    proof=candidate_proof(read,owner,pending,identity[1]) if verify_code else {}
+    proof=candidate_proof(read,owner,pending,identity[1]) if verify_code or verify_readiness else {}
+    live=metadata_reader(json.loads(private_file(Path(owner)/'fresh-plan.json').decode('utf-8'))) if verify_readiness else {}
     after = read('/deployments'); after_history = history(read('/versions'))
     if after != before or after_history != versions or settings != read('/settings'):
         raise Stop('CONCURRENT_CHANGE_NO_WRITE')
@@ -232,21 +271,22 @@ def review(read, owner='/home/kocoro97/myinvest-v2-fresh-private-r2', *, verify_
             'versionScriptEtagsAvailable': bool(old_script.get('etag')) and bool(new_script.get('etag')),
             'versionScriptEtagsEqual': same_code,
             'comparisonScope': 'PROVIDER_VERSION_METADATA_ONLY_NOT_SECRET_VALUES_OR_CODE_BYTES',
-            **checks, **proof, 'readyForActivation': False,
-            'nextGate': 'VERIFY_CANDIDATE_CODE_AND_MATCHING_PRIVATE_PLAN_BEFORE_ANY_ACTIVATION'}
+            **checks, **proof, **live, 'readyForActivation': False,
+            'nextGate': ('REVIEW_COORDINATED_ISOLATED_IDENTITY_CONNECTION_PLAN' if verify_readiness else 'VERIFY_LIVE_ISOLATED_METADATA_BEFORE_ANY_ACTIVATION' if verify_code else 'VERIFY_CANDIDATE_CODE_AND_MATCHING_PRIVATE_PLAN_BEFORE_ANY_ACTIVATION')}
 
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--verify-code',action='store_true',help='Also compare latest uploaded code to the existing private candidate; never deploy');args=parser.parse_args()
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--verify-readiness',action='store_true',help='Compare existing candidate and read isolated appVersion only; never activate');parser.add_argument('--verify-code',action='store_true',help='Also compare latest uploaded code to the existing private candidate; never deploy');args=parser.parse_args()
     counters = {'deploymentAttempted': False, 'settingsWriteCalls': 0, 'secretWriteCalls': 0,
-                'gasCalls': 0, 'googleCalls': 0, 'nhCalls': 0, 'accountCalls': 0,
+                'gasCalls': 'NOT_ATTEMPTED_OR_UNCONFIRMED' if args.verify_readiness else 0, 'googleCalls': 0, 'nhCalls': 0, 'accountCalls': 0,
                 'orderCalls': 0, 'credentialsIncluded': False}
     try:
         if not sys.stdin.isatty():
             raise Stop('HIDDEN_OWNER_TERMINAL_REQUIRED')
         account = getpass.getpass('Existing Cloudflare Account ID (hidden): ')
         token = getpass.getpass('Existing Cloudflare API token (hidden): ')
-        result = review(reader(account, token, include_code=args.verify_code), verify_code=args.verify_code)
+        result = review(reader(account, token, include_code=args.verify_code or args.verify_readiness), verify_code=args.verify_code, verify_readiness=args.verify_readiness)
+        if args.verify_readiness:counters['gasCalls']=1 if result.get('liveIsolatedMetadataVerified') else 0
     except Stop as error:
         result = {'status': 'NOT_RUN', 'code': error.code}
         if error.http is not None:
