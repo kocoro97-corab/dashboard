@@ -15,6 +15,7 @@
  * in secret manager, and store.takePending MUST be atomic across replicas.
  */
 const crypto=require('node:crypto');
+const blsEvidence=require('./bls-google-evidence.cjs');
 const SCOPE='https://www.googleapis.com/auth/calendar.readonly';
 const MAX_EVENTS=300,MAX_CALENDARS=30,STATE_TTL=600;
 const fail=(code)=>{const error=new Error(code);error.code=code;return error};
@@ -127,12 +128,21 @@ function service({verifySession,store,google,clientId,redirectUri,secretKey,now=
   if(stored){try{const record=decrypt(stored);if(record.user===user)await google.revoke(record.accessToken)}catch{}}
   return {success:true};
  }
+ async function subscriptionEvidence(token,{calendarIds}={}){
+  // Authenticate before looking at a caller's requested calendar. Never permit
+  // arbitrary calendars through the raw provider-field verification path.
+  const user=await principal(token);
+  if(!blsEvidence.approved(calendarIds))throw fail('CALENDAR_ACCESS_DENIED');
+  const accessToken=await checkedToken(user);
+  return blsEvidence.evidence({google,accessToken,calendarIds,now});
+ }
  async function handle(action,token,payload={}){
   switch(action){
    case 'googleCalendarStatus':return status(token);
    case 'googleCalendarBegin':return begin(token);
    case 'googleCalendarList':return calendars(token);
    case 'googleCalendarEvents':return events(token,payload);
+   case 'googleCalendarBlsEvidence':return subscriptionEvidence(token,payload);
    case 'googleCalendarRevoke':return revoke(token);
    default:throw fail('ACTION_UNSUPPORTED');
   }
