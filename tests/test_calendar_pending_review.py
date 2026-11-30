@@ -51,4 +51,42 @@ class ReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(pending.Stop,'VERSION_HISTORY_INVALID'):pending.history({'items':[{'id':ACTIVE,'number':1},{'id':ACTIVE,'number':2}]})
     def test_no_pending_never_becomes_ready_to_activate(self):
         docs=self.fixture();docs['/versions']['items']=docs['/versions']['items'][1:];r=pending.review(lambda p:docs[p]);self.assertFalse(r['readyForActivation']);self.assertEqual(r['phase'],'NO_PENDING_VERSION_READ_ONLY')
+
+class CandidateProofTests(unittest.TestCase):
+    def fixture(self, root):
+        root=Path(root);folder=root/'calendar-connect-synthetic';folder.mkdir()
+        plan={'revision':'a'*40,'sourceDigest':'b'*64,'scriptId':'SYNTHETIC_ONLY'}
+        cp={'candidate':CANDIDATE,'active':{'version':ACTIVE},'oldPlan':plan,'phase':'CANDIDATE_UPLOADED','keys':{'bridge':'PRIVATE_NEVER_OUTPUT'}}
+        (folder/'private-checkpoint.json').write_text(json.dumps(cp));(root/'fresh-plan.json').write_text(json.dumps(plan))
+        (folder/'calendar-worker.mjs').write_bytes(b'/* synthetic private candidate */')
+        for name in ['original','target']:
+            p=folder/name;p.mkdir();(p/'appsscript.json').write_text('{"oauthScopes":[]}');(p/'StagingBridge.gs').write_text('/* old */' if name=='original' else '/* identity hook */')
+        (folder/'target'/'CalendarIdentityBridge.gs').write_text('/* synthetic identity */')
+        import shutil
+        shutil.copytree(folder/'original',root/'bundle')
+        return folder,cp
+    def test_exact_candidate_and_unchanged_private_plan_are_read_only_proof(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder,cp=self.fixture(tmp);calls=[]
+            def read(path):calls.append(path);return {'body':(folder/'calendar-worker.mjs').read_bytes(),'contentType':'application/javascript','entrypoint':'worker.mjs'}
+            r=pending.candidate_proof(read,tmp,CANDIDATE,ACTIVE)
+            self.assertTrue(r['candidateCodeBytesMatchPrivateCheckpoint']);self.assertEqual(calls,['/content/v2']);self.assertEqual(r['localPlannedGasModules'],['CalendarIdentityBridge','StagingBridge']);self.assertFalse(r['liveGasSourceVerified']);self.assertNotIn('PRIVATE_NEVER_OUTPUT',json.dumps(r))
+    def test_different_uploaded_bytes_stop_before_plan_trust(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.fixture(tmp)
+            with self.assertRaisesRegex(pending.Stop,'CODE_MISMATCH'):pending.candidate_proof(lambda p:{'body':b'other','contentType':'application/javascript'},tmp,CANDIDATE,ACTIVE)
+    def test_unrelated_local_gas_change_is_not_approved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder,cp=self.fixture(tmp);(folder/'target'/'NhGatewayV2.gs').write_text('/* unreviewed */')
+            with self.assertRaisesRegex(pending.Stop,'UNRELATED_GAS'):pending.candidate_proof(lambda p:{'body':(folder/'calendar-worker.mjs').read_bytes(),'contentType':'application/javascript'},tmp,CANDIDATE,ACTIVE)
+    def test_changed_owner_plan_requires_review(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder,cp=self.fixture(tmp);(Path(tmp)/'fresh-plan.json').write_text('{}')
+            with self.assertRaisesRegex(pending.Stop,'OWNER_PLAN_CHANGED'):pending.candidate_proof(lambda p:{'body':(folder/'calendar-worker.mjs').read_bytes(),'contentType':'application/javascript'},tmp,CANDIDATE,ACTIVE)
+    def test_single_module_multipart_and_extra_module_rejection(self):
+        body=b'--synthetic\r\nContent-Disposition: form-data; name="worker.mjs"; filename="worker.mjs"\r\nContent-Type: application/javascript\r\n\r\nSYNTHETIC\r\n--synthetic--\r\n'
+        self.assertEqual(pending.code_bytes({'body':body,'contentType':'multipart/form-data; boundary=synthetic'}),b'SYNTHETIC')
+        bad=body.replace(b'filename="worker.mjs"',b'filename="other.mjs"')
+        with self.assertRaisesRegex(pending.Stop,'MODULE_UNCONFIRMED'):pending.code_bytes({'body':bad,'contentType':'multipart/form-data; boundary=synthetic'})
+
 if __name__=='__main__':unittest.main()

@@ -58,3 +58,8 @@ node --test tests/bls-google-subscription.test.cjs tests/calendar-google-api.tes
 새 tools/calendar_pending_review.py는 독립 표준라이브러리 도구로 고정된 기존 개발 Worker의 GET /deployments, /versions, /versions/UUID, /settings만 허용한다. 스크립트 원문과 비밀값 조회/모든 쓰기는 금지한다. 후보와 활성의 바인딩 차이 이름, provider ETag 비교 가능 여부, 기존 calendar-connect-*/private-checkpoint.json의 후보 일치 여부만 출력한다. 비공개 체크포인트 키와 바인딩값은 출력하지 않는다. ETag/메타데이터 일치를 실제 코드 바이트나 secret 일치로 간주하지 않는다. 응답과 체크포인트가 맞아도 readyForActivation은 false다. 먼저 후보 코드와 소유자 계획을 검토해야 한다. 기존키를 재생성·덮어쓰거나 오래된 활성화 도구를 무조건 재실행하지 않는다.
 
 Python명령 python -m unittest discover -s tests -p test_calendar_pending_review.py -v : 8 PASS. 이 결과는 합성시험이고 실제 후보 검토는 소유자 실행 대기다. 기존 관리 인증정보는 이 Codex 환경에 없어 다음 읽기 전용 검사만 기존 Cloud Shell에서 실행해야 한다.
+
+## 대기 후보 메타데이터 실검증 수신
+사용자 점검 결과: pending5687c074-e99d-4083-8473-29d1edea9915, 현재 활성 바로 다음 버전이며 활성/배포ID 유지, 기존 비공개 calendar 체크포인트 정확히1개 일치. 바인딩 변경 이름은 CALENDAR_IDENTITY_BRIDGE_KEY, GOOGLE_CALENDAR_ENABLED, GOOGLE_CALENDAR_ENCRYPTION_KEY이며 그 외 변경0. 코드ETag는 다르다. 이 결과를 코드 내용 검증이나 활성화 준비 완료로 간주하지 않는다.
+
+동일 도구에 --verify-code 읽기 전용 단계를 추가했다. 명시할 때만 기존 격리 Worker의 /content/v2를 읽어 메모리에서 multipart 단일 worker.mjs를 확인하고 기존 비공개 calendar-worker.mjs와 바이트 비교한다. 원문/키는 출력·저장하지 않는다. 기존 private checkpoint oldPlan과 fresh-plan, owner bundle과 original, target의 변경 모듈이 StagingBridge/CalendarIdentityBridge뿐인지, 인증manifest 불변을 함께 검토한다. 실제 GAS 원문/구성은 조회하지 않으므로 일치해도 liveGasSourceVerified=false 및 readyForActivation=false를 유지한다. 새로운 키/버전/배포/자동 롤백을 만들지 않는다. Python 회귀13 PASS. 실제 후보 바이트 대조 결과는 아직 대기다.
