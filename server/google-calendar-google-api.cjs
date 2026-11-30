@@ -58,6 +58,21 @@ function googleApi({clientId,clientSecret,fetchImpl=globalThis.fetch,timeoutMs=1
     pageToken=d.nextPageToken;
    }
   },
+  // Trusted-server subscription sync only. Not exposed by the personal calendar HTTP service.
+  subscriptionPage:async(accessToken,{calendarId,syncToken,pageToken}={})=>{
+   if(typeof calendarId!=='string'||!calendarId||calendarId.length>1024)throw failure('GOOGLE_RANGE_INVALID');
+   for(const value of [syncToken,pageToken])if(value!=null&&(typeof value!=='string'||!value||value.length>8192))throw failure('GOOGLE_RANGE_INVALID');
+   const u=new URL(CALENDAR+'/calendars/'+encodeURIComponent(calendarId)+'/events');
+   u.searchParams.set('maxResults','600');u.searchParams.set('showDeleted','true');
+   u.searchParams.set('singleEvents','false');
+   u.searchParams.set('fields','items(id,iCalUID,status,summary,start,updated,recurrence,recurringEventId),nextPageToken,nextSyncToken');
+   if(syncToken)u.searchParams.set('syncToken',syncToken);
+   if(pageToken)u.searchParams.set('pageToken',pageToken);
+   const d=await read(u.href,{headers:headers(accessToken)});
+   if(d.items==null)d.items=[];
+   if(!Array.isArray(d.items))throw failure('GOOGLE_RESPONSE_INVALID');
+   return d;
+  },
   events:async(accessToken,{calendarId,year,month,maxResults=300})=>{
    if(typeof calendarId!=='string'||!calendarId||!Number.isInteger(year)||!Number.isInteger(month)||month<1||month>12)throw failure('GOOGLE_RANGE_INVALID');
    const pad=n=>String(n).padStart(2,'0'),ym=year+'-'+pad(month),next=new Date(Date.UTC(year,month,1));

@@ -1,0 +1,39 @@
+# BLS Google Calendar 구독 연계 — 개발 검증
+
+상태: **PARTIAL / 미활성**. 기존 직접 BLS 수집기, 정기 GitHub 실행 위치, 정상 공개 자료는 그대로 유지한다. 이 문서는 Google 구독을 공식 대체 경로로 검증하는 독립 잔여과제다. 다른 메뉴 배포를 BLS 해결 완료로 표현하지 않는다.
+
+## 공식 근거와 실제 확인
+- BLS 공식 구독 안내 https://www.bls.gov/help/hlpiCAL.htm 에서 Google Calendar 사용자는 https://www.bls.gov/schedule/news_release/bls.ics 를 추가하도록 안내한다. 파일 일회성 가져오기와 URL 구독은 다르다.
+- Google 증분 동기화 지침 https://developers.google.com/workspace/calendar/api/guides/sync : 모든 페이지를 마친 뒤 nextSyncToken 저장, 취소 포함, 토큰410 시 전체 재조회.
+- 사용자: URL 구독 추가 완료. 연결 도구의 목록은 아직 BLS 캘린더를 반환하지 않았다. 등록 실패로 단정하지 않고 BLS 캘린더 ID 확인 대기. 개인 일정은 조회하지 않았다.
+- Google API 읽기 시각, 개별 이벤트 updated, Google의 원천 피드 갱신시각은 다르다. Google 구독 갱신 지연의 실제 상한은 미검증이며 실시간을 보장하지 않는다. 커뮤니티 글의 ‘24시간’을 서비스 보장으로 사용하지 않는다.
+
+## 변경 파일
+- server/google-calendar-google-api.cjs: 기존 인증/HTTPS/타임아웃/무리디렉션 처리 재사용. subscriptionPage 읽기 메서드만 추가. calendar.readonly 범위, 고정 Google API 호스트, 필요한 필드만 반환, 취소 tombstone 포함. 기존 개인 캘린더 DTO는 유지한다.
+- server/bls-google-subscription.cjs: 기존 공식 ICS 파서 재사용, UID 기반 비교 및 insert/update/cancel 델타. 전체 원본 파싱 성공 전 데이터 커밋 없음. Google 구독 URL이 서버 설정에서 확인된 고정 캘린더만 받는다. 이름만으로 출처를 확정하지 않는다.
+- tests/bls-google-subscription.test.cjs: 신규/변경/취소/중복/DST/불확실한 시간/페이징/410/실패 보존/만료/동시 변경/요청 합치기/호출 제한.
+
+## 안전한 서버 연결 계약 — 활성화 전 필요
+기존 신뢰 백엔드가 기존 MY INVEST 인증, 지정 사용자와 Google 연결, 읽기 전용 scope, 해당 캘린더 권한을 검증한 뒤에만 subscription.sync에 서버 액세스 토큰을 전달한다. 토큰을 브라우저·GitHub·로그에 기록하지 않는다. 이 모듈은 HTTP action을 추가하지 않으며 독자적으로 세션을 인증하지 않는다. 임의 클라이언트의 calendar ID나 confirmedUrl을 신뢰하면 안 된다.
+
+binding은 서버 전용이며 method=google-url-subscription, sourceUrl/confirmedUrl이 위 BLS 공식 URL과 정확히 일치해야 한다. 사용자가 Calendar 설정에서 확인한 실제 ID와 URL을 연결해야 하며 calendarList의 표시 이름은 증거가 아니다.
+
+store.read와 store.compareAndSwap(revision,nextState,changes)는 같은 사용자/캘린더에 격리된 **비공개** 저장소에서 원자적 버전 비교를 해야 한다. changes는 일정 insert/update/cancel만 포함한다. 저장 어댑터는 변경 일정과 cursor/UID↔provider ID 매핑 메타데이터만 한 트랜잭션으로 갱신한다. 정상 일정의 내용과 observedAt을 매 읽기마다 재작성하지 않는다. 현재 내구 저장 어댑터 및 live 백엔드 연결은 NOT_RUN이다.
+
+초기 상태는 기존 정상 스냅샷을 seed로 복제하며 원본 파일은 쓰지 않는다. Google 원시 응답/캘린더 ID/cursor는 공개하지 않는다. statusView는 마지막 정상 조회, 마지막 내용 변경, 마지막 시도, 기존 자료 수집 시각, 신뢰 상태만 반환한다. 실제 UI 배선과 운영 배포는 아직 하지 않았다.
+
+전체 페이지/유효 cursor가 확인되지 않으면 기존 이벤트와 cursor를 보존한다. 410의 전체 재조회에서 단순 누락된 항목은 취소로 확정하지 않고 reconciliation_required로 남긴다. 명시적 cancelled만 취소한다. 이후 확인된 항목은 누락 상태를 해제한다. 동시에 바뀐 저장소는 덮어쓰지 않는다. 최소5분 간격과 동일 요청 합치기를 적용하며 실제 갱신 주기를 이 값으로 보장하지 않는다.
+
+## 시험 구분
+- 합성 Node 회귀: 아래 명령 33 PASS. 기존 OAuth/사용자 격리/개인 캘린더/공통 투자 이벤트 회귀 포함. 일부 기존 파일은 자체 assert 스크립트이므로33은 Node runner 결과 단위다.
+- 실제 수집한 BLS102건을 Google 형태로 변환한 로컬 재생: 내용 변경0건, 원본 유지 PASS. **Google 실제102건 조회 성공이 아니다.**
+- 실제 Google BLS 조회, upstream 변경·취소 전파 및 갱신 지연 실측: NOT_RUN.
+- 새 브라우저 UI와 원격 CI: NOT_RUN. 기존 동작 시험을 신규 구현의 실환경 성공으로 계산하지 않는다.
+- 직접 GitHub BLS403은 미해결. Google 구독 검증 완료 전 기존 경로를 임의 비활성화하거나 공개 JSON을 대체하지 않는다.
+
+```sh
+node --test tests/bls-google-subscription.test.cjs tests/calendar-google-api.test.cjs tests/calendar-google-pagination.test.cjs tests/calendar-oauth-backend.test.cjs tests/calendar-google-auth.test.js tests/calendar-google-sync.test.js tests/economic-bls-parser.test.js tests/economic-collector.test.cjs tests/economic-calendar.test.js tests/invest-event-context.test.cjs
+```
+
+## 운영 보호 및 후속
+운영/개발 게시, GAS/Worker/Sheets/Properties, 기존 뉴스 예약, 공유 권한, NH·주문은 변경하지 않았다. 공식 BLS 문의 초안은 기존 release-readiness 보고서에 있으며 발송하지 않았다. 실제 BLS 캘린더 식별 후 그 캘린더만 제한된 읽기로 대조하고, Google 구독 갱신 지연을 확인한 뒤 활성화 범위를 제시한다. 임의 권한 확대·우회·반복 수집은 하지 않는다.
