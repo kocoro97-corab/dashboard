@@ -51,3 +51,10 @@ node --test tests/bls-google-subscription.test.cjs tests/calendar-google-api.tes
 현재 Codex 환경에는 CLOUDFLARE_ACCOUNT_ID/API_TOKEN 설정과 기존 /home/kocoro97/myinvest-v2-fresh-private-r2 체크아웃이 없다. 소유자의 기존 Cloud Shell에서 read-only preflight가 필요하며 값은 숨김 입력으로만 받는다. 실제 Google 토큰·배포·설정 변경은 이 검증에서 수행하지 않았다. 공개 메타데이터 확인과 비밀 설정의 실검증을 구분한다.
 
 기존 공개 소스 fea6d485b791705307e7104fdcff35beab2553e9의 tools/calendar_owner_preflight.py를 GitHub에서 재확인했다(동일 Git blob97e0e4761af0557783ff48850c862d5cd240f07f, SHA256 bf741da7a1b4a2df012f347c8ce5bba34020f1af71b584d9faa19b03cc89c2cf). 이 도구는 기존 Worker의 배포·설정·비밀 이름만 읽으며 값을 출력하지 않고, 실제 Google/NH 요청이나 비밀·설정 쓰기를 하지 않는다. 점검 PASS는 활성화 승인이나 Google 연결 PASS가 아니다.
+
+## 소유자 읽기 전용 점검 수신 및 다음 검토
+사용자 제공 실제 CALENDAR_OWNER_READ_ONLY_PREFLIGHT는 PASS다. 활성4d4f3cd7-02b5-427a-80aa-35217a5ce2cb, 최신 후보 미활성. 필수4개 설정의 존재·타입, nodejs_compat, 기존GATE, 소유자BUNDLE체크아웃/리비전,1시간세션 확인. Text client ID는 정상이며 secret false를 오류로 해석하지 않는다. 유일한 blocker PENDING_VERSION_REVIEW_REQUIRED다. 비밀값 유효성·실제Google동의·증분수신은 여전히 미검증이다.
+
+새 tools/calendar_pending_review.py는 독립 표준라이브러리 도구로 고정된 기존 개발 Worker의 GET /deployments, /versions, /versions/UUID, /settings만 허용한다. 스크립트 원문과 비밀값 조회/모든 쓰기는 금지한다. 후보와 활성의 바인딩 차이 이름, provider ETag 비교 가능 여부, 기존 calendar-connect-*/private-checkpoint.json의 후보 일치 여부만 출력한다. 비공개 체크포인트 키와 바인딩값은 출력하지 않는다. ETag/메타데이터 일치를 실제 코드 바이트나 secret 일치로 간주하지 않는다. 응답과 체크포인트가 맞아도 readyForActivation은 false다. 먼저 후보 코드와 소유자 계획을 검토해야 한다. 기존키를 재생성·덮어쓰거나 오래된 활성화 도구를 무조건 재실행하지 않는다.
+
+Python명령 python -m unittest discover -s tests -p test_calendar_pending_review.py -v : 8 PASS. 이 결과는 합성시험이고 실제 후보 검토는 소유자 실행 대기다. 기존 관리 인증정보는 이 Codex 환경에 없어 다음 읽기 전용 검사만 기존 Cloud Shell에서 실행해야 한다.
