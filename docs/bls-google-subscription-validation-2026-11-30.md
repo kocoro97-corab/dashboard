@@ -28,7 +28,7 @@ store.read와 store.compareAndSwap(revision,nextState,changes)는 같은 사용�
 - 합성 Node 회귀: 아래 명령 33 PASS. 기존 OAuth/사용자 격리/개인 캘린더/공통 투자 이벤트 회귀 포함. 일부 기존 파일은 자체 assert 스크립트이므로33은 Node runner 결과 단위다.
 - 실제 수집한 BLS102건을 Google 형태로 변환한 로컬 재생: 내용 변경0건, 원본 유지 PASS. **Google 실제102건 조회 성공이 아니다.**
 - 실제 Google BLS 조회, upstream 변경·취소 전파 및 갱신 지연 실측: NOT_RUN.
-- 새 브라우저 UI와 원격 CI: NOT_RUN. 기존 동작 시험을 신규 구현의 실환경 성공으로 계산하지 않는다.
+- 기존 OAuth 부트스트랩 합성 브라우저: 1440/690/344px PASS. 콜백 쿠키 왕복·삭제, URL 세션 토큰 노출 없음. 실제 Google/NH 호출0. 구독 전용 UI 배선과 원격 CI는 NOT_RUN. 기존 동작 시험을 신규 구현의 실환경 성공으로 계산하지 않는다.
 - 직접 GitHub BLS403은 미해결. Google 구독 검증 완료 전 기존 경로를 임의 비활성화하거나 공개 JSON을 대체하지 않는다.
 
 ```sh
@@ -37,3 +37,5 @@ node --test tests/bls-google-subscription.test.cjs tests/calendar-google-api.tes
 
 ## 운영 보호 및 후속
 운영/개발 게시, GAS/Worker/Sheets/Properties, 기존 뉴스 예약, 공유 권한, NH·주문은 변경하지 않았다. 공식 BLS 문의 초안은 기존 release-readiness 보고서에 있으며 발송하지 않았다. 실제 BLS 캘린더 식별 후 그 캘린더만 제한된 읽기로 대조하고, Google 구독 갱신 지연을 확인한 뒤 활성화 범위를 제시한다. 임의 권한 확대·우회·반복 수집은 하지 않는다.
+
+코드 검증 커밋: 645c1404db0ad52ea095c1cf9d4ce7cfddbb1e76. Node33 PASS 및 OAuth 브라우저3폭 PASS. 원격 push/PR/게시·실제 백엔드 활성화 없음.
