@@ -1,7 +1,8 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
 const source=fs.readFileSync('js/app-shell.js','utf8');
-function fixture(){
+function fixture(privateReports=false){
+ const activity=[];
  const createNode=()=>{
   const node={style:{},children:[],dataset:{},textContent:'',attrs:{},classList:{add(){},remove(){},toggle(){}},
    append(...children){this.children.push(...children)},replaceChildren(...children){this.children=children},
@@ -16,23 +17,24 @@ function fixture(){
  });
  let auth='session',authObserver,afterRefresh,clearCalls=0,refreshCalls=0,now=0,pausedUntil=0,timerId=0,sessionRemaining=3600000;const timers=new Map();
  const context=vm.createContext({
+  ...(privateReports?{MYInvestIdlePrefetch:{create:({state})=>({cancel(){},clear(){},capacity(){},suspend(){},hold:()=>()=>{},armAccount:()=>activity.push('arm'),schedule:page=>activity.push('schedule:'+page),resume:()=>activity.push('enabled:'+state().enabled)})},MYInvestMarketSavedPanelV1:{mount:(_host,page)=>{activity.push('saved:'+page);return null}},MYInvestCoachSourceV1:{clear:()=>activity.push('clear:coach')},MYInvestStrategyPerformanceSourceV1:{clear:()=>activity.push('clear:performance')}}:{}),
   ...listeners(windowListener),sessionLeftMs:()=>sessionRemaining,
   setTimeout:(fn,ms)=>{const id=++timerId;timers.set(id,{fn,at:now+ms});return id},clearTimeout:id=>timers.delete(id),
   DashboardTransport:{readState:()=>({pausedMs:Math.max(0,pausedUntil-now)})},
   document:{...listeners(documentListener),readyState:'complete',createElement:createNode,hidden:false},
   MutationObserver:class {constructor(cb){authObserver=cb}observe(){}},
   $:id=>id==='appContainer'?app:null,LS:()=>auth,clock(){},startTimers(){},location:{},history:{},
-  AppRouter:{routes:['home'],create:({onChange})=>({start:()=>{auth&&onChange({page:'home',path:'/home'})},go:path=>onChange({page:path.slice(1),path}),stop(){}})},
+  AppRouter:{routes:privateReports?['home','performance','coach']:['home'],create:({onChange})=>({start:()=>{auth&&onChange({page:'home',path:'/home'})},go:path=>onChange({page:path.slice(1),path}),stop(){}})},
   AppContext:{create:()=>({authenticated:()=>!!auth,development:()=>true,publicConnected:()=>true,clear:()=>clearCalls++,state:()=>({})})},
   DashboardPages:{
    button:createNode,node:(_tag,value)=>Object.assign(createNode(),{textContent:value}),setText:(el,text)=>el.textContent=text,
    setAttr:(el,k,v)=>el.setAttribute(k,v),
-   create:()=>({mount(){},refresh:()=>{refreshCalls++;return new Promise(r=>afterRefresh=r)},unmount(){},getStatus:()=>({})})
+   create:name=>({mount(){},unmount(){if(privateReports)activity.push('unmount:'+name)},resume(){if(privateReports)activity.push('resume:'+name)},refresh:()=>{refreshCalls++;return new Promise(r=>afterRefresh=r)},getStatus:()=>({})})
   }
  });
  vm.runInContext('window=globalThis; function manualRefresh(){}',context);
  vm.runInContext(source,context);
- return {shell:context.DashboardShell,windowListener,documentListener,main,timers,calls:()=>refreshCalls,expire:()=>{sessionRemaining=0},
+ return {activity,shell:context.DashboardShell,windowListener,documentListener,main,timers,calls:()=>refreshCalls,expire:()=>{sessionRemaining=0},
   defer:ms=>{pausedUntil=now+ms;for(const fn of windowListener.get('myinvest:public-read-deferred')||[])fn()},
   advance:ms=>{now+=ms;for(const [id,t] of [...timers])if(t.at<=now){timers.delete(id);t.fn()}},logout:()=>{
   auth=null;app.style.display='none';authObserver();
@@ -81,4 +83,17 @@ test('a deferred retry cannot use an expired or replaced session',async()=>{
   const f=fixture();f.shell.start();f.complete();await tick();f.defer(60000);invalidate(f);f.advance(60025);await tick();
   assert.equal(f.calls(),1);assert.equal(f.timers.size,0);f.logout();
  }
+});
+
+test('private routes do not mount public saved panels, warm an account or re-run shell resume; logout clears both sources',async()=>{
+ const f=fixture(true);f.shell.start();f.complete();await tick();
+ assert.ok(f.activity.includes('saved:home'));assert.ok(f.activity.includes('schedule:home'));
+ for(const name of ['performance','coach']){
+  f.activity.length=0;f.shell.navigate('/'+name);f.complete({dataState:'unavailable'});await tick();
+  for(const fn of f.windowListener.get('pageshow'))fn({type:'pageshow',persisted:true});await tick();
+  f.defer(100);f.advance(200);await tick();
+  assert.deepEqual(f.activity.filter(x=>/^(arm|saved:|resume:|schedule:)/.test(x)),[]);
+  assert.equal(f.main.children.at(-2).children.at(-1).attrs['data-phase'],'unavailable');
+ }
+ f.logout();assert.deepEqual(f.activity.slice(-3),['unmount:coach','clear:coach','clear:performance']);
 });

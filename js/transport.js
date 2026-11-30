@@ -32,7 +32,7 @@
   }
   function isRelay(){return config().mode==='relay'}
   // Shared physical read budget. Auth and reviewed writes are never replayed.
-  const reads=new Set(['publicFetch','nhQuotes','nhExternalQuotes','nhAccounts','externalHoldings','externalHistory','externalAccounts','googleCalendarStatus','googleCalendarList','googleCalendarEvents','privateMorningBriefing']);
+  const reads=new Set(['publicFetch','nhQuotes','nhExternalQuotes','nhAccounts','externalHoldings','externalHistory','externalAccounts','googleCalendarStatus','googleCalendarList','googleCalendarEvents','privateMorningBriefing','strategyPerformanceV1','personalCoachV1']);
   const waiting=[],running=new Set(),publicPending=new Map();let epoch=0,sharedEpoch=0,accountEpoch=0,completed=0,cancelled=0,pauseUntil=0,pauseTimer=null,throttleUntil=0,sharedPromotions=0,sharedJoins=0,maxQueueWaitMs=0,maxPhysicalReadMs=0;
   const readClock=()=>root.performance?.now?.()??Date.now();
   // Anonymous in-memory latency only: no URLs, tokens, account data, or payloads.
@@ -131,7 +131,16 @@
   }
   const accountSession=c=>c?.devSession===true&&c?.persistentRelay===true&&c?.accountReads===true&&typeof LS==='function'&&LS('invest_is_admin')==='true'&&LS('invest_password_change')!==true;
   const PRIVATE_ENDPOINT='https://myinvest-v2-private-original-preview.kocoro97.workers.dev/api';
+  const investmentAction=action=>action==='strategyPerformanceV1'||action==='personalCoachV1';
+  const investmentPrimary='https://myinvest-v2-dev-relay.kocoro97.workers.dev/api';
+  function investmentReadAllowed(c){
+    return c.mode==='relay'&&c.devSession===true&&c.persistentRelay===true&&c.endpoint===investmentPrimary&&root.MYINVEST_PERSISTENT_RELAY?.profile==='isolated'&&root.MYINVEST_PERSISTENT_RELAY?.endpoint===investmentPrimary&&c.investmentReads===true&&/^[a-f0-9]{32}$/.test(c.investmentReadRevision||'')&&c.connectionPending!==true&&accountSession(c);
+  }
   function requestEndpoint(c,data,options){
+    if(investmentAction(data.action)){
+      if(!investmentReadAllowed(c))throw failure('INVESTMENT_READ_UNAVAILABLE');
+      return investmentPrimary+'/investment-read-v1';
+    }
     const probe=options.privateBriefingProbe===true;
     const privateRead=data.action==='privateMorningBriefing';
     const ownerAuth=c.privateBriefings===true&&['login','logout'].includes(data.action);
@@ -145,6 +154,7 @@
     const c=config();options=options||{};
     if(options.sessionAccountRead===true&&!(c.mode==='relay'&&payload.action==='nhAccounts'&&accountSession(c)&&typeof payload.token==='string'&&payload.token===LS('invest_session_token')))throw failure('AUTH_REQUIRED');
     if((payload?.action==='privateMorningBriefing'||options.privateBriefingProbe===true)&&(c.mode!=='relay'||options.privateBriefingProbe===true&&payload.token!=null))throw failure('RELAY_CONFIG_INVALID');
+    if(investmentAction(payload?.action)&&(!investmentReadAllowed(c)||Object.keys(payload).sort().join(',')!=='action,token'||typeof payload.token!=='string'||payload.token!==LS('invest_session_token')))throw failure('INVESTMENT_READ_UNAVAILABLE');
     if(c.mode==='direct')return root.fetch(MYP(),{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(payload),signal:options.signal});
     const data={...payload},headers={'Content-Type':'application/json'};
     if(c.devAccessCode!=null){
@@ -164,8 +174,8 @@
     const queued=reads.has(data.action),primaryEndpoint=c.endpoint,endpoint=requestEndpoint(c,data,options),generation=epoch,sharedGeneration=sharedEpoch,token=payload.token,route=root.location?.hash,access=c.devAccessCode;
     const sharedPublic=queued&&data.action==='publicFetch'&&options.sharedPublic===true&&c.devSession===true&&c.publicMarket===true&&['sectors','news'].includes(options.sharedTag)&&isSharedPublicUrl(data.url,options.sharedTag)&&!options.signal;
     if(options.sharedPublic===true&&!sharedPublic)throw failure('RELAY_CONFIG_INVALID');
-    const accountRead=options.sessionAccountRead===true,accountGeneration=accountEpoch;
-    const current=()=>(accountRead?accountGeneration===accountEpoch&&accountSession(c):sharedPublic?sharedGeneration===sharedEpoch:generation===epoch&&route===root.location?.hash)&&c===root.MYINVEST_TRANSPORT_CONFIG&&c.endpoint===primaryEndpoint&&c.mode==='relay'&&c.devAccessCode===access&&!options.signal?.aborted&&(token==null||token===(typeof LS==='function'?LS('invest_session_token'):null));
+    const accountRead=options.sessionAccountRead===true,accountGeneration=accountEpoch,investmentRevision=c.investmentReadRevision;
+    const current=()=>(accountRead?accountGeneration===accountEpoch&&accountSession(c):sharedPublic?sharedGeneration===sharedEpoch:generation===epoch&&route===root.location?.hash)&&c===root.MYINVEST_TRANSPORT_CONFIG&&c.endpoint===primaryEndpoint&&c.mode==='relay'&&c.devAccessCode===access&&(!investmentAction(data.action)||investmentReadAllowed(c)&&c.investmentReadRevision===investmentRevision)&&!options.signal?.aborted&&(token==null||token===(typeof LS==='function'?LS('invest_session_token'):null));
     const send=()=>{
       const controller=queued&&typeof root.AbortController==='function'?new root.AbortController():null;
       const timer=controller&&root.setTimeout?root.setTimeout(()=>controller.abort(),35000):null;
@@ -185,7 +195,7 @@
     })
       .finally(()=>{if(timer!==null)root.clearTimeout(timer)});
     };
-    return queued?enqueueRead(send,current,options.signal,c.persistentRelay===true?2:1,sharedPublic?options.sharedTag:null,accountRead,data.action==='publicFetch'?options.waitForCooldown!==false:true):send();
+    return queued?enqueueRead(send,current,options.signal,c.persistentRelay===true?2:1,sharedPublic?options.sharedTag:null,accountRead,investmentAction(data.action)?false:data.action==='publicFetch'?options.waitForCooldown!==false:true):send();
   }
 
   async function publicRead(url,options){

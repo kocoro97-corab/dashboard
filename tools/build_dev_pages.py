@@ -24,7 +24,7 @@ def fixed_relay(value):
 
 
 def build(output, root=ROOT, relay_endpoint=None, *, use_public_config=True, public_data=None,
-          source_branch='feat/nh-integration-v2', source_revision=None, private_briefing_endpoint=None):
+          source_branch='feat/nh-integration-v2', source_revision=None, private_briefing_endpoint=None, include_investment_read_adapter=False):
     # Only the original V2 branch and this specific isolated performance review
     # may identify the source of a development Pages artifact.
     if source_branch not in ('feat/nh-integration-v2','fix/visible-first-market-20261125','fix/visible-first-data-20261125','fix/relay-timing-diagnostics-20261125','fix/relay-retry-isolation-preview-20261126','feat/mobile-sector-news-calendar-ui-20261126','fix/verified-query-performance-20261126','feat/private-original-briefing-read-20261126','fix/validated-candidate-20261129'):
@@ -78,7 +78,7 @@ def build(output, root=ROOT, relay_endpoint=None, *, use_public_config=True, pub
     text = text.replace(marker, '<script defer src="js/dev_ocr.js?v=2-lazy"></script>\n'+marker)
     # Only the isolated development artifact receives the optional manual strategy
     # comparator. Production index.html, NEWS/PR#8 and live endpoints stay untouched.
-    strategy_anchor = '<script defer src="js/page-strategy.js?v=8-risk-decimal"></script>'
+    strategy_anchor = '<script defer src="js/page-strategy.js?v=10-coach"></script>'
     if text.count(strategy_anchor) != 1:
         raise ValueError('DEV_STRATEGY_ANCHOR_CHANGED')
     strategy_optional_modules = (
@@ -91,10 +91,20 @@ def build(output, root=ROOT, relay_endpoint=None, *, use_public_config=True, pub
         'five-minute-reference-panel-v1.js',
         'strategy-scenario-compare-panel-v1.js',
     )
+    if type(include_investment_read_adapter) is not bool:
+        raise ValueError('DEV_INVESTMENT_ADAPTER_FLAG_INVALID')
+    if include_investment_read_adapter:
+        if source_branch != 'fix/validated-candidate-20261129' or relay_endpoint != 'https://myinvest-v2-dev-relay.kocoro97.workers.dev/api':
+            raise ValueError('DEV_INVESTMENT_ADAPTER_PROFILE_INVALID')
+        # Package code only: endpoint and authority are not set by this builder.
+        local_assets = ('investment-read-source-v1.js','investment-read-dev-binding-v1.js','dev-investment-read-v1.js')
+        text = text.replace(strategy_anchor, ''.join(
+            '<script defer src="js/' + name + '?v=1"></script>\n' for name in local_assets
+        ) + strategy_anchor)
     compare_scripts = ''.join('<script defer src="js/' + name + '?v=1"></script>\n'
                               for name in strategy_optional_modules)
     text = text.replace(strategy_anchor, compare_scripts + strategy_anchor)
-    shell_anchor='<script defer src="js/app-shell.js?v=7-account-lifecycle"></script>'
+    shell_anchor='<script defer src="js/app-shell.js?v=10-joint"></script>'
     if text.count(shell_anchor)!=1:raise ValueError('DEV_SHELL_ANCHOR_CHANGED')
     text=text.replace(shell_anchor, '<script defer src="js/market-saved-panel-v1.js?v=1"></script>\n<script defer src="js/resource-monitor-view-v1.js?v=1"></script>\n<script defer src="js/resource-monitor-panel-v1.js?v=1"></script>\n<script defer src="js/page-diagnostics.js?v=7-storage"></script>\n<script defer src="js/view-idle-preload.js?v=1"></script>\n'+shell_anchor)
     auth_anchor = '<script defer src="js/auth.js?v=16-account-lifecycle"></script>'

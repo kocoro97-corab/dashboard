@@ -6,7 +6,7 @@ const {background}=require('./collection-cadence-v1.cjs');
 const MIN=60000;
 const int=(v,min,max)=>Number.isSafeInteger(v)&&v>=min&&v<=max;
 const markets=['KR','US'];
-function createCollectionHost(storage,{runtime,pipelineDeps,loadCloseInput,loadQuoteInput,loadMacroInput,newsTargets,sectorAnalysis,newsSectorLink,candidateDiscovery,discoveredStrategy,verifyQuote,router,monitor,windowFor,limits,now=Date.now,pollMs=MIN,allowStart=false}={}){
+function createCollectionHost(storage,{runtime,pipelineDeps,loadCloseInput,loadQuoteInput,loadMacroInput,newsTargets,sectorAnalysis,newsSectorLink,candidateDiscovery,discoveredStrategy,personalCoach,verifyQuote,router,monitor,windowFor,limits,now=Date.now,pollMs=MIN,allowStart=false}={}){
  if(typeof runtime?.pipeline!=='function'||typeof runtime?.quoteTick!=='function'||typeof loadCloseInput!=='function'||typeof loadQuoteInput!=='function'||typeof verifyQuote!=='function'||typeof router?.refreshEvaluation!=='function'||typeof router?.restoreEvaluation!=='function'||typeof monitor?.refresh!=='function'||typeof windowFor!=='function'||typeof now!=='function'||!int(pollMs,1000,MIN)||typeof allowStart!=='boolean')throw Error('HOST_CONFIG');
  if(loadMacroInput!==undefined&&(typeof loadMacroInput!=='function'||typeof runtime.macroTick!=='function'))throw Error('HOST_MACRO_CONFIG');
  if(newsTargets!==undefined&&(!Array.isArray(newsTargets)||newsTargets.length>20||typeof runtime.newsTick!=='function'))throw Error('HOST_NEWS_CONFIG');
@@ -14,6 +14,7 @@ function createCollectionHost(storage,{runtime,pipelineDeps,loadCloseInput,loadQ
  if(newsSectorLink!==undefined&&(typeof newsSectorLink?.tick!=='function'||typeof newsSectorLink?.loadInput!=='function'))throw Error('HOST_LINK_CONFIG');
  if(candidateDiscovery!==undefined&&(typeof candidateDiscovery?.tick!=='function'||typeof candidateDiscovery?.loadInput!=='function'))throw Error('HOST_DISCOVERY_CONFIG');
  if(discoveredStrategy!==undefined&&(typeof discoveredStrategy?.tick!=='function'||typeof discoveredStrategy?.loadInput!=='function'))throw Error('HOST_STRATEGY_CONFIG');
+ if(personalCoach!==undefined&&(typeof personalCoach?.tick!=='function'||!int(personalCoach.gapMs,MIN,24*60*MIN)))throw Error('HOST_COACH_CONFIG');
  const retentionTargets=structuredClone(newsTargets??[]);
  const pipeline=runtime.pipeline(pipelineDeps),lanes={},newsByMarket={KR:[],US:[],GLOBAL:[]};let restored=false;
  const lane=(name,kind,gapMs,run)=>{const maxMs=limits?.[name];if(!int(maxMs,1,300000))throw Error('HOST_LIMIT');lanes[name]={kind,gapMs,maxMs,failureMs:Math.max(gapMs,5*MIN),run};};
@@ -37,6 +38,7 @@ function createCollectionHost(storage,{runtime,pipelineDeps,loadCloseInput,loadQ
    const results=await Promise.allSettled(tasks);return {complete:!signal.aborted&&results.every(r=>r.status==='fulfilled'&&r.value?.status==='swept'),settled:true};
   }};
  }
+ if(personalCoach)lane('personalCoach','ordinary',personalCoach.gapMs,async({signal})=>{const result=await personalCoach.tick({signal});return {complete:!signal.aborted&&['ready','idle'].includes(result?.status),settled:true};});
  lane('evaluation','ordinary',5*MIN,async({signal})=>{if(!restored){await router.restoreEvaluation();restored=true;}if(signal.aborted)return {complete:false};return {complete:await router.refreshEvaluation()===true,settled:true};});
  lane('resources','ordinary',5*MIN,async({signal})=>{if(signal.aborted)return {complete:false};const result=await monitor.refresh();return {complete:Array.isArray(result)&&result.every(x=>x===true),settled:true};});
  const supervisor=createLaneSupervisor(storage,{lanes,now});let controller=null,timer=null;const active=new Map(),last=new Map();

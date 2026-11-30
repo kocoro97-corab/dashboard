@@ -1,0 +1,28 @@
+.icv1{display:grid;gap:14px;min-width:0;line-height:1.55}
+.icv1,.icv1 *{box-sizing:border-box}
+.icv1 h2,.icv1 h3,.icv1 p,.icv1 dl,.icv1 ul{margin:0}
+.icv1 h2{font-size:1.05rem;margin-bottom:6px}
+.icv1 h3{font-size:.94rem}
+.icv1 .icv1-muted{color:var(--muted);font-size:.9rem}
+.icv1 a{display:inline-flex;align-items:center;justify-self:start;min-height:44px;color:#9dcaff;text-underline-offset:.2em}
+.icv1 :focus-visible{outline:2px solid #9dcaff;outline-offset:2px}
+.icv1 .icv1-panel,.icv1 .icv1-card{min-width:0;overflow-wrap:anywhere;border:1px solid var(--line);border-radius:10px}
+.icv1 .icv1-panel{background:var(--panel);padding:clamp(10px,2vw,18px);display:grid;gap:8px}
+.icv1 .icv1-card{background:var(--panel2);padding:10px;display:grid;align-content:start;gap:8px}
+.icv1 .icv1-filters{min-inline-size:0;border:0;margin:8px 0 0;padding:0}
+.icv1 .icv1-filters legend{margin-bottom:5px;font-weight:700}
+.icv1 .icv1-filters,.icv1 .icv1-grid,.icv1 .icv1-currency,.icv1 .icv1-content{display:grid;gap:8px;min-width:0}
+.icv1 .icv1-filters{grid-template-columns:repeat(3,minmax(0,1fr))}
+.icv1 .icv1-filters label{display:grid;gap:4px;min-width:0}
+.icv1 .icv1-filters select{width:100%;max-width:100%;min-height:44px;padding:5px 7px;border:1px solid var(--line);border-radius:7px;background:var(--panel2);color:var(--text);font:inherit}
+.icv1 .icv1-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,16.5rem),1fr));list-style:none;padding:0}
+.icv1 .icv1-detail{padding-inline-start:18px}
+.icv1 .icv1-card dl{display:grid;gap:4px 8px;grid-template-columns:repeat(auto-fit,minmax(min(100%,6.5rem),1fr))}
+.icv1 .icv1-card dt{color:var(--muted);font-size:.8rem}
+.icv1 .icv1-card dd{margin:0;font-weight:650;font-variant-numeric:tabular-nums}
+.icv1 .icv1-card summary{cursor:pointer;min-height:44px;align-content:center}
+@media(max-width:550px){.icv1 .icv1-filters{grid-template-columns:repeat(2,minmax(0,1fr))}.icv1 .icv1-filters label:last-child{grid-column:1/-1}}
+@media(max-width:330px){.icv1 .icv1-filters{grid-template-columns:minmax(0,1fr)}}
+.icv1 .icv1-paging{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.icv1 .icv1-paging button{min-height:44px;padding:4px 10px;border:1px solid var(--line);border-radius:7px;background:var(--panel2);color:var(--text);font:inherit}
+.icv1 .icv1-paging button:disabled{opacity:.65;cursor:default}

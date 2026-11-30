@@ -8,11 +8,11 @@
   const positive = value => Number.isFinite(value) && value > 0;
   const mean = values => values.reduce((sum, value) => sum + value / values.length, 0);
 
-  function analyze({ mode, bars, capital, riskPct = 1, maxAllocationPct = 25, lotSize = 1, interval } = {}) {
+  function analyzeCore({ mode, bars, capital, riskPct = 1, maxAllocationPct = 25, lotSize = 1, interval } = {}, referenceOnly = false) {
     const profile = Object.hasOwn(profiles, mode) ? profiles[mode] : null;
-    if (!profile || !Array.isArray(bars) || bars.length > 2000 || !positive(capital) ||
+    if (!profile || !Array.isArray(bars) || bars.length > 2000 || (!referenceOnly && (!positive(capital) ||
         !positive(riskPct) || riskPct > 100 || !positive(maxAllocationPct) || maxAllocationPct > 100 ||
-        !Number.isSafeInteger(lotSize) || lotSize < 1 ||
+        !Number.isSafeInteger(lotSize) || lotSize < 1)) ||
         !(mode === 'day' ? ['1m', '5m', '15m', '30m', '1h'].includes(interval) : interval === '1d')) {
       return { status: 'invalid', reason: 'INVALID_INPUT' };
     }
@@ -59,15 +59,15 @@
     const riskPerUnit = entry - stop;
     const target = entry + riskPerUnit * profile.minimumRewardRisk;
     const rewardRisk = (target - entry) / riskPerUnit;
-    const limit = Math.min(capital * (riskPct / 100) / riskPerUnit, capital * (maxAllocationPct / 100) / entry);
-    const quantity = Math.floor(limit / lotSize) * lotSize;
+    const limit = referenceOnly ? null : Math.min(capital * (riskPct / 100) / riskPerUnit, capital * (maxAllocationPct / 100) / entry);
+    const quantity = referenceOnly ? null : Math.floor(limit / lotSize) * lotSize;
     if (![fast, slow, momentumPct, atr, volumeRatio ?? 0, turnoverRatio ?? 0].every(Number.isFinite)) {
       return { status: 'invalid', reason: 'NUMERIC_OVERFLOW' };
     }
-    const plan = riskPerUnit > 0 && Number.isFinite(target) && Number.isFinite(rewardRisk) && Number.isSafeInteger(quantity)
-      ? { entry, stop, target, rewardRisk, quantity, estimatedRisk: quantity * riskPerUnit, allocatedCapital: quantity * entry }
+    const plan = riskPerUnit > 0 && Number.isFinite(target) && Number.isFinite(rewardRisk) && (referenceOnly || Number.isSafeInteger(quantity))
+      ? referenceOnly ? { entry, stop, target, rewardRisk } : { entry, stop, target, rewardRisk, quantity, estimatedRisk: quantity * riskPerUnit, allocatedCapital: quantity * entry }
       : null;
-    if (!plan || plan.quantity === 0) risks.push('POSITION_UNAVAILABLE');
+    if (!plan || (!referenceOnly && plan.quantity === 0)) risks.push('POSITION_UNAVAILABLE');
     const evidence = [];
     if (trend === 'up') evidence.push('PRICE_ABOVE_FAST_ABOVE_SLOW');
     if (last.c > resistance) evidence.push('PRIOR_RANGE_BREAKOUT');
@@ -78,7 +78,9 @@
       evidence, risks, plan };
   }
 
-  const api = Object.freeze({ analyze });
+  const analyze = input => analyzeCore(input);
+  const analyzeReference = input => analyzeCore(input, true);
+  const api = Object.freeze({ analyze, analyzeReference });
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.WorkTradingStrategy = api;
 })(globalThis);

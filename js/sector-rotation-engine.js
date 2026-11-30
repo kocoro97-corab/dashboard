@@ -150,8 +150,12 @@ function memberRank(members,{minimum=3}={}){
  // Relative ranking within this verified SAMPLE only. No all-market leader claim.
  const ascending=[...valid].sort((a,b)=>a.changePct-b.changePct||b.turnover-a.turnover);
  const descending=[...valid].sort((a,b)=>b.changePct-a.changePct||b.turnover-a.turnover);
- return {status:'sample-only',leaders:descending.slice(0,5),laggards:ascending.slice(0,5),
-  count:valid.length,note:'검증된 표본 내 상승률·거래대금 보조 비교 · 주도주 확정 아님'};
+ // Compare symmetric tails without labeling the same member or equal-
+ // return boundary as both strong and weak in a small/flat sample.
+ let n=0;
+ for(;n<Math.min(5,Math.floor(valid.length/2));n++)if(descending[n].changePct<=ascending[n].changePct)break;
+ return {status:'sample-only',leaders:descending.slice(0,n),laggards:ascending.slice(0,n),
+  count:valid.length,note:'검증된 표본 내 등락률 상·하위 비교(중복 제외) · 주도주 확정 아님'};
 }
 function assess({market,benchmark,candidates=[],nowDay=null}={}){
  if(!ALLOWED_MARKETS.has(market)||!Array.isArray(candidates)||candidates.length>150)throw Error('SECTOR_INPUT_INVALID');

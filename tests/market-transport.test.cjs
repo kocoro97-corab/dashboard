@@ -299,7 +299,7 @@ test('legacy market cards show missing comparisons without inventing a price cha
  // sess is a lexical binding; assigning ctx.sess does not replace it.
  // Exercise the comparison display independently of the host's wall-clock hour.
  const f=setup();vm.runInContext("CFG.KR=CFG.US=[{id:'x',y:'ABC',vis:1,name:'test'}];Q.ABC={p:100,prev:null}",f.ctx);
- f.ctx.NHF={};
+ f.ctx.Date=class extends Date {getHours(){return 12;}};f.ctx.NHF={};
  f.ctx.renderCards();
  assert.match(f.ctx.$('cards').innerHTML,/등락 미확인/);
  assert.doesNotMatch(f.ctx.$('cards').innerHTML,/NaN|Infinity|∞|\+0%/);
