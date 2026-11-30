@@ -44,3 +44,10 @@ node --test tests/bls-google-subscription.test.cjs tests/calendar-google-api.tes
 
 ## 실제 조회 후 남은 연결 단계
 기존 서버 Google OAuth 연결의 읽기 전용 토큰으로, 권한 검증된 고정 BLS 캘린더의 Calendar API `events.list`를 읽어 원본 iCalUID/updated/nextSyncToken이 실제 제공되는지 검증해야 한다. 현재 Codex Calendar 연결 도구의 토큰을 추출·재사용하지 않는다. 이 단계와 비공개 CAS 저장소 연결이 완료되지 않아 기존 GitHub 자동 수집 실행 위치 및 공개 자료를 변경하지 않았다. 기준4건은 변경0건으로 확인되므로 재작성하지 않았다. 성공한 Google 조회시각을 BLS 원천 갱신시각으로 바꾸지 않았다. 실제 Google 신규/수정/취소 전파는 공식 원천의 실제 변화가 관측될 때 별도 확인하며, 테스트 목적으로 원천/구독 일정을 수정하지 않는다.
+
+## 기존 개발 서버 실환경 준비 상태 확인
+2026-11-30 appVersion 읽기: success=true, freshTestEnvironment=true, testEnvironment=nh-staging. developmentGoogleCalendarOverlayVersion, developmentGoogleCalendarReadOnly, calendarIdentityVersion, calendarIdentityConfigured 네 필드는 모두 응답에 없었다. null을 잘못된 OAuth 자격증명이나 Google 구독 실패로 해석하지 않는다. 현재 프런트엔드는 readOnly===true일 때만 Google 연결을 켜므로 이 응답으로 연결 준비 PASS를 판정할 수 없다.
+
+현재 Codex 환경에는 CLOUDFLARE_ACCOUNT_ID/API_TOKEN 설정과 기존 /home/kocoro97/myinvest-v2-fresh-private-r2 체크아웃이 없다. 소유자의 기존 Cloud Shell에서 read-only preflight가 필요하며 값은 숨김 입력으로만 받는다. 실제 Google 토큰·배포·설정 변경은 이 검증에서 수행하지 않았다. 공개 메타데이터 확인과 비밀 설정의 실검증을 구분한다.
+
+기존 공개 소스 fea6d485b791705307e7104fdcff35beab2553e9의 tools/calendar_owner_preflight.py를 GitHub에서 재확인했다(동일 Git blob97e0e4761af0557783ff48850c862d5cd240f07f, SHA256 bf741da7a1b4a2df012f347c8ce5bba34020f1af71b584d9faa19b03cc89c2cf). 이 도구는 기존 Worker의 배포·설정·비밀 이름만 읽으며 값을 출력하지 않고, 실제 Google/NH 요청이나 비밀·설정 쓰기를 하지 않는다. 점검 PASS는 활성화 승인이나 Google 연결 PASS가 아니다.
