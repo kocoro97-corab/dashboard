@@ -1,0 +1,39 @@
+'use strict';
+const {test}=require('node:test'),assert=require('node:assert/strict');
+const codec=require('../js/public-daily-technical-record-v1.js'), indicators=require('../js/public-technical-indicators-v1.js');
+const now=Date.parse('2026-11-17T03:10:00Z');
+const stock=()=>{
+ const bars=Array.from({length:85},(_,i)=>({t:now-(86-i)*86400000,o:10,h:22+i,l:9,c:10+i,v:100+i}));
+ const a={symbol:'AAPL',provider:'AAPL',currency:'USD',exchange:'NMS',basis:'unspecified',sessionProof:{status:'unavailable'},
+  startedAt:now-500,receivedAt:now,observedAt:bars.at(-1).t,bars,analysisVersion:indicators.VERSION};
+ return {...a,metrics:indicators.create().detail(bars,{...a,session:'unverified'})};
+};
+test('exact stock source/version, public projection and ordinary freshness are enforced',async()=>{
+ const record=await codec.encode({...stock(),account:'must-not-persist',held:true},now);
+ assert.ok(record);assert.doesNotMatch(record.wire,/must-not-persist|"held"/);
+ assert.ok((await codec.decode(record.wire,'AAPL','AAPL',now+100)).fresh);
+ assert.equal((await codec.decode(record.wire,'AAPL','AAPL',now+300000)).fresh,false);
+ assert.equal(await codec.decode(record.wire,'MSFT','MSFT',now),null);
+ assert.equal(await codec.decode(record.wire,'AAPL','AAPL',now-100),null);
+ assert.equal(await codec.decode(record.wire,'AAPL','AAPL',now+86400000),null);
+ assert.equal(await codec.decode(record.wire.replace('NMS','NYQ'),'AAPL','AAPL',now),null);
+ assert.equal(await codec.encode({...stock(),analysisVersion:'OTHER'},now),null);
+});
+test('restored source seeds memo, remaining calculations depend only on changed fields',async()=>{
+ const a=stock(),wire=(await codec.encode(a,now)).wire;
+ const {data}=await codec.decode(wire,'AAPL','AAPL',now),c=indicators.create(),key={...data,session:'unverified'};
+ c.seed(data.bars,key,data.metrics);
+ assert.deepEqual(c.detail(a.bars,key),a.metrics);
+ assert.equal(c.stats().calls,0);
+ const revised=structuredClone(a.bars);revised.at(-1).v+=50;
+ const actual=c.detail(revised,key);
+ assert.equal(c.stats().calls,1);
+ assert.deepEqual(actual,indicators.create().detail(revised,key));
+});
+test('malformed bars, unsupported adjustment or cross-session boundary never certify freshness',async()=>{
+ const a=stock();const boundary=Date.parse('2026-11-17T14:30:00Z');
+ const record=await codec.encode({...a,startedAt:boundary-2000,receivedAt:boundary-1000},boundary);
+ assert.equal((await codec.decode(record.wire,'AAPL','AAPL',boundary+1000)).fresh,false);
+ assert.equal(await codec.encode({...a,basis:'invented'},now),null);
+ a.bars.at(-1).h=1;assert.equal(await codec.encode(a,now),null);
+});

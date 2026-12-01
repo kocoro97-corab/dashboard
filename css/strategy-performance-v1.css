@@ -1,0 +1,26 @@
+.strategy-performance-link,.spv1 a{display:inline-flex;align-items:center;color:#9dcaff;min-height:44px;text-underline-offset:.2em}
+#dashboardNav a[data-page=strategy][aria-current=location]{background:#203e5e;color:var(--text);border-color:var(--blue)}
+.spv1{display:grid;gap:12px;min-width:0;line-height:1.5;padding-bottom:8px}
+.spv1 h2,.spv1 p,.spv1 dl{margin:0}
+.spv1 .spv1-muted{color:var(--muted);font-size:.9rem}
+.spv1 .spv1-panel{padding:clamp(10px,2vw,18px);border:1px solid var(--line);border-radius:10px;background:var(--panel);min-width:0;overflow-wrap:anywhere}
+.spv1 .spv1-panel h2{font-size:1rem;margin:0 0 8px}
+.spv1 .spv1-filters,.spv1 .spv1-metrics,.spv1 .spv1-rows{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr));gap:8px;padding:0}
+.spv1 .spv1-filters{border:0;margin:8px 0;padding:0;min-inline-size:0}
+.spv1 .spv1-filters legend{font-weight:700;margin-bottom:6px}
+.spv1 .spv1-filters label{display:grid;gap:4px;min-width:0}
+.spv1 .spv1-filters input,.spv1 .spv1-filters select,.spv1 button{color:var(--text);background:var(--panel2);border:1px solid var(--line);border-radius:6px;min-height:44px;max-width:100%;width:100%;padding:4px 8px;font:inherit}
+.spv1 button{width:auto;cursor:pointer}
+.spv1 button:disabled{cursor:default;opacity:.65}
+.spv1 :focus-visible,.strategy-performance-link:focus-visible{outline:2px solid #9dcaff;outline-offset:2px}
+.spv1 .spv1-metrics>div,.spv1 .spv1-row{min-width:0;padding:9px;border:1px solid var(--line);border-radius:8px;background:var(--panel2)}
+.spv1 .spv1-metrics dd,.spv1 .spv1-row dd{margin:0;font-variant-numeric:tabular-nums}
+.spv1 .spv1-metrics dt,.spv1 .spv1-row dt{color:var(--muted);font-size:.82rem}
+.spv1 .spv1-metrics dd{font-size:1.05rem;font-weight:700}
+.spv1 details>summary{cursor:pointer;min-height:44px;align-content:center;font-weight:650}
+.spv1 details[open]>summary{margin-bottom:8px}
+.spv1 .spv1-rows{grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));list-style:none;margin:8px 0 0}
+.spv1 .spv1-row dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,5.75rem),1fr));gap:5px 8px;margin-top:6px}
+.spv1 .spv1-paging{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px}
+@media(max-width:450px){.spv1 .spv1-filters,.spv1 .spv1-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:330px){.spv1 .spv1-filters{grid-template-columns:minmax(0,1fr)}}

@@ -27,3 +27,22 @@ test('account page continues to query whether optional timing is present or abse
   assert.match(status.textContent,/조회 요청 완료/);
  }
 });
+
+test('analysis job IDs separate prior output, refresh request, computation and final DOM',()=>{
+ let time=100;
+ const w={performance:{now:()=>time}};
+ vm.runInNewContext(fs.readFileSync('js/web-performance-metrics.js','utf8'),w);
+ const api=w.MYInvestWebPerformance;
+ const job=api.dataStart('sectors','US','swing',{period:20,existingValid:true,requestedAt:75});
+ time=110;job.finalDom(); // A painted prior result cannot count as final before analysis.
+ time=140;job.first();time=150;job.first();
+ time=166;job.complete();time=170;job.finalDom();time=173;job.end('ready');
+ const failed=api.dataStart('sectors','US','swing',{period:20,existingValid:true});
+ time=183;failed.complete();time=185;failed.finalDom();failed.end('failed');
+ const cancelled=api.dataStart('strategy','KR','swing',{period:60});cancelled.end('cancelled');
+ const [a,b,c]=api.dataSnapshot();
+ assert.deepEqual([a.refreshRequestedAtMs,a.analysisStartedAtMs,a.firstNewValidMs,a.analysisCompleteMs,a.finalDomMs],[75,100,40,66,70]);
+ assert.deepEqual([b.existingValid,b.firstNewValidMs,b.finalDomMs,b.status],[true,null,12,'failed']);
+ assert.deepEqual([c.period,c.firstNewValidMs,c.analysisCompleteMs,c.finalDomMs],[60,null,null,null]);
+ assert.equal(new Set([a.analysisId,b.analysisId,c.analysisId]).size,3);
+});

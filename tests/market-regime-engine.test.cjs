@@ -123,7 +123,7 @@ function setup(region='KR'){
  a.observations['^KS11']=q(100,99,'2026-11-20T15:20:00+09:00');
  a.observations['^KQ11']=q(100,99,'2026-11-20T15:20:00+09:00');
  const r=engine.assess(a);
- assert.match(r.direction.label,/최근 확인 종가 기준/);
+ assert.match(r.direction.label,/최근 확인 시세 기준/);
  assert.equal(r.momentum.state,'unknown','future daily history cannot be paired with prior-day quotes');
 }
 {

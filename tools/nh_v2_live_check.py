@@ -89,6 +89,9 @@ def verify_account_inquiry(web, username, password, display=False):
             report.update(desktopAdapter='PASS', mobileAdapter='PASS')
         if report['status'] == 'PASS':report['phase'] = 'COMPLETE'
     except Exception as error:
+        # A successful inquiry is not a successful end-to-end display check.
+        # Fail closed if a later adapter raises after status became PASS.
+        report['status'] = 'FAIL'
         report['code'] = error.code if isinstance(error, ApiFailure) and error.code in SAFE_REPORT_CODES else 'ACCOUNT_INQUIRY_NOT_CONFIRMED'
     finally:
         if web.token:
@@ -182,7 +185,7 @@ def browser_readback(web, accounts=None):
             if os.environ.get('CHROMIUM_EXECUTABLE'):
                 options['executable_path'] = os.environ['CHROMIUM_EXECUTABLE']
             browser = p.chromium.launch(**options)
-            for width in (1440, 344):
+            for width in (1440, 690, 344):
                 page = browser.new_page(viewport={'width': width, 'height': 882}, is_mobile=width < 1000)
                 failures = []
                 page.on('pageerror', lambda _e: failures.append(True))

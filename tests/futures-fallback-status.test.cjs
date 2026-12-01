@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
 const source=fs.readFileSync(path.join(__dirname,'..','js','market.js'),'utf8');
-const begin=source.indexOf('async function fillFutures(skip){');
+const begin=source.indexOf('async function fillFutures(');
 const end=source.indexOf('\nconst isKR=',begin);
 assert.ok(begin>=0&&end>begin,'future fallback function exists');
 const functionCode=source.slice(begin,end);

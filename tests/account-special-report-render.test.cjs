@@ -1,0 +1,74 @@
+'use strict';
+const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+const candidate=fs.readFileSync(path.join(__dirname,'../js/page-accounts.js'),'utf8');
+function harness(src=candidate){
+  let report,view,page,options,ctx,reads=0,created=0,replacements=0,rows=[],synthetic=0,development=true,readAllowed=true;
+  class Element{
+    constructor(tag='div',text){this.tagName=tag;this.textContent=text??'';this.children=[];this.style={};this.dataset={};this.attrs={};if(tag!=='report'&&tag!=='view')created++}
+    append(...shape){this.children.push(...shape)}
+    replaceChildren(...shape){if(this===report)replacements++;this.children=shape}
+    setAttribute(key,value){this.attrs[key]=value}
+    removeAttribute(key){delete this.attrs[key]}
+    addEventListener(){}
+    querySelector(q){if(this===view&&q==='.account-report')return report;return null}
+    querySelectorAll(){return []}
+  }
+  const element=()=>new Element('view');
+  view=element();report=new Element('report');
+  const ids=new Map(['externalAccountType','nhAccountSection','externalAssetSection','nhAccountCards','externalSummaryCards'].map(k=>[k,element()]));
+  const fakeDocument={getElementById:key=>ids.get(key),createElement:tag=>new Element(tag)};
+  const window={MYINVEST_TRANSPORT_CONFIG:{},ExternalAccountUI:{mount(){},selectorChanged(){},closeImport(){}}};
+  const dashboard={node:(...xs)=>new Element(...xs),note:x=>new Element('p',x),button(){},register(name,factory){page=factory()},legacy(def){options=def;return {mount(_container,current){def.update(view,current)},unmount(){}}}};
+  vm.runInNewContext(src,{window,ExternalAccountUI:window.ExternalAccountUI,document:fakeDocument,DashboardPages:dashboard,nf:n=>String(n),Node:Element,EXT_AUTO_TIMER:null,EXT_ASSETS:[],applyExternalAutoRefresh(){},stopExternalAutoRefresh(){}});
+  const current={
+    snapshot(){reads++;return {details:rows.map(x=>({...x})),testRows:Array.from({length:synthetic}),result:{}}},development:()=>development,accountReads:()=>readAllowed
+  };
+  ctx=current;page.setRoute({tab:'special'});
+  const texts=el=>[el.textContent,...el.children.flatMap(texts)].filter(v=>v!=='');
+  const count=()=>({snapshots:reads,nodes:created,reportClears:replacements});
+  const update=()=>options.update(view,ctx);
+  return {page,ctx,report,window,update,count,texts:()=>texts(report),setRows(v){rows=v},setSynthetic(v){synthetic=v},setReads(v){readAllowed=v}};
+}
+function item({accountType='ISA',name='합성A',accountLabel=accountType,currentPrice=33,...extra}={}){
+  return {broker:'합성증권',accountType,name,accountLabel,quantity:3,avgPrice:22,currentPrice,source:'수동',draft:false,quoteSource:'합성',observedAt:'2026-11-27T04:00:00Z',...extra};
+}
+function subtract(after,before){return Object.fromEntries(Object.keys(after).map(key=>[key,after[key]-before[key]]))}
+test('unchanged special view leaves the same DOM and builds one snapshot per notification',()=>{
+  const h=harness();h.setRows([item(),item({accountType:'PENSION',name:'합성B'}),item({accountType:'IRP',name:'합성C'})]);
+  h.update();const children=h.report.children,names=h.texts(),before=h.count();
+  assert.equal(before.snapshots,1);assert.equal(before.reportClears,1);
+  for(let i=0;i<8;i++)h.update();
+  assert.equal(h.report.children,children);
+  assert.deepEqual(h.texts(),names);
+  assert.deepEqual(subtract(h.count(),before),{snapshots:8,nodes:0,reportClears:0});
+});
+test('displayed holdings, source/status flags, route changes invalidate; unchanged remount and unrelated balances do not',()=>{
+  const h=harness();h.setRows([item()]);h.update();
+  h.setRows([item(),item({accountType:'GENERAL',name:'일반 자료'})]);h.update();
+  assert.equal(h.count().reportClears,1);
+  h.setRows([item({currentPrice:47,draft:true,accountLabel:'합성변경'})]);h.update();
+  assert.equal(h.count().reportClears,2);
+  assert.ok(h.texts().includes('47')&&h.texts().includes('수동 · 임시')&&h.texts().includes('합성변경'));
+  h.setSynthetic(1);h.update();assert.equal(h.count().reportClears,3);
+  assert.match(h.texts().join('\n'),/합성 저장 검증자료 1행/);
+  h.setReads(false);h.update();assert.equal(h.count().reportClears,4);
+  assert.match(h.texts().join('\n'),/현재 중계는 계좌관리 모드로 시작되지 않았습니다/);
+  h.page.setRoute({tab:'nh'});h.update();
+  h.page.setRoute({tab:'special'});h.update();assert.equal(h.count().reportClears,6);
+  h.page.unmount();h.page.mount(null,h.ctx);assert.equal(h.count().reportClears,6);
+});
+if(process.env.MYINVEST_ACCOUNT_RENDER_BASELINE)test('compare exact baseline A/B using identical fixture',()=>{
+  const run=src=>{
+    const h=harness(src);h.setRows([item(),item({accountType:'PENSION',name:'합성B'}),item({accountType:'IRP',name:'합성C'})]);
+    h.update();const first=h.count(),text=h.texts();
+    for(let i=0;i<8;i++)h.update();
+    const warm=subtract(h.count(),first);
+    h.setRows([item({currentPrice:47,draft:true,accountLabel:'합성변경'})]);h.update();
+    return {first,warm,text,corrected:h.texts()};
+  };
+  const baseline=run(fs.readFileSync(process.env.MYINVEST_ACCOUNT_RENDER_BASELINE,'utf8')),optimized=run(candidate);
+  assert.deepEqual(optimized.text,baseline.text);assert.deepEqual(optimized.corrected,baseline.corrected);
+  assert.equal(baseline.warm.snapshots,32);assert.equal(baseline.warm.reportClears,8);assert.ok(baseline.warm.nodes>0);
+  assert.deepEqual(optimized.warm,{snapshots:8,nodes:0,reportClears:0});
+  console.log(JSON.stringify({baseline:{first:baseline.first,warm:baseline.warm},optimized:{first:optimized.first,warm:optimized.warm},unchangedDisplay:true,correctedDisplayEqual:true,externalRequests:0}));
+});

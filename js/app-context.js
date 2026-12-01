@@ -1,22 +1,62 @@
 (function(root){
   'use strict';
+  const COMPLETED_JOB_LIMIT=48;
+  const retainedKeys=new Set(['protected-holdings','chart','tick-widget','future-inspection:k4']);
   function create(){
-    let scope=null,revision=0,marketTail=Promise.resolve();const jobs=new Map(),listeners=new Set();
+    function marketLane(){return {tail:Promise.resolve(),waiters:new Set()}}
+    let scope=null,revision=0,lane=marketLane();const jobs=new Map(),listeners=new Set();
+    function releaseMarketLane(){
+      const obsolete=lane;lane=marketLane();
+      for(const cancel of obsolete.waiters)cancel();
+      obsolete.waiters.clear();
+    }
+    function queueMarket(current,run){
+      const owner=lane;
+      const job=new Promise((resolve,reject)=>{
+        const cancel=()=>resolve();
+        owner.waiters.add(cancel);
+        owner.tail.then(()=>owner===lane&&current()?run(()=>owner===lane&&current()):undefined).then(
+          value=>{owner.waiters.delete(cancel);resolve(value)},
+          error=>{owner.waiters.delete(cancel);reject(error)});
+      });
+      owner.tail=job.catch(()=>{});
+      return job;
+    }
     const emit=()=>listeners.forEach(fn=>{try{fn()}catch{}});
-    function synchronize(){const next=LS('invest_session_token');if(scope!==next){scope=next;revision++;jobs.clear()}return scope}
+    function synchronize(){const next=LS('invest_session_token');if(scope!==next){scope=next;revision++;jobs.clear();releaseMarketLane()}return scope}
+    function pruneJobs(now=Date.now()){
+      const eligible=[];
+      for(const [key,job] of jobs){
+        if(job.busy)continue;
+        if(job.completedAt===null||now<job.completedAt||now-job.completedAt>=job.ttl){jobs.delete(key);continue}
+        if(!retainedKeys.has(key))eligible.push(key);
+      }
+      for(let i=0;i<eligible.length-COMPLETED_JOB_LIMIT;i++)jobs.delete(eligible[i]);
+    }
     async function once(key,fn,force=false,ttlMs=Infinity){
       const token=synchronize();if(!token)throw Error('AUTH_REQUIRED');
-      const prior=jobs.get(key);
+      pruneJobs();const prior=jobs.get(key);
       if(prior&&(prior.busy||!force&&prior.completedAt!==null&&Date.now()-prior.completedAt<ttlMs)){
+        if(!prior.busy){jobs.delete(key);jobs.set(key,prior)}
         if(prior.busy&&prior.sharedPublic)root.DashboardTransport?.promoteShared?.(key);
         return prior.promise;
       }
-      const epoch=revision,job={busy:true,completedAt:null,cancelled:false,sharedPublic:['sectors','news'].includes(key)};
-      job.promise=Promise.resolve().then(fn).then(value=>{
+      const epoch=revision,job={busy:true,completedAt:null,ttl:ttlMs,cancelled:false,sharedPublic:['sectors','news'].includes(key)};
+      const current=()=>!job.cancelled&&epoch===revision&&token===LS('invest_session_token');
+      job.promise=Promise.resolve().then(()=>current()?fn(current):undefined).then(value=>{
         if(job.cancelled||epoch!==revision||token!==LS('invest_session_token'))return;
-        job.completedAt=Date.now();return value;
+        if(value?.dataState==='degraded'){
+          if(jobs.get(key)===job)jobs.delete(key);
+        }else{
+          job.completedAt=Date.now();
+          // An aggregate result must expire with its oldest input, not from render completion.
+          if(value?.dataState==='ready'&&Object.hasOwn(value,'expiresAt')){
+            job.ttl=Number.isSafeInteger(value.expiresAt)?Math.min(job.ttl,value.expiresAt-job.completedAt):0;
+          }
+        }
+        return value;
       }).catch(error=>{if(jobs.get(key)===job)jobs.delete(key);throw error})
-        .finally(()=>{job.busy=false;if(epoch===revision&&!job.cancelled)emit()});
+        .finally(()=>{job.busy=false;if(current()){if(jobs.get(key)===job){jobs.delete(key);jobs.set(key,job)}pruneJobs();emit()}});
       jobs.set(key,job);return job.promise;
     }
     const development=()=>window.MYINVEST_TRANSPORT_CONFIG?.devSession===true;
@@ -25,7 +65,7 @@
     const canWarmAccount=()=>{const c=root.MYINVEST_TRANSPORT_CONFIG;return !!synchronize()&&c?.devSession===true&&c?.persistentRelay===true&&c?.accountReads===true&&LS('invest_is_admin')==='true'&&LS('invest_password_change')!==true};
     function snapshot(){
       const token=LS('invest_session_token');
-      return AccountOverview.build({accounts:NH_ACCOUNT_SESSION===token?NH_ACCOUNTS:[],external:EXT_ASSETS,prices:EXT_PRICES,catalog:window.ExternalAccountUI?ExternalAccountUI.list():[],
+      return AccountOverview.build({accounts:NH_ACCOUNT_SESSION===token?NH_ACCOUNTS:[],external:EXT_ASSETS,prices:typeof extValuationPrices==='function'?extValuationPrices():EXT_PRICES,catalog:window.ExternalAccountUI?ExternalAccountUI.list():[],
         nhLoaded:!!token&&NH_ACCOUNT_SESSION===token&&NH_ACCOUNT_FETCHED_AT>0,externalLoaded:!!EXT_SAVED_REV,
         nhPartial:document.getElementById('nhAccountStatus')?.textContent.includes('조회 실패')===true,
         nhReceivedAt:NH_ACCOUNT_UPDATED,
@@ -41,36 +81,61 @@
       cancelPending(options={}){
         if(options.keepSharedPublic!==true)revision++;
         for(const [key,job] of jobs)if(job.busy&&(options.keepSharedPublic!==true||!job.sharedPublic)){job.cancelled=true;jobs.delete(key)}
+        releaseMarketLane();
       },
-      clear(){scope=null;revision++;jobs.clear();emit()},
-      market(force=false,symbols=[]){
+      clear(){scope=null;revision++;jobs.clear();releaseMarketLane();listeners.clear();if(typeof clearMarketFlow==='function')clearMarketFlow()},
+      market(force=false,symbols=[],{homeOnly=false}={}){
+        if(!publicConnected())return Promise.resolve({dataState:'degraded'});
+        const requested=[...new Set(Array.isArray(symbols)?symbols.filter(x=>typeof x==='string'&&/^[A-Za-z0-9^=.-]{1,32}$/.test(x)).slice(0,24):[])].sort();
+        return once((homeOnly?'market-home:':'market:')+requested.join(','),current=>
+          queueMarket(current,isCurrent=>refreshMarket(requested,{homeOnly,force,isCurrent})),force,homeOnly?0:60*1000);
+      },
+      resumeMarket(symbols){
+        const token=synchronize();if(!token||!development()||!publicConnected())return Promise.resolve();
+        const candidates=root.MYInvestDataFreshnessPolicyV1?.resumeMarketSymbols(symbols,typeof QT!=='undefined'?QT:null)||[];
+        if(!candidates.length)return Promise.resolve();
+        return once('market-resume:'+candidates.slice().sort().join(','),current=>queueMarket(current,isCurrent=>{
+          const pending=root.MYInvestDataFreshnessPolicyV1.resumeMarketSymbols(candidates,QT);
+          if(pending.length)return refreshMarket(pending,{resumeOnly:true,isCurrent});
+        }),false,1500);
+      },
+      resumeAccount(){
+        const token=synchronize();
+        if(!canWarmAccount()||NH_ACCOUNT_SESSION!==token||
+           root.MYInvestDataFreshnessPolicyV1?.balanceRefreshDue(NH_ACCOUNT_FETCHED_AT)!==true)return Promise.resolve();
+        return once('account-resume',()=>loadNHAccounts({force:false,sessionRead:true}),false,60000);
+      },
+      chart(force=false){
         if(!publicConnected())return Promise.resolve();
-        const token=synchronize(),requested=[...new Set(Array.isArray(symbols)?symbols.filter(x=>typeof x==='string'&&/^[A-Za-z0-9^=.-]{1,32}$/.test(x)).slice(0,24):[])].sort();
-        return once('market:'+requested.join(','),()=>{const job=marketTail.then(()=>{if(token===LS('invest_session_token'))return refreshMarket(requested)});marketTail=job.catch(()=>{});return job},force,60*1000);
+        if(qInterrupted&&QX)return loadQ(qRequested,force);
+        return once('chart',()=>{if(force&&QX)return loadQ(qPending?qRequested:qrg,true);if(!QX)return showQ('^KS11','코스피','',1)},force);
       },
-      chart(force=false){return publicConnected()?once('chart',()=>{if(force&&QX)return loadQ(qrg);if(!QX)return showQ('^KS11','코스피','',1)},force):Promise.resolve()},
       news(force=false){return publicConnected()?once('news',async()=>{if(await loadNews()===false)throw Error('PUBLIC_NEWS_UNAVAILABLE')},force,3*60*1000):Promise.resolve()},
-      sectors(force=false){return publicConnected()?once('sectors',async()=>{if(force)THM_AT=0;if(await fetchTopThemes()===false)throw Error('PUBLIC_THEME_UNAVAILABLE')},force,10*60*1000):Promise.resolve()},
+      sectors(force=false,{maxAge,scopeKey}={}){return publicConnected()?once('sectors',async()=>{
+        if(await fetchTopThemes({force,maxAge,scopeKey})===false)throw Error('PUBLIC_THEME_UNAVAILABLE');
+        return typeof THM_STATUS!=='undefined'?THM_STATUS?.kind:undefined;
+      },force||(!!scopeKey&&typeof THM_STATUS!=='undefined'&&THM_STATUS?.kind==='partial'),maxAge??10*60*1000):Promise.resolve()},
       warmAccount(){return canWarmAccount()?loadNHAccounts({force:false,sessionRead:true}):Promise.resolve(false)},
       canWarmAccount,
       accounts(force=false,onNh){
        if(!accountReads())return Promise.resolve();
-       const token=LS('invest_session_token');
+       const token=synchronize();
        const owner=canWarmAccount();
        if(owner&&!force&&hasRecentNHAccountRead(token))onNh?.();
-       return once('accounts',async()=>{
-        // Start the read-only, same-origin instrument catalog in parallel with
-        // the existing sequential broker/store reads; do not increase relay
-        // concurrency or modify NH credentials/requests.
-        const master=typeof loadExternalMaster==='function'?loadExternalMaster():Promise.resolve();
-        if(!development())await loadProtectedHoldings();
-        const nh=await loadNHAccounts({force:!owner||force,sessionRead:owner});
-        if(nh===true&&token===LS('invest_session_token'))onNh?.();
+       return once('accounts',async current=>{
+        const reusableExternal=!force&&typeof externalAssetsCurrent==='function'&&externalAssetsCurrent();
+        const master=!reusableExternal&&typeof loadExternalMaster==='function'?loadExternalMaster():Promise.resolve();
+        if(!development())await once('protected-holdings',()=>loadProtectedHoldings(),force);
+        if(!current())return;
+        const nh=await loadNHAccounts({force,sessionRead:owner});
+        if(!current())return;
+        if(nh===true)onNh?.();
         await master;
-        await loadExternalAssets();
-        if(owner&&nh!==true)throw Error('NH_ACCOUNT_READ_INCOMPLETE');
-      },force,owner?60*1000:Infinity)},
-      state(){return {authenticated:!!LS('invest_session_token'),publicConnected:publicConnected(),privateReads:accountReads(),running:[...jobs.values()].filter(j=>j.busy).length}}
+        if(!current())return;
+        if(!reusableExternal)await loadExternalAssets();
+        if(current()&&owner&&nh!==true)throw Error('NH_ACCOUNT_READ_INCOMPLETE');
+      },force,0)},
+      state(){pruneJobs();return {authenticated:!!LS('invest_session_token'),publicConnected:publicConnected(),privateReads:accountReads(),running:[...jobs.values()].filter(j=>j.busy).length,retainedJobs:jobs.size,subscribers:listeners.size}}
     };
   }
   root.AppContext=Object.freeze({create});

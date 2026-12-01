@@ -5,7 +5,7 @@
  */
 (function(root){
 'use strict';
-const ACTION='privateMorningBriefing',MAX_CHARS=280000,MAX_DATES=90;
+const ACTION='privateMorningBriefing',MAX_CHARS=280000,MAX_DATES=90,READ_DEADLINE_MS=25000;
 const validDay=s=>typeof s==='string'&&/^20[2-9][0-9]-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])$/.test(s)&&
  !Number.isNaN(Date.parse(s+'T00:00:00Z'))&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s;
 function validate(obj){
@@ -36,10 +36,15 @@ function mount(host){
  if(!host||typeof host.replaceChildren!=='function')return {refresh:async()=>null,destroy(){}};
  const d=host.ownerDocument||root.document;
  const node=(tag,text,className)=>{const n=d.createElement(tag);if(text!==undefined)n.textContent=text;if(className)n.className=className;return n};
- let closed=false,sequence=0,records=[],current=null,selected='',failureCode='';
+ let closed=false,sequence=0,records=[],current=null,selected='',failureCode='',pending=null,verifiedToken=null,recordsToken=null,lastReadMs=null;
+ const sessionToken=()=>typeof LS==='function'?LS('invest_session_token'):null;
+ const clock=()=>root.performance?.now?.()??Date.now();
+ const elapsed=start=>Math.max(0,Math.round(clock()-start));
+ const safeCodes=new Set(['AUTH_REQUIRED','PRIVATE_BRIEFING_FORBIDDEN','PRIVATE_BRIEFING_NOT_FOUND','PRIVATE_BRIEFING_INTEGRITY_FAILED','PRIVATE_BRIEFING_INVALID_RESPONSE','PRIVATE_BRIEFING_DUPLICATE_DATE','PRIVATE_BRIEFING_TOO_LARGE','PRIVATE_BRIEFING_ARCHIVE_UNAVAILABLE','PRIVATE_BRIEFING_ARCHIVE_LIMIT','PRIVATE_BRIEFING_READ_FAILED','PRIVATE_BRIEFING_NOT_CONFIGURED','PRIVATE_BRIEFING_TIMEOUT','PRIVATE_BRIEFING_UNAVAILABLE','READ_QUEUE_FULL','READ_COOLDOWN','READ_CANCELLED','SESSION_CHANGED','RELAY_BUSY','RELAY_RATE_LIMIT']);
+ const safeCode=code=>safeCodes.has(code)?code:'PRIVATE_BRIEFING_UNAVAILABLE';
  const wrap=node('section',undefined,'mipr1');
  const css=node('style');
- css.textContent='.mipr1-reader{min-width:0;max-height:72vh;overflow:auto;overflow-wrap:anywhere;line-height:1.65}.mipr1-reader h1{font-size:1.5em}.mipr1-reader h2{font-size:1.25em}.mipr1-reader h3{font-size:1.1em;margin:10px 0 6px}.mipr1-reader p{margin:6px 0}.mipr-grid{display:grid;grid-template-columns:repeat(var(--mipr-cols,2),minmax(0,1fr));gap:8px}.mipr-grid-item{min-width:0}.mipr-card{border:1px solid #37536b;border-radius:8px;padding:10px;background:#122034;min-width:0}.mipr-row{display:flex;flex-wrap:wrap;gap:8px}.mipr-caption,.mipr-citation{color:#bdd1e3;font-size:12px}.mipr1-reader a{color:#9bc8ff}.mipr-table-scroll{overflow-x:auto;max-width:100%}.mipr1-reader table{border-collapse:collapse;width:100%;font-size:12px}.mipr1-reader :is(th,td){border-bottom:1px solid #37536b;padding:6px;text-align:left;min-width:64px}.mipr-svg{width:100%;height:auto;max-height:300px;color:#dbeafe;fill:currentColor}@media(max-width:600px){.mipr-grid{grid-template-columns:1fr}}.mipr1-source{margin-top:10px}.mipr1-source summary{cursor:pointer;color:#bdd1e3}.mipr1{border:1px solid #49657a;border-radius:10px;padding:12px;margin:10px 0;background:#111b2c;color:#eaf3fc;min-width:0}.mipr1 h3{margin:0 0 8px}.mipr1 .mipr1-status{margin:6px 0;color:#c8d7e8}.mipr1 .mipr1-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}.mipr1 button,.mipr1 select{min-height:38px;background:#233c55;border:1px solid #476680;color:#eaf3fc;border-radius:7px;padding:7px;cursor:pointer}.mipr1 pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:64vh;overflow-y:auto;padding:12px;border:1px solid #37536b;background:#0b1321;font:inherit;line-height:1.6;border-radius:7px;margin:8px 0}.mipr1 .mipr1-meta{font-size:12px;color:#bdd1e3}.mipr1 button:disabled{opacity:.5}';
+ css.textContent='.mipr1-reader{min-width:0;max-height:none;overflow:visible;overflow-wrap:anywhere;line-height:1.7;color:#eaf3fc}.mipr1-reader h1{font-size:1.5em}.mipr1-reader h2{font-size:1.25em}.mipr1-reader h3{font-size:1.1em;margin:10px 0 6px}.mipr1-reader p{margin:6px 0}.mipr-grid{display:grid;grid-template-columns:repeat(var(--mipr-cols,2),minmax(0,1fr));gap:8px}.mipr-grid-item{min-width:0}.mipr-card{border:1px solid #37536b;border-radius:8px;padding:10px;background:#122034;min-width:0}.mipr-row{display:flex;flex-wrap:wrap;gap:8px}.mipr-caption,.mipr-citation{color:#bdd1e3;font-size:12px}.mipr1-reader a{color:#9bc8ff}.mipr-table-scroll{overflow-x:auto;max-width:100%}.mipr1-reader table{border-collapse:collapse;width:100%;font-size:12px}.mipr1-reader :is(th,td){border-bottom:1px solid #37536b;padding:6px;text-align:left;min-width:64px}.mipr-svg{width:100%;height:auto;max-height:300px;color:#dbeafe;fill:currentColor}@media(max-width:600px){.mipr-grid{grid-template-columns:1fr}}.mipr-chart{margin:12px 0;padding:8px;border:1px solid #37536b;border-radius:8px;min-width:0;max-width:100%;overflow:hidden}.mipr-chart figcaption{font-weight:600}.mipr-chart .mipr-data-chart{max-height:none;display:block;width:100%;height:auto;min-width:0}.mipr-chart-legend{display:flex;flex-wrap:wrap;gap:6px;font-size:12px}.mipr-chart-legend span{padding-left:5px}.mipr-chart details{margin-top:8px;font-size:12px}.mipr-chart summary{cursor:pointer}.mipr-visual-note{color:#f8cf78;font-size:12px}.mipr1-source{margin-top:10px}.mipr1-source summary{cursor:pointer;color:#bdd1e3}.mipr1{border:1px solid #49657a;border-radius:10px;padding:12px;margin:10px 0;background:#111b2c;color:#eaf3fc;min-width:0}.mipr1 h3{margin:0 0 8px}.mipr1 .mipr1-status{margin:6px 0;color:#c8d7e8}.mipr1 .mipr1-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}.mipr1 button,.mipr1 select{min-height:38px;background:#233c55;border:1px solid #476680;color:#eaf3fc;border-radius:7px;padding:7px;cursor:pointer}.mipr1 pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:64vh;overflow-y:auto;padding:12px;border:1px solid #37536b;background:#0b1321;font:inherit;line-height:1.6;border-radius:7px;margin:8px 0}.mipr1 .mipr1-meta{font-size:12px;color:#bdd1e3}.mipr1 button:disabled{opacity:.5}';
  wrap.append(css,node('h3','오늘의 AI 뉴스·투자전략 · ChatGPT 원문'));
  const status=node('p','비공개 원문 연결 확인 중…','mipr1-status');status.setAttribute('role','status');
  const controls=node('div',undefined,'mipr1-controls'),refreshBtn=node('button','오늘 원문 새로고침'),choose=node('select');
@@ -54,7 +59,9 @@ function mount(host){
  function show(){
    if(closed)return;
    reader.hidden=!current;source.hidden=!current;
-   controls.hidden=!available()||!records.length;
+   controls.hidden=!available();
+   choose.hidden=!records.length;refreshBtn.disabled=!!pending;
+   wrap.setAttribute('aria-busy',pending?'true':'false');
    choose.replaceChildren();
    for(const day of records){const opt=node('option',day);opt.value=day;choose.append(opt)}
    choose.value=selected;
@@ -63,7 +70,7 @@ function mount(host){
      const label=current.date===todayKst?'오늘 원문':('지난 보관 원문 ('+current.date+')');
      status.textContent=label+' · 비공개 Drive · 읽기 전용 · 앱에서 재작성하지 않음';
      metadata.textContent=current.date+' · 저장시각 '+new Date(current.savedAt).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+
-       ' KST · 원문 SHA-256 대조 완료 · 작성 주체의 진위는 별도 검증 전';
+       ' KST · 원문 SHA-256 대조 완료 · 작성 주체의 진위는 별도 검증 전'+(lastReadMs===null?'':' · 조회 '+(lastReadMs/1000).toFixed(1)+'초');
      content.textContent=current.content;
      try{reader.replaceChildren(root.MYInvestPrivateBriefingViewer.render(d,current.content))}
      catch{reader.textContent='서식을 표시하지 못했습니다. 아래 원문 보기에서 내용을 확인하세요.'}
@@ -74,40 +81,65 @@ function mount(host){
        failureCode==='PRIVATE_BRIEFING_FORBIDDEN'?'이 세션에는 원문 읽기 권한이 없습니다. 상단 로그아웃 후 같은 소유자 ID로 다시 로그인해 인증하세요.':
        failureCode==='AUTH_REQUIRED'?'소유자 로그인이 필요합니다. 상단 로그아웃 후 다시 로그인하세요.':
        failureCode==='PRIVATE_BRIEFING_INTEGRITY_FAILED'?'원문 무결성 검사 실패 · 표시하지 않습니다.':
+       failureCode==='PRIVATE_BRIEFING_TIMEOUT'?'조회 제한시간(25초)에 도달했습니다. 원문은 변경되지 않았습니다. 잠시 후 오늘 원문 새로고침을 누르세요.':
+       ['READ_COOLDOWN','RELAY_BUSY','RELAY_RATE_LIMIT'].includes(failureCode)?'중계 요청 제한 또는 혼잡 상태입니다. 자동 재시도하지 않습니다. 잠시 후 다시 조회하세요.':
+       failureCode==='SESSION_CHANGED'||failureCode==='READ_CANCELLED'?'조회가 취소됐습니다. 현재 세션에서 다시 조회하세요.':
        '비공개 원문을 불러오지 못했습니다. 연결 또는 읽기 권한을 확인하세요.';
+     if(failureCode)status.textContent+=' ['+safeCode(failureCode)+']'+(lastReadMs===null?'':' · '+(lastReadMs/1000).toFixed(1)+'초');
    }
  }
- async function refresh(date){
-   if(closed)return;
-   ++sequence;const activeId=sequence;current=null;failureCode='';content.textContent='';reader.replaceChildren();source.open=false;metadata.textContent='';
-   if(!available()){show();return {ok:false,code:'DISABLED'}}
-   const token=typeof LS==='function'?LS('invest_session_token'):null;
-   if(typeof token!=='string'||!/^[a-f0-9]{64}$/i.test(token)){failureCode='AUTH_REQUIRED';show();return {ok:false,code:failureCode}}
-   const mode=date?'date':'latest',input={action:ACTION,token,mode};if(date){if(!validDay(date))return {ok:false,code:'INVALID_DATE'};input.date=date}
-   const beforeToken=token;
-   try{
-     const response=await root.DashboardTransport.post(input);
-     const obj=await response.json();
-     if(closed||activeId!==sequence||beforeToken!==(typeof LS==='function'?LS('invest_session_token'):null))return null;
-     if(!response.ok||obj?.success!==true){failureCode=obj?.code||'PRIVATE_BRIEFING_UNAVAILABLE';show();return {ok:false,code:failureCode}}
-     const checked=validate(obj);
-     if(!checked||(date&&checked.report&&checked.report.date!==date)){failureCode='PRIVATE_BRIEFING_INVALID_RESPONSE';show();return {ok:false,code:failureCode}}
-     records=checked.dates;
-     if(checked.report&&!await verifyText(checked.report.content,checked.report.sha256)){
-       failureCode='PRIVATE_BRIEFING_INTEGRITY_FAILED';show();return {ok:false,code:failureCode}
-     }
-     if(closed||activeId!==sequence||beforeToken!==(typeof LS==='function'?LS('invest_session_token'):null))return null;
-     current=checked.report;selected=date||checked.report?.date||records[0]||'';
-     if(!current)failureCode='PRIVATE_BRIEFING_NOT_FOUND';
+ function refresh(date){
+   if(closed)return Promise.resolve(null);
+   if(date!==undefined&&!validDay(date))return Promise.resolve({ok:false,code:'INVALID_DATE'});
+   const token=sessionToken(),key=date||'latest';
+   const connected=available(),authorized=typeof token==='string'&&/^[a-f0-9]{64}$/i.test(token);
+   if(pending&&connected&&authorized&&pending.token===token&&pending.key===key)return pending.promise;
+   if(pending){const previous=pending;pending=null;previous.cancel('READ_CANCELLED')}
+   ++sequence;current=null;verifiedToken=null;failureCode='';lastReadMs=null;
+   if(recordsToken!==token){records=[];selected='';recordsToken=null}
+   content.textContent='';reader.replaceChildren();source.open=false;metadata.textContent='';
+   if(!connected){records=[];selected='';show();return Promise.resolve({ok:false,code:'DISABLED'})}
+   if(!authorized){records=[];selected='';failureCode='AUTH_REQUIRED';show();return Promise.resolve({ok:false,code:failureCode})}
+   // Bound the entire UI wait, including the shared queue, response body and hash.
+   // Cancelling the browser consumer never releases an already leased physical
+   // relay slot early; transport.js keeps that lease until its own completion.
+   const controller=new root.AbortController(),start=clock(),id=sequence;
+   let cancelResolve;const cancelled=new Promise(resolve=>{cancelResolve=resolve});
+   const job={key,token,promise:null,cancel(code){cancelResolve({code});controller.abort()}};
+   pending=job;show();status.textContent='비공개 원문 조회 대기·서버 응답 중… (최대 25초)';
+   const active=()=>!closed&&pending===job&&id===sequence&&token===sessionToken()&&available()&&!controller.signal.aborted;
+   const input={action:ACTION,token,mode:date?'date':'latest'};if(date)input.date=date;
+   const timer=root.setTimeout(()=>job.cancel('PRIVATE_BRIEFING_TIMEOUT'),READ_DEADLINE_MS);
+   const perform=async()=>{
+     try{
+       const response=await root.DashboardTransport.post(input,{signal:controller.signal,waitForCooldown:false});
+       if(!active())return {code:'SESSION_CHANGED'};
+       const obj=await response.json();if(!active())return {code:'SESSION_CHANGED'};
+       if(!response.ok||obj?.success!==true)return {code:safeCode(obj?.code)};
+       const checked=validate(obj);
+       if(!checked||(date&&checked.report&&checked.report.date!==date))return {code:'PRIVATE_BRIEFING_INVALID_RESPONSE'};
+       status.textContent='원문 SHA-256 검증 중…';
+       if(checked.report&&!await verifyText(checked.report.content,checked.report.sha256))return {code:'PRIVATE_BRIEFING_INTEGRITY_FAILED'};
+       if(!active())return {code:'SESSION_CHANGED'};
+       return {checked};
+     }catch(error){return {code:safeCode(error?.code)}}
+   };
+   job.promise=Promise.race([cancelled,perform()]).then(result=>{
+     if(closed||pending!==job||id!==sequence)return null;
+     pending=null;lastReadMs=elapsed(start);
+     if(token!==sessionToken()||!available()){records=[];recordsToken=null;selected='';failureCode='SESSION_CHANGED';show();return {ok:false,code:failureCode}}
+     const checked=result.checked;
+     if(checked){records=checked.dates;recordsToken=token;current=checked.report;verifiedToken=current?token:null;selected=date||current?.date||records[0]||'';failureCode=current?'':'PRIVATE_BRIEFING_NOT_FOUND'}
+     else{failureCode=safeCode(result.code);if(['AUTH_REQUIRED','PRIVATE_BRIEFING_FORBIDDEN','SESSION_CHANGED'].includes(failureCode)){records=[];recordsToken=null;selected=''}}
      show();return {ok:!!current,code:failureCode||'OK'};
-   }catch{
-     if(closed||activeId!==sequence)return null;
-     failureCode='PRIVATE_BRIEFING_UNAVAILABLE';show();return {ok:false,code:failureCode};
-   }
+   }).finally(()=>root.clearTimeout(timer));
+   return job.promise;
  }
- function destroy(){closed=true;sequence++;records=[];current=null;selected='';failureCode='';content.textContent='';reader.replaceChildren();source.open=false;metadata.textContent='';host.replaceChildren()}
+ function destroy(){closed=true;sequence++;const previous=pending;pending=null;previous?.cancel('READ_CANCELLED');records=[];recordsToken=null;current=null;verifiedToken=null;selected='';failureCode='';content.textContent='';reader.replaceChildren();source.open=false;metadata.textContent='';host.replaceChildren()}
+ function statusInfo(){const ready=!!current&&verifiedToken===sessionToken()&&available();return {ready,latest:ready&&current.date===records[0],connected:available(),private:true,loading:!!pending,lastReadMs}}
+
  show();
- return Object.freeze({refresh,destroy,status:()=>({ready:!!current,connected:available(),private:true})});
+ return Object.freeze({refresh,destroy,status:statusInfo});
 }
 const api=Object.freeze({mount,validate,verifyText,available,validDay});
 if(typeof module==='object'&&module.exports)module.exports=api;

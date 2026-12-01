@@ -3,7 +3,7 @@
 (function(root){
 'use strict';
 const SVG='http://www.w3.org/2000/svg';
-const containers=new Set(['grid','grid-item','box','title','row','text','caption','link','svg','line','rect','path','circle','polyline','polygon','g','p','strong','em','ul','ol','li','blockquote','table','thead','tbody','tr','th','td','h1','h2','h3','h4','h5','h6']);
+const containers=new Set(['grid','grid-item','box','card','title','row','text','caption','link','svg','line','rect','path','circle','polyline','polygon','g','p','strong','em','ul','ol','li','blockquote','table','thead','tbody','tr','th','td','h1','h2','h3','h4','h5','h6']);
 const blocked=new Set(['script','style','iframe','object','embed','form','input','button','textarea','select','img','image','use','foreignobject','animate','set','audio','video','source','meta','base','head']);
 const svgTags=new Set(['svg','line','rect','path','circle','polyline','polygon','g','text','title']);
 function decode(s){return String(s).replace(/&(?:#(x[\da-f]+|\d+)|([a-z]+));/gi,(raw,n,name)=>{
@@ -12,39 +12,79 @@ function decode(s){return String(s).replace(/&(?:#(x[\da-f]+|\d+)|([a-z]+));/gi,
 })}
 function attributes(tag){const out={};for(const a of tag.matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|\{\s*(?:"([^"]*)"|'([^']*)'|(-?\d+(?:\.\d+)?))\s*\}|([^\s/>]+))/g))out[a[1].toLowerCase()]=decode(a[2]??a[3]??a[4]??a[5]??a[6]??a[7]??'');return out}
 function tokens(text){
- const out=[];let i=0;
+ const out=[];let i=0,pending=0;
  while(i<text.length){
-  const start=text.indexOf('<',i);if(start<0){out.push(text.slice(i));break}
-  if(start>i)out.push(text.slice(i,start));
-  if(text.startsWith('<!--',start)){const end=text.indexOf('-->',start+4);if(end<0)break;i=end+3;continue}
-  const end=text.indexOf('>',start+1);if(end<0){out.push(text.slice(start));break}
-  const tag=text.slice(start,end+1);
-  if(/^<\/?[A-Za-z]/.test(tag)){out.push(tag);i=end+1}else{out.push('<');i=start+1}
+  const start=text.indexOf('<',i);if(start<0)break;
+  if(text.startsWith('<!--',start)){
+   if(start>pending)out.push(text.slice(pending,start));
+   const end=text.indexOf('-->',start+4);pending=i=end<0?text.length:end+3;continue;
+  }
+  if(!/^<\/?[A-Za-z]/.test(text.slice(start,start+3))){i=start+1;continue}
+  // Scan quoted attributes without evaluating any expression.
+  let end=start+1,quote=null,escaped=false;
+  for(;end<text.length;end++){
+   const c=text[end];if(quote){if(escaped)escaped=false;else if(c==='\\')escaped=true;else if(c===quote)quote=null;}
+   else if(c==='"'||c==="'")quote=c;else if(c==='>')break;
+  }
+  if(end===text.length)break;
+  if(start>pending)out.push(text.slice(pending,start));
+  out.push(text.slice(start,end+1));pending=i=end+1;
   if(out.length>12000)throw Error('VIEWER_LIMIT');
  }
+ if(pending<text.length)out.push(text.slice(pending));
  return out;
+}
+function presentationTokens(text){
+ // Preserve Chart's literal JSON unchanged; convert legacy inline references only outside it.
+ const out=[];let buffer='';
+ const flush=()=>{if(!buffer)return;const normalized=buffer.replace(/<Cite\b[^>]*\/?>/gi,'〔인용〕').replace(/<\/Cite\s*>/gi,'').replace(/<Link\b([^>]*)>([\s\S]*?)<\/Link>/gi,(_,attrs,label)=>{const href=safeUrl(attributes(attrs).url||'');return href?'['+label+']('+href+')':label});
+  for(const t of tokens(normalized)){out.push(t);if(out.length>12000)throw Error('VIEWER_LIMIT')}buffer='';};
+ for(const t of tokens(text)){if(/^<Chart\b/i.test(t)){flush();out.push(t);}else buffer+=t}
+ flush();return out;
 }
 function parse(text){
  if(typeof text!=='string'||text.length>280000)throw Error('VIEWER_SIZE');
- text=text.replace(/<Cite\b[^>]*\/?>/gi,'〔인용〕').replace(/<\/Cite\s*>/gi,'');
- text=text.replace(/<Link\b([^>]*)>([\s\S]*?)<\/Link>/gi,(_,attrs,label)=>{const href=safeUrl(attributes(attrs).url||'');return href?'['+label+']('+href+')':label});
- const tree={tag:'root',children:[]},stack=[tree];let skip=null,count=0;
- for(const token of tokens(text)){
+ const tree={tag:'root',children:[]},stack=[tree];let skip=null,count=0,dynamicDepth=0,chartCount=0,chartCells=0;
+ const activeSvg=()=>stack.findLast(n=>n.tag==='svg');
+ const unavailable=()=>{const svg=activeSvg();if(svg)svg.dynamic=true;else stack.at(-1).children.push({tag:'visual-unavailable',children:[]})};
+ for(const token of presentationTokens(text)){
   if(++count>12000)throw Error('VIEWER_LIMIT');
   const m=/^<(\/?)([A-Za-z][\w:-]*)\b/.exec(token),tag=m?.[2].toLowerCase();
   if(skip){if(m?.[1]&&tag===skip)skip=null;continue}
   if(token.startsWith('<!--'))continue;
+  if(!m){
+   // Drop unsupported dynamic control blocks as a unit instead of showing a misleading partial graph.
+   let last=0;
+   for(const directive of token.matchAll(/\{#(?:each|if)\b|\{\/(?:each|if)\s*\}/g)){
+    if(!dynamicDepth&&directive.index>last)stack.at(-1).children.push(token.slice(last,directive.index));
+    if(directive[0][1]==='#'){if(!dynamicDepth)unavailable();dynamicDepth++;}else if(dynamicDepth)dynamicDepth--;
+    last=directive.index+directive[0].length;
+   }
+   if(!dynamicDepth&&last<token.length){const tail=token.slice(last);if(activeSvg()&&/\{[^{}]+\}/.test(tail))activeSvg().dynamic=true;else stack.at(-1).children.push(tail)}
+   continue;
+  }
+  if(dynamicDepth)continue;
   if(m){
-   if(blocked.has(tag)){if(!m[1]&&!/\/\s*>$/.test(token)&&!['img','image','input','meta','base','source','embed'].includes(tag))skip=tag;continue}
+   if(blocked.has(tag)){if(activeSvg())activeSvg().dynamic=true;if(!m[1]&&!/\/\s*>$/.test(token)&&!['img','image','input','meta','base','source','embed'].includes(tag))skip=tag;continue}
    if(m[1]){for(let i=stack.length-1;i>0;i--)if(stack[i].tag===tag){stack.length=i;break}continue}
    if(tag==='cite'){stack.at(-1).children.push({tag:'citation',children:[]});continue}
    if(['divider','hr','br','icon'].includes(tag)){stack.at(-1).children.push({tag:tag==='br'?'br':tag==='icon'?'icon':'hr',children:[]});continue}
-   if(!containers.has(tag))continue;
-   const node={tag,attrs:attributes(token),children:[]};stack.at(-1).children.push(node);
+   if(tag==='chart'){
+    const chart=++chartCount<=12?parseChart(token):null;
+    if(chart)chartCells+=chart.rows.length*chart.series.length;
+    if(chart&&chartCells<=1200&&!activeSvg())stack.at(-1).children.push({tag:'chart',chart,children:[]});else unavailable();
+    continue;
+   }
+   if(!containers.has(tag)){if(activeSvg())activeSvg().dynamic=true;else if(['appblock','asyncimage','asyncimagegroup','graph','mapwidgetv2','learningviz','flow','carousel'].includes(tag)){unavailable();if(!/\/\s*>$/.test(token)&&['appblock','flow','carousel'].includes(tag))skip=tag;}continue;}
+   const node={tag,attrs:attributes(token),children:[]};
+   // SVG attributes with expressions are not executable and must not become partial graphs.
+   const svg=tag==='svg'?node:activeSvg();
+   if(svg&&/\{/.test(token.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\{\s*-?\d+(?:\.\d+)?\s*\}/g,'')))svg.dynamic=true;
+   stack.at(-1).children.push(node);
    if(!/\/\s*>$/.test(token)&&!['line','rect','path','circle','polyline','polygon'].includes(tag)){
     if(stack.length>=32)throw Error('VIEWER_DEPTH');stack.push(node);
    }
-  }else stack.at(-1).children.push(token);
+  }
  }
  return tree;
 }
@@ -94,6 +134,106 @@ function svgAttributes(el,attrs){
   else if(key==='points'&&value.length<=4000&&/^[-\d.eE+,\s]+$/.test(value))el.setAttribute('points',value);
  }
 }
+// Restricted data-only Chart schema. Never evaluate original markup, bindings or functions.
+const own=(v,k)=>Object.prototype.hasOwnProperty.call(v,k);
+const plain=v=>v!==null&&typeof v==='object'&&!Array.isArray(v)&&Object.getPrototypeOf(v)===Object.prototype;
+const keys=(v,allowed)=>plain(v)&&Object.keys(v).every(k=>allowed.includes(k));
+const label=v=>typeof v==='string'&&v.length>0&&v.length<=100&&!/[\x00-\x1f<>]/.test(v);
+const num=v=>typeof v==='number'&&Number.isFinite(v)&&Math.abs(v)<=1e15;
+const axisKey=v=>label(v)&&!['__proto__','constructor','prototype'].includes(v);
+function parseChart(token){
+ // Accept only literal JSON inside content={...}, with no additional attributes.
+ const match=/^<Chart\s+content\s*=\s*\{\s*(\{[\s\S]*\})\s*\}\s*\/\s*>$/i.exec(token);
+ if(!match||match[1].length>48000)return null;
+ let c;try{c=JSON.parse(match[1])}catch{return null}
+ if(!keys(c,['chartType','xKey','nameKey','valueKey','series','data','xAxisLabel','axisLabel','valueSuffix','yAxisMin','yAxisMax','xAxisScale','layout']))return null;
+ const type=c.chartType;if(!['line','bar','scatter','pie'].includes(type)||!Array.isArray(c.data)||c.data.length<1||c.data.length>80)return null;
+ if(!Array.isArray(c.series)||c.series.length<1||c.series.length>4)return null;
+ if(type==='pie'&&(c.series.length!==1||!axisKey(c.nameKey)||!axisKey(c.valueKey)||c.series[0]?.dataKey!==c.valueKey))return null;
+ const xkey=type==='pie'?c.nameKey:c.xKey;if(!axisKey(xkey))return null;
+ const series=[];
+ for(const e of c.series){
+  if(!keys(e,['dataKey','label','valueFormat','valuePrefix'])||!axisKey(e.dataKey)||e.dataKey===xkey||series.some(v=>v.key===e.dataKey)||
+     (own(e,'label')&&!label(e.label))||(own(e,'valuePrefix')&&(!label(e.valuePrefix)||e.valuePrefix.length>12))||
+     (own(e,'valueFormat')&&!['integer','decimal','compact','percent','number','currency'].includes(e.valueFormat)))return null;
+  series.push({key:e.dataKey,label:e.label??e.dataKey,prefix:e.valuePrefix??''});
+ }
+ for(const k of ['xAxisLabel','axisLabel','valueSuffix'])if(own(c,k)&&!label(c[k]))return null;
+ if(own(c,'xAxisScale')&&(c.xAxisScale!=='linear'||type!=='line'))return null;
+ if(own(c,'layout')&&(c.layout!=='vertical'||type!=='bar'))return null;
+ if(type==='pie'&&(own(c,'yAxisMin')||own(c,'yAxisMax')))return null;
+ const rows=[];
+ for(const r of c.data){
+  if(!plain(r)||!own(r,xkey)||!(label(r[xkey])||num(r[xkey]))||((c.xAxisScale==='linear'||type==='scatter')&&!num(r[xkey])))return null;
+  const values=[];for(const q of series){const v=own(r,q.key)?r[q.key]:null;if(v!==null&&!num(v))return null;if(type==='pie'&&(v===null||v<0))return null;values.push(v)}
+  rows.push({x:r[xkey],values});
+ }
+ const vals=rows.flatMap(r=>r.values).filter(v=>v!==null);if(!vals.length)return null;
+ if(type==='pie'&&(!(vals.reduce((a,b)=>a+b,0)>0)||rows.length>20))return null;
+ if((own(c,'yAxisMin')&&(!num(c.yAxisMin)||c.yAxisMin>Math.min(...vals)))||(own(c,'yAxisMax')&&(!num(c.yAxisMax)||c.yAxisMax<Math.max(...vals)))||
+    (own(c,'yAxisMin')&&own(c,'yAxisMax')&&c.yAxisMax<=c.yAxisMin))return null;
+ // A bar chart must have a zero baseline; refuse deceptive bounds.
+ if(type==='bar'&&((c.yAxisMin??0)>0||(c.yAxisMax??0)<0))return null;
+ return {type,series,rows,xkey,xLabel:c.xAxisLabel??xkey,yLabel:c.axisLabel??'',suffix:c.valueSuffix??'',min:c.yAxisMin,max:c.yAxisMax,linear:c.xAxisScale==='linear'||type==='scatter',horizontal:c.layout==='vertical'};
+}
+const palette=['#60a5fa','#fbbf24','#34d399','#f472b6','#a78bfa','#fb923c','#22d3ee','#e879f9'];
+function visualNote(d,parent){const n=d.createElement('p');n.className='mipr-visual-note';n.textContent='일부 시각화 형식은 안전하게 재현할 수 없습니다. 아래 원문 보기에서 확인하세요.';parent.append(n)}
+function renderChart(d,c){
+ const el=d.createElement('figure');el.className='mipr-chart';
+ const caption=d.createElement('figcaption');caption.textContent=c.series.map(s=>s.label).join(' · ')+(c.yLabel?' ('+c.yLabel+')':'');el.append(caption);
+ const svg=d.createElementNS(SVG,'svg');svg.classList.add('mipr-svg','mipr-data-chart');svg.setAttribute('role','img');svg.setAttribute('aria-label',caption.textContent+' 원문 데이터 도표');
+ const add=(tag,attrs={},value,parent=svg)=>{const n=d.createElementNS(SVG,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,String(v));if(value!==undefined)n.textContent=String(value);parent.append(n);return n};
+ const fmt=(v,i)=>v===null?'미확인':c.series[i].prefix+String(v)+c.suffix;
+ const short=s=>String(s).length>12?String(s).slice(0,11)+'…':String(s);
+ const tip=(n,row,i)=>add('title',{},String(row.x)+' · '+c.series[i].label+' '+fmt(row.values[i],i),n);
+ const W=480,H=c.horizontal?Math.max(220,65+c.rows.length*Math.max(24,c.series.length*11)):248;
+ svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
+ if(c.type==='pie'){
+  const total=c.rows.reduce((a,r)=>a+r.values[0],0);let angle=-Math.PI/2;
+  c.rows.forEach((r,i)=>{const v=r.values[0];if(v===0)return;const end=angle+v/total*2*Math.PI;const color=palette[i%palette.length];let n;
+   if(v===total)n=add('circle',{cx:240,cy:120,r:96,fill:color});
+   else n=add('path',{d:`M240 120 L${240+96*Math.cos(angle)} ${120+96*Math.sin(angle)} A96 96 0 ${end-angle>Math.PI?1:0} 1 ${240+96*Math.cos(end)} ${120+96*Math.sin(end)} Z`,fill:color});
+   tip(n,r,0);angle=end;
+  });
+ }else{
+  const vals=c.rows.flatMap(r=>r.values).filter(v=>v!==null);let lo=c.min??Math.min(...vals),hi=c.max??Math.max(...vals);
+  if(c.type==='bar'){lo=Math.min(lo,0);hi=Math.max(hi,0)}
+  if(lo===hi){const pad=Math.max(1,Math.abs(lo)*.02);lo-=pad;hi+=pad}
+  const left=c.horizontal?114:88,right=W-16,top=16,bottom=H-44,pw=right-left,ph=bottom-top;
+  const valuePos=v=>c.horizontal?left+(v-lo)/(hi-lo)*pw:bottom-(v-lo)/(hi-lo)*ph;
+  const xs=c.rows.map(r=>r.x),xmin=c.linear?Math.min(...xs):0,xmax=c.linear?Math.max(...xs):Math.max(1,c.rows.length-1);
+  const group=(c.horizontal?ph:pw)/c.rows.length;
+  const xPos=(r,i)=>c.horizontal?top+(i+.5)*group:c.type==='bar'?left+(i+.5)*group:c.rows.length===1||xmin===xmax?(left+right)/2:left+(c.linear?(r.x-xmin)/(xmax-xmin):i/(c.rows.length-1))*pw;
+  for(let i=0;i<=4;i++){
+   const v=lo+(hi-lo)*i/4,p=valuePos(v);const a=c.horizontal?{x1:p,y1:top,x2:p,y2:bottom}:{x1:left,y1:p,x2:right,y2:p};
+   add('line',{...a,stroke:'currentColor',opacity:.22,'stroke-width':1});
+   add('text',c.horizontal?{x:p,y:bottom+15,'text-anchor':'middle','font-size':10}:{x:left-6,y:p+3,'text-anchor':'end','font-size':10},Number(v.toPrecision(5)).toString()+c.suffix);
+  }
+  if(c.type==='bar'){const z=valuePos(0);add('line',c.horizontal?{x1:z,y1:top,x2:z,y2:bottom,stroke:'currentColor',opacity:.7}:{x1:left,y1:z,x2:right,y2:z,stroke:'currentColor',opacity:.7})}
+  const stride=Math.max(1,Math.ceil(c.rows.length/(c.horizontal?24:5)));
+  c.rows.forEach((r,i)=>{if(i%stride&&i!==c.rows.length-1)return;const p=xPos(r,i);add('text',c.horizontal?{x:left-6,y:p+3,'text-anchor':'end','font-size':10}:{x:p,y:bottom+16,'text-anchor':'middle','font-size':10},short(r.x))});
+  if(c.xLabel)add('text',{x:(left+right)/2,y:H-5,'text-anchor':'middle','font-size':10},short(c.xLabel));
+  for(let j=0;j<c.series.length;j++){
+   let prev=null;const color=palette[j];
+   c.rows.forEach((r,i)=>{const v=r.values[j];if(v===null){prev=null;return}const x=xPos(r,i),y=valuePos(v);let n;
+    if(c.type==='bar'){
+     const z=valuePos(0),w=Math.max(.6,group*.75/c.series.length),offset=(j-(c.series.length-1)/2)*w;
+     n=add('rect',c.horizontal?{x:Math.min(z,y),y:x+offset-w/2,width:Math.abs(z-y),height:w,fill:color}:{x:x+offset-w/2,y:Math.min(z,y),width:w,height:Math.abs(z-y),fill:color});
+    }else{if(c.type==='line'&&prev)add('line',{x1:prev.x,y1:prev.y,x2:x,y2:y,stroke:color,'stroke-width':2,fill:'none'});n=add('circle',{cx:x,cy:y,r:3.2,fill:color});prev={x,y};}
+    tip(n,r,j);
+   });
+  }
+ }
+ el.append(svg);
+ const legend=d.createElement('div');legend.className='mipr-chart-legend';
+ (c.type==='pie'?c.rows.map(r=>String(r.x)):c.series.map(s=>s.label)).forEach((s,i)=>{const key=d.createElement('span');key.style.borderLeft='8px solid '+palette[i%palette.length];key.textContent=s;legend.append(key)});el.append(legend);
+ // Exact values remain accessible even on a narrow screen or with a missing point.
+ const details=d.createElement('details'),summary=d.createElement('summary');summary.textContent='차트 원문 데이터 ('+c.rows.length+'행)';details.append(summary);
+ const scroll=d.createElement('div');scroll.className='mipr-table-scroll';const table=d.createElement('table'),head=d.createElement('thead'),body=d.createElement('tbody'),tr=d.createElement('tr');
+ for(const v of [c.xLabel,...c.series.map(s=>s.label)]){const th=d.createElement('th');th.textContent=v;tr.append(th)}head.append(tr);
+ for(const r of c.rows){const row=d.createElement('tr');[String(r.x),...r.values.map((v,i)=>fmt(v,i))].forEach(v=>{const td=d.createElement('td');td.textContent=v;row.append(td)});body.append(row)}
+ table.append(head,body);scroll.append(table);details.append(scroll);el.append(details);return el;
+}
 function render(d,text){
  const real=d;let remaining=8000;d={};
  for(const method of ['createElement','createElementNS','createTextNode','createDocumentFragment'])d[method]=(...args)=>{if(--remaining<0)throw Error('VIEWER_NODES');return real[method](...args)};
@@ -103,14 +243,21 @@ function render(d,text){
   if(typeof node==='string'){if(inSvg)parent.append(d.createTextNode(decode(node)));else markdown(d,parent,node);return}
   const tag=node.tag;
   if(tag==='root'){node.children.forEach(n=>add(n,parent));return}
+  if(tag==='visual-unavailable'||(tag==='svg'&&node.dynamic)){if(!inSvg)visualNote(d,parent);return;}
+  if(tag==='chart'){if(!inSvg)parent.append(renderChart(d,node.chart));return;}
   if(inSvg&&!svgTags.has(tag))return;
   const svg=inSvg||tag==='svg';let el;
   if(svg){el=d.createElementNS(SVG,tag);svgAttributes(el,node.attrs);if(tag==='svg'){el.classList.add('mipr-svg');el.setAttribute('role','img');el.setAttribute('aria-label','원문 도표')}}
   else{
-   const map={'grid':'div','grid-item':'div','box':'section','title':'h3','row':'div','text':'div','caption':'p','link':'a','citation':'span','icon':'span'};
+   const map={'grid':'div','grid-item':'div','box':'section','card':'section','title':'h3','row':'div','text':'div','caption':'p','link':'a','citation':'span','icon':'span'};
    el=d.createElement(map[tag]||tag);
-   const classes={grid:'mipr-grid','grid-item':'mipr-grid-item',box:'mipr-card',row:'mipr-row',caption:'mipr-caption',citation:'mipr-citation'};
+   const classes={grid:'mipr-grid','grid-item':'mipr-grid-item',box:'mipr-card',card:'mipr-card',row:'mipr-row',caption:'mipr-caption',citation:'mipr-citation'};
    if(classes[tag])el.className=classes[tag];
+   if(['title','text','caption'].includes(tag)){
+    const color={success:'#65e3a0',danger:'#ff9b9b',warning:'#f8cf78',secondary:'#bdd1e3'}[node.attrs?.color];
+    if(typeof color==='string')el.style.color=color;
+    if(tag==='title'&&['2xl','xl','lg'].includes(node.attrs?.size))el.style.fontSize=({ '2xl':'1.65em',xl:'1.4em',lg:'1.2em' })[node.attrs.size];
+   }
    if(tag==='grid'&&/^[1-4]$/.test(node.attrs?.columns||''))el.style.setProperty('--mipr-cols',node.attrs.columns);
    if(tag==='link'){const href=safeUrl(node.attrs?.url||'');if(href){el.href=href;el.target='_blank';el.rel='noopener noreferrer'}}
    if(tag==='citation'){el.textContent='〔인용〕';el.title='원문에 포함된 ChatGPT 내부 인용 표기';}
@@ -120,6 +267,6 @@ function render(d,text){
  }
  add(tree,fragment);return fragment;
 }
-const api=Object.freeze({parse,render,safeUrl});
+const api=Object.freeze({parse,render,safeUrl,parseChart});
 if(typeof module==='object'&&module.exports)module.exports=api;else root.MYInvestPrivateBriefingViewer=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

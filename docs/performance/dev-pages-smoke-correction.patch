@@ -1,0 +1,26 @@
+--- a/tests/dev-analysis-deployment.test.cjs
++++ b/tests/dev-analysis-deployment.test.cjs
+@@ -68,11 +68,17 @@
+  assert.match(bridge,/sectorLink\?\.verified===true/);
+ });
+ test('all script URLs use same-origin relative paths and versioned development cache',()=>{
+- const stagedTags=[...html.matchAll(/<script\s+src="(js\/[^"]+)"\s*><\/script>/g)]
+- .map(m=>m[1]).filter(x=>scripts.some(file=>x.startsWith(file+'?')));
+- assert.equal(stagedTags.length,scripts.length);
+- for(const s of stagedTags){
+-  assert.ok(s.includes('dev=analysis-20261124'),s+' lacks explicit new deployment cache version');
+-  assert.ok(!s.startsWith('//')&&!s.includes('://'),'only same-origin script loads allowed');
++ const marker=JSON.parse(read('development-only.json'));
++ assert.equal(marker.myinvestDevelopmentOnly,true);
++ assert.match(marker.sourceCommit??'',/^[0-9a-f]{40}$/);
++ const version=marker.sourceCommit.slice(0,12);
++ const scriptUrls=[...html.matchAll(/<script(?=[\s>])([^>]*)>/gi)]
++  .map(tag=>tag[1].match(/(?:^|\s)src\s*=\s*(?:"([^"]+)"|'([^']+)')/i))
++  .filter(Boolean).map(match=>match[1]??match[2]);
++ for(const file of scripts){
++  const sources=scriptUrls.filter(src=>src.split('?')[0]===file);
++  assert.equal(sources.length,1,file+' must have exactly one same-origin relative script URL');
++  const query=new URLSearchParams(sources[0].split('?')[1]);
++  assert.deepEqual(query.getAll('dev'),[version],file+' must match the development source revision');
+  }
+ });

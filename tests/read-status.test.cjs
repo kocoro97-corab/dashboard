@@ -50,3 +50,9 @@ test('verified relay busy is still reported while local retries do not double-th
  assert.equal(attempts,2);
  assert.equal(globalPauses,0,'the actual transport response handler alone governs global busy backpressure');
 });
+
+test('local cooldown is deferred, never a failed HTTP request or an automatic retry',async()=>{
+ const api=setup();let calls=0;
+ await assert.rejects(api.execute('cooldown',async()=>{calls++;throw {code:'READ_COOLDOWN',retryAfterMs:60000}}),e=>e.code==='READ_COOLDOWN');
+ const item=api.snapshot()[0];assert.equal(calls,1);assert.equal(item.code,'READ_COOLDOWN');assert.equal(item.type,'DEFERRED');assert.equal(item.http,null);assert.equal(item.layer,'browser');assert.equal(item.retryable,false);
+});

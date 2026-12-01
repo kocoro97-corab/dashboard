@@ -50,10 +50,21 @@ class Harness:
    def send():
     req=urllib.request.Request('http://127.0.0.1:'+str(self.port),data=json.dumps(payload).encode(),headers={'Content-Type':'application/json'})
     with urllib.request.urlopen(req,timeout=20) as response:return json.load(response)
-   res=await asyncio.to_thread(send);record.update(http=res['status'],endMs=round((time.perf_counter()-self.start)*1000));await r.fulfill(status=res['status'],headers=res['headers'],body=res['body']);return
+   res=await asyncio.to_thread(send)
+   record.update(http=res['status'],syntheticProviderCalls=res.get('syntheticProviderCalls',0),endMs=round((time.perf_counter()-self.start)*1000))
+   if res['status']==429:
+    record['retryAfter']=next((value for key,value in res['headers'].items() if key.lower()=='retry-after'),None)
+   if record['action']=='publicFetch':
+    record.update(syntheticProviderBytes=res.get('syntheticProviderBytes',0),
+                  syntheticRelayBodyBytes=len(res['body'].encode('utf-8')))
+   await r.fulfill(status=res['status'],headers=res['headers'],body=res['body']);return
   await r.abort()
- async def login(self,area='market'):
-  self.login_start=time.perf_counter();await self.page.goto(BASE+'index.html#/'+area,wait_until='domcontentloaded');await self.page.wait_for_selector('#devBanner');await self.page.locator('#authId').fill('synthetic');await self.page.locator('#authPw').fill('SYNTHETIC_PRIVATE_PASSWORD');await self.page.locator('#authSubmitBtn').click();await self.page.wait_for_selector('#dashboardNav');self.first_frame_ms=round((time.perf_counter()-self.login_start)*1000);await self.page.wait_for_function('()=>document.getElementById("pageStatus")?.textContent.startsWith("연결됨")');self.initial_data_ms=round((time.perf_counter()-self.login_start)*1000);render_start=time.perf_counter();await self.page.evaluate('()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');self.initial_render_ms=round((time.perf_counter()-render_start)*1000)
+ async def login(self,area='market',*,allow_partial_market=False):
+  if allow_partial_market and area!='market':raise ValueError('Partial readiness is only supported by explicit public market fixtures')
+  self.login_start=time.perf_counter();await self.page.goto(BASE+'index.html#/'+area,wait_until='domcontentloaded');await self.page.wait_for_selector('#devBanner');await self.page.locator('#authId').fill('synthetic');await self.page.locator('#authPw').fill('SYNTHETIC_PRIVATE_PASSWORD');await self.page.locator('#authSubmitBtn').click();await self.page.wait_for_selector('#dashboardNav');self.first_frame_ms=round((time.perf_counter()-self.login_start)*1000)
+  await self.page.wait_for_function('allowPartial=>{const s=document.getElementById("pageStatus");return s&&!s.classList.contains("shell-error")&&(s.textContent.startsWith("연결됨")||allowPartial&&s.textContent.startsWith("화면 표시됨 · 일부 최신 자료 미수신"))}',arg=allow_partial_market)
+  self.initial_data_partial=await self.page.evaluate('()=>document.getElementById("pageStatus").textContent.startsWith("화면 표시됨")')
+  self.initial_data_ms=round((time.perf_counter()-self.login_start)*1000);render_start=time.perf_counter();await self.page.evaluate('()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');self.initial_render_ms=round((time.perf_counter()-render_start)*1000)
  async def close(self):
   self.closing=True;await self.ctx.close()
   if self.active_routes:await asyncio.gather(*list(self.active_routes),return_exceptions=True)

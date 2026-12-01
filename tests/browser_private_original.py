@@ -15,6 +15,7 @@ class PrivateHarness(Harness):
   self.capability=capability
   self.private_requests=[]
   self.owner_attested=False
+  self.owner_allowed=True
  async def _route(self,route):
   if route.request.url in (self.endpoint,READER) and route.request.method=='POST':
    body=json.loads(route.request.post_data or '{}')
@@ -48,7 +49,10 @@ class PrivateHarness(Harness):
    result=await asyncio.to_thread(send)
    if payload['method']=='POST':
     action=json.loads(payload['body'] or '{}').get('action')
-    if action=='login':self.owner_attested=json.loads(result['body']).get('success') is True
+    if action=='login':
+     reply=json.loads(result['body']);self.owner_attested=reply.get('success') is True and self.owner_allowed
+     if not self.owner_allowed:
+      reply['isAdmin']=self.reported_admin;result['body']=json.dumps(reply)
     elif action=='logout':self.owner_attested=False
    await route.fulfill(status=result['status'],headers=result['headers'],body=result['body']);return
   await super()._route(route)
@@ -159,6 +163,22 @@ async def main():
        assert h.private_requests==[]
       print(json.dumps({'width':width,'configured':capability,'privateOriginalNormalBootstrap':'PASS'}))
      finally:await h.close()
+    # Successful ordinary/admin login is not owner proof for the archive.
+    for is_admin in [False,True]:
+     h=PrivateHarness(browser,artifact,synthetic_feeds(),344,capability=True)
+     h.owner_allowed=False;h.reported_admin=is_admin;await h.start_browser(tmp)
+     try:
+      await h.login('news')
+      host=h.page.locator('[data-news-block="private-original"]')
+      await h.page.wait_for_function("()=>document.querySelector('.mipr1-status')?.textContent.includes('권한')")
+      assert await h.page.evaluate("LS('invest_is_admin')")==('true' if is_admin else 'false')
+      assert await host.locator('pre').text_content()==''
+      assert not await host.locator('.mipr1-reader').is_visible()
+      assert TEXT not in await host.text_content()
+      await h.go('strategy');assert await host.count()==0
+      await h.page.evaluate('logout()');await h.page.wait_for_function('()=>DashboardShell.getStatus().page===null')
+      assert not h.errors
+      print(json.dumps({'width':344,'syntheticRole':'other-admin' if is_admin else 'general-member','privateOriginalDenied':'PASS','normalMenuAvailable':'PASS','actualNhCalls':0}))
+     finally:await h.close()
    finally:await browser.close()
-asyncio.run(main())
-
+if __name__=='__main__':asyncio.run(main())

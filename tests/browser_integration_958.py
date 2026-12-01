@@ -52,9 +52,15 @@ async def clock_checks(browser,artifact,tmp,width):
  for label,stamp,before,after in [('MORNING','2026-11-16T21:59:59Z','미국장','한국장'),('EVENING','2026-11-17T11:59:59Z','한국장','미국장')]:
   h=await Harness(browser,artifact,synthetic_feeds(),width,args.published).start_browser(tmp)
   try:
-   await h.page.clock.install(time=stamp);prefs={'KR':['^SOX','^KS11','^KQ11','k3','KRW=X','^IXIC'],'US':['^VIX','^GSPC','^IXIC','NQ=F','^SOX','KRW=X']};await h.ctx.add_init_script('localStorage.setItem("myinvest_market_priority_v2",'+json.dumps(json.dumps(prefs))+')');await h.login()
+   boundary_at=round(datetime.fromisoformat(stamp.replace('Z','+00:00')).timestamp()*1000)+1000
+   await h.page.clock.install(time=datetime.fromtimestamp((boundary_at-45000)/1000,tz=timezone.utc));prefs={'KR':['^SOX','^KS11','^KQ11','k3','KRW=X','^IXIC'],'US':['^VIX','^GSPC','^IXIC','NQ=F','^SOX','KRW=X']};await h.ctx.add_init_script('localStorage.setItem("myinvest_market_priority_v2",'+json.dumps(json.dumps(prefs))+')');await h.login(allow_partial_market=True)
    async def boundary():
-    assert (await h.page.locator('.miv-top .miv-controls button').first.inner_text()).startswith(before+' 표시');await h.page.clock.run_for(1100);assert (await h.page.locator('.miv-top .miv-controls button').first.inner_text()).startswith(after+' 표시')
+    button=h.page.locator('.miv-top .miv-controls button').first
+    assert (await button.inner_text()).startswith(before+' 표시')
+    remaining=await h.page.evaluate('(boundary) => boundary - Date.now()',boundary_at)
+    assert 0<remaining<=45000,remaining
+    await h.page.clock.run_for(remaining+200)
+    assert (await button.inner_text()).startswith(after+' 표시')
    await case(h,'KST_'+label+'_EXACT_BOUNDARY',boundary)
    async def manual():
     await h.page.locator('.miv-top .miv-controls button').first.click();text=await h.page.locator('.miv-top .miv-controls button').first.inner_text();await h.page.clock.run_for(61000);assert await h.page.locator('.miv-top .miv-controls button').first.inner_text()==text;await h.go('sectors');await h.go('market');assert (await h.page.locator('.miv-top .miv-controls button').first.inner_text()).startswith(after+' 표시');assert await h.page.evaluate('JSON.parse(localStorage.getItem("myinvest_market_priority_v2"))')==prefs
@@ -63,7 +69,7 @@ async def clock_checks(browser,artifact,tmp,width):
 async def chart_checks(browser,artifact,tmp,width):
  h=await Harness(browser,artifact,feeds,width,args.published).start_browser(tmp)
  try:
-  start=time.perf_counter();await h.login();first=round((time.perf_counter()-start)*1000);baseline=await h.page.evaluate('({listeners:__resizeListeners.size,observers:__activeRO})');await open_chart(h)
+  start=time.perf_counter();await h.login(allow_partial_market=True);first=round((time.perf_counter()-start)*1000);baseline=await h.page.evaluate('({listeners:__resizeListeners.size,observers:__activeRO})');await open_chart(h)
   async def controls():
    a,total=await count(h.page);await h.page.get_by_role('button',name='+ 확대',exact=True).click();b,_=await count(h.page);assert b<a;await h.page.get_by_role('button',name='− 축소',exact=True).click();c,_=await count(h.page);assert c>b
    slider=h.page.get_by_label('차트 표시 봉 수',exact=True);box=await slider.bounding_box();await slider.click(position={'x':box['width']*.4,'y':box['height']/2});assert (await count(h.page))[0]==int(await slider.input_value());await assert_ma(h);await h.page.get_by_role('button',name='전체 보기',exact=True).click();assert (await count(h.page))[0]==total

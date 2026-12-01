@@ -32,12 +32,16 @@
   }
   function isRelay(){return config().mode==='relay'}
   // Shared physical read budget. Auth and reviewed writes are never replayed.
-  const reads=new Set(['publicFetch','nhQuotes','nhExternalQuotes','nhAccounts','externalHoldings','externalHistory','externalAccounts','googleCalendarStatus','googleCalendarList','googleCalendarEvents','privateMorningBriefing']);
+  const reads=new Set(['publicFetch','nhQuotes','nhExternalQuotes','nhAccounts','externalHoldings','externalHistory','externalAccounts','googleCalendarStatus','googleCalendarList','googleCalendarEvents','privateMorningBriefing','strategyPerformanceV1','personalCoachV1']);
   const waiting=[],running=new Set(),publicPending=new Map();let epoch=0,sharedEpoch=0,accountEpoch=0,completed=0,cancelled=0,pauseUntil=0,pauseTimer=null,throttleUntil=0,sharedPromotions=0,sharedJoins=0,maxQueueWaitMs=0,maxPhysicalReadMs=0;
   const readClock=()=>root.performance?.now?.()??Date.now();
   // Anonymous in-memory latency only: no URLs, tokens, account data, or payloads.
   const elapsed=since=>Number.isFinite(since)?Math.max(0,Math.min(86400000,Math.round(readClock()-since))):0;
   const abortError=()=>Object.assign(new Error('READ_CANCELLED'),{name:'AbortError',code:'READ_CANCELLED'});
+  const cooldownError=()=>{
+    const error=Object.assign(new Error('READ_COOLDOWN'),{code:'READ_COOLDOWN',retryAfterMs:Math.max(0,Math.ceil(pauseUntil-readClock())),diagnostic:{layer:'browser',code:'READ_COOLDOWN'}});
+    root.dispatchEvent?.(new Event('myinvest:public-read-deferred'));return error;
+  };
   function cancelReads(options={}){
     const keepShared=options?.keepSharedPublic===true;
     const keepAccount=options?.keepAccountRead===true;
@@ -59,20 +63,39 @@
   function noteBusyResponse(response,body){
     if(!((response.status===503&&body?.code==='RELAY_BUSY')||
          (response.status===429&&body?.code==='RELAY_RATE_LIMIT')))return;
-    const seconds=Number(response.headers?.get?.('Retry-After'));
-    const delay=Number.isFinite(seconds)&&seconds>0?Math.min(30000,Math.max(1000,seconds*1000)):5000;
-    throttleUntil=Math.max(throttleUntil,readClock()+30000);
-    deferReads(delay);
+    const hint=response.headers?.get?.('Retry-After')?.trim()??'';
+    const date=/^[A-Za-z]{3}, \d{2} [A-Za-z]{3} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(hint);
+    const ms=/^\d+$/.test(hint)?Number(hint)*1000:date?Date.parse(hint)-Date.now():NaN;
+    const now=readClock();
+    const delay=Number.isSafeInteger(Math.ceil(ms))&&ms<=Number.MAX_SAFE_INTEGER-now?
+      Math.max(1000,ms):response.status===429?60000:5000;
+    throttleUntil=Math.max(throttleUntil,now+30000);
+    // Unlike the public local deferral helper, a relay quota signal must not
+    // be clipped to 30 seconds. Navigation clears jobs, not the relay deadline.
+    pauseUntil=Math.max(pauseUntil,now+delay);
+    root.dispatchEvent?.(new Event('myinvest:read-cooldown'));
+    pump();
   }
   function pump(){
     for(let i=0;i<waiting.length;){const job=waiting[i];if(job.cancelled||!job.current()){waiting.splice(i,1);job.cancel(failure('SESSION_CHANGED'));continue}i++}
+    // UI public reads may decline waiting for a known relay deadline. Preserve
+    // that deadline and all physical leases; do not pretend an API was called.
+    if(readClock()<pauseUntil)for(let i=0;i<waiting.length;){const job=waiting[i];if(job.waitForCooldown===false){waiting.splice(i,1);job.cancel(cooldownError())}else i++}
     if(!waiting.length&&pauseTimer!==null){root.clearTimeout(pauseTimer);pauseTimer=null}
-    if(waiting.length&&readClock()<pauseUntil){if(pauseTimer===null&&root.setTimeout)pauseTimer=root.setTimeout(()=>{pauseTimer=null;pump()},pauseUntil-readClock());return}
+    if(waiting.length&&readClock()<pauseUntil){if(pauseTimer===null&&root.setTimeout)pauseTimer=root.setTimeout(()=>{pauseTimer=null;pump()},Math.min(2147483647,Math.max(1,Math.ceil(pauseUntil-readClock()))));return}
     while(waiting.length){
       const visibleTag=(root.location?.hash||'').replace(/^#\//,'');
       // The visible route wins before any spare physical relay slot is leased.
       const background=j=>j.accountRead?visibleTag.split('/')[0]!=='accounts':j.sharedPublic&&j.sharedTag!==visibleTag;
-      const candidate=waiting.findIndex(j=>!j.cancelled&&j.current()&&!background(j));
+      // Private archive uses a distinct pinned endpoint, but shares the physical
+      // budget. Give the visible archive priority without bypassing cooldown or
+      // leasing a second private slot while a cancelled physical read drains.
+      const privateRunning=[...running].some(j=>j.privateRead);
+      const eligible=j=>!j.cancelled&&j.current()&&(!j.privateRead||!privateRunning);
+      const privateCandidate=visibleTag==='news'?waiting.findIndex(j=>j.privateRead&&eligible(j)):-1;
+      let candidate=privateCandidate>=0?privateCandidate:waiting.findIndex(j=>eligible(j)&&!background(j));
+      if(candidate<0)candidate=waiting.findIndex(eligible);
+      if(candidate<0)return;
       if(candidate>0)waiting.unshift(waiting.splice(candidate,1)[0]);
       const head=waiting[0];
       const headBackground=background(head);
@@ -88,10 +111,10 @@
         .finally(()=>{maxPhysicalReadMs=Math.max(maxPhysicalReadMs,elapsed(job.startedAt));job.detach();running.delete(job);completed++;pump();root.dispatchEvent?.(new Event('myinvest:read-capacity'))});
     }
   }
-  function enqueueRead(run,current,signal,limit,sharedTag=null,accountRead=false){
+  function enqueueRead(run,current,signal,limit,sharedTag=null,accountRead=false,waitForCooldown=true,privateRead=false){
     if(waiting.length>=128)return Promise.reject(failure('READ_QUEUE_FULL'));
     return new Promise((resolve,reject)=>{
-      const job={run,current,resolve,reject,limit,sharedPublic:sharedTag!==null,sharedTag,accountRead,cancelled:false,started:false,enqueuedAt:readClock(),startedAt:null,detach(){signal?.removeEventListener('abort',onAbort)},cancel(error){if(this.cancelled)return;this.cancelled=true;cancelled++;this.detach();reject(error)}};
+      const job={run,current,resolve,reject,limit,sharedPublic:sharedTag!==null,sharedTag,accountRead,waitForCooldown,privateRead,cancelled:false,started:false,enqueuedAt:readClock(),startedAt:null,detach(){signal?.removeEventListener('abort',onAbort)},cancel(error){if(this.cancelled)return;this.cancelled=true;cancelled++;this.detach();reject(error)}};
       const onAbort=()=>{job.cancel(abortError());pump()};
       if(signal?.aborted){job.cancel(abortError());return}
       signal?.addEventListener('abort',onAbort,{once:true});
@@ -107,6 +130,7 @@
     return {generation:epoch,active:running.size,queued:queue.length,completed,cancelled,
       limit:config().persistentRelay===true&&readClock()>=throttleUntil?2:1,
       backpressureMs:Math.max(0,Math.ceil(Math.max(pauseUntil,throttleUntil)-readClock())),
+      pausedMs:Math.max(0,Math.ceil(pauseUntil-readClock())),
       sharedQueued:queue.filter(j=>j.sharedPublic).length,
       sharedActive:active.filter(j=>j.sharedPublic).length,sharedPromotions,sharedJoins,
       oldestQueuedMs:queue.length?Math.max(...queue.map(j=>elapsed(j.enqueuedAt))):0,
@@ -115,7 +139,16 @@
   }
   const accountSession=c=>c?.devSession===true&&c?.persistentRelay===true&&c?.accountReads===true&&typeof LS==='function'&&LS('invest_is_admin')==='true'&&LS('invest_password_change')!==true;
   const PRIVATE_ENDPOINT='https://myinvest-v2-private-original-preview.kocoro97.workers.dev/api';
+  const investmentAction=action=>action==='strategyPerformanceV1'||action==='personalCoachV1';
+  const investmentPrimary='https://myinvest-v2-dev-relay.kocoro97.workers.dev/api';
+  function investmentReadAllowed(c){
+    return c.mode==='relay'&&c.devSession===true&&c.persistentRelay===true&&c.endpoint===investmentPrimary&&root.MYINVEST_PERSISTENT_RELAY?.profile==='isolated'&&root.MYINVEST_PERSISTENT_RELAY?.endpoint===investmentPrimary&&c.investmentReads===true&&/^[a-f0-9]{32}$/.test(c.investmentReadRevision||'')&&c.connectionPending!==true&&accountSession(c);
+  }
   function requestEndpoint(c,data,options){
+    if(investmentAction(data.action)){
+      if(!investmentReadAllowed(c))throw failure('INVESTMENT_READ_UNAVAILABLE');
+      return investmentPrimary+'/investment-read-v1';
+    }
     const probe=options.privateBriefingProbe===true;
     const privateRead=data.action==='privateMorningBriefing';
     const ownerAuth=c.privateBriefings===true&&['login','logout'].includes(data.action);
@@ -129,6 +162,7 @@
     const c=config();options=options||{};
     if(options.sessionAccountRead===true&&!(c.mode==='relay'&&payload.action==='nhAccounts'&&accountSession(c)&&typeof payload.token==='string'&&payload.token===LS('invest_session_token')))throw failure('AUTH_REQUIRED');
     if((payload?.action==='privateMorningBriefing'||options.privateBriefingProbe===true)&&(c.mode!=='relay'||options.privateBriefingProbe===true&&payload.token!=null))throw failure('RELAY_CONFIG_INVALID');
+    if(investmentAction(payload?.action)&&(!investmentReadAllowed(c)||Object.keys(payload).sort().join(',')!=='action,token'||typeof payload.token!=='string'||payload.token!==LS('invest_session_token')))throw failure('INVESTMENT_READ_UNAVAILABLE');
     if(c.mode==='direct')return root.fetch(MYP(),{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(payload),signal:options.signal});
     const data={...payload},headers={'Content-Type':'application/json'};
     if(c.devAccessCode!=null){
@@ -148,14 +182,14 @@
     const queued=reads.has(data.action),primaryEndpoint=c.endpoint,endpoint=requestEndpoint(c,data,options),generation=epoch,sharedGeneration=sharedEpoch,token=payload.token,route=root.location?.hash,access=c.devAccessCode;
     const sharedPublic=queued&&data.action==='publicFetch'&&options.sharedPublic===true&&c.devSession===true&&c.publicMarket===true&&['sectors','news'].includes(options.sharedTag)&&isSharedPublicUrl(data.url,options.sharedTag)&&!options.signal;
     if(options.sharedPublic===true&&!sharedPublic)throw failure('RELAY_CONFIG_INVALID');
-    const accountRead=options.sessionAccountRead===true,accountGeneration=accountEpoch;
-    const current=()=>(accountRead?accountGeneration===accountEpoch&&accountSession(c):sharedPublic?sharedGeneration===sharedEpoch:generation===epoch&&route===root.location?.hash)&&c===root.MYINVEST_TRANSPORT_CONFIG&&c.endpoint===primaryEndpoint&&c.mode==='relay'&&c.devAccessCode===access&&!options.signal?.aborted&&(token==null||token===(typeof LS==='function'?LS('invest_session_token'):null));
+    const accountRead=options.sessionAccountRead===true,accountGeneration=accountEpoch,investmentRevision=c.investmentReadRevision;
+    const current=()=>(accountRead?accountGeneration===accountEpoch&&accountSession(c):sharedPublic?sharedGeneration===sharedEpoch:generation===epoch&&route===root.location?.hash)&&c===root.MYINVEST_TRANSPORT_CONFIG&&c.endpoint===primaryEndpoint&&c.mode==='relay'&&c.devAccessCode===access&&(!investmentAction(data.action)||investmentReadAllowed(c)&&c.investmentReadRevision===investmentRevision)&&!options.signal?.aborted&&(token==null||token===(typeof LS==='function'?LS('invest_session_token'):null));
     const send=()=>{
       const controller=queued&&typeof root.AbortController==='function'?new root.AbortController():null;
       const timer=controller&&root.setTimeout?root.setTimeout(()=>controller.abort(),35000):null;
       return root.fetch(endpoint,{method:'POST',headers,body:JSON.stringify(data),credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'strict-origin-when-cross-origin',signal:queued?controller?.signal:options.signal}).then(async response=>{
       if(queued&&typeof response.arrayBuffer==='function'&&typeof response.clone==='function')await response.clone().arrayBuffer();
-      if(queued&&c.persistentRelay===true&&[429,503].includes(response.status)&&typeof response.clone==='function'){
+      if(queued&&[429,503].includes(response.status)&&typeof response.clone==='function'){
         try{noteBusyResponse(response,await response.clone().json())}catch{}
       }
       if(queued&&!current())throw failure('SESSION_CHANGED');
@@ -169,7 +203,7 @@
     })
       .finally(()=>{if(timer!==null)root.clearTimeout(timer)});
     };
-    return queued?enqueueRead(send,current,options.signal,c.persistentRelay===true?2:1,sharedPublic?options.sharedTag:null,accountRead):send();
+    return queued?enqueueRead(send,current,options.signal,c.persistentRelay===true?2:1,sharedPublic?options.sharedTag:null,accountRead,investmentAction(data.action)?false:['publicFetch','privateMorningBriefing'].includes(data.action)?options.waitForCooldown!==false:true,data.action==='privateMorningBriefing'):send();
   }
 
   async function publicRead(url,options){
@@ -179,11 +213,14 @@
     if(options.sharedPublic===true&&started.devSession===true&&started.publicMarket===true&&!shared)throw failure('RELAY_CONFIG_INVALID');
     const current=()=>(shared?sharedGeneration===sharedEpoch:generation===epoch&&route===root.location?.hash)&&
       (mode!=='relay'||started===root.MYINVEST_TRANSPORT_CONFIG)&&mode===config().mode&&access===config().devAccessCode&&endpoint===config().endpoint&&!options.signal?.aborted&&token===(typeof LS==='function'?LS('invest_session_token'):null);
-    const prior=publicPending.get(url);if(prior&&prior.current()&&prior.signal===options.signal){if(shared)sharedJoins++;return prior.promise;}
+    const waitForCooldown=options.waitForCooldown!==false;
+    if(options.signal?.aborted)throw abortError();
+    if(mode==='relay'&&!waitForCooldown&&readClock()<pauseUntil)throw cooldownError();
+    const prior=publicPending.get(url);if(prior&&prior.current()&&prior.signal===options.signal&&prior.waitForCooldown===waitForCooldown){if(shared)sharedJoins++;return prior.promise;}
     const perform=async()=>{
       if(!isRelay()){const r=await root.fetch(MYP()+(MYP().includes('?')?'&':'?')+'url='+encodeURIComponent(url),options);if(!r.ok){const e=failure('GAS_HTTP');e.http=r.status;throw e}const text=await r.text();return {ok:true,status:r.status,text:async()=>text}}
       const response=await post({action:'publicFetch',url,token},
-        shared?{sharedPublic:true,sharedTag:options.sharedTag}:options.sharedPublic===true?{signal:options.signal}:options);let data;try{data=await response.json()}catch{const e=failure('RELAY_RESPONSE_INVALID');e.http=response.status;throw e}
+        shared?{sharedPublic:true,sharedTag:options.sharedTag,waitForCooldown}:options.sharedPublic===true?{signal:options.signal,waitForCooldown}:options);let data;try{data=await response.json()}catch{const e=failure('RELAY_RESPONSE_INVALID');e.http=response.status;throw e}
       if(!response.ok||!data||data.success!==true||typeof data.text!=='string'){
         const safe=new Set(['AUTH_REQUIRED','RELAY_PUBLIC_URL_DENIED','RELAY_PUBLIC_FAILED','RELAY_RATE_LIMIT','RELAY_BUSY','RELAY_UPSTREAM_NETWORK','RELAY_REDIRECT_DENIED','RELAY_GAS_ACCESS_REQUIRED','RELAY_TARGET_MISMATCH','RELAY_ACCESS_CLOSED']);const e=failure(safe.has(data?.code)?data.code:'RELAY_PUBLIC_FAILED');e.http=response.status;const hint=response.headers?.get?.('Retry-After');if(hint!=null)e.retryAfter=String(hint).slice(0,128);if(['relay','gas','nh'].includes(data?.layer))e.verifiedLayer=data.layer;throw e;
       }
@@ -196,7 +233,7 @@
         root.ReadStatus?.note?.(error,{key:url,scope:'public'});
       throw error;
     }):root.ReadStatus?root.ReadStatus.execute(url,perform,{current,signal:options.signal}):perform();
-    const job={promise,current,signal:options.signal};publicPending.set(url,job);try{return await promise}finally{if(publicPending.get(url)===job)publicPending.delete(url)}
+    const job={promise,current,signal:options.signal,waitForCooldown};publicPending.set(url,job);try{return await promise}finally{if(publicPending.get(url)===job)publicPending.delete(url)}
   }
   root.DashboardTransport=Object.freeze({post,publicRead,isRelay,cancelReads,readState,deferReads,promoteShared});
   if(typeof module==='object'&&module.exports)module.exports=root.DashboardTransport;

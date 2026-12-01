@@ -1,0 +1,15 @@
+const test=require('node:test'),assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
+const source=fs.readFileSync(require.resolve('../js/public-ohlcv-receipts-v1.js'),'utf8');
+function fixture(){
+ const now=Date.now(),ctx={Date:{now:()=>now},location:{hash:'#/sectors'},MYINVEST_TRANSPORT_CONFIG:{devSession:true,endpoint:'mock'},DashboardShell:{getStatus:()=>({authenticated:true,publicConnected:true})},DashboardTransport:{readState:()=>({generation:0})},MYInvestDataFreshnessPolicyV1:{ageExpired:(a,t,n)=>n<a||n-a>=t,observationScope:()=>1}};
+ vm.runInNewContext(source,ctx);
+ const api=ctx.MYInvestPublicOhlcvReceiptsV1,url='https://query1.finance.yahoo.com/v8/finance/chart/AAPL?interval=1d&range=1y';
+ const raw=(n,change=()=>{})=>{const ts=Array.from({length:n},(_,i)=>Math.floor(now/1000)-(n-i)*86400);const item={meta:{symbol:'AAPL',currency:'USD'},timestamp:ts,indicators:{quote:[{open:ts.map(()=>10),high:ts.map(()=>13),low:ts.map(()=>9),close:ts.map(()=>11)}]}};change(item);return JSON.stringify({chart:{result:[item]}})};
+ return {api,url,raw,now};
+}
+test('close-only shared receipt remains available to close consumers but not OHLC consumers',()=>{const f=fixture(),raw=f.raw(30,r=>delete r.indicators.quote[0].open);assert.equal(f.api.remember(f.url,raw,f.api.begin(),f.now),true);assert.equal(f.api.read(f.url).raw,raw);assert.equal(f.api.readCompleteDaily(f.url),null)});
+test('insufficient OHLC sample cannot suppress required source request',()=>{const f=fixture();assert.equal(f.api.remember(f.url,f.raw(20),f.api.begin(),f.now),true);assert.equal(f.api.readCompleteDaily(f.url),null)});
+test('complete compatible OHLC receipt preserves original age and raw content',()=>{const f=fixture(),raw=f.raw(60);assert.equal(f.api.remember(f.url,raw,f.api.begin(),f.now-10),true);assert.equal(f.api.readCompleteDaily(f.url).at,f.now-10);assert.equal(f.api.readCompleteDaily(f.url).raw,raw);assert.equal(f.api.readCompleteDaily(f.url.replace('1y','3mo')),null);assert.equal(f.api.readCompleteDaily(f.url,f.now+300000),null)});
+test('invalid candle cannot be shared with strict OHLC consumer',()=>{const f=fixture();assert.equal(f.api.remember(f.url,f.raw(30,r=>r.indicators.quote[0].high[0]=1),f.api.begin(),f.now),true);assert.equal(f.api.readCompleteDaily(f.url),null)});
+test('volume-dependent analysis declines a price-only receipt without affecting chart reuse',()=>{const f=fixture();assert.equal(f.api.remember(f.url,f.raw(30),f.api.begin(),f.now),true);assert.ok(f.api.readCompleteDaily(f.url));assert.equal(f.api.readCompleteDaily(f.url,f.now,{requireVolume:true}),null);});
+test('complete OHLCV with zero volume is admissible but negative volume is not',()=>{for(const bad of [false,true]){const f=fixture(),raw=f.raw(30,r=>r.indicators.quote[0].volume=r.timestamp.map((_,i)=>bad&&i===0?-1:0));assert.equal(f.api.remember(f.url,raw,f.api.begin(),f.now),true);assert.equal(Boolean(f.api.readCompleteDaily(f.url,f.now,{requireVolume:true})),!bad);}});

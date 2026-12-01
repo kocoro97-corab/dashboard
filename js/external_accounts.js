@@ -4,7 +4,7 @@
  */
 let EXT_ASSETS=[];
 let EXT_PRICES={};
-let EXT_AUTO_TIMER=null;
+let EXT_AUTO_TIMER=null,EXT_AUTO_EPOCH=0,EXT_AUTO_RUN=null;
 let EXT_PRICE_BUSY=false;
 let EXT_PRICE_PENDING=false;
 let EXT_RUN_ID=0;
@@ -53,7 +53,80 @@ function applyExternalMatchedCodes(){
   if(!window.confirm(changes.map(x=>x.name+': '+(x.code||'빈 코드')+' → '+x.match.proposedCode).join('\n')+'\n검증된 마스터 값을 임시 목록에 적용할까요?'))return;
   extCheckpoint();changes.forEach(x=>{x.code=x.match.proposedCode;x.name=x.match.canonicalName});renderExternalAssets();showExternalSaveButton();
 }
-const EXT_NH_QUOTE_TTL_MS=5*60*1000;
+const EXT_NH_QUOTE_TTL_MS=30000,EXT_QUOTE_CACHE=new Map();
+let EXT_QUOTE_SCOPE=null;
+const extQuoteEndpoint=()=>window.MYINVEST_TRANSPORT_CONFIG?.endpoint??MYP();
+function clearExtQuoteCache(){EXT_QUOTE_CACHE.clear();EXT_QUOTE_SCOPE=null;EXT_SNAPSHOT_RECEIPT=null;EXT_LAST_MARKUP=new WeakMap()}
+function extQuoteScope(){
+ const token=LS('invest_session_token'),endpoint=extQuoteEndpoint();
+ if(!token){clearExtQuoteCache();return null}
+ if(!EXT_QUOTE_SCOPE||EXT_QUOTE_SCOPE.token!==token||EXT_QUOTE_SCOPE.endpoint!==endpoint){
+  clearExtQuoteCache();EXT_QUOTE_SCOPE={token,endpoint,tag:Object.freeze({}),pending:new Map(),tail:Promise.resolve()};
+ }
+ return EXT_QUOTE_SCOPE;
+}
+function extQuoteFresh(at,now=Date.now()){return Number.isSafeInteger(at)&&at>0&&now>=at&&now-at<EXT_NH_QUOTE_TTL_MS}
+function cachedAccountDomesticQuote(code,lane,fresh){
+ const cached=EXT_QUOTE_CACHE.get(code),nh=fresh[code];
+ if(cached&&extQuoteFresh(cached.receivedMs)&&(!nh||cached.receivedMs>=nh.receivedMs))return {entry:cached,kind:'cache'};
+ if(nh)return {entry:{...nh,lane:lane.tag},kind:'balance'};
+ return null;
+}
+// One session-scoped domestic quote lane for NH and external tabs. Only callers
+// with confirmed KRX codes may enter. Join per code, even across uneven batches.
+async function readAccountDomesticQuotes(codes,lane,wanted=()=>true){
+ if(!lane||extQuoteScope()!==lane)return new Map();
+ const jobs=[],fresh=extNHPrices(),missing=[];
+ for(const code of new Set(codes)){
+  if(!/^[A-Z0-9]{6}$/.test(code))continue;
+  const known=cachedAccountDomesticQuote(code,lane,fresh);
+  if(known){jobs.push(Promise.resolve([code,known]));continue}
+  if(!lane.pending.has(code)){
+   let finish;const job=new Promise(resolve=>{finish=resolve});
+   lane.pending.set(code,{job,interested:new Set()});missing.push({code,finish,job});
+  }
+  const pending=lane.pending.get(code);pending.interested.add(wanted);jobs.push(pending.job);
+ }
+ for(let i=0;i<missing.length;i+=40){
+  const batch=missing.slice(i,i+40);
+  lane.tail=lane.tail.then(async()=>{
+   let response=null,failed=null;
+   const interested=code=>[...(lane.pending.get(code)?.interested||[])].some(test=>test());
+   const requested=batch.filter(x=>interested(x.code)).map(x=>x.code);
+   try{if(requested.length&&extQuoteScope()===lane)response=await extPost('nhExternalQuotes',{codes:requested})}
+   catch(error){failed=error.diagnostic||{layer:'frontend',code:'UNEXPECTED'}}
+   const active=extQuoteScope()===lane;
+   for(const {code,finish,job} of batch){
+    let result={diagnostic:failed||response?.diagnostics?.[code]||{layer:'gas',code:'MISSING_QUOTE'}};
+    if(active&&interested(code)){
+     const quote=response?.prices?.[code],price=extPositivePrice(quote?.price);
+     const observed=quote?.observedAt==null?null:Date.parse(quote.observedAt);
+     if(price!==null&&(!quote?.currency||quote.currency==='KRW')&&!response?.errors?.[code]&&
+        (observed===null||extQuoteFresh(observed))){
+      const entry={price,updatedAt:quote.updatedAt??null,observedAt:quote.observedAt??null,
+       source:'NH 현재가',receivedMs:observed??Date.now(),lane:lane.tag};
+      for(const [key,value] of EXT_QUOTE_CACHE)if(!extQuoteFresh(value.receivedMs))EXT_QUOTE_CACHE.delete(key);
+      if(EXT_QUOTE_CACHE.size>=512&&!EXT_QUOTE_CACHE.has(code))EXT_QUOTE_CACHE.delete(EXT_QUOTE_CACHE.keys().next().value);
+      EXT_QUOTE_CACHE.set(code,entry);result={entry,kind:'request'};
+     }
+    }
+    if(lane.pending.get(code)?.job===job)lane.pending.delete(code);
+    finish([code,result]);
+   }
+  });
+ }
+ return new Map(await Promise.all(jobs));
+}
+function extValuationPrices(){
+ const result={},scope=extQuoteScope();
+ if(!scope)return result;
+ for(const [code,quote] of Object.entries(EXT_PRICES)){
+  // Managed observations always bind reception and quote scope. Legacy
+  // read-only snapshot adapters may not supply the new metadata.
+  if(!quote.lane||(quote.lane===scope.tag&&extQuoteFresh(quote.receivedMs)))result[code]=quote;
+ }
+ return result;
+}
 function extPositivePrice(v){
   const text=String(v==null?'':v).replace(/[,\s]/g,'');
   if(!/^\+?\d+(?:\.\d+)?$/.test(text))return null;
@@ -62,11 +135,19 @@ function extPositivePrice(v){
 function extNHPrices(){
   const prices={};
   if(typeof NH_ACCOUNT_SESSION==='undefined'||NH_ACCOUNT_SESSION!==LS('invest_session_token'))return prices;
-  if(typeof NH_ACCOUNT_FETCHED_AT==='undefined'||!NH_ACCOUNT_FETCHED_AT||Date.now()-NH_ACCOUNT_FETCHED_AT>EXT_NH_QUOTE_TTL_MS)return prices;
+  if(typeof NH_ACCOUNT_FETCHED_AT==='undefined'||!extQuoteFresh(NH_ACCOUNT_FETCHED_AT))return prices;
   if(typeof NH_ACCOUNTS==='undefined'||!Array.isArray(NH_ACCOUNTS))return prices;
+  const conflicts=new Set();
   NH_ACCOUNTS.forEach(a=>((a.domestic&&!a.domestic.stale&&!a.domestic.partial&&a.domestic.holdings)||[]).forEach(h=>{
     const code=String(h.code||'').trim(),price=extPositivePrice(h.currentPrice);
-    if(/^[A-Z0-9]{6}$/.test(code)&&price!=null)prices[code]={price,name:h.name,source:'NH 일반계좌',updatedAt:NH_ACCOUNT_UPDATED};
+    if(!/^[A-Z0-9]{6}$/.test(code)||price==null||h.currency&&h.currency!=='KRW')return;
+    const observed=h.observedAt==null?null:Date.parse(h.observedAt);
+    if(observed!==null&&!extQuoteFresh(observed))return;
+    const receivedMs=observed??NH_ACCOUNT_FETCHED_AT,existing=prices[code];
+    if(conflicts.has(code)||existing?.receivedMs>receivedMs)return;
+    if(existing?.receivedMs===receivedMs&&existing.price!==price){conflicts.add(code);delete prices[code];return}
+    prices[code]={price,name:h.name,source:'NH 일반계좌',updatedAt:NH_ACCOUNT_UPDATED,
+     observedAt:h.observedAt??null,receivedMs};
   }));
   return prices;
 }
@@ -95,23 +176,54 @@ async function extPost(action,extra={}){
   if(token!==LS('invest_session_token')){const error=new Error('세션이 변경됐습니다.');error.name='StaleSession';throw error}
   if(!data||data.success!==true){const diagnostic=SafeDiagnostics.diagnostic({...data,http:response.status});throw failure(SafeDiagnostics.message(data),diagnostic)}return data;
 }
+// Same-tab account snapshots only. Never persists, and never extends the
+// independent 30-second quote validity or the caller's explicit refresh.
+const EXT_SNAPSHOT_TTL_MS=5*60000;
+let EXT_SNAPSHOT_RECEIPT=null;
+function externalAssetsCurrent(){
+  const lane=extQuoteScope(),receipt=EXT_SNAPSHOT_RECEIPT,now=Date.now();
+  return !!lane&&receipt?.lane===lane.tag&&now>=receipt.at&&now-receipt.at<EXT_SNAPSHOT_TTL_MS;
+}
 async function loadExternalAssets(){
-  const st=$('externalStatus'),loadRun=++EXT_LOAD_RUN,draftVersion=EXT_DRAFT_VERSION;try{
+  const st=$('externalStatus'),loadRun=++EXT_LOAD_RUN,draftVersion=EXT_DRAFT_VERSION,lane=extQuoteScope(),oldSavedRevision=EXT_SAVED_REV;
+  const current=()=>!!lane&&loadRun===EXT_LOAD_RUN&&extQuoteScope()===lane;
+  const canPublish=()=>current()&&EXT_SAVED_REV===oldSavedRevision;
+  EXT_SNAPSHOT_RECEIPT=null;
+  try{
     await loadExternalMaster();
-    const data=await extPost('externalHoldings');if(loadRun!==EXT_LOAD_RUN)return;
-    if(window.ExternalAccountUI)await ExternalAccountUI.observe(data);
-    EXT_SAVED_ROWS=extRows(Array.isArray(data.holdings)?data.holdings:[]);EXT_SAVED_REV=data.storeVersion===2?data.revision:null;EXT_HISTORY=[];
+    if(!current())return false;
+    const data=await extPost('externalHoldings');if(!canPublish())return false;
+    if(!Array.isArray(data.holdings)||data.partial===true)throw Error('EXTERNAL_HOLDINGS_CONTRACT');
+    const catalogReady=window.ExternalAccountUI?await ExternalAccountUI.observe(data,canPublish):true;
+    if(!canPublish())return false;
+    EXT_SAVED_ROWS=extRows(data.holdings);EXT_SAVED_REV=data.storeVersion===2?data.revision:null;EXT_HISTORY=[];
     if(draftVersion===EXT_DRAFT_VERSION){EXT_ASSETS=extRows(EXT_SAVED_ROWS);EXT_UNDO=[]}
+    if(catalogReady===true)EXT_SNAPSHOT_RECEIPT={lane:lane.tag,at:Date.now()};
     renderExternalAssets();extStoreControls();
     const cfg=LS('invest_external_settings')||{auto:false,minutes:10};$('externalDriveFolder').value=LS('invest_external_drive_folder')||'';$('externalAutoRefresh').checked=!!cfg.auto;$('externalAutoMinutes').value=String(cfg.minutes||10);applyExternalAutoRefresh();
     if(EXT_ASSETS.length)await refreshExternalPrices(true);else if(st)st.textContent='외부계좌 종목 없음 · 이미지 업로드 또는 직접 입력으로 등록하세요.';
+    if(!current())return false;
     if(draftVersion!==EXT_DRAFT_VERSION&&st)st.textContent+=' · 불러오기 중 편집한 임시 목록을 보존했습니다. 저장 전 전체 비교가 필요합니다.';
     if(!EXT_SAVED_REV&&st)st.textContent+=' · 저장/복구용 GAS v2 승인 배포가 필요합니다.';
-  }catch(error){if(error.name==='StaleSession')return;if(st)st.textContent='외부계좌 자료 조회 실패 · '+SafeDiagnostics.message(error)}
+    return true;
+  }catch(error){if(current()&&error.name!=='StaleSession'&&st)st.textContent='외부계좌 자료 조회 실패 · '+SafeDiagnostics.message(error);return false}
 }
 
-function saveExternalSettings(){LS('invest_external_drive_folder',$('externalDriveFolder').value.trim());const cfg={auto:$('externalAutoRefresh').checked,minutes:Number($('externalAutoMinutes').value)||10};LS('invest_external_settings',cfg);applyExternalAutoRefresh();$('externalStatus').textContent=cfg.auto?'자동갱신 사용 · '+cfg.minutes+'분 간격':'자동갱신 꺼짐 · 접속 및 수동 새로고침';}
-function applyExternalAutoRefresh(){if(EXT_AUTO_TIMER)clearInterval(EXT_AUTO_TIMER);EXT_AUTO_TIMER=null;const cfg=LS('invest_external_settings')||{};if(cfg.auto)EXT_AUTO_TIMER=setInterval(()=>refreshExternalPrices(true),Math.max(5,Number(cfg.minutes)||10)*60000)}
+function saveExternalSettings(){LS('invest_external_drive_folder',$('externalDriveFolder').value.trim());const cfg={auto:$('externalAutoRefresh').checked,minutes:Number($('externalAutoMinutes').value)||10};LS('invest_external_settings',cfg);stopExternalAutoRefresh();applyExternalAutoRefresh();$('externalStatus').textContent=cfg.auto?'자동갱신 사용 · '+cfg.minutes+'분 간격':'자동갱신 꺼짐 · 접속 및 수동 새로고침';}
+function stopExternalAutoRefresh(){
+  if(EXT_AUTO_TIMER!==null)clearInterval(EXT_AUTO_TIMER);
+  EXT_AUTO_TIMER=null;EXT_AUTO_EPOCH++;
+  if(EXT_AUTO_RUN!==null&&EXT_AUTO_RUN===EXT_RUN_ID){EXT_RUN_ID++;EXT_PRICE_BUSY=false;EXT_PRICE_PENDING=false}
+  EXT_AUTO_RUN=null;
+}
+function applyExternalAutoRefresh(){
+  const cfg=LS('invest_external_settings')||{},lane=extQuoteScope();
+  if(!cfg.auto||!lane||document.hidden||window.MYINVEST_TRANSPORT_CONFIG?.devSession===true&&window.MYINVEST_TRANSPORT_CONFIG.accountReads!==true){stopExternalAutoRefresh();return}
+  if(EXT_AUTO_TIMER!==null)return;
+  const epoch=EXT_AUTO_EPOCH;
+  const allowed=()=>epoch===EXT_AUTO_EPOCH&&extQuoteScope()===lane&&!document.hidden&&(typeof sessionLeftMs!=='function'||sessionLeftMs()>0);
+  EXT_AUTO_TIMER=setInterval(()=>{if(allowed())void refreshExternalPrices(true,{automatic:allowed})},Math.max(5,Number(cfg.minutes)||10)*60000);
+}
 async function ocrImage(file){
   // Load the heavy OCR engine only when the user explicitly requests image recognition.
   // Keep a shared promise so multiple image uploads cannot fetch the library twice.
@@ -279,15 +391,25 @@ async function importExternalDriveImages(){
     showOcrReview(texts);if((window.EXT_OCR_WARNINGS||[]).length)$('externalOcrProgress').textContent=window.EXT_OCR_WARNINGS.join(' · ');if(!all.length)throw new Error('종목을 인식하지 못했습니다. 아래 OCR 원문을 보고 직접 등록하세요.');if(!extImport(all))return;extResolveCodes();renderExternalAssets();$('externalOcrProgress').textContent='Drive 이미지 '+j.images.length+'개 · 인식 후보 '+all.length+'개. 수량·평단가를 확인하고 저장하세요.';showExternalSaveButton();
   }catch(e){$('externalOcrProgress').textContent='Drive 가져오기 실패 · '+SafeDiagnostics.message(e)}
 }
+let EXT_LAST_MARKUP=new WeakMap();
+function setExternalMarkup(el,html){
+  const prior=EXT_LAST_MARKUP.get(el);
+  if(prior?.html===html&&prior.first===el.firstChild&&prior.last===el.lastChild)return;
+  el.innerHTML=html;EXT_LAST_MARKUP.set(el,{html,first:el.firstChild,last:el.lastChild});
+}
 function renderExternalAssets(){
   if(window.ExternalAccountUI)ExternalAccountUI.render();
   extResolveCodes();
   const tb=$('externalAssetRows'),cards=$('externalSummaryCards');if(!tb||!cards)return;
-  if(!EXT_ASSETS.length){tb.innerHTML='<tr><td colspan="9" style="text-align:center">등록된 외부계좌 종목이 없습니다.</td></tr>';cards.innerHTML='';extStoreControls();return}
+  if(!EXT_ASSETS.length){setExternalMarkup(tb,'<tr><td colspan="9" style="text-align:center">등록된 외부계좌 종목이 없습니다.</td></tr>');setExternalMarkup(cards,'');extStoreControls();return}
+  const viewPrices=extValuationPrices(),quoteScope=extQuoteScope();
   const totals={ISA:{eval:0,cost:0,count:0,priced:0},PENSION:{eval:0,cost:0,count:0,priced:0},IRP:{eval:0,cost:0,count:0,priced:0},GENERAL:{eval:0,cost:0,count:0,priced:0}};
-  tb.innerHTML=EXT_ASSETS.map((x,i)=>{const q=ExternalCore.number(x.quantity),a=ExternalCore.number(x.avgPrice),raw=x.match.status==='matched'&&EXT_PRICES[x.code]?EXT_PRICES[x.code].price:null,p=extPositivePrice(raw),evalAmt=p==null||q==null?null:p*q,cost=q==null||a==null?null:q*a,pl=evalAmt==null||cost==null?null:evalAmt-cost,returnRate=pl!=null&&cost>0?pl/cost*100:null;const t=Object.prototype.hasOwnProperty.call(totals,x.accountType)?totals[x.accountType]:null;if(t&&evalAmt!=null&&cost!=null){t.eval+=evalAmt;t.cost+=cost;t.priced++}if(t)t.count++;
-    return `<tr><td>${window.ExternalAccountUI?ExternalAccountUI.accountControl(x,i):Object.prototype.hasOwnProperty.call(EXT_TYPES,x.accountType)?EXT_TYPES[x.accountType]:extEsc(x.accountType)}</td><td><input class="external-edit" style="min-width:100px" value="${extEsc(x.name)}" list="externalMasterNames" oninput="suggestExternalNames(this.value)" onchange="editExternalText(${i},'name',this.value)"></td><td><input class="external-edit" style="width:92px" maxlength="20" value="${extEsc(x.code)}" placeholder="코드 확인" onchange="editExternalText(${i},'code',this.value)"><div class="mini">${extEsc(x.match.reason)}</div></td><td><input class="external-edit" type="number" min="0" step="any" value="${q==null?'':q}" onchange="editExternal(${i},'quantity',this.value)"></td><td><input class="external-edit" type="number" min="0" step="any" value="${a==null?'':a}" onchange="editExternal(${i},'avgPrice',this.value)"></td><td>${p==null?'<span class="external-pending">시세 미확인</span>':extFmt(p)}</td><td>${evalAmt==null?'—':extFmt(evalAmt)}</td><td class="${pl==null?'neutral':pl>=0?'up':'down'}">${pl==null?'—':extFmt(pl)}<div class="mini">수익률 ${returnRate==null?'—':extFmt(returnRate)+'%'}</div></td><td><button onclick="removeExternal(${i})">삭제</button></td></tr>`;
-  }).join('');
+  setExternalMarkup(tb,EXT_ASSETS.map((x,i)=>{const q=ExternalCore.number(x.quantity),a=ExternalCore.number(x.avgPrice),raw=x.match.status==='matched'&&viewPrices[x.code]?viewPrices[x.code].price:null,p=extPositivePrice(raw),evalAmt=p==null||q==null?null:p*q,cost=q==null||a==null?null:q*a,pl=evalAmt==null||cost==null?null:evalAmt-cost,returnRate=pl!=null&&cost>0?pl/cost*100:null;const t=Object.prototype.hasOwnProperty.call(totals,x.accountType)?totals[x.accountType]:null;if(t&&evalAmt!=null&&cost!=null){t.eval+=evalAmt;t.cost+=cost;t.priced++}if(t)t.count++;
+    const prior=quoteScope&&x.match.status==='matched'?EXT_QUOTE_CACHE.get(x.code):null;
+    const priceLabel=p===null?'<span class="external-pending">시세 미확인</span>'+
+     (prior?'<div class="mini">이전 시세 '+extFmt(prior.price)+'원 · 합계 제외</div>':''):extFmt(p);
+    return `<tr><td>${window.ExternalAccountUI?ExternalAccountUI.accountControl(x,i):Object.prototype.hasOwnProperty.call(EXT_TYPES,x.accountType)?EXT_TYPES[x.accountType]:extEsc(x.accountType)}</td><td><input class="external-edit" style="min-width:100px" value="${extEsc(x.name)}" list="externalMasterNames" oninput="suggestExternalNames(this.value)" onchange="editExternalText(${i},'name',this.value)"></td><td><input class="external-edit" style="width:92px" maxlength="20" value="${extEsc(x.code)}" placeholder="코드 확인" onchange="editExternalText(${i},'code',this.value)"><div class="mini">${extEsc(x.match.reason)}</div></td><td><input class="external-edit" type="number" min="0" step="any" value="${q==null?'':q}" onchange="editExternal(${i},'quantity',this.value)"></td><td><input class="external-edit" type="number" min="0" step="any" value="${a==null?'':a}" onchange="editExternal(${i},'avgPrice',this.value)"></td><td>${priceLabel}</td><td>${evalAmt==null?'—':extFmt(evalAmt)}</td><td class="${pl==null?'neutral':pl>=0?'up':'down'}">${pl==null?'—':extFmt(pl)}<div class="mini">수익률 ${returnRate==null?'—':extFmt(returnRate)+'%'}</div></td><td><button onclick="removeExternal(${i})">삭제</button></td></tr>`;
+  }).join(''));
   let html=Object.keys(totals).map(k=>{const t=totals[k],pl=t.eval-t.cost;return `<div class="card"><div class="cl"><b>${EXT_TYPES[k]}</b><span>${t.count}종목 · 시세 ${t.priced}/${t.count}</span></div><div class="value">${t.priced?extFmt(t.eval):'—'}<span class="mini">원 평가금액</span></div><div class="change ${pl>=0?'up':'down'}">평가손익 ${t.priced?extFmt(pl)+'원':'시세 미확인'}</div>${t.priced<t.count?'<div class="mini">부분 합계 · 미조회 종목 제외</div>':''}</div>`}).join('');
   const nh={eval:0,profit:0,count:0,incomplete:false,priced:0};
   (typeof NH_ACCOUNTS!=='undefined'&&Array.isArray(NH_ACCOUNTS)?NH_ACCOUNTS:[]).forEach(a=>['domestic','overseas'].forEach(k=>{
@@ -301,7 +423,7 @@ function renderExternalAssets(){
   const extEval=Object.values(totals).reduce((v,t)=>v+t.eval,0),extProfit=Object.values(totals).reduce((v,t)=>v+t.eval-t.cost,0),extCount=EXT_ASSETS.length,extPriced=Object.values(totals).reduce((v,t)=>v+t.priced,0);
   const allEval=nh.eval+extEval,allProfit=nh.profit+extProfit;const incomplete=extPriced<extCount||nh.incomplete;
   html=`<div class="card"><div class="cl"><b>NH 일반계좌</b><span>${nh.count}종목</span></div><div class="value">${(typeof NH_ACCOUNT_UPDATED!=='undefined'&&NH_ACCOUNT_UPDATED)&&!nh.incomplete?extFmt(nh.eval):'—'}<span class="mini">원 평가금액</span></div><div class="change ${nh.profit>=0?'up':'down'}">평가손익 ${nh.incomplete?'미확인':extFmt(nh.profit)+'원'}</div></div>`+html+`<div class="card" style="border-color:var(--blue)"><div class="cl"><b>전체 통합 합계</b><span>NH + 외부계좌</span></div><div class="value">${(nh.priced||extPriced)?extFmt(allEval):'—'}<span class="mini">원 평가금액</span></div><div class="change ${allProfit>=0?'up':'down'}">평가손익 ${(nh.priced||extPriced)?extFmt(allProfit)+'원':'시세 미확인'}</div><div class="mini">${incomplete?'부분 합계 · 미조회 종목 제외 · ':''}외부계좌 시세 확인 ${extPriced}/${extCount}종목</div></div>`;
-  cards.innerHTML=html;extStoreControls();
+  setExternalMarkup(cards,html);extStoreControls();
 }
 function editExternalText(i,k,v){if(!EXT_ASSETS[i])return;extCheckpoint();EXT_ASSETS[i][k]=String(v).trim();EXT_ASSETS[i].needsReview=false;showExternalSaveButton();renderExternalAssets()}
 function editExternal(i,k,v){if(!EXT_ASSETS[i])return;extCheckpoint();EXT_ASSETS[i][k]=ExternalCore.number(v);showExternalSaveButton();renderExternalAssets()}
@@ -343,44 +465,55 @@ async function restoreExternalSnapshot(snapshotId){
   try{await extPost('restoreExternalHoldings',{snapshotId,expectedRevision:EXT_SAVED_REV,confirmReplace:true});await loadExternalAssets();$('externalStatus').textContent='복원 완료 · 복원 전 자료도 복구 기록에 보존했습니다.'}catch(error){if(error.name!=='StaleSession')$('externalStatus').textContent='복원 실패 · '+SafeDiagnostics.message(error)}
 }
 
-async function refreshExternalPrices(silent){
+async function refreshExternalPrices(silent,{automatic=null}={}){
+  if(automatic&&!automatic())return;
   extResolveCodes();if(EXT_PRICE_BUSY)return;EXT_PRICE_BUSY=true;
-  const st=$('externalStatus'),run=++EXT_RUN_ID;
+  const st=$('externalStatus'),run=++EXT_RUN_ID,lane=extQuoteScope();
+  const wanted=()=>run===EXT_RUN_ID&&extQuoteScope()===lane&&(!automatic||automatic());
+  if(automatic)EXT_AUTO_RUN=run;
+  const errorsByCode={},diagnosticsByCode={},nextPrices={};
   try{
-    window.EXT_LAST_QUOTE_ERRORS={};window.EXT_LAST_QUOTE_DIAGNOSTICS={};renderExternalDiagnostics();
+    if(!automatic){window.EXT_LAST_QUOTE_ERRORS=errorsByCode;window.EXT_LAST_QUOTE_DIAGNOSTICS=diagnosticsByCode;renderExternalDiagnostics()}
     if(!EXT_ASSETS.length){renderExternalAssets();if(!silent&&st)st.textContent='조회할 외부계좌 종목이 없습니다.';return}
     const codes=[...new Set(EXT_ASSETS.filter(x=>x.match.status==='matched').map(x=>x.match.code))];
-    // 이번 조회에 실패한 종목이 지난 가격으로 합산되지 않도록 새 결과만 사용한다.
-    EXT_PRICES={};const nhPrices=extNHPrices();let reused=0;
-    codes.forEach(code=>{if(nhPrices[code]){EXT_PRICES[code]=nhPrices[code];reused++}});
-    renderExternalAssets();
-    if(!codes.length){if(st)st.textContent='마스터에서 확인된 코드가 없습니다. 확인 필요 종목은 현재가·합계에서 제외합니다.';return}
-    if(st)st.textContent='NH 국내주식·ETF 현재가 조회 중...';
-    const pending=codes.filter(code=>!EXT_PRICES[code]);
-    for(let i=0;i<pending.length;i+=40){
-      const batch=pending.slice(i,i+40);
-      try{
-        const j=await extPost('nhExternalQuotes',{codes:batch});
-        if(run!==EXT_RUN_ID)return;
-        batch.forEach(code=>{
-          const quote=j.prices&&j.prices[code],price=extPositivePrice(quote&&quote.price);
-          if(price!=null&&!(j.errors&&j.errors[code]))EXT_PRICES[code]={...quote,price,source:'NH 현재가'};
-          else {const diagnostic=SafeDiagnostics.diagnostic(j.diagnostics&&j.diagnostics[code]||{layer:'gas',code:'MISSING_QUOTE'});window.EXT_LAST_QUOTE_ERRORS[code]=SafeDiagnostics.text(diagnostic);window.EXT_LAST_QUOTE_DIAGNOSTICS[code]=diagnostic}
-        });
-      }catch(e){if(run!==EXT_RUN_ID||e.name==='StaleSession')return;batch.forEach(code=>{const diagnostic=SafeDiagnostics.diagnostic(e.diagnostic||{layer:'frontend',code:'UNEXPECTED'});window.EXT_LAST_QUOTE_ERRORS[code]=SafeDiagnostics.text(diagnostic);window.EXT_LAST_QUOTE_DIAGNOSTICS[code]=diagnostic})}
+    if(!lane){EXT_PRICES={};renderExternalAssets();return}
+    const fresh=extNHPrices();
+    for(const code of codes){
+      const known=cachedAccountDomesticQuote(code,lane,fresh);
+      if(known)nextPrices[code]=known.entry;
     }
+    if(!automatic){EXT_PRICES=nextPrices;renderExternalAssets()}
+    if(!codes.length){if(st)st.textContent='마스터에서 확인된 코드가 없습니다. 확인 필요 종목은 현재가·합계에서 제외합니다.';return}
+    if(st&&!automatic)st.textContent='NH 국내주식·ETF 현재가 조회 중...';
+    const resolved=await readAccountDomesticQuotes(codes,lane,wanted);
+    if(!wanted())return;
+    let reused=0,quoteReused=0,pending=0;
+    for(const [code,result] of resolved){
+      if(result.entry&&extQuoteFresh(result.entry.receivedMs)){
+        nextPrices[code]=result.entry;
+        if(result.kind==='balance')reused++;
+        else if(result.kind==='cache')quoteReused++;
+        else pending++;
+      }else{
+        pending++;
+        const diagnostic=SafeDiagnostics.diagnostic(result.diagnostic||{layer:'gas',code:'MISSING_QUOTE'});
+        errorsByCode[code]=SafeDiagnostics.text(diagnostic);diagnosticsByCode[code]=diagnostic;
+      }
+    }
+    EXT_PRICES=nextPrices;window.EXT_LAST_QUOTE_ERRORS=errorsByCode;window.EXT_LAST_QUOTE_DIAGNOSTICS=diagnosticsByCode;
     renderExternalAssets();renderExternalDiagnostics();
     const got=codes.filter(code=>EXT_PRICES[code]).length,errors=Object.keys(window.EXT_LAST_QUOTE_ERRORS).length;
     const missing=EXT_ASSETS.filter(x=>x.match.status!=='matched').length;
     if(st)st.textContent='현재가 확인 '+got+'/'+codes.length+'종목 · NH 일반계좌 재사용 '+reused+'종목'+
-      (reused?' (최근 5분 내 조회)':'')+(pending.length?' · 시세 조회 '+(got-reused)+'종목':'')+
+      (reused?' (30초 미만)':'')+(quoteReused?' · 기존 현재가 재사용 '+quoteReused+'종목':'')+
+      (pending?' · 시세 조회 '+(got-reused-quoteReused)+'종목':'')+
       (missing?' · 코드 미확인 '+missing+'행':'')+
       (errors?' · 조회 실패 '+errors+'종목 · '+String(Object.values(window.EXT_LAST_QUOTE_ERRORS)[0]).slice(0,160):'')+
       ' · '+new Date().toLocaleString('ko-KR');
-  }catch(e){if(st)st.textContent='현재가 조회 실패 · '+SafeDiagnostics.message(e)}
+  }catch(e){if(st&&wanted())st.textContent='현재가 조회 실패 · '+SafeDiagnostics.message(e)}
   finally{
     if(run!==EXT_RUN_ID)return;
-    EXT_PRICE_BUSY=false;
+    EXT_PRICE_BUSY=false;if(EXT_AUTO_RUN===run)EXT_AUTO_RUN=null;
     if(EXT_PRICE_PENDING){EXT_PRICE_PENDING=false;refreshExternalPrices(true)}
   }
 }

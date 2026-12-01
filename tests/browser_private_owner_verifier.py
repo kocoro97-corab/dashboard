@@ -15,7 +15,7 @@ async def main():
     hashes={'scriptHash':'a'*64,'sheetHash':'b'*64,'sourceDigest':'c'*64}
     metadata={'success':True,'freshTestEnvironment':True,'testEnvironment':'nh-staging','gatewayVersion':2,'storeEngine':'account-store-v2','relayProfile':'persistent',**hashes}
     original={'success':True,'schemaVersion':1,'private':True,'cacheable':False,'dates':[args.date],'latestDate':args.date,'report':{'date':args.date,'content':text,'contentSha256':args.content_sha,'format':'verbatim-text','origin':'scheduled-task-archive-unverified','savedAt':int(time.time()*1000)}}
-    state={'revoked':False,'privateReads':0,'outbound':0}
+    state={'revoked':False,'privateReads':0,'outbound':0};zoom_checks=[]
     real_abort=Route.abort
     async def synthetic_abort(route,*a,**kw):
         if urlsplit(route.request.url).hostname=='forbidden.invalid':state['outbound']+=1
@@ -52,6 +52,15 @@ async def main():
         real_evaluate=Page.evaluate
         async def synthetic_evaluate(page,expression,*a,**kw):
             result=await real_evaluate(page,expression,*a,**kw)
+            if 'viewerStructure' in expression:
+                width=page.viewport_size['width']
+                for scale in (1.25,1.5):
+                    await page.set_viewport_size({'width':int(width/scale),'height':int(1000/scale)})
+                    await real_evaluate(page,'()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))')
+                    check=await real_evaluate(page,"""async()=>{const host=document.querySelector('.mipr1'),raw=document.querySelector('.mipr1-source pre')?.textContent||'';const bytes=new TextEncoder().encode(raw);return {noDocumentOverflow:document.documentElement.scrollWidth<=innerWidth+1,noReaderOverflow:host.scrollWidth<=host.clientWidth+1,sha:Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('')}}""")
+                    zoom_checks.append({'baseWidth':width,'scale':scale,'layoutWidth':int(width/scale),'noDocumentOverflow':check['noDocumentOverflow'],'noReaderOverflow':check['noReaderOverflow'],'rawHashMatches':check['sha']==args.content_sha})
+                await page.set_viewport_size({'width':width,'height':1000})
+                await real_evaluate(page,'()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))')
             if 'viewerStructure' in expression and os.environ.get('MYINVEST_VIEWER_SCREENSHOTS'):
                 folder=Path(os.environ['MYINVEST_VIEWER_SCREENSHOTS']);folder.mkdir(parents=True,exist_ok=True)
                 await page.screenshot(path=str(folder/('synthetic-viewer-'+str(page.viewport_size['width'])+'.png')))
@@ -65,8 +74,9 @@ async def main():
         structure=result['widths']['1440']['viewerStructure']
         assert structure['headings']>=2 and structure['tables']==1 and structure['cards']==2 and structure['diagrams']==1,structure
         assert all(v['rawSourceCollapsed'] for v in result['widths'].values())
+        assert len(zoom_checks)==6 and all(x['noDocumentOverflow'] and x['noReaderOverflow'] and x['rawHashMatches'] for x in zoom_checks),zoom_checks
         assert state['outbound']==0,'viewer must not even attempt remote image/SVG resources'
         assert state['privateReads']>=1 and result['nhCalls']==result['accountCalls']==result['orderCalls']==0
-        print(json.dumps({'mode':'SYNTHETIC_OWNER_VERIFIER','status':'PASS','widths':result['widths'],'originalHash':True,'logoutCleared':True,'actualGoogleCalls':0,'actualNhCalls':0}))
+        print(json.dumps({'mode':'SYNTHETIC_OWNER_VERIFIER','status':'PASS','widths':result['widths'],'originalHash':True,'logoutCleared':True,'actualGoogleCalls':0,'actualNhCalls':0,'zoomLayout':zoom_checks}))
 
 if __name__=='__main__':asyncio.run(main())

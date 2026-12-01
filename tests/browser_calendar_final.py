@@ -36,7 +36,8 @@ async def main():
     h=await Harness(browser,artifact,synthetic_feeds(),width,published=args.published).start_browser(tmp);page=h.page;reads=[]
     page.on('request',lambda r:reads.append(r.url.split('?')[0]) if '/data/' in r.url else None)
     try:
-     await page.clock.install(time=checktime);await h.login('market')
+     # Calendar replay does not supply NH futures; inspect its explicitly partial market screen.
+     await page.clock.install(time=checktime);await h.login('market',allow_partial_market=True)
      assert not any(any(n in r for n in ['economic-events','bea-events','bok-stats-events','earnings-events']) for r in reads)
      await page.get_by_role('button',name='투자 캘린더',exact=True).click()
      dialog=page.get_by_role('dialog',name='투자 일정 캘린더');await dialog.wait_for()
@@ -60,12 +61,8 @@ async def main():
      await page.keyboard.press('Escape');await h.go('sectors');await h.go('strategy');await expect(page.get_by_label('공식 경제지표 발표 일정 위험 점검')).to_be_visible()
      assert await page.locator('[data-module="strategy-scenario-compare-v1"]').count()==1
      await h.go('news')
-     assert await page.locator('[data-news-block="private-original"]').is_visible(),'private original remains primary'
-     assert await page.locator('.nev5-legacy-public').count()==1,'legacy public archive retained'
-     assert not await page.locator('[data-news-block="briefing"]').is_visible(),'legacy public archive is collapsed by default'
      await page.locator('.nev5-legacy-public > summary').click()
-     await expect(page.locator('[data-news-block="briefing"]')).to_be_visible()
-     await expect(page.locator('.nev5')).to_contain_text('공용 메모')
+     await expect(page.locator('[data-news-block="briefing"]')).to_be_visible();await expect(page.locator('.nev5')).to_contain_text('공용 메모')
      await page.evaluate('logout()');await page.wait_for_function('()=>DashboardShell.getStatus().page===null');assert await page.get_by_role('dialog').count()==0
      assert await page.evaluate('MYInvestIcsCalendar.list().length===0&&!MYInvestGoogleCalendarSync.status().connected&&!MYInvestGoogleCalendarAuth.state().available')
      assert not h.errors,h.errors

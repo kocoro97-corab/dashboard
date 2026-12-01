@@ -1,7 +1,8 @@
 """306d2e05 market / 028b527e sectors: synthetic session, independent UI assertions.
 No live owner credentials, NH, storage or paid model operations.
 """
-import argparse,json,mimetypes,os,subprocess,sys,tempfile,time,urllib.request
+import argparse,json,mimetypes,os,re,subprocess,sys,tempfile,time,urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit,quote
 from playwright.sync_api import sync_playwright
@@ -15,7 +16,9 @@ fixtures={LIST:json.dumps({'groups':[{'no':12,'name':'합성테마 A','changeRat
  'https://m.stock.naver.com/api/stocks/theme/12?page=1&pageSize=100':json.dumps({'stocks':[stock('005930','삼성전자',2,100),stock('000660','SK하이닉스',-1,300),stock('035720','카카오',0,200)]}),
  'https://m.stock.naver.com/api/stocks/theme/13?page=1&pageSize=100':json.dumps({'stocks':[stock('005930','삼성전자',2,100),stock('344820','KCC글라스',-2,500),stock('352700','씨앤투스',1,400)]})}
 for sym in ['^KS11','^KQ11','^GSPC','^IXIC','^DJI','^SOX','^VIX','^TNX','^IRX','KRW=X','GC=F','CL=F','NQ=F','ES=F','YM=F','344820.KS','005930.KS','000660.KS','035720.KS','352700.KQ','SPY','XLK','XLF','XLE','XLV','XLI','XLY','XLP','XLC','XLU','XLB','XLRE']:
- values=[100+i for i in range(70)];stamp=int(time.time())-80*86400
+ # Keep every synthetic observation before the fixed browser clock below.
+ # Wall-clock-relative fixtures become future observations as calendar time moves.
+ values=[100+i for i in range(70)];stamp=int(datetime(2026,11,16,tzinfo=timezone.utc).timestamp())-69*86400
  doc={'chart':{'result':[{'meta':{'symbol':sym,'currency':'KRW' if sym.endswith(('.KS','.KQ')) or sym in ['^KS11','^KQ11'] else 'USD','exchangeName':'KSC' if sym.endswith('.KS') or sym=='^KS11' else 'KOE' if sym.endswith('.KQ') or sym=='^KQ11' else 'PCX','regularMarketPrice':169,'chartPreviousClose':168,'regularMarketTime':stamp+69*86400},'timestamp':[stamp+i*86400 for i in range(70)],'indicators':{'quote':[{'open':values,'high':[x+2 for x in values],'low':[x-2 for x in values],'close':values,'volume':[1000]*70}]}}]}}
  for interval,period in [('1d','1d'),('1d','1y'),('1d','3mo')]:fixtures['https://query1.finance.yahoo.com/v8/finance/chart/'+quote(sym,safe="~()*!.'")+'?interval='+interval+'&range='+period]=json.dumps(doc)
 from public_integration_support import US_STOCKS,history,history_url
@@ -48,7 +51,9 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as pw:
       closer=page.locator('.miv-overlay button',has_text='닫기')
       if closer.count():closer.first.click()
      results.append(row);print(json.dumps(row),flush=True)
-    def settled():page.wait_for_function('()=>document.getElementById("pageStatus")?.textContent.startsWith("연결됨")')
+    # This public-feed fixture has no NH futures response. A clearly marked
+    # partial result is settled too; the checks below validate actual data.
+    def settled():page.wait_for_function('()=>{const s=document.getElementById("pageStatus");return s&&!s.classList.contains("shell-error")&&(s.textContent.startsWith("연결됨")||s.textContent.startsWith("화면 표시됨 · 일부 최신 자료 미수신"))}')
     def go(name):page.locator('#dashboardNav a[href="#/'+name+'"]').click();page.wait_for_function('(n)=>DashboardShell.getStatus().page===n',arg=name);settled()
     def close():page.locator('.miv-overlay button',has_text='닫기').click()
     try:
@@ -59,11 +64,11 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as pw:
       check('REGION_DEFAULT_REAPPLIED_AFTER_VISIT',region)
       observed=1794805200000;received=1794808800000
       def provenance():
-       page.evaluate('([a,b])=>{Q["^KS11"]={p:100,prev:99,observedAt:a};SRC["^KS11"]="Y";QT["^KS11"]=b}',[observed,received]);page.locator('.miv-market button',has_text='시장 국면').click();row=page.locator('.miv-observation-row').filter(has=page.locator('span',has_text='KOSPI'));text=row.locator('small').inner_text();times=page.evaluate('([a,b])=>[new Date(a).toLocaleString("ko-KR",{timeZone:"Asia/Seoul",hourCycle:"h23",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit"})+" KST",new Date(b).toLocaleString("ko-KR",{timeZone:"Asia/Seoul",hourCycle:"h23",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit"})+" KST"]',[observed,received]);assert '출처: Yahoo' in text and '관측: '+times[0] in text and '수신: '+times[1] in text;page.screenshot(path=str(args.output/(str(width)+'-market-provenance.png')));close()
+       page.evaluate('([a,b])=>{Q["^KS11"]={p:100,prev:99,observedAt:a};SRC["^KS11"]="Y";QT["^KS11"]=b}',[observed,received]);page.locator('.miv-market button',has_text='시장 국면').click();row=page.locator('.miv-observation-row').filter(has=page.locator('span',has_text=re.compile(r'^KOSPI$')));text=row.locator('small').inner_text();times=page.evaluate('([a,b])=>[new Date(a).toLocaleString("ko-KR",{timeZone:"Asia/Seoul",hourCycle:"h23",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit"})+" KST",new Date(b).toLocaleString("ko-KR",{timeZone:"Asia/Seoul",hourCycle:"h23",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit"})+" KST"]',[observed,received]);assert '출처: Yahoo' in text and '관측: '+times[0] in text and '수신: '+times[1] in text;page.screenshot(path=str(args.output/(str(width)+'-market-provenance.png')));close()
       check('SOURCE_OBSERVED_AND_RECEIVED_ARE_DISTINCT',provenance)
       def missing():
        for value in [None,'invalid-time']:
-        page.evaluate('(v)=>{Q["^KS11"].observedAt=v}',value);page.locator('.miv-market button',has_text='시장 국면').click();row=page.locator('.miv-observation-row').filter(has=page.locator('span',has_text='KOSPI'));assert '관측시각 미확인' in row.inner_text();assert '수신시각 미확인' not in row.inner_text();close()
+        page.evaluate('(v)=>{Q["^KS11"].observedAt=v}',value);page.locator('.miv-market button',has_text='시장 국면').click();row=page.locator('.miv-observation-row').filter(has=page.locator('span',has_text=re.compile(r'^KOSPI$')));assert '관측시각 미확인' in row.inner_text();assert '수신시각 미확인' not in row.inner_text();close()
       check('MISSING_OR_INVALID_OBSERVATION_STAYS_UNKNOWN',missing)
       def units():
        page.locator('.miv-market button',has_text='지표 편집').click();labels=page.locator('.miv-edit-row input').evaluate_all('(a)=>a.map(x=>x.getAttribute("aria-label"))')
@@ -71,7 +76,7 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as pw:
        page.locator('.miv-dialog button',has_text='순서 저장').click();page.wait_for_function('()=>!MK_BUSY');page.evaluate('()=>{for(const id of ["^TNX","^IRX","GC=F","CL=F","NQ=F","ES=F","YM=F","k3","k4"]){Q[id]={p:100,prev:99};SRC[id]="Y";QT[id]=Date.now()}}');page.locator('.miv-market button',has_text='시장 국면').click()
        expected={'미국 10년물':'% (공급자 수익률 표기)','미국 단기금리':'% (공급자 수익률 표기)','금 선물':'USD/트로이온스','WTI 원유':'USD/배럴','NASDAQ 선물':'지수 포인트 · 공급자 연속선물','S&P 500 선물':'지수 포인트 · 공급자 연속선물','DOW 선물':'지수 포인트 · 공급자 연속선물','KOSPI 200 선물':'지수 포인트 · 계약/만기 미확인','KOSDAQ 150 선물':'지수 포인트 · 계약/만기 미확인'}
        for name,unit in expected.items():
-        row=page.locator('.miv-observation-row').filter(has=page.locator('span',has_text=name));assert unit in row.inner_text(),name
+        row=page.locator('.miv-observation-row').filter(has=page.locator('span',has_text=re.compile('^'+re.escape(name)+'$')));assert unit in row.inner_text(),name
         if '선물' in name:assert ('롤 조정 방식 미확인' if name in ['금 선물','WTI 원유','NASDAQ 선물','S&P 500 선물','DOW 선물'] else '계약/만기 식별 미확인') in row.inner_text()
        page.screenshot(path=str(args.output/(str(width)+'-market-units.png')));close()
       check('YIELDS_METALS_OIL_US_AND_KR_FUTURES_UNITS',units)

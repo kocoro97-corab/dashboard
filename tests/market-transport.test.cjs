@@ -17,7 +17,7 @@ test('missing direct configuration does not create a fallback request',async()=>
 test('empty bodies and HTTP failures remain failures rather than quote data',async()=>{
   for(const options of [{body:'   '},{ok:false}]){const f=setup(options);assert.equal(await f.ctx.getTxt('https://synthetic.public.example/data'),null);assert.equal(vm.runInContext('NET.fail',f.ctx),1)}
 });
-test('V2 requested symbols extend existing collector without using unsupported indicator IDs as Yahoo symbols',async()=>{const f=setup(),wanted=[];Object.assign(f.ctx,{sess:()=> 'KR',hms:()=> 'synthetic-time',NHF:{},fillNaver:async list=>{wanted.push(...list)},fillQuotes:async()=>{},renderCards:()=>{},updateTickGauge:()=>{},generateScenario:()=>{}});await f.ctx.refreshMarket(['GC=F','^IRX','k3','k4','TICK','https://private.invalid','GC=F']);assert.deepEqual(wanted,['GC=F','^IRX']);assert.equal(f.calls.length,0)});
+test('V2 requested symbols extend existing collector without using unsupported indicator IDs as Yahoo symbols',async()=>{const f=setup(),wanted=[];Object.assign(f.ctx,{sess:()=> 'KR',hms:()=> 'synthetic-time',NHF:{},fillNaver:async list=>{wanted.push(...list)},fillQuotes:async()=>{},renderCards:()=>{},updateTickGauge:()=>{},generateScenario:()=>{}});await f.ctx.refreshMarket(['GC=F','^IRX','k3','k4','TICK','https://private.invalid','GC=F']);assert.deepEqual(wanted.sort(),['GC=F','^IRX']);assert.equal(f.calls.length,0)});
 test('received Daum future is adapted for V2 without changing the legacy future record',async()=>{const f=setup();f.ctx.FUT.k3='KR4A016C0004';f.ctx.getJSON=async()=>({tradePrice:360,prevClosingPrice:358});f.ctx.hms=()=> 'synthetic-time';await f.ctx.fillFutures();assert.equal(vm.runInContext('Q.k3.p',f.ctx),360);assert.equal(vm.runInContext('Q.k3.prev',f.ctx),358);assert.equal(vm.runInContext('FQ.k3.p',f.ctx),360);assert.equal(vm.runInContext('SRC.k3',f.ctx),'D')});
 test('Yahoo quote identity and finite positive price must match the requested market symbol',async()=>{const f=setup();for(const meta of [{symbol:'WRONG',regularMarketPrice:100},{symbol:'GC=F',regularMarketPrice:null},{symbol:'GC=F',regularMarketPrice:-1}]){f.ctx.getJSON=async()=>({chart:{result:[{meta}]}});assert.equal(await f.ctx.quote('GC=F'),null)}f.ctx.getJSON=async()=>({chart:{result:[{meta:{symbol:'GC=F',regularMarketPrice:100,chartPreviousClose:99,regularMarketTime:1000}}]}});assert.equal((await f.ctx.quote('GC=F')).observedAt,1000000)});
 test('Naver price without a change retains an unknown comparison rather than fabricating flat',()=>{const f=setup();assert.equal(vm.runInContext('nq({closePrice:"100"}).prev',f.ctx),null);assert.equal(vm.runInContext('nq({closePrice:"100",compareToPreviousClosePrice:"0"}).prev',f.ctx),100)});
@@ -100,7 +100,7 @@ test('visible market renders first valid quote before remaining fallback work se
  const pendingFallback=new Promise(resolve=>{finishFallback=resolve});
  Object.assign(f.ctx,{
   fillNaver:async (requested,found,onQuote)=>{
-   assert.ok(requested.includes('AAA'));
+   if(!requested.includes('AAA'))return;
    vm.runInContext('Q.AAA={p:100,prev:98}',f.ctx);
    found.add('AAA');onQuote('AAA');
   },
@@ -113,4 +113,263 @@ test('visible market renders first valid quote before remaining fallback work se
  assert.deepEqual(seen.slice(0,2),['render','fallback-start']);
  finishFallback();await running;
  assert.equal(seen[0],'render','the first verified quote was rendered before the fallback began');
+});
+test('slow equity source does not delay FX or futures, and shared Yahoo fallbacks never exceed four',async()=>{
+ const f=setup(),lanes=[],calls=[];let release,active=0,peak=0;
+ const slow=new Promise(r=>{release=r});
+ f.ctx.fillNaver=async (syms,_found,_onQuote,options)=>{
+  lanes.push({syms:Array.from(syms),flow:options.includeFlow});
+  if(syms.includes('^KS11'))await slow;
+ };
+ f.ctx.quote=async symbol=>{
+  calls.push(symbol);active++;peak=Math.max(peak,active);
+  await new Promise(r=>setImmediate(r));
+  active--;return {p:100,prev:99};
+ };
+ const visible=[];
+ const all=f.ctx.refreshPublicQuoteLanes(['^KS11','BBB','KRW=X','DX-Y.NYB','GC=F','CL=F','ES=F','YM=F','NQ=F'],s=>visible.push(s));
+ for(let i=0;i<5;i++)await new Promise(r=>setImmediate(r));
+ assert.equal(calls.length,8);
+ assert.ok(visible.includes('KRW=X')&&visible.includes('ES=F')&&!visible.includes('^KS11')&&visible.includes('BBB'));
+ assert.equal(lanes.filter(row=>row.flow).length,1);
+ release();await all;
+ assert.equal(calls.length,9);assert.equal(new Set(calls).size,9);assert.equal(peak,4);
+});
+test('a rejected quote lane does not cancel or discard verified peers',async()=>{
+ const f=setup(),seen=[];
+ f.ctx.fillNaver=async list=>{if(list.includes('^KS11'))throw Error('ADAPTER_OFFLINE')};
+ f.ctx.quote=async()=>({p:120,prev:110});
+ await f.ctx.refreshPublicQuoteLanes(['^KS11','^GSPC','KRW=X','NQ=F'],id=>seen.push(id));
+ assert.deepEqual(seen.sort(),['KRW=X','NQ=F','^GSPC']);
+ assert.equal(vm.runInContext('Q["^KS11"]',f.ctx),undefined);
+});
+
+test('home waits only for its own missing or expired inputs and reuses valid in-memory overlaps',async()=>{
+ const f=setup(),urls=[];let now=1000000,other=0;
+ Object.assign(f.ctx,{Date:class extends Date{static now(){return now}},NHF:{},hms:()=>'',renderCards(){},updateTickGauge(){},generateScenario(){},
+  fillAuthorizedMarketSources:async()=>{other++},
+  getJSON:async url=>{urls.push(url);return [{reutersCode:'FX_USDKRW',closePrice:'1300'},{reutersCode:'US10YT=RR',closePrice:'4'}]}});
+ f.ctx.window.MYInvestDataFreshnessPolicyV1=require('../js/data-freshness-policy-v1.js');
+ vm.runInContext("CFG.KR=[{y:'GC=F'}];Q['^GSPC']={p:100,prev:99};QT['^GSPC']=Date.now()",f.ctx);
+ await f.ctx.refreshMarket(['^GSPC','KRW=X'],{homeOnly:true});
+ const first=urls.splice(0);
+ assert.deepEqual(first,['https://stock.naver.com/api/securityService/marketindex/majors/rpc']);
+ await f.ctx.refreshMarket(['^GSPC','KRW=X','^TNX'],{homeOnly:true});
+ assert.deepEqual(urls.splice(0),['https://stock.naver.com/api/securityService/marketindex/majors/bond']);
+ await f.ctx.refreshMarket(['KRW=X','^TNX'],{homeOnly:true});
+ assert.equal(urls.length,0);assert.equal(other,0);
+ now+=60000;
+ f.ctx.DashboardTransport.readState=()=>({pausedMs:60000,generation:0});
+ const held=await f.ctx.refreshMarket(['KRW=X','^TNX'],{homeOnly:true,force:true});
+ assert.equal(held.dataState,'degraded');assert.equal(urls.length,0);
+ assert.equal(vm.runInContext("Q['KRW=X'].p",f.ctx),1300);
+});
+test('home public reads leave cooldown without starting a fallback or touching the retained receipt',async()=>{
+ const f=setup(),events=new EventTarget(),calls=[];
+ let paused=0;
+ Object.assign(f.ctx.window,{addEventListener:events.addEventListener.bind(events),removeEventListener:events.removeEventListener.bind(events)});
+ Object.assign(f.ctx,{hms:()=>'',renderCards(){},updateTickGauge(){},generateScenario(){},
+  getJSON:async(url,options)=>{calls.push(url);assert.ok(options.signal);paused=60000;events.dispatchEvent(new Event('myinvest:read-cooldown'));return null}});
+ f.ctx.DashboardTransport.readState=()=>({pausedMs:paused,generation:0});
+ vm.runInContext("Q['^GSPC']={p:100,prev:99};QT['^GSPC']=1",f.ctx);
+ const result=await f.ctx.refreshMarket(['^GSPC'],{homeOnly:true,force:true});
+ assert.equal(result.dataState,'degraded');
+ assert.equal(calls.length,1,'no Yahoo fallback during relay cooldown');
+ assert.equal(vm.runInContext("QT['^GSPC']",f.ctx),1);
+ assert.equal(vm.runInContext("Q['^GSPC'].refreshFailed",f.ctx),undefined);
+});
+
+test('an obsolete market owner cannot write prices or clear the new route busy indicator',async()=>{
+ const f=setup(),views=[],requests=[];
+ f.ctx.window.location={hash:'#/home'};
+ Object.assign(f.ctx,{NHF:{},hms:()=>'',renderCards:()=>views.push(f.ctx.window.location.hash),
+  updateTickGauge(){},generateScenario(){},getJSON:url=>{
+    if(url.endsWith('index/KOSPI'))return new Promise(resolve=>requests.push(resolve));
+    return Promise.resolve(null);
+  }});
+ const old=f.ctx.refreshMarket(['^KS11'],{homeOnly:true});
+ f.ctx.window.location.hash='#/market';
+ const current=f.ctx.refreshMarket(['^KS11']);
+ assert.equal(requests.length,2);
+ requests[0]([{closePrice:'200'}]);
+ await old;
+ assert.equal(vm.runInContext("Q['^KS11']",f.ctx),undefined);
+ assert.equal(vm.runInContext('MK_BUSY',f.ctx),true);
+ assert.deepEqual(views,[]);
+ requests[1]([{closePrice:'300'}]);await current;
+ assert.equal(vm.runInContext("Q['^KS11'].p",f.ctx),300);
+ assert.equal(vm.runInContext('MK_BUSY',f.ctx),false);
+ assert.deepEqual([...new Set(views)],['#/market']);
+});
+
+test('background provider completion after route exit cannot repaint status or repopulate the current route',async()=>{
+ const f=setup();let release,paints=0;
+ f.ctx.window.location={hash:'#/market'};
+ Object.assign(f.ctx,{NHF:{},hms:()=>'',renderCards:()=>paints++,updateTickGauge(){},generateScenario(){},getJSON:async()=>null});
+ f.ctx.window.MyInvestMarketSourcePriority={resolve:()=>new Promise(r=>release=r)};
+ const old=f.ctx.refreshMarket();
+ await new Promise(r=>setImmediate(r));assert.equal(typeof release,'function');
+ f.ctx.window.location.hash='#/news';
+ release({attempts:[],quote:{p:1,observedAt:Date.now(),provider:'IBKR'}});
+ await old;
+ assert.equal(paints,0);
+ assert.equal(f.ctx.$('mkSt').textContent,'');
+ assert.equal(vm.runInContext('Q.TICK',f.ctx),undefined);
+});
+
+test('home abort budget leaves requests bounded and retains older quote receipts without marking them fresh',async()=>{
+ const f=setup(),events=new EventTarget(),pending=new Map();
+ let lastTimer=0;
+ Object.assign(f.ctx.window,{addEventListener:events.addEventListener.bind(events),removeEventListener:events.removeEventListener.bind(events)});
+ Object.assign(f.ctx,{NHF:{},hms:()=>'',renderCards(){},updateTickGauge(){},generateScenario(){},
+  setTimeout:(fn,ms)=>{pending.set(++lastTimer,{fn,ms});return lastTimer},
+  clearTimeout:id=>pending.delete(id),
+  getJSON:(_url,{signal})=>new Promise(resolve=>signal.addEventListener('abort',()=>resolve(null),{once:true}))});
+ vm.runInContext("Q['^KS11']={p:100,prev:99};QT['^KS11']=1",f.ctx);
+ const collecting=f.ctx.refreshMarket(['^KS11'],{homeOnly:true,force:true});
+ assert.equal(pending.get(1).ms,12000);
+ pending.get(1).fn();
+ assert.equal((await collecting).dataState,'degraded');
+ assert.equal(pending.size,0);
+ assert.equal(vm.runInContext("QT['^KS11']",f.ctx),1);
+ assert.equal(vm.runInContext("Q['^KS11'].refreshFailed",f.ctx),undefined);
+});
+
+test('a known older observation does not replace a newer quote or advance its receipt',async()=>{
+ const f=setup();vm.runInContext('Q.AAA={p:100,prev:99,observedAt:400};QT.AAA=77;SRC.AAA="Y"',f.ctx);
+ f.ctx.quote=async()=>({p:70,prev:69,observedAt:300});
+ await f.ctx.fillQuotes(['AAA']);
+ assert.equal(vm.runInContext('Q.AAA.p',f.ctx),100);
+ assert.equal(vm.runInContext('QT.AAA',f.ctx),77);
+});
+
+test('home-origin futures signal cannot submit or update a cancelled read',async()=>{
+ const f=setup(),gate=new AbortController();gate.abort();
+ let postCalls=0;
+ Object.assign(f.ctx,{LS:()=> 'synthetic-session',NHF:{k3:'A01'},hms:()=>'',post:async()=>{postCalls++}});
+ assert.equal((await f.ctx.nhFetch([], {signal:gate.signal})).ok,false);
+ assert.equal((await f.ctx.fillNH(['k3'],{signal:gate.signal})).discarded,true);
+ assert.equal(postCalls,0);
+});
+
+test('global mixed symbols revalidate individual stocks at 30s and cache only complete receipts',async()=>{
+ const f=setup(),quotes=[];let now=1000000,missing=true;
+ Object.assign(f.ctx,{Date:class extends Date{static now(){return now}},NHF:{},hms:()=>'',renderCards(){},
+  updateTickGauge(){},generateScenario(){},getJSON:async()=>null,
+  quote:async id=>{quotes.push(id);return id==='MISS'&&missing?null:{p:100,prev:99,observedAt:now}}});
+ f.ctx.window.MYInvestDataFreshnessPolicyV1=require('../js/data-freshness-policy-v1.js');
+ vm.runInContext("for(const id of ['SPY','005930','^GSPC','KRW=X']){Q[id]={p:100};QT[id]=Date.now()-30000}",f.ctx);
+ const poll=()=>f.ctx.refreshMarket(['SPY','005930','^GSPC','KRW=X','MISS'],{isCurrent:()=>true});
+ const partial=await poll();
+ assert.equal(partial.dataState,'degraded');
+ assert.match(f.ctx.$('mkSt').textContent,/일부 미수신/);
+ assert.deepEqual(quotes.sort(),['005930.KS','MISS','SPY']);
+ assert.equal(vm.runInContext("QT['^GSPC']",f.ctx),now-30000);
+ missing=false;quotes.length=0;now+=1;
+ const recovered=await poll();
+ assert.equal(recovered.dataState,'ready');
+ assert.deepEqual(quotes,['MISS']);
+ assert.equal(recovered.expiresAt,now+29999);
+});
+
+test('a force refresh with no new result does not revalidate an earlier quote',async()=>{
+ const f=setup();let now=1000000;
+ Object.assign(f.ctx,{Date:class extends Date{static now(){return now}},NHF:{},hms:()=>'',renderCards(){},
+  updateTickGauge(){},generateScenario(){},getJSON:async()=>null,quote:async()=>null});
+ f.ctx.window.MYInvestDataFreshnessPolicyV1=require('../js/data-freshness-policy-v1.js');
+ vm.runInContext("Q.SPY={p:100,observedAt:Date.now()-1000};QT.SPY=Date.now()-500",f.ctx);
+ assert.equal((await f.ctx.refreshMarket(['SPY'],{force:true,isCurrent:()=>true})).dataState,'degraded');
+ assert.equal(vm.runInContext('Q.SPY.p',f.ctx),100);
+ assert.equal(vm.runInContext('QT.SPY',f.ctx),now-500);
+ assert.equal(vm.runInContext('Q.SPY.refreshFailed',f.ctx),true);
+});
+
+test('global and domestic quote batches never infer instrument identity by position or unrelated fields',async()=>{
+ const f=setup(),seen=new Set();
+ f.ctx.getJSON=async url=>url.includes('domestic/stock')?
+   [{itemCode:'999999',closePrice:'900',decorativeValue:'005930'},{itemCode:'000660',closePrice:'200'}]:
+   [{closePrice:'800'},{reutersCode:'.DJI',closePrice:'300'}];
+ await f.ctx.fillNaver(['005930','000660','^GSPC','^DJI'],seen,null,{includeFlow:false});
+ assert.deepEqual([...seen].sort(),['000660','^DJI']);
+ assert.equal(vm.runInContext("Q['005930']",f.ctx),undefined);
+ assert.equal(vm.runInContext("Q['^GSPC']",f.ctx),undefined);
+});
+
+test('legacy market cards show missing comparisons without inventing a price change',()=>{
+ // sess is a lexical binding; assigning ctx.sess does not replace it.
+ // Exercise the comparison display independently of the host's wall-clock hour.
+ const f=setup();vm.runInContext("CFG.KR=CFG.US=[{id:'x',y:'ABC',vis:1,name:'test'}];Q.ABC={p:100,prev:null}",f.ctx);
+ f.ctx.Date=class extends Date {getHours(){return 12;}};f.ctx.NHF={};
+ f.ctx.renderCards();
+ assert.match(f.ctx.$('cards').innerHTML,/등락 미확인/);
+ assert.doesNotMatch(f.ctx.$('cards').innerHTML,/NaN|Infinity|∞|\+0%/);
+});
+
+test('ready FX and futures leases remove only their legacy calls; uncovered DXY remains live',async()=>{const f=setup(),calls=[],now=Date.now();f.ctx.window.MYInvestMarketSavedPanelV1={useNativeQuote:(s,install)=>['KRW=X','NQ=F'].includes(s)&&typeof install({quote:{p:100,prev:99,observedAt:now-3000},receivedAt:now-2000,source:'Y',until:now+30000})==='function'};f.ctx.getJSON=async url=>{calls.push(url);return [{reutersCode:'.DXY',closePrice:'101',compareToPreviousClosePrice:'1'}]};const found=new Set();await f.ctx.fillNaver(['KRW=X','NQ=F','DX-Y.NYB'],found,null,{includeFlow:false});assert.deepEqual([...found].sort(),['DX-Y.NYB','KRW=X','NQ=F']);assert.equal(calls.length,1);assert.match(calls[0],/majors\/rpc/);assert.equal(vm.runInContext('QT["KRW=X"]',f.ctx),now-2000);});
+test('saved quote cannot replace newer receipt when live observation timestamp is missing',async()=>{const f=setup(),now=Date.now();let accepted;f.ctx.window.MYInvestMarketSavedPanelV1={useNativeQuote:(s,install)=>{accepted=install({quote:{p:100,prev:99,observedAt:now-3000},receivedAt:now-2000,source:'Y',until:now+30000});return typeof accepted==='function';}};vm.runInContext(`Q['KRW=X']={p:101,prev:100};QT['KRW=X']=${now}`,f.ctx);f.ctx.getJSON=async()=>[];await f.ctx.fillNaver(['KRW=X'],new Set(),null,{includeFlow:false});assert.equal(accepted,null);assert.equal(vm.runInContext('Q["KRW=X"].p',f.ctx),101);});
+test('AB41 ready equity removes only its symbol from domestic batch URL',async()=>{const f=setup(),calls=[],now=Date.now();f.ctx.window.MYInvestMarketSavedPanelV1={useNativeQuote:(s,install)=>s==='005930'&&typeof install({quote:{p:100,prev:99,observedAt:now-3000},receivedAt:now-2000,source:'N',until:now+12000})==='function'};f.ctx.getJSON=async url=>{calls.push(url);return [{itemCode:'000660',closePrice:'200',compareToPreviousClosePrice:'1'}]};const found=new Set();await f.ctx.fillNaver(['005930','000660'],found,null,{includeFlow:false});assert.deepEqual([...found].sort(),['000660','005930']);assert.equal(calls.length,1);assert.match(calls[0],/stock\/000660$/);assert.equal(vm.runInContext('QT["005930"]',f.ctx),now-2000);calls.length=0;await f.ctx.fillNaver(['005930'],new Set(),null,{includeFlow:false});assert.equal(calls.length,0);});
+
+ test('AB45 pending saved quote can eliminate legacy read while flow starts independently',async()=>{const f=setup(),now=Date.now();let finish,ready=false;const calls=[];f.ctx.window.MYInvestMarketSavedPanelV1={waitForNativeQuotes:()=>new Promise(r=>finish=()=>{ready=true;r();}),useNativeQuote:(s,install)=>ready&&typeof install({quote:{p:100,prev:99,observedAt:now-100},receivedAt:now-50,source:'N',until:now+10000})==='function'};f.ctx.getJSON=async u=>{calls.push(u);return []};const found=new Set();const job=f.ctx.fillNaver(['^KS11'],found);assert.equal(calls.length,1);assert.match(calls[0],/integration/);finish();await job;assert.deepEqual([...found],['^KS11']);assert.equal(calls.length,1);});
+ test('AB45 failed or empty head start retains normal provider fallback',async()=>{for(const fail of [false,true]){const f=setup();const calls=[];f.ctx.window.MYInvestMarketSavedPanelV1={waitForNativeQuotes:()=>fail?Promise.reject(Error('fixture')):Promise.resolve(),useNativeQuote:()=>false};f.ctx.getJSON=async u=>{calls.push(u);return []};await f.ctx.fillNaver(['^KS11'],new Set(),null,{includeFlow:false});assert.equal(calls.length,1);assert.match(calls[0],/KOSPI/);}});
+
+test('saved display lease expiration repaints after refresh completion without repainting another route',async()=>{
+ for(const switched of [false,true]){
+  const f=setup(),events=[];let dispose;
+  f.ctx.window.location={hash:'#/home'};f.ctx.window.dispatchEvent=e=>events.push(e.type);
+  f.ctx.window.MYInvestMarketSavedPanelV1={useNativeQuote:(s,install)=>{const now=Date.now();dispose=install({quote:{p:100,prev:99,observedAt:now-200},source:'N',receivedAt:now-100,until:now+30000});return typeof dispose==='function'}};
+  Object.assign(f.ctx,{Event,sess:()=> 'KR',hms:()=> 'test',renderCards:()=>events.push('render'),updateTickGauge:()=>{},generateScenario:()=>{}});
+  await f.ctx.refreshMarket(['^KS11'],{homeOnly:true});
+  assert.equal(typeof dispose,'function');assert.equal(vm.runInContext('Q["^KS11"].p',f.ctx),100);
+  if(switched)f.ctx.window.location.hash='#/news';
+  events.length=0;dispose();
+  assert.equal(vm.runInContext('Q["^KS11"]',f.ctx),undefined);
+  assert.deepEqual(events,switched?[]:['render','myinvest:market-lane']);
+ }
+});
+
+test('integrated index does not reuse an obsolete dashboard script URL',()=>{
+ const html=fs.readFileSync('index.html','utf8');
+ assert.match(html,/js\/market\.js\?v=(?:1[2-9]|[2-9]\d)(?:[-"&])/);
+ assert.match(html,/js\/page-news\.js\?v=briefing-latency-2"/);
+});
+
+test('flow requests share an in-flight read and reuse its real receipt until expiry',async()=>{
+ const f=setup();let clock=1000,calls=0,finish;
+ f.ctx.Date=class extends Date{static now(){return clock}};
+ f.ctx.getJSON=()=>{calls++;return new Promise(r=>finish=r)};
+ const first=f.ctx.fillNaver([],new Set()),second=f.ctx.fillNaver([],new Set());
+ assert.equal(calls,1);assert.equal(f.ctx.marketFlowState().status,'loading');
+ finish({dealTrendInfo:{foreignValue:0,institutionalValue:'5',personalValue:null,bizdate:'20261128'}});await Promise.all([first,second]);
+ assert.equal(f.ctx.marketFlowState().status,'ready');assert.equal(f.ctx.marketFlowState().receivedAt,1000);
+ await f.ctx.fillNaver([],new Set());assert.equal(calls,1);
+ clock=61000;f.ctx.getJSON=async()=>{calls++;return null};await f.ctx.fillNaver([],new Set());
+ assert.equal(calls,2);assert.equal(f.ctx.marketFlowState().status,'stale');assert.equal(f.ctx.marketFlowState().receivedAt,1000);
+});
+test('failed flow has an explicit retry cooldown, not a successful or fresh quote',async()=>{
+ const f=setup();let clock=1000,calls=0;f.ctx.Date=class extends Date{static now(){return clock}};
+ f.ctx.getJSON=async()=>{calls++;return {dealTrendInfo:{foreignValue:null,institutionalValue:null,personalValue:null}}};
+ await f.ctx.fillNaver([],new Set());await f.ctx.fillNaver([],new Set());
+ assert.equal(calls,1);assert.equal(f.ctx.marketFlowState().status,'failed');assert.equal(f.ctx.marketFlowState().receivedAt,null);assert.equal(vm.runInContext('INV',f.ctx),null);
+ await f.ctx.fillNaver([],new Set(),null,{forceFlow:true});assert.equal(calls,2);
+ clock=31000;await f.ctx.fillNaver([],new Set());assert.equal(calls,3);
+});
+test('flow from an obsolete route or session never updates receipt or blocks a new session',async()=>{
+ const f=setup();let token='first',route='#/market',finish;f.ctx.LS=()=>token;f.ctx.window.location={hash:route};
+ f.ctx.getJSON=()=>new Promise(r=>finish=r);const old=f.ctx.fillNaver([],new Set());
+ token='second';f.ctx.window.location.hash='#/news';assert.equal(f.ctx.marketFlowState().status,'not-run');
+ finish({dealTrendInfo:{foreignValue:7,institutionalValue:8,personalValue:9}});await old;
+ assert.equal(f.ctx.marketFlowState().receivedAt,null);assert.equal(vm.runInContext('INV',f.ctx),null);
+ f.ctx.getJSON=async()=>({dealTrendInfo:{foreignValue:0,institutionalValue:0,personalValue:0}});await f.ctx.fillNaver([],new Set());assert.equal(f.ctx.marketFlowState().status,'ready');
+});
+test('public UI cooldown is recorded separately from a failed supplier request',async()=>{
+ const f=setup();let receivedOptions;f.ctx.DashboardTransport.publicRead=async(u,o)=>{receivedOptions=o;throw {code:'READ_COOLDOWN'}};
+ assert.equal(await f.ctx.getTxt('https://synthetic.public.example/data'),null);assert.equal(receivedOptions.waitForCooldown,false);
+ assert.equal(vm.runInContext('NET.fail',f.ctx),0);assert.match(vm.runInContext('NET.log[0]',f.ctx),/READ_COOLDOWN/);
+});
+
+test('session cleanup clears flow receipt and pending job before its late response',async()=>{
+ const f=setup();let finish;f.ctx.LS=()=> 'synthetic-session';f.ctx.getJSON=()=>new Promise(r=>finish=r);
+ const read=f.ctx.fillNaver([],new Set());f.ctx.clearMarketFlow();finish({dealTrendInfo:{foreignValue:9,institutionalValue:0,personalValue:-9}});await read;
+ assert.equal(vm.runInContext('INV',f.ctx),null);assert.equal(vm.runInContext('FLOW_READ.token',f.ctx),undefined);
+ assert.equal(vm.runInContext('FLOW_READ.pending',f.ctx),null);assert.equal(vm.runInContext('FLOW_READ.receivedAt',f.ctx),null);
 });

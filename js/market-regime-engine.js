@@ -8,6 +8,7 @@
  * Outputs are descriptive conditions, NOT predictions or trade signals.
  */
 const DAY=86400000,MINUTE=60000;
+const QUOTE_FRESHNESS_MS=30*MINUTE;
 const MARKET=Object.freeze({
  KR:Object.freeze({core:Object.freeze(['^KS11','^KQ11']),zone:'Asia/Seoul',label:'한국'}),
  US:Object.freeze({core:Object.freeze(['^GSPC','^IXIC']),zone:'America/New_York',label:'미국'})
@@ -52,13 +53,13 @@ function validateQuote(raw,symbol,now,zone,{requirePrevious=true}={}){
  if(receivedAt===null)return {symbol,usable:false,reason:'수신시각 미확인'};
  if(observedAt===null)return {symbol,usable:false,reason:'원천 관측시각 미확인'};
  if(receivedAt>now+5*MINUTE||observedAt>now+5*MINUTE)return {symbol,usable:false,reason:'미래 시각 오류'};
- if(now-receivedAt>30*MINUTE)return {symbol,usable:false,reason:'수신시각 오래됨'};
+ if(now-receivedAt>QUOTE_FRESHNESS_MS)return {symbol,usable:false,reason:'수신시각 오래됨'};
  const age=now-observedAt;
  if(age>4*DAY)return {symbol,usable:false,reason:'원천시각 오래됨'};
  if(observedAt>receivedAt+5*MINUTE)return {symbol,usable:false,reason:'원천·수신시각 불일치'};
  return {symbol,usable:true,delta,value,previous,observedAt,receivedAt,
   asOf:iso(observedAt),received:iso(receivedAt),source:cleanSource(raw.source),
-  referenceDay:dayOf(observedAt,zone),delayed:age>30*MINUTE};
+  referenceDay:dayOf(observedAt,zone),delayed:age>QUOTE_FRESHNESS_MS};
 }
 function validHistory(raw,now,zone){
  if(!Array.isArray(raw)||raw.length===0)return {ok:false,reason:'검증된 일봉 없음'};
@@ -86,14 +87,20 @@ function historyMetrics(history,now,zone){
  const b=checked.bars,close=b.at(-1).close;
  const ret5=b.length>=6?pct(close,b.at(-6).close):null;
  const ret20=b.length>=21?pct(close,b.at(-21).close):null;
- const ma20=b.length>=20?b.slice(-20).reduce((sum,x)=>sum+x.close,0)/20:null;
+ const common=root.MYInvestPublicTechnicalIndicatorsV1;
+ const ma20=common?common.averageClose(b,20,'close'):
+  b.length>=20?b.slice(-20).reduce((sum,x)=>sum+x.close,0)/20:null;
  return {status:ret5===null||ret20===null?'partial':'ready',
-  basis:b.at(-1).date,ret5,ret20,aboveMA20:ma20!==null?close>ma20:null,
+  basis:b.at(-1).date,windowDays:b.slice(-21).map(x=>x.date),ret5,ret20,aboveMA20:ma20!==null?close>ma20:null,
   count:b.length,source:'검증된 일봉 종가'};
 }
 function marketDecision(core){
  if(core.some(x=>!x.usable))return {state:'insufficient',label:'시장 국면 판단 보류',averageDailyChangePct:null};
  if(core[0].referenceDay!==core[1].referenceDay)return {state:'insufficient',label:'시장 국면 판단 보류',averageDailyChangePct:null,reason:'핵심 지수 관측 기준일 불일치'};
+ // Same exchange date alone can pair a stale morning observation with
+ // an afternoon quote. Reuse the existing quote freshness bound.
+ if(Math.abs(core[0].observedAt-core[1].observedAt)>QUOTE_FRESHNESS_MS)
+  return {state:'insufficient',label:'시장 국면 판단 보류',averageDailyChangePct:null,reason:'핵심 지수 관측시각 차이가 큼'};
  const deltas=core.map(x=>x.delta);
  const positive=deltas.every(x=>x>=0.2),negative=deltas.every(x=>x<=-0.2);
  const state=positive?'up':negative?'down':'mixed';
@@ -102,15 +109,17 @@ function marketDecision(core){
 }
 function momentumClass(metrics){
  if(metrics.some(m=>m.status!=='ready'))return {state:'unknown',label:'5·20일 추세 판단 보류'};
+ if(metrics[0].basis!==metrics[1].basis)return {state:'unknown',label:'5·20일 추세 판단 보류',reason:'핵심 지수 일봉 기준일 불일치'};
+ if(metrics[0].windowDays.some((d,i)=>d!==metrics[1].windowDays[i]))
+  return {state:'unknown',label:'5·20일 추세 판단 보류',reason:'핵심 지수 일봉 비교 구간 불일치'};
  const up=metrics.every(m=>m.ret5>0&&m.ret20>0&&m.aboveMA20===true);
  const down=metrics.every(m=>m.ret5<0&&m.ret20<0&&m.aboveMA20===false);
  return {state:up?'strengthening':down?'weakening':'divergent',
   label:up?'단·중기 모멘텀 강화':down?'단·중기 모멘텀 약화':'단·중기 추세 혼조'};
 }
-function riskAssessment({region,observations,now,eventRisk,core}){
+function riskAssessment({observations,now,eventRisk,core,validCore}){
  const reasons=[],evidence=[];
  let band='unknown';
- const validCore=core.every(x=>x.usable)&&core[0].referenceDay===core[1].referenceDay;
  const vix=validateQuote(observations['^VIX'],'^VIX',now,'America/New_York',{requirePrevious:false});
  // Absolute VIX thresholds are editorial descriptive buckets, not calibrated forecasts.
  if(vix.usable){
@@ -148,9 +157,9 @@ function assess({region,observations={},histories={},now=Date.now(),eventRisk=nu
   }
  }
  const momentum=momentumClass(history);
- const risk=riskAssessment({region,observations,now,eventRisk,core});
  const coreValid=decision.state!=='insufficient',historical=core.filter(x=>x.usable).some(x=>x.delayed);
- if(historical&&coreValid)decision.label='최근 확인 종가 기준 · '+decision.label;
+ const risk=riskAssessment({observations,now,eventRisk,core,validCore:coreValid});
+ if(historical&&coreValid)decision.label='최근 확인 시세 기준 · '+decision.label;
  const evidence=core.filter(x=>x.usable).map(x=>({symbol:x.symbol,delta:x.delta,asOf:x.asOf,receivedAt:x.received,source:x.source,referenceDay:x.referenceDay}));
  const missing=core.filter(x=>!x.usable).map(x=>({symbol:x.symbol,reason:x.reason}));
  if(!coreValid&&decision.reason)missing.push({symbol:'CORE',reason:decision.reason});
@@ -164,7 +173,7 @@ function assess({region,observations={},histories={},now=Date.now(),eventRisk=nu
  return Object.freeze({schemaVersion:1,region,market:config.label,evaluatedAt:iso(now),
   status:coreValid?'descriptive':'insufficient',direction:decision,momentum,risk,
   execution:mode,delayed:historical,
-  evidence,extras,missing,history:config.core.map((symbol,i)=>({symbol,...history[i]})),
+  evidence,extras,missing,history:config.core.map((symbol,i)=>{const {windowDays,...visible}=history[i];return {symbol,...visible}}),
   liquidity,tick,
   warnings:['종가·수신시각 확인은 거래소 실시간 권한을 의미하지 않습니다.','지수 일일 등락은 단·중기 추세의 대체 자료가 아닙니다.','결과는 매매 신호·목표가·주문이 아닙니다.']});
 }
