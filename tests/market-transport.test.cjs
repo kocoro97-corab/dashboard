@@ -330,7 +330,7 @@ test('saved display lease expiration repaints after refresh completion without r
 test('integrated index does not reuse an obsolete dashboard script URL',()=>{
  const html=fs.readFileSync('index.html','utf8');
  assert.match(html,/js\/market\.js\?v=(?:1[2-9]|[2-9]\d)(?:[-"&])/);
- assert.match(html,/js\/page-news\.js\?v=4-news-progressive"/);
+ assert.match(html,/js\/page-news\.js\?v=briefing-latency-2"/);
 });
 
 test('flow requests share an in-flight read and reuse its real receipt until expiry',async()=>{
