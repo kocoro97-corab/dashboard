@@ -65,7 +65,7 @@ def build(output, root=ROOT, relay_endpoint=None, *, use_public_config=True, pub
     debug_anchor = '<script defer src="js/debug.js?v=3-safe"></script>'
     if text.count(debug_anchor) != 1:raise ValueError('DEV_DIAGNOSTIC_ANCHOR_CHANGED')
     text = text.replace(debug_anchor, '<script>window.MYINVEST_DEV_DIAGNOSTICS=true;</script>\n<script defer src="js/development-diagnostics.js?v=1"></script>\n'+debug_anchor)
-    marker = '<script defer src="js/transport.js?v=1"></script>'
+    marker = '<script defer src="js/transport.js?v=2-briefing-latency"></script>'
     if text.count(marker) != 1:
         raise ValueError('DEV_TRANSPORT_MARKER_CHANGED')
     if relay_endpoint:

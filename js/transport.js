@@ -87,7 +87,15 @@
       const visibleTag=(root.location?.hash||'').replace(/^#\//,'');
       // The visible route wins before any spare physical relay slot is leased.
       const background=j=>j.accountRead?visibleTag.split('/')[0]!=='accounts':j.sharedPublic&&j.sharedTag!==visibleTag;
-      const candidate=waiting.findIndex(j=>!j.cancelled&&j.current()&&!background(j));
+      // Private archive uses a distinct pinned endpoint, but shares the physical
+      // budget. Give the visible archive priority without bypassing cooldown or
+      // leasing a second private slot while a cancelled physical read drains.
+      const privateRunning=[...running].some(j=>j.privateRead);
+      const eligible=j=>!j.cancelled&&j.current()&&(!j.privateRead||!privateRunning);
+      const privateCandidate=visibleTag==='news'?waiting.findIndex(j=>j.privateRead&&eligible(j)):-1;
+      let candidate=privateCandidate>=0?privateCandidate:waiting.findIndex(j=>eligible(j)&&!background(j));
+      if(candidate<0)candidate=waiting.findIndex(eligible);
+      if(candidate<0)return;
       if(candidate>0)waiting.unshift(waiting.splice(candidate,1)[0]);
       const head=waiting[0];
       const headBackground=background(head);
@@ -103,10 +111,10 @@
         .finally(()=>{maxPhysicalReadMs=Math.max(maxPhysicalReadMs,elapsed(job.startedAt));job.detach();running.delete(job);completed++;pump();root.dispatchEvent?.(new Event('myinvest:read-capacity'))});
     }
   }
-  function enqueueRead(run,current,signal,limit,sharedTag=null,accountRead=false,waitForCooldown=true){
+  function enqueueRead(run,current,signal,limit,sharedTag=null,accountRead=false,waitForCooldown=true,privateRead=false){
     if(waiting.length>=128)return Promise.reject(failure('READ_QUEUE_FULL'));
     return new Promise((resolve,reject)=>{
-      const job={run,current,resolve,reject,limit,sharedPublic:sharedTag!==null,sharedTag,accountRead,waitForCooldown,cancelled:false,started:false,enqueuedAt:readClock(),startedAt:null,detach(){signal?.removeEventListener('abort',onAbort)},cancel(error){if(this.cancelled)return;this.cancelled=true;cancelled++;this.detach();reject(error)}};
+      const job={run,current,resolve,reject,limit,sharedPublic:sharedTag!==null,sharedTag,accountRead,waitForCooldown,privateRead,cancelled:false,started:false,enqueuedAt:readClock(),startedAt:null,detach(){signal?.removeEventListener('abort',onAbort)},cancel(error){if(this.cancelled)return;this.cancelled=true;cancelled++;this.detach();reject(error)}};
       const onAbort=()=>{job.cancel(abortError());pump()};
       if(signal?.aborted){job.cancel(abortError());return}
       signal?.addEventListener('abort',onAbort,{once:true});
@@ -195,7 +203,7 @@
     })
       .finally(()=>{if(timer!==null)root.clearTimeout(timer)});
     };
-    return queued?enqueueRead(send,current,options.signal,c.persistentRelay===true?2:1,sharedPublic?options.sharedTag:null,accountRead,investmentAction(data.action)?false:data.action==='publicFetch'?options.waitForCooldown!==false:true):send();
+    return queued?enqueueRead(send,current,options.signal,c.persistentRelay===true?2:1,sharedPublic?options.sharedTag:null,accountRead,investmentAction(data.action)?false:['publicFetch','privateMorningBriefing'].includes(data.action)?options.waitForCooldown!==false:true,data.action==='privateMorningBriefing'):send();
   }
 
   async function publicRead(url,options){

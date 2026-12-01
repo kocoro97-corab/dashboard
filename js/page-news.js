@@ -205,7 +205,7 @@ function create(){
   const calendarButton=btn('▦ 투자 캘린더',()=>root.MYInvestCalendar?.open());calendarButton.dataset.investCalendarTrigger='true';nav.append(calendarButton);
   const openBriefing=btn('오늘의 AI 뉴스·투자전략 원문 보기',()=>{
      view.querySelector('[data-news-block="private-original"]')?.scrollIntoView?.({block:'start',behavior:'instant'});
-     void privateOriginal?.refresh();
+     if(!privateOriginal?.status?.().latest)void privateOriginal?.refresh();
    });
    openBriefing.dataset.todayBriefingAccess='true';nav.append(openBriefing);view.append(nav);
   status=el('p','뉴스 피드 갱신 전에는 기존 수신 자료가 표시될 수 있습니다.','nev5-muted');view.append(status);
