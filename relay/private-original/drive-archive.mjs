@@ -25,7 +25,7 @@ async function hash(bytes){
 }
 export function createDedicatedDriveArchiveReader({folderId, getToken, fetcher=fetch, now=()=>Date.now()}={}){
   if(!FILE_ID.test(folderId??'')||typeof getToken!=='function')throw new TypeError('Invalid archive configuration');
-  return async function read({mode='latest',date}={}){
+  async function run({mode='latest',date}={},capture=false){
     if(!['date','list','latest'].includes(mode)||(mode==='date'?!validDate(date):date!==undefined))return fail('BAD_REQUEST');
     const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul'}).format(new Date(now()));
     if(mode==='date'&&date>today)return fail('NOT_FOUND');
@@ -56,8 +56,8 @@ export function createDedicatedDriveArchiveReader({folderId, getToken, fetcher=f
       }while(pageToken);
       const dates=[...files.keys()].sort().reverse().slice(0,90),latestDate=dates[0]||null;
       const payload={success:true,schemaVersion:1,dates,latestDate,private:true,cacheable:false};
-      if(mode==='list')return payload;
-      const selected=mode==='date'?date:latestDate,entry=files.get(selected);
+      async function selectedReport(selected){
+      const entry=files.get(selected);
       if(!entry)return fail('NOT_FOUND');
       if(!/^\d+$/.test(entry.size??'')||Number(entry.size)>MAX_BYTES)return fail('TOO_LARGE');
       const savedAt=Date.parse(entry.modifiedTime);
@@ -70,14 +70,21 @@ export function createDedicatedDriveArchiveReader({folderId, getToken, fetcher=f
       if(!bytes.length||bytes.length!==Number(entry.size))return fail('READ_FAILED');
       return {...payload,report:{date:selected,content:text,contentSha256:await hash(bytes),
         origin:'scheduled-task-archive-unverified',format:'verbatim-text',savedAt}};
+      }
+      if(capture){let consumed=false;return {list:payload,readSelected:async chosen=>{if(consumed)return fail('READ_FAILED');consumed=true;try{return await selectedReport(chosen)}catch{return fail('ARCHIVE_UNAVAILABLE',{stage,http})}}}}
+      if(mode==='list')return payload;
+      return await selectedReport(mode==='date'?date:latestDate);
     }catch{return fail('ARCHIVE_UNAVAILABLE',{stage,http});}
-  };
+  }
+  const read=request=>run(request);
+  read.snapshot=async()=>{const result=await run({mode:'list'},true);return result?.list?result:{list:result}};
+  return Object.freeze(read);
 }
 
 
 const TOKEN_URL='https://oauth2.googleapis.com/token';
 const READ_SCOPE='https://www.googleapis.com/auth/drive.readonly';
-const ARCHIVE_STAGES=new Set(['TOKEN','KEY_IMPORT','TOKEN_SIGN','TOKEN_REQUEST','TOKEN_RESPONSE','LIST','MEDIA']);
+const ARCHIVE_STAGES=new Set(['TOKEN','KEY_IMPORT','TOKEN_SIGN','TOKEN_REQUEST','TOKEN_RESPONSE','LIST','MEDIA','SHEET_DRIVE_METADATA','SHEETS_INDEX','SHEETS_BODY']);
 export function safeArchiveDiagnostic(value){
  if(!value||!ARCHIVE_STAGES.has(value.stage)||value.http!==null&&(!Number.isInteger(value.http)||value.http<100||value.http>599))return null;
  return {stage:value.stage,http:value.http};

@@ -48,5 +48,21 @@ class ValidatedPublicationTests(unittest.TestCase):
             self.assertFalse(any(p.startswith(('gas/','relay/','server/')) for p in manifest))
             with self.assertRaises(pub.Stop):pub.build_with_preserved_calendar(root/'bad',checkout,pub.VALIDATED_BASE_BRANCH)
 
+    def test_sheets_preview_requires_exact_draft_and_existing_integration_base(self):
+        pr=self.pr(head={'ref':pub.SHEETS_BRANCH,'sha':'a'*40,'repo':{'full_name':'kocoro97-corab/dashboard'}},base={'ref':pub.VALIDATED_BRANCH})
+        with patch.object(pub,'api',return_value=[pr]) as api:
+            self.assertEqual(pub.require_reviewed_preview('a'*40,pub.SHEETS_BRANCH),99)
+            self.assertIn('base=fix%2Fvalidated-candidate-20261129',api.call_args.args[0])
+        pr['base']={'ref':'main'}
+        with patch.object(pub,'api',return_value=[pr]),self.assertRaises(pub.Stop):pub.require_reviewed_preview('a'*40,pub.SHEETS_BRANCH)
+
+    def test_sheets_build_exports_no_archive_or_server_identifiers(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary);out=root/'public';prior=root/'prior';(prior/'data').mkdir(parents=True)
+            manifest=pub.build_with_preserved_calendar(out,prior,pub.SHEETS_BRANCH,source_revision='a'*40)
+            self.assertEqual(json.loads((out/'development-only.json').read_text())['sourceBranch'],pub.SHEETS_BRANCH)
+            self.assertFalse(any(name.startswith(('relay/','server/','tools/')) for name in manifest))
+            self.assertFalse(any(b'MYINVEST_NEWS_ARCHIVE_SHEET_ID' in (out/name).read_bytes() for name in manifest))
+
 
 if __name__=='__main__':unittest.main()

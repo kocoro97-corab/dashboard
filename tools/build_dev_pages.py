@@ -27,7 +27,7 @@ def build(output, root=ROOT, relay_endpoint=None, *, use_public_config=True, pub
           source_branch='feat/nh-integration-v2', source_revision=None, private_briefing_endpoint=None, include_investment_read_adapter=False):
     # Only the original V2 branch and this specific isolated performance review
     # may identify the source of a development Pages artifact.
-    if source_branch not in ('feat/nh-integration-v2','fix/visible-first-market-20261125','fix/visible-first-data-20261125','fix/relay-timing-diagnostics-20261125','fix/relay-retry-isolation-preview-20261126','feat/mobile-sector-news-calendar-ui-20261126','fix/verified-query-performance-20261126','feat/private-original-briefing-read-20261126','fix/validated-candidate-20261129'):
+    if source_branch not in ('feat/nh-integration-v2','fix/visible-first-market-20261125','fix/visible-first-data-20261125','fix/relay-timing-diagnostics-20261125','fix/relay-retry-isolation-preview-20261126','feat/mobile-sector-news-calendar-ui-20261126','fix/verified-query-performance-20261126','feat/private-original-briefing-read-20261126','fix/validated-candidate-20261129','fix/private-briefing-sheets-20261202'):
         raise ValueError('DEV_SOURCE_BRANCH_NOT_APPROVED')
     public_config=root/'config/development-relay.json'
     if use_public_config and relay_endpoint is None and public_config.is_file():
@@ -36,7 +36,7 @@ def build(output, root=ROOT, relay_endpoint=None, *, use_public_config=True, pub
         relay_endpoint=doc['endpoint']
     if relay_endpoint is not None:relay_endpoint=fixed_relay(relay_endpoint)
     private_endpoint='https://myinvest-v2-private-original-preview.kocoro97.workers.dev/api'
-    if private_briefing_endpoint is not None and (private_briefing_endpoint!=private_endpoint or relay_endpoint!='https://myinvest-v2-dev-relay.kocoro97.workers.dev/api' or source_branch not in ('feat/private-original-briefing-read-20261126','fix/validated-candidate-20261129')):
+    if private_briefing_endpoint is not None and (private_briefing_endpoint!=private_endpoint or relay_endpoint!='https://myinvest-v2-dev-relay.kocoro97.workers.dev/api' or source_branch not in ('feat/private-original-briefing-read-20261126','fix/validated-candidate-20261129','fix/private-briefing-sheets-20261202')):
         raise ValueError('DEV_PRIVATE_READER_ENDPOINT_INVALID')
     output = Path(output)
     if output.exists() and any(output.iterdir()):

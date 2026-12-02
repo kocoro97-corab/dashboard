@@ -68,7 +68,7 @@ function mount(host){
    if(current){
      const todayKst=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul'}).format(new Date());
      const label=current.date===todayKst?'오늘 원문':('지난 보관 원문 ('+current.date+')');
-     status.textContent=label+' · 비공개 Drive · 읽기 전용 · 앱에서 재작성하지 않음';
+     status.textContent=label+' · 비공개 보관함 · 읽기 전용 · 앱에서 재작성하지 않음'+(records[0]!==todayKst?' · 오늘 자료 미수신':'');
      metadata.textContent=current.date+' · 저장시각 '+new Date(current.savedAt).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+
        ' KST · 원문 SHA-256 대조 완료 · 작성 주체의 진위는 별도 검증 전'+(lastReadMs===null?'':' · 조회 '+(lastReadMs/1000).toFixed(1)+'초');
      content.textContent=current.content;
