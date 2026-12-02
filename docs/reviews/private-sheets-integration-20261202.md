@@ -57,3 +57,9 @@ The deadline is 25 seconds for archive retrieval only; preceding GAS authenticat
 ## Completion accounting
 
 Worker version, Sheets service-account live result, real stored-original hash, Pages published SHA and final CI links must be supplied from completed runs, not inferred from these local tests. Automatic 07:00 full-report storage remains a separate live requirement and the existing reservation is not modified by this change.
+
+## Publication expiry regression follow-up
+
+The first Pages attempt stopped before any push: `DEV_PUBLIC_DATA_OVERLAY_UNVERIFIED`. Reproduction against pinned dev-pages `f276868` identified `ACTIVE_CALENDAR_WOULD_BE_DROPPED`: the normal export converted the existing Nov-30 BLS snapshot (102 events) to an empty unavailable file after its 48-hour validity expired.
+
+The Sheets branch's frontend-only export now explicitly permits preserving that previously published BLS file only after full structural/privacy validation at its original observation time. Its bytes and retrieval time remain unchanged; export status is EXPIRED (or the previous FAILED collection status), and the unchanged runtime validator still rejects it as fresh. Private fields, corrupt rows and future timestamps are not admitted. This is limited to the exact Sheets development branch and pinned public-data overlay; it does not change the BLS collector, the market-data Worker, ordinary exports or runtime freshness rules. All five prior raw calendar files remain preserved. Three additional regressions and the actual pinned-data artifact gates passed; Push/PR CI is rerun for this follow-up commit.

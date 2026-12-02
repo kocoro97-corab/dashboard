@@ -31,3 +31,33 @@ class CalendarUnavailablePublication(unittest.TestCase):
    root=Path(temp)/'public';build(root)
    for name in ['economic-events.json','bea-events.json','bok-stats-events.json','earnings-events.json','policy-events.json']:
     row=json.loads((root/'data'/name).read_text());self.assertEqual(row['status'],'unavailable');self.assertIsNone(row['retrievedAt']);self.assertEqual(row['events'],[])
+
+class PreservedBlsHistory(unittest.TestCase):
+ def fixture(self,data,private=False):
+  row=json.loads((ROOT/'data/economic-events.json').read_text())
+  row['retrievedAt']=(datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(days=3)).isoformat()
+  if private:row['events'][0]['accountNumber']='PRIVATE_CANARY'
+  raw=json.dumps(row).encode();(data/'economic-events.json').write_bytes(raw);return row,raw
+ def test_only_explicit_sheets_overlay_retains_expired_bytes_and_does_not_renew_time(self):
+  with tempfile.TemporaryDirectory() as temp:
+   root=Path(temp);data=root/'prior/data';data.mkdir(parents=True);row,raw=self.fixture(data)
+   build(root/'public',public_data=data,source_branch='fix/private-briefing-sheets-20261202',preserve_verified_bls_history=True)
+   self.assertEqual((root/'public/data/economic-events.json').read_bytes(),raw)
+   status=next(r for r in json.loads((root/'public/calendar-data-status.json').read_text()) if r['file']=='economic-events.json')
+   self.assertEqual(status['status'],'EXPIRED');self.assertTrue(status['expired']);self.assertEqual(status['retrievedAt'],row['retrievedAt'])
+   # Runtime freshness validator remains unchanged and still rejects the old data.
+   import subprocess
+   result=subprocess.run(['node',str(ROOT/'scripts/validate-calendar-snapshots.cjs'),str(root/'public/data/economic-events.json')],capture_output=True)
+   self.assertNotEqual(result.returncode,0)
+ def test_historical_validation_still_rejects_private_or_corrupted_fields(self):
+  with tempfile.TemporaryDirectory() as temp:
+   root=Path(temp);data=root/'prior/data';data.mkdir(parents=True);self.fixture(data,private=True)
+   build(root/'public',public_data=data,source_branch='fix/private-briefing-sheets-20261202',preserve_verified_bls_history=True)
+   self.assertNotIn('PRIVATE_CANARY',(root/'public/data/economic-events.json').read_text())
+ def test_existing_collection_failure_remains_failed_even_when_expired(self):
+  with tempfile.TemporaryDirectory() as temp:
+   root=Path(temp);data=root/'prior/data';data.mkdir(parents=True);row,raw=self.fixture(data)
+   (data.parent/'calendar-data-status.json').write_text(json.dumps([{'file':'economic-events.json','status':'FAILED','retrievedAt':row['retrievedAt']}]))
+   build(root/'public',public_data=data,source_branch='fix/private-briefing-sheets-20261202',preserve_verified_bls_history=True)
+   status=next(r for r in json.loads((root/'public/calendar-data-status.json').read_text()) if r['file']=='economic-events.json')
+   self.assertEqual(status['status'],'FAILED');self.assertTrue(status['expired'])

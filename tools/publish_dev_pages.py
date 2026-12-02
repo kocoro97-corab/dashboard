@@ -269,7 +269,12 @@ def build_with_preserved_calendar(artifact, checkout, source_branch=SOURCE_BRANC
     """
     if source_branch == SOURCE_BRANCH:
         return build(artifact, public_data=checkout / 'data', **source)
-    if source_branch in (VALIDATED_BRANCH,SHEETS_BRANCH):
+    if source_branch == SHEETS_BRANCH:
+        return build(artifact, public_data=checkout / 'data', source_branch=source_branch,
+                     relay_endpoint='https://myinvest-v2-dev-relay.kocoro97.workers.dev/api',
+                     private_briefing_endpoint='https://myinvest-v2-private-original-preview.kocoro97.workers.dev/api',
+                     preserve_verified_bls_history=True, **source)
+    if source_branch == VALIDATED_BRANCH:
         return build(artifact, public_data=checkout / 'data', source_branch=source_branch,
                      relay_endpoint='https://myinvest-v2-dev-relay.kocoro97.workers.dev/api',
                      private_briefing_endpoint='https://myinvest-v2-private-original-preview.kocoro97.workers.dev/api', **source)
