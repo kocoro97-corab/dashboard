@@ -17,7 +17,7 @@ EXTRA=('configured-archive-reader.mjs','sheets-archive-reader.mjs','sheets-archi
 OVERRIDES={'MYINVEST_NEWS_SHEETS_ENABLED','MYINVEST_NEWS_ARCHIVE_SHEET_ID'}
 OLD_DRIVE={'81e8b418263532600614c6be61084a83dea3db6a3190acc3f1ca2429716972bd','d3c4526c9bb78170a35831ef6db0f2bc8116078c1bb6f454ca31c1e5b742b54f'}
 ORIGINAL={'date':'2026-11-27','bytes':16526,'sha256':'688fb86de4e2d2f03c90703b69164c820d7e9c2147247cfc372dde5b35a2fff3'}
-SAFE_CODES={'AUTH_REQUIRED','PRIVATE_BRIEFING_FORBIDDEN','PRIVATE_BRIEFING_NOT_FOUND','PRIVATE_BRIEFING_DUPLICATE_DATE','PRIVATE_BRIEFING_ARCHIVE_LIMIT','PRIVATE_BRIEFING_ARCHIVE_UNAVAILABLE','PRIVATE_BRIEFING_READ_FAILED','PRIVATE_BRIEFING_TOO_LARGE','RELAY_BUSY','RELAY_RATE_LIMIT'}
+SAFE_CODES={'RELAY_BAD_REQUEST','RELAY_CONFIG_INVALID','RELAY_TARGET_MISMATCH','RELAY_SCOPE_BLOCKED','AUTH_REQUIRED','PRIVATE_BRIEFING_FORBIDDEN','PRIVATE_BRIEFING_NOT_FOUND','PRIVATE_BRIEFING_DUPLICATE_DATE','PRIVATE_BRIEFING_ARCHIVE_LIMIT','PRIVATE_BRIEFING_ARCHIVE_UNAVAILABLE','PRIVATE_BRIEFING_READ_FAILED','PRIVATE_BRIEFING_TOO_LARGE','RELAY_BUSY','RELAY_RATE_LIMIT'}
 class Stop(Exception):
     def __init__(self,code,**safe):super().__init__(code);self.safe=safe
 
@@ -107,7 +107,7 @@ class Reader:
         if action not in allowed or set(values)-allowed[action]:raise Stop('PRIVATE_READ_ACTION_DENIED')
         if action=='privateMorningBriefing' and (values.get('mode') not in ('list','date','latest') or (values.get('mode')=='date' and not re.fullmatch(r'20[2-9][0-9]-\d\d-\d\d',values.get('date','')))):raise Stop('PRIVATE_READ_ACTION_DENIED')
         headers={'Origin':'https://kocoro97-corab.github.io','Content-Type':'application/json','Accept':'application/json','X-MyInvest-Dev-Client':'dashboard-v2-dev','User-Agent':'MYInvest-Private-Sheets-Owner/1.0'}
-        if self.token:headers['Authorization']='Bearer '+self.token
+        if self.token and action not in ('appVersion','login'):headers['Authorization']='Bearer '+self.token
         req=urllib.request.Request(package.ENDPOINT,data=json.dumps({'action':action,**values}).encode(),headers=headers)
         status=None
         try:

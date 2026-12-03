@@ -92,4 +92,34 @@ class Upgrade(unittest.TestCase):
   for action in ('nhAccounts','nhQuotes','saveExternalHoldings','publicFetch'):
    with self.assertRaisesRegex(m.Stop,'ACTION_DENIED'):r.request(action)
 
+class ReaderTransportContract(unittest.TestCase):
+ def opener(self):
+  self.requests=[]
+  def open(request,timeout):
+   self.requests.append(request)
+   action=json.loads(request.data)['action'];bearer=request.get_header('Authorization')
+   # Exact existing Worker contract: metadata/login reject bearer; private reads
+   # and logout require it. No relaxed server or real credential is used.
+   bad=(action in ('appVersion','login') and bearer is not None) or (action in ('logout','privateMorningBriefing') and bearer is None)
+   response=io.BytesIO(json.dumps({'success':not bad,**({'code':'RELAY_BAD_REQUEST'} if bad else {})}).encode());response.code=400 if bad else 200
+   return response
+  return SimpleNamespace(open=open)
+ def test_metadata_remains_public_after_login_and_does_not_send_token(self):
+  reader=m.Reader();reader.token='a'*64
+  with patch.object(m.urllib.request,'build_opener',return_value=self.opener()):self.assertTrue(reader.request('appVersion')['success'])
+  self.assertIsNone(self.requests[0].get_header('Authorization'));self.assertEqual(json.loads(self.requests[0].data),{'action':'appVersion'})
+ def test_login_never_forwards_a_previous_sessions_token(self):
+  reader=m.Reader();reader.token='a'*64
+  with patch.object(m.urllib.request,'build_opener',return_value=self.opener()):self.assertTrue(reader.request('login',user='synthetic',**{'pass':'SYNTHETIC_PASSWORD'})['success'])
+  self.assertIsNone(self.requests[0].get_header('Authorization'))
+ def test_private_reads_and_logout_still_require_existing_bearer(self):
+  reader=m.Reader();reader.token='a'*64
+  with patch.object(m.urllib.request,'build_opener',return_value=self.opener()):
+   self.assertTrue(reader.request('privateMorningBriefing',mode='list')['success']);self.assertTrue(reader.request('logout')['success'])
+  for request in self.requests:self.assertEqual(request.get_header('Authorization'),'Bearer '+'a'*64);self.assertNotIn('token',json.loads(request.data))
+ def test_identified_owner_client_header_is_preserved(self):
+  reader=m.Reader()
+  with patch.object(m.urllib.request,'build_opener',return_value=self.opener()):reader.request('appVersion')
+  self.assertEqual(self.requests[0].get_header('User-agent'),'MYInvest-Private-Sheets-Owner/1.0')
+
 if __name__=='__main__':unittest.main()

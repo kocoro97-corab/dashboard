@@ -87,3 +87,10 @@ test('real TXT reader reuses its request snapshot instead of listing twice',asyn
  assert.equal(r.report.content,text);assert.equal(r.archiveStorage,'private-txt');assert.deepEqual(calls,['/drive/v3/files','/drive/v3/files/'+file]);
  const snap=await legacy.snapshot();assert.equal((await snap.readSelected('2026-11-27')).success,true);assert.equal((await snap.readSelected('2026-11-27')).success,false);
 });
+
+test('public metadata rejects bearer headers while normal owner private reads keep them',async()=>{
+ const f=fixture(),token=await f.login();
+ const rejected=await f.send({action:'appVersion'},token);
+ assert.equal(rejected.status,400);assert.equal((await rejected.json()).code,'RELAY_BAD_REQUEST');
+ assert.equal((await f.send({action:'appVersion'})).status,200);assert.equal(f.network.length,0);
+});
