@@ -8,7 +8,7 @@ OLD='11111111-1111-4111-8111-111111111111'
 NEW='22222222-2222-4222-8222-222222222222'
 FOREIGN='33333333-3333-4333-8333-333333333333'
 class Upgrade(unittest.TestCase):
- def fixture(self,verify=None,pending_override=False):
+ def fixture(self,verify=None,pending_override=False,retain_latest_view=False):
   before={'id':'deployment','version':OLD};settings={'compatibility_date':'2026-11-01','bindings':[{'name':'EXISTING','type':'secret_text'}],'observability':{'enabled':False},'logpush':False}
   state={'active':OLD,'latest':OLD,'settings':copy.deepcopy(settings),'calls':[],'history':[{'id':OLD,'number':1}]}
   modules={'worker.mjs':b'synthetic code','drive-archive.mjs':b'synthetic reader'}
@@ -18,7 +18,7 @@ class Upgrade(unittest.TestCase):
    if path.endswith('/deployments'):
     if method=='GET':return {'deployments':[{'id':'deployment','versions':[{'version_id':state['active'],'percentage':100}]}]}
     state['active']=body['versions'][0]['version_id']
-    if state['active']==OLD:state['settings']=copy.deepcopy(settings)
+    if state['active']==OLD and not retain_latest_view:state['settings']=copy.deepcopy(settings)
     return {}
    if path.endswith('/settings'):return copy.deepcopy(state['settings'])
    if path.endswith('/versions'):return {'items':state['history']}
@@ -39,6 +39,14 @@ class Upgrade(unittest.TestCase):
  def test_failed_verification_restores_previous_version(self):
   def fail():raise m.Stop('SHEETS_API_UNAVAILABLE',http=403)
   s,call=self.fixture(fail,pending_override=True);r=call();self.assertEqual(r['recovery'],'PASS_PREVIOUS_VERSION_RESTORED');self.assertEqual(r['http'],403);self.assertEqual(s['active'],OLD)
+ def test_manual_recovery_preserves_original_and_recovery_errors(self):
+  def fail():raise m.Stop('PRIVATE_SELECTED_HASH_UNCONFIRMED')
+  state,call=self.fixture(fail,pending_override=True,retain_latest_view=True)
+  with self.assertRaises(m.Stop) as caught:call()
+  self.assertEqual(str(caught.exception),'PRIVATE_MANUAL_RECOVERY_REQUIRED')
+  self.assertEqual(caught.exception.safe['failure']['code'],'PRIVATE_SELECTED_HASH_UNCONFIRMED')
+  self.assertEqual(caught.exception.safe['recoveryFailure']['code'],'PRIVATE_RECOVERY_UNCONFIRMED')
+  self.assertEqual(state['active'],OLD)
  def test_foreign_pending_never_uploads(self):
   s,call=self.fixture();s['history']=[{'id':FOREIGN,'number':2},{'id':OLD,'number':1}]
   with self.assertRaisesRegex(m.Stop,'CONCURRENT'):call()

@@ -139,6 +139,22 @@ class Reader:
 def save_private(path,value):
     raw=json.dumps(value,indent=2)+'\n';tmp=path.with_suffix('.tmp');tmp.write_text(raw);tmp.chmod(0o600);tmp.replace(path)
 
+def safe_failure(error):
+    codes={'CONCURRENT_PRIVATE_CHANGE_STOP','EXISTING_OWNER_LOGIN_REQUIRED','PRIVATE_ACTIVATION_UNCONFIRMED','PRIVATE_LEGACY_CAPABILITY_CHANGED','PRIVATE_SHEETS_CAPABILITY_UNCONFIRMED','PRIVATE_BINDING_READBACK_UNCONFIRMED','PRIVATE_LIST_CONTRACT_UNCONFIRMED','PRIVATE_SELECTED_HASH_UNCONFIRMED','EXISTING_TXT_ORIGINAL_HASH_UNCONFIRMED','PRIVATE_ARCHIVE_READ_REJECTED','PRIVATE_READ_TRANSPORT_UNCONFIRMED','PRIVATE_RESPONSE_INVALID','PRIVATE_RESPONSE_TOO_LARGE','ANONYMOUS_OR_LOGOUT_DENIAL_UNCONFIRMED','CONCURRENT_PRIVATE_POSTCHECK_STOP','CONCURRENT_PRIVATE_NO_ROLLBACK','PRIVATE_RECOVERY_UNCONFIRMED','CLOUDFLARE_REQUEST_REJECTED','CLOUDFLARE_RESULT_UNCONFIRMED','BINDINGS_INVALID'}
+    code=str(error) if isinstance(error,Stop) else getattr(error,'code',None)
+    result={'code':code if code in codes else 'PRIVATE_CHECK_UNCONFIRMED'}
+    status=getattr(error,'http',None)
+    if type(status) is int and 100<=status<=599:result['http']=status
+    if isinstance(error,Stop):
+        for field in ('http','archiveHttp'):
+            value=error.safe.get(field)
+            if value is None and field in error.safe:result[field]=None
+            elif type(value) is int and 100<=value<=599:result[field]=value
+        if error.safe.get('requestStage') in ('appVersion','login','logout','privateMorningBriefing'):result['requestStage']=error.safe['requestStage']
+        if error.safe.get('responseCode') in SAFE_CODES:result['responseCode']=error.safe['responseCode']
+        if error.safe.get('archiveStage') in ('TOKEN','KEY_IMPORT','TOKEN_SIGN','TOKEN_REQUEST','TOKEN_RESPONSE','SHEET_DRIVE_METADATA','SHEETS_INDEX','SHEETS_BODY','LIST','MEDIA'):result['archiveStage']=error.safe['archiveStage']
+    return result
+
 def update(api,base,before,settings,body,mime,expected_modules,verify,save):
     def guard(latest):
         current=api('GET',base+'/settings')
@@ -165,7 +181,7 @@ def update(api,base,before,settings,body,mime,expected_modules,verify,save):
             if current not in (before['version'],candidate) or worker.recent_versions(api,base)[0]['id']!=candidate or not unchanged(settings,api('GET',base+'/settings')):raise Stop('CONCURRENT_PRIVATE_NO_ROLLBACK')
             if current==candidate:activate(before['version'])
             if worker.active(api,base)['version']!=before['version'] or not worker.settings_equivalent(settings,api('GET',base+'/settings')):raise Stop('PRIVATE_RECOVERY_UNCONFIRMED')
-        except Exception:raise Stop('PRIVATE_MANUAL_RECOVERY_REQUIRED') from None
+        except Exception as recovery_error:raise Stop('PRIVATE_MANUAL_RECOVERY_REQUIRED',failure=safe_failure(error),recoveryFailure=safe_failure(recovery_error)) from None
         return {'status':'FAIL','workerDeployment':'ROLLED_BACK','recovery':'PASS_PREVIOUS_VERSION_RESTORED','code':str(error) if isinstance(error,Stop) else 'PRIVATE_POSTCHECK_UNCONFIRMED',**(error.safe if isinstance(error,Stop) else {})}
 
 def run(environment,account,token,user,password,sheet_id,*,enabled=True):

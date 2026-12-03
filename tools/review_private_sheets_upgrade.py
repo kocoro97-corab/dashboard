@@ -1,0 +1,152 @@
+"""Review/resume only the existing owner-recorded private Sheets candidate.
+No uploads, binding/secret writes, new keys, GAS, Google configuration or archive writes.
+"""
+import argparse,getpass,json,re,subprocess,time
+from pathlib import Path
+import upgrade_private_sheets_reader as upgrade
+import worker_code_only as worker
+from nh_v2_fresh import private_path
+ROOT=Path(__file__).resolve().parents[1]
+ORIGINAL_SOURCE='d6546d5b0c16ea38880c62937feca2c90c5df15a'
+
+class Stop(upgrade.Stop):pass
+
+def progress(stage):print('[news-review] '+stage,flush=True)
+
+def load_checkpoint(environment):
+    root=private_path(environment,False);path=root/('sheets-reader-'+ORIGINAL_SOURCE[:12]+'.json')
+    if path.is_symlink() or not path.is_file() or path.stat().st_size>2097152:raise Stop('OWNED_SHEETS_CHECKPOINT_REQUIRED')
+    doc=json.loads(path.read_text());before=doc.get('before');candidate=doc.get('candidate');result=doc.get('result',{})
+    if doc.get('phase')!='CANDIDATE_UPLOADED' or not isinstance(before,dict) or not worker.UUID.fullmatch(before.get('version','')) or not worker.UUID.fullmatch(candidate or '') or candidate==before['version'] or not isinstance(doc.get('settings'),dict):raise Stop('OWNED_SHEETS_CHECKPOINT_INVALID')
+    if result.get('sourceSha')!=ORIGINAL_SOURCE or result.get('sheetsApiEnabled') is not True:raise Stop('RECORDED_SHEETS_API_AND_SOURCE_REQUIRED')
+    return root,path,doc
+
+def restricted_api(account,token,*,inspect_only):
+    call,base=upgrade.scoped_api(account,token)
+    def api(method,path,body=None,mime='application/json'):
+        if method!='GET' and not (not inspect_only and method=='POST' and path==base+'/deployments'):raise Stop('REVIEW_UPLOAD_OR_SETTINGS_WRITE_DENIED')
+        return call(method,path,body,mime)
+    return api,base
+
+def observe(api,base,doc):
+    active=worker.active(api,base);history=worker.recent_versions(api,base);settings=api('GET',base+'/settings')
+    known=upgrade.parse_modules(api('GET',base+'/content/v2'))==upgrade.modules()
+    old,candidate=doc['before']['version'],doc['candidate']
+    core=upgrade.unchanged(doc['settings'],settings)
+    # /content/v2 is the latest upload, not necessarily the running version.
+    lineage=len(history)>1 and history[0]['id']==candidate and history[1]['id']==old
+    stable=worker.active(api,base)==active
+    report={'phase':'OWNED_SHEETS_REVIEW','activeVersion':active['version'],'previousVersion':old,'candidateVersion':candidate,'activeRelation':'CANDIDATE' if active['version']==candidate else 'PREVIOUS' if active['version']==old else 'OTHER','latestIsCandidate':history[0]['id']==candidate,'ownedCandidateImmediatelyFollowsPrevious':lineage,'latestModuleBytesMatch':known,'activeStableDuringRead':stable,'onlyReviewedBindingOverrides':core,'settingsDifference':worker.settings_difference(doc['settings'],settings),'loggingOff':upgrade.package.logging_clear(settings)}
+    report['readyForOwnedResume']=bool(stable and lineage and known and core and active['version'] in (old,candidate))
+    return report,active,settings
+
+def wait_runtime(reader,enabled,*,pause=time.sleep):
+    for attempt in range(6):
+        meta=reader.request('appVersion')
+        if meta.get('success') is True and meta.get('freshTestEnvironment') is True and meta.get('testEnvironment')=='nh-staging' and (meta.get('developmentPrivateSheetsBriefings') is True)==enabled:return meta
+        if attempt<5:pause(2)
+    raise Stop('PRIVATE_SHEETS_CAPABILITY_UNCONFIRMED')
+
+def guard_owned(api,base,doc,expected_active):
+    current=worker.active(api,base)
+    if (current!=expected_active if isinstance(expected_active,dict) else current['version']!=expected_active) or worker.recent_versions(api,base)[0]['id']!=doc['candidate'] or not upgrade.unchanged(doc['settings'],api('GET',base+'/settings')):raise Stop('CONCURRENT_PRIVATE_CHANGE_STOP')
+
+def complete_owned(api,base,doc,reader,verify):
+    """No new version: use only this verified private checkpoint's candidate."""
+    previous,candidate=doc['before']['version'],doc['candidate']
+    first,active,settings=observe(api,base,doc)
+    if not first['readyForOwnedResume']:return {'status':'PARTIAL','workerDeployment':'REVIEW_REQUIRED','review':first,'deploymentAttempted':False}
+    activate=lambda version:api('POST',base+'/deployments',{'strategy':'percentage','versions':[{'version_id':version,'percentage':100}]})
+    attempted=False;owned=active
+    try:
+        guard_owned(api,base,doc,active)
+        if active['version']==previous:
+            progress('ACTIVATE_EXISTING_OWNED_CANDIDATE');attempted=True;activate(candidate)
+        owned=worker.active(api,base);guard_owned(api,base,doc,owned)
+        if owned['version']!=candidate:raise Stop('CONCURRENT_PRIVATE_CHANGE_STOP')
+        wait_runtime(reader,True)
+        checked=verify()
+        guard_owned(api,base,doc,owned)
+        return {'status':'PASS','workerDeployment':'PASS','phase':'EXISTING_SHEETS_CANDIDATE_VERIFIED','version':candidate,'previousVersion':previous,'deploymentAttempted':attempted,'newVersions':0,'recovery':'NOT_NEEDED',**checked}
+    except Exception as error:
+        recovery='REVIEW_REQUIRED';recovery_error=None
+        try:
+            current=worker.active(api,base)
+            if current!=owned or current['version'] not in (previous,candidate):raise Stop('CONCURRENT_PRIVATE_NO_ROLLBACK')
+            guard_owned(api,base,doc,current)
+            if current['version']==candidate:progress('RESTORE_PREVIOUS_OWNED_VERSION');attempted=True;activate(previous)
+            restored=worker.active(api,base);guard_owned(api,base,doc,restored)
+            if restored['version']!=previous:raise Stop('PRIVATE_RECOVERY_UNCONFIRMED')
+            # Settings can still describe the latest uploaded candidate. The
+            # immutable active version plus runtime and original receipt prove
+            # rollback; only the two already reviewed overrides may differ.
+            old_enabled=next((b.get('text')=='true' for b in doc['settings']['bindings'] if b.get('name')=='MYINVEST_NEWS_SHEETS_ENABLED'),False)
+            wait_runtime(reader,old_enabled);reader.original();guard_owned(api,base,doc,restored)
+            recovery='PASS_PREVIOUS_RUNTIME_AND_TXT_RESTORED'
+        except Exception as second:recovery_error=upgrade.safe_failure(second)
+        return {'status':'FAIL' if recovery_error is None else 'PARTIAL','workerDeployment':'ROLLED_BACK' if recovery_error is None else 'REVIEW_REQUIRED','failure':upgrade.safe_failure(error),'recovery':recovery,'recoveryFailure':recovery_error,'deploymentAttempted':attempted,'newVersions':0}
+
+def attest_owner(reader,relation):
+    if relation=='PREVIOUS':reader.original();return
+    # A configured reader's provider failure occurs only AFTER the Worker owner
+    # gate. Authorization failures must never cause a deployment or rollback.
+    data=reader.request('privateMorningBriefing',mode='list',require=False)
+    if data.get('success') is True and data.get('private') is True:return
+    if data.get('success') is False and data.get('code') in {'PRIVATE_BRIEFING_ARCHIVE_UNAVAILABLE','PRIVATE_BRIEFING_READ_FAILED','PRIVATE_BRIEFING_DUPLICATE_DATE','PRIVATE_BRIEFING_ARCHIVE_LIMIT','PRIVATE_BRIEFING_TOO_LARGE','PRIVATE_BRIEFING_NOT_FOUND'}:return
+    raise Stop('EXISTING_OWNER_LOGIN_REQUIRED')
+
+def run(environment,account,token,user=None,password=None,*,inspect_only=False):
+    root,path,doc=load_checkpoint(environment);api,base=restricted_api(account,token,inspect_only=inspect_only)
+    progress('READ_ACTIVE_VERSION_AND_OWNED_CANDIDATE')
+    report,active,settings=observe(api,base,doc)
+    if inspect_only or not report['readyForOwnedResume']:return {'status':'PASS' if report['readyForOwnedResume'] else 'PARTIAL','scope':'READ_ONLY_METADATA_REVIEW','review':report,'deploymentAttempted':False}
+    reader=upgrade.Reader();reader.denied();result=None
+    try:
+        progress('VERIFY_EXISTING_OWNER_AND_AUTHORITY')
+        login=reader.request('login',user=user,**{'pass':password});value=login.get('token')
+        if isinstance(value,str) and re.fullmatch('[a-fA-F0-9]{64}',value):reader.token=value
+        if not reader.token or login.get('isAdmin') is not True or login.get('mustChangePassword') is True:raise Stop('EXISTING_OWNER_LOGIN_REQUIRED')
+        baseline=reader.request('appVersion')
+        progress('VERIFY_OWNER_ARCHIVE_AUTHORITY');attest_owner(reader,report['activeRelation'])
+        def verify():
+            progress('VERIFY_SHEETS_LIST_SELECTED_HASH_AND_TXT')
+            current=reader.request('appVersion')
+            for key in ('revision','sourceDigest','scriptHash','sheetHash','developmentPrivateBriefingAuthority','developmentPublicMarket','developmentAccountReads','developmentExternalStore'):
+                if current.get(key)!=baseline.get(key):raise Stop('PRIVATE_LEGACY_CAPABILITY_CHANGED')
+            start=time.monotonic();listing=reader.request('privateMorningBriefing',mode='list');selected=reader.request('privateMorningBriefing',mode='latest');r=selected.get('report') or {};text=r.get('content')
+            if listing.get('private') is not True or listing.get('cacheable') is not False or listing.get('schemaVersion')!=1 or not isinstance(listing.get('dates'),list):raise Stop('PRIVATE_LIST_CONTRACT_UNCONFIRMED')
+            if not isinstance(text,str) or upgrade.sha(text.encode())!=r.get('contentSha256') or r.get('date') not in listing['dates']:raise Stop('PRIVATE_SELECTED_HASH_UNCONFIRMED')
+            reader.original()
+            return {'sheetsApiRead':'PASS','serviceAccountRead':'PASS','txtOriginalHash':'PASS','selectedReport':{'date':r['date'],'bytes':len(text.encode()),'sha256':r['contentSha256'],'storage':selected.get('archiveStorage')},'storedSheetsOriginalHash':'PASS' if selected.get('archiveStorage')=='google-sheets' else 'NOT_RUN_NO_SELECTED_VERIFIED_SHEETS_REPORT','readSeconds':round(time.monotonic()-start,3),'scheduledAutomaticSave':'NOT_RUN','generalMemberLiveTest':'NOT_RUN'}
+        result=complete_owned(api,base,doc,reader,verify)
+    except Exception as error:
+        result={'status':'PARTIAL','workerDeployment':'REVIEW_REQUIRED','failure':upgrade.safe_failure(error)}
+    finally:
+        if reader.token:
+            progress('LOGOUT_TEMPORARY_OWNER_SESSION')
+            try:reader.request('logout');reader.denied();logout='PASS'
+            except Exception:logout='UNCONFIRMED'
+        else:logout='NOT_RUN'
+    if result is None:raise Stop('OWNED_REVIEW_UNCONFIRMED')
+    result['temporarySessionLogout']=logout
+    if logout=='UNCONFIRMED':result['status']='PARTIAL'
+    # Retain the original failed result unchanged.
+    saved=json.loads(path.read_text())
+    if saved!=doc:raise Stop('CONCURRENT_PRIVATE_CHECKPOINT_STOP')
+    saved.setdefault('ownedReviewHistory',[]).append(result);upgrade.save_private(path,saved)
+    return result
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--environment',type=Path,required=True);parser.add_argument('--inspect-only',action='store_true');args=parser.parse_args()
+    try:
+        if not __import__('sys').stdin.isatty():raise Stop('HIDDEN_OWNER_TERMINAL_REQUIRED')
+        if subprocess.check_output(['git','status','--porcelain'],cwd=ROOT,text=True).strip():raise Stop('CLEAN_REVIEWED_SOURCE_REQUIRED')
+        if not args.inspect_only:upgrade.wait_ci(subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip())
+        account=getpass.getpass('Existing Cloudflare Account ID (hidden): ');token=getpass.getpass('Existing Cloudflare API token (hidden): ')
+        user=None if args.inspect_only else getpass.getpass('Existing MY INVEST owner ID (hidden): ')
+        password=None if args.inspect_only else getpass.getpass('Existing MY INVEST owner password (hidden): ')
+        result=run(args.environment,account,token,user,password,inspect_only=args.inspect_only)
+    except Exception as error:result={'status':'PARTIAL','code':str(error) if isinstance(error,Stop) else 'OWNED_REVIEW_UNCONFIRMED','failure':upgrade.safe_failure(error)}
+    result.update(newVersions=0,uploads=0,bindingWrites=0,secretWrites=0,newKeys=0,gasWrites=0,primaryWorkerWrites=0,originalWrites=0,aclWrites=0,reservationChanges=0,nhCalls=0,accountCalls=0,orderCalls=0,credentialsIncluded=False)
+    print(json.dumps(result));return 0 if result.get('status')=='PASS' else 1
+if __name__=='__main__':raise SystemExit(main())
