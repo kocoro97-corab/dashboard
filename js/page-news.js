@@ -127,7 +127,7 @@ function create(){
  const briefToday=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
  let briefingArea=null,selectedBrief='',briefOpen=true;
  let sharedPublicFeed=null,archivePanel=null,privateOriginal=null;
- const refreshPrivateAfterConnection=()=>{if(active&&root.MYInvestPrivateOriginalBriefing?.available())void privateOriginal?.refresh()};
+ const refreshPrivateAfterConnection=()=>{if(active&&root.MYInvestPrivateOriginalBriefing?.available())void privateOriginal?.refreshIfNeeded()};
  function readBriefs(){try{const x=JSON.parse(localStorage.getItem(BRIEF_KEY)||'[]');if(!Array.isArray(x))return [];const rows=x.map(normalizeBrief).filter(Boolean).sort((a,b)=>b.at-a.at),unique=new Map();for(const r of rows)if(!unique.has(r.date))unique.set(r.date,r);return [...unique.values()].sort((a,b)=>b.date.localeCompare(a.date)).slice(0,30)}catch{return []}}
  function renderBrief(){
   if(!active||!briefingArea)return;
@@ -205,14 +205,14 @@ function create(){
   const calendarButton=btn('▦ 투자 캘린더',()=>root.MYInvestCalendar?.open());calendarButton.dataset.investCalendarTrigger='true';nav.append(calendarButton);
   const openBriefing=btn('오늘의 AI 뉴스·투자전략 원문 보기',()=>{
      view.querySelector('[data-news-block="private-original"]')?.scrollIntoView?.({block:'start',behavior:'instant'});
-     if(!privateOriginal?.status?.().latest)void privateOriginal?.refresh();
+     if(!privateOriginal?.status?.().latest)void privateOriginal?.refreshIfNeeded();
    });
    openBriefing.dataset.todayBriefingAccess='true';nav.append(openBriefing);view.append(nav);
   status=el('p','뉴스 피드 갱신 전에는 기존 수신 자료가 표시될 수 있습니다.','nev5-muted');view.append(status);
   const privateHost=el('div');privateHost.dataset.newsBlock='private-original';view.append(privateHost);
    privateOriginal=root.MYInvestPrivateOriginalBriefing?.mount(privateHost)||null;
    root.addEventListener('myinvest-private-briefing-capability',refreshPrivateAfterConnection);
-   void privateOriginal?.refresh();
+   void privateOriginal?.refreshIfNeeded();
    const oldPublic=el('details',undefined,'nev5-legacy-public');oldPublic.append(el('summary','기존 공개 브리핑 파일 보기 (ChatGPT 원문과 별도)'));view.append(oldPublic);
    const sharedHost=el('div');sharedHost.dataset.newsBlock='briefing';oldPublic.append(sharedHost);
   const briefStyle=el('style');briefStyle.textContent=BRIEF_CSS+'.nev5-legacy-public>summary{padding:9px;cursor:pointer}.nev5-news-top{display:block}.nev5-news-top>.page-content{max-height:none}.nev5-management{margin:12px 0;min-width:0}.nev5-management>summary{cursor:pointer;min-height:40px;padding:9px;background:#172238;border:1px solid #344158;border-radius:8px}.mifv1-stale{color:#ffd383}';view.append(briefStyle);

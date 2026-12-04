@@ -31,7 +31,7 @@ function create(){
  let view,head,output,holdingPanel,conditional,selector=null,unsubscribe=null,requestVersion=0,latestData=null,lastSelectionKey='',inputs={},mode='swing',active=false,ctxRef=null,earningsRedraw=()=>{};
  let compareDisclosure=null,compareHost=null,compareInstance=null;
  let strategyBriefing=null;
- const refreshBriefing=()=>{if(active&&root.MYInvestPrivateOriginalBriefing?.available())void strategyBriefing?.refresh()};
+ const refreshBriefing=()=>{if(active&&root.MYInvestPrivateOriginalBriefing?.available())void strategyBriefing?.refreshIfNeeded()};
  let readinessPanel=null,viewEpoch=0,lastHolding=null,lastConditional=null,activeAnalysis=null,expiryTimer=null,expiredSignature=null;
  const proposed=new Map();
  const ttl=()=>root.MYInvestDataFreshnessPolicyV1?.TTL_MS.strategyAnalysis??300000;

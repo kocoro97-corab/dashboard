@@ -18,6 +18,7 @@ async def main():
       await h.login('news');news=h.page.locator('[data-news-block="private-original"] pre')
       await h.page.wait_for_function("()=>document.querySelector('[data-news-block=private-original] pre')?.textContent.includes('ChatGPT synthetic original')")
       assert await news.text_content()==TEXT
+      assert h.private_requests==['latest'],h.private_requests
       await h.go('strategy');strategy=h.page.locator('[data-strategy-block="private-original"]')
       await h.page.wait_for_function("()=>document.querySelector('[data-strategy-block=private-original] pre')?.textContent.includes('ChatGPT synthetic original')")
       raw=await strategy.locator('pre').text_content();assert raw==TEXT
@@ -25,11 +26,18 @@ async def main():
       assert '오늘 자료 미수신' in await strategy.inner_text()
       assert not await h.page.evaluate('window.__PRIVILEGE_CANARY===true')
       assert await h.page.evaluate('document.documentElement.scrollWidth<=innerWidth+2')
+      assert h.private_requests==['latest'],'news-to-strategy must reuse the verified session original'
       await h.go('home');assert await strategy.count()==0;assert TEXT not in await h.page.locator('body').inner_text()
       await h.go('strategy');await h.page.wait_for_function("()=>document.querySelector('[data-strategy-block=private-original] pre')?.textContent.includes('ChatGPT synthetic original')")
+      assert h.private_requests==['latest'],'remount must not repeat the same archive read'
+      await h.page.locator('[data-strategy-block=private-original] button').click()
+      await h.page.wait_for_function("()=>document.querySelector('[data-strategy-block=private-original] pre')?.textContent.includes('ChatGPT synthetic original')")
+      assert h.private_requests==['latest','latest'],'manual refresh must fetch'
       await h.page.evaluate('logout()');await h.page.wait_for_function('()=>!LS("invest_session_token")&&DashboardShell.getStatus().page===null')
       assert TEXT not in await h.page.locator('body').inner_text();assert not h.errors,h.errors
-      print(json.dumps({'width':width,'status':'PASS','scope':'SYNTHETIC_NEWS_STRATEGY_ROUTES','sameRawHash':True,'staleNotice':True,'noOverflow':True,'logoutClear':True,'actualGoogleCalls':0,'actualNhCalls':0}))
+      await h.login('news');await h.page.wait_for_function("()=>document.querySelector('[data-news-block=private-original] pre')?.textContent.includes('ChatGPT synthetic original')")
+      assert len(h.private_requests)==3,'logout/re-login must discard shared originals'
+      print(json.dumps({'width':width,'status':'PASS','scope':'SYNTHETIC_NEWS_STRATEGY_ROUTES','sameRawHash':True,'routeReads':1,'manualRefreshRead':1,'reloginRead':1,'staleNotice':True,'noOverflow':True,'logoutClear':True,'actualGoogleCalls':0,'actualNhCalls':0}))
      finally:await h.close()
    finally:await browser.close()
 if __name__=='__main__':asyncio.run(main())

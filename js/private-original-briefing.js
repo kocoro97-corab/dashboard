@@ -32,6 +32,33 @@ function available(){
  return cfg?.mode==='relay'&&cfg?.devSession===true&&cfg?.privateBriefings===true&&
     root.DashboardTransport?.isRelay?.()===true;
 }
+// Verified originals are reused only in this tab's live session memory.
+// Lease ends after five minutes or the next 07:00 KST publication boundary.
+const shared=new Map(),REUSE_MS=300000;let sharedScope=null,sharedTimer=null;
+function clearSessionCache(){shared.clear();sharedScope=null;if(sharedTimer!==null)root.clearTimeout(sharedTimer);sharedTimer=null}
+function scopeFor(token){
+ const cfg=root.MYINVEST_TRANSPORT_CONFIG,relay=root.MYINVEST_PRIVATE_BRIEFING_RELAY,endpoint=cfg?.endpoint,privateEndpoint=relay?.endpoint;
+ if(!available()||typeof token!=='string'||!/^[a-f0-9]{64}$/i.test(token)||typeof root.sessionLeftMs==='function'&&root.sessionLeftMs()<=0){clearSessionCache();return null}
+ if(sharedScope&&(sharedScope.token!==token||sharedScope.config!==cfg||sharedScope.transport!==root.DashboardTransport||sharedScope.endpoint!==endpoint||sharedScope.privateEndpoint!==privateEndpoint))clearSessionCache();
+ return sharedScope||(sharedScope={token,config:cfg,transport:root.DashboardTransport,endpoint,privateEndpoint});
+}
+function armCache(){
+ if(sharedTimer!==null)root.clearTimeout(sharedTimer);sharedTimer=null;
+ if(shared.size)sharedTimer=root.setTimeout(()=>{const now=Date.now();for(const [key,item] of shared)if(item.until<=now)shared.delete(key);if(!shared.size)sharedScope=null;armCache()},Math.max(1,Math.min(...Array.from(shared.values(),x=>x.until))-Date.now()));
+}
+function cachedReport(token,key){if(!scopeFor(token))return null;const item=shared.get(key);if(!item||item.until<=Date.now()){shared.delete(key);armCache();return null}return item.checked}
+function retainReport(token,key,checked){
+ if(!checked.report||!scopeFor(token))return;
+ const now=Date.now(),boundary=(Math.floor((now+7200000)/86400000)+1)*86400000-7200000;
+ const item={checked,until:Math.min(now+REUSE_MS,boundary)};
+ for(const k of new Set([key,checked.report.date])){shared.delete(k);shared.set(k,item)}
+ while(shared.size>4)shared.delete(shared.keys().next().value);armCache();
+}
+for(const event of ['pagehide','storage'])root.addEventListener?.(event,clearSessionCache);
+root.addEventListener?.('myinvest:development-session',()=>{
+ if(root.DevelopmentSession?.getStatus?.().state!=='VERIFIED')clearSessionCache();
+ else scopeFor(typeof LS==='function'?LS('invest_session_token'):null);
+});
 function mount(host){
  if(!host||typeof host.replaceChildren!=='function')return {refresh:async()=>null,destroy(){}};
  const d=host.ownerDocument||root.document;
@@ -50,7 +77,7 @@ function mount(host){
  const controls=node('div',undefined,'mipr1-controls'),refreshBtn=node('button','오늘 원문 새로고침'),choose=node('select');
  refreshBtn.type='button';choose.setAttribute('aria-label','ChatGPT 원문 보관 날짜');
  refreshBtn.addEventListener('click',()=>{void refresh()});
- choose.addEventListener('change',()=>{selected=choose.value;void refresh(selected)});
+ choose.addEventListener('change',()=>{selected=choose.value;void refresh(selected,{reuse:true})});
  controls.append(refreshBtn,choose);wrap.append(status,controls);
  const metadata=node('p',undefined,'mipr1-meta'),content=node('pre'),reader=node('article',undefined,'mipr1-reader'),source=node('details',undefined,'mipr1-source');
  reader.setAttribute('aria-label','ChatGPT 투자 브리핑 뷰어');
@@ -88,11 +115,12 @@ function mount(host){
      if(failureCode)status.textContent+=' ['+safeCode(failureCode)+']'+(lastReadMs===null?'':' · '+(lastReadMs/1000).toFixed(1)+'초');
    }
  }
- function refresh(date){
+ function refresh(date,{reuse=false}={}){
    if(closed)return Promise.resolve(null);
    if(date!==undefined&&!validDay(date))return Promise.resolve({ok:false,code:'INVALID_DATE'});
    const token=sessionToken(),key=date||'latest';
    const connected=available(),authorized=typeof token==='string'&&/^[a-f0-9]{64}$/i.test(token);
+   scopeFor(token);
    if(pending&&connected&&authorized&&pending.token===token&&pending.key===key)return pending.promise;
    if(pending){const previous=pending;pending=null;previous.cancel('READ_CANCELLED')}
    ++sequence;current=null;verifiedToken=null;failureCode='';lastReadMs=null;
@@ -100,6 +128,10 @@ function mount(host){
    content.textContent='';reader.replaceChildren();source.open=false;metadata.textContent='';
    if(!connected){records=[];selected='';show();return Promise.resolve({ok:false,code:'DISABLED'})}
    if(!authorized){records=[];selected='';failureCode='AUTH_REQUIRED';show();return Promise.resolve({ok:false,code:failureCode})}
+   const cached=reuse?cachedReport(token,key):null;
+   if(cached){records=cached.dates;recordsToken=token;current=cached.report;verifiedToken=token;selected=date||current.date;show();return Promise.resolve({ok:true,code:'OK',reused:true})}
+   // A deliberate refresh supersedes the previously verified snapshot.
+   if(!reuse)clearSessionCache();
    // Bound the entire UI wait, including the shared queue, response body and hash.
    // Cancelling the browser consumer never releases an already leased physical
    // relay slot early; transport.js keeps that lease until its own completion.
@@ -129,8 +161,8 @@ function mount(host){
      pending=null;lastReadMs=elapsed(start);
      if(token!==sessionToken()||!available()){records=[];recordsToken=null;selected='';failureCode='SESSION_CHANGED';show();return {ok:false,code:failureCode}}
      const checked=result.checked;
-     if(checked){records=checked.dates;recordsToken=token;current=checked.report;verifiedToken=current?token:null;selected=date||current?.date||records[0]||'';failureCode=current?'':'PRIVATE_BRIEFING_NOT_FOUND'}
-     else{failureCode=safeCode(result.code);if(['AUTH_REQUIRED','PRIVATE_BRIEFING_FORBIDDEN','SESSION_CHANGED'].includes(failureCode)){records=[];recordsToken=null;selected=''}}
+     if(checked){retainReport(token,key,checked);records=checked.dates;recordsToken=token;current=checked.report;verifiedToken=current?token:null;selected=date||current?.date||records[0]||'';failureCode=current?'':'PRIVATE_BRIEFING_NOT_FOUND'}
+     else{clearSessionCache();failureCode=safeCode(result.code);if(['AUTH_REQUIRED','PRIVATE_BRIEFING_FORBIDDEN','SESSION_CHANGED'].includes(failureCode)){records=[];recordsToken=null;selected=''}}
      show();return {ok:!!current,code:failureCode||'OK'};
    }).finally(()=>root.clearTimeout(timer));
    return job.promise;
@@ -139,9 +171,9 @@ function mount(host){
  function statusInfo(){const ready=!!current&&verifiedToken===sessionToken()&&available();return {ready,latest:ready&&current.date===records[0],connected:available(),private:true,loading:!!pending,lastReadMs}}
 
  show();
- return Object.freeze({refresh,destroy,status:statusInfo});
+ return Object.freeze({refresh,refreshIfNeeded:date=>refresh(date,{reuse:true}),destroy,status:statusInfo});
 }
-const api=Object.freeze({mount,validate,verifyText,available,validDay});
+const api=Object.freeze({mount,validate,verifyText,available,validDay,clearSessionCache});
 if(typeof module==='object'&&module.exports)module.exports=api;
 else root.MYInvestPrivateOriginalBriefing=api;
 })(typeof globalThis!=='undefined'?globalThis:this);
