@@ -6,4 +6,5 @@
  await import('./sheets-archive-reader.test.mjs');
  await import('./configured-archive-reader.test.mjs');
  await import('./private-sheets-worker.test.mjs');
+ await import('./sheets-api-field-contract.test.mjs');
 })().catch(error=>{console.error(error);process.exitCode=1});

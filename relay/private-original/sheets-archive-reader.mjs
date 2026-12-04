@@ -6,7 +6,7 @@ const stages=new Set(['TOKEN','KEY_IMPORT','TOKEN_SIGN','TOKEN_REQUEST','TOKEN_R
 const diagnostic=d=>d&&stages.has(d.stage)&&(d.http===null||Number.isInteger(d.http)&&d.http>=100&&d.http<=599)?{stage:d.stage,http:d.http}:null;
 const fail=(code,d)=>({success:false,layer:'gas',code:'PRIVATE_BRIEFING_'+code,...(diagnostic(d)?{archiveDiagnostic:diagnostic(d)}:{})});
 const requireOK=(b,code='READ_FAILED')=>{if(!b)throw new Error(code)};
-const fields='spreadsheetId,sheets(properties(sheetId,title,gridProperties(rowCount,columnCount)),data(startRow,startColumn,rowData(values(userEnteredValue)))';
+const fields='spreadsheetId,sheets(properties(sheetId,title,gridProperties(rowCount,columnCount)),data(startRow,startColumn,rowData(values(userEnteredValue))))';
 async function boundedJSON(response,max){
  requireOK(response.ok,'ARCHIVE_UNAVAILABLE');
  const reader=response.body?.getReader();requireOK(reader);

@@ -1,7 +1,7 @@
 """Review/resume only the existing owner-recorded private Sheets candidate.
-No uploads, binding/secret writes, new keys, GAS, Google configuration or archive writes.
+Default mode has no uploads. Explicit request-fix mode inherits all bindings and uploads only the reviewed field-mask correction. No new keys, GAS, Google configuration or archive writes.
 """
-import argparse,getpass,json,re,subprocess,time
+import argparse,copy,getpass,json,re,subprocess,time
 from pathlib import Path
 import upgrade_private_sheets_reader as upgrade
 import worker_code_only as worker
@@ -21,10 +21,10 @@ def load_checkpoint(environment):
     if result.get('sourceSha')!=ORIGINAL_SOURCE or result.get('sheetsApiEnabled') is not True:raise Stop('RECORDED_SHEETS_API_AND_SOURCE_REQUIRED')
     return root,path,doc
 
-def restricted_api(account,token,*,inspect_only):
+def restricted_api(account,token,*,inspect_only,allow_request_fix=False):
     call,base=upgrade.scoped_api(account,token)
     def api(method,path,body=None,mime='application/json'):
-        if method!='GET' and not (not inspect_only and method=='POST' and path==base+'/deployments'):raise Stop('REVIEW_UPLOAD_OR_SETTINGS_WRITE_DENIED')
+        if method!='GET' and not (not inspect_only and method=='POST' and (path==base+'/deployments' or allow_request_fix and path==base+'/versions?bindings_inherit=strict')):raise Stop('REVIEW_UPLOAD_OR_SETTINGS_WRITE_DENIED')
         return call(method,path,body,mime)
     return api,base
 
@@ -34,7 +34,8 @@ def observe(api,base,doc):
     old,candidate=doc['before']['version'],doc['candidate']
     core=upgrade.unchanged(doc['settings'],settings)
     # /content/v2 is the latest upload, not necessarily the running version.
-    lineage=len(history)>1 and history[0]['id']==candidate and history[1]['id']==old
+    chain=[candidate,*([doc['intermediateCandidate']] if doc.get('intermediateCandidate') else []),old]
+    lineage=len(history)>=len(chain) and [r['id'] for r in history[:len(chain)]]==chain
     stable=worker.active(api,base)==active
     report={'phase':'OWNED_SHEETS_REVIEW','activeVersion':active['version'],'previousVersion':old,'candidateVersion':candidate,'activeRelation':'CANDIDATE' if active['version']==candidate else 'PREVIOUS' if active['version']==old else 'OTHER','latestIsCandidate':history[0]['id']==candidate,'ownedCandidateImmediatelyFollowsPrevious':lineage,'latestModuleBytesMatch':known,'activeStableDuringRead':stable,'onlyReviewedBindingOverrides':core,'settingsDifference':worker.settings_difference(doc['settings'],settings),'loggingOff':upgrade.package.logging_clear(settings)}
     report['readyForOwnedResume']=bool(stable and lineage and known and core and active['version'] in (old,candidate))
@@ -95,11 +96,56 @@ def attest_owner(reader,relation):
     if data.get('success') is False and data.get('code') in {'PRIVATE_BRIEFING_ARCHIVE_UNAVAILABLE','PRIVATE_BRIEFING_READ_FAILED','PRIVATE_BRIEFING_DUPLICATE_DATE','PRIVATE_BRIEFING_ARCHIVE_LIMIT','PRIVATE_BRIEFING_TOO_LARGE','PRIVATE_BRIEFING_NOT_FOUND'}:return
     raise Stop('EXISTING_OWNER_LOGIN_REQUIRED')
 
-def run(environment,account,token,user=None,password=None,*,inspect_only=False):
-    root,path,doc=load_checkpoint(environment);api,base=restricted_api(account,token,inspect_only=inspect_only)
+def broken_request_modules():
+    expected=upgrade.modules();key='sheets-archive-reader.mjs';fixed=b"rowData(values(userEnteredValue))))';";broken=b"rowData(values(userEnteredValue)))';"
+    if expected[key].count(fixed)!=1:raise Stop('REVIEWED_FIELD_MASK_FIX_REQUIRED')
+    return {**expected,key:expected[key].replace(fixed,broken,1)}
+
+def request_fix_proof(api,base,doc):
+    active=worker.active(api,base);history=worker.recent_versions(api,base);settings=api('GET',base+'/settings')
+    if active['version']!=doc['before']['version'] or len(history)<2 or [r['id'] for r in history[:2]]!=[doc['candidate'],doc['before']['version']]:raise Stop('REQUEST_FIX_VERSION_LINEAGE_REVIEW_REQUIRED')
+    if not upgrade.unchanged(doc['settings'],settings) or upgrade.parse_modules(api('GET',base+'/content/v2'))!=broken_request_modules():raise Stop('REQUEST_FIX_CODE_OR_SETTINGS_REVIEW_REQUIRED')
+    if worker.active(api,base)!=active:raise Stop('CONCURRENT_PRIVATE_CHANGE_STOP')
+    return active,settings
+
+def stage_request_fix(api,base,doc,path,source):
+    if path.exists():
+        if path.is_symlink() or path.stat().st_size>2097152:raise Stop('REQUEST_FIX_CHECKPOINT_INVALID')
+        fixed=json.loads(path.read_text())
+        if fixed.get('phase')!='CANDIDATE_UPLOADED' or fixed.get('fixSource')!=source or fixed.get('before')!=doc['before'] or fixed.get('settings')!=doc['settings'] or fixed.get('intermediateCandidate')!=doc['candidate'] or not worker.UUID.fullmatch(fixed.get('candidate','')):raise Stop('REQUEST_FIX_CHECKPOINT_REVIEW_REQUIRED')
+        return fixed,0
+    active,settings=request_fix_proof(api,base,doc)
+    rows=upgrade.bindings(settings,api('GET',base+'/secrets'));desired=upgrade.modules();upgrade.package.validate_package(desired)
+    metadata={'main_module':'worker.mjs','compatibility_date':settings['compatibility_date'],'compatibility_flags':settings.get('compatibility_flags',[]),'bindings':[{'name':name,'type':'inherit','version_id':'latest'} for name in sorted(rows)]}
+    for name in ('observability','logpush','usage_model','limits','placement','tail_consumers','cache_options'):
+        if name in settings:metadata[name]=copy.deepcopy(settings[name])
+    # Inherit ONLY from the exact owner-recorded malformed candidate. No new
+    # secret/flag/ID values or migrations are supplied in this upload.
+    current,_=request_fix_proof(api,base,doc)
+    if current!=active:raise Stop('CONCURRENT_PRIVATE_CHANGE_STOP')
+    fixed={**copy.deepcopy(doc),'phase':'UPLOAD_ATTEMPTED','fixSource':source,'intermediateCandidate':doc['candidate']};fixed.pop('candidate',None)
+    upgrade.save_private(path,fixed);progress('UPLOAD_FIELD_MASK_CODE_FIX_INHERITING_EXISTING_BINDINGS')
+    body,mime=upgrade.package.upload_body(metadata,desired);candidate=api('POST',base+'/versions?bindings_inherit=strict',body,mime).get('id')
+    if not isinstance(candidate,str) or not worker.UUID.fullmatch(candidate):raise Stop('REQUEST_FIX_UPLOAD_UNCONFIRMED')
+    fixed.update(phase='CANDIDATE_UPLOADED',candidate=candidate);upgrade.save_private(path,fixed)
+    review,_,_=observe(api,base,fixed)
+    if not review['readyForOwnedResume']:raise Stop('REQUEST_FIX_READBACK_UNCONFIRMED')
+    return fixed,1
+
+def run(environment,account,token,user=None,password=None,*,inspect_only=False,replace_request_candidate=False):
+    root,path,doc=load_checkpoint(environment);audit_doc=copy.deepcopy(doc);source=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip();fix_path=root/('sheets-request-fix-'+source[:12]+'.json');uploaded=0
+    raw_api,base=restricted_api(account,token,inspect_only=inspect_only,allow_request_fix=replace_request_candidate);upload_attempts=0
+    def api(method,request_path,body=None,mime='application/json'):
+        nonlocal upload_attempts
+        if method=='POST' and request_path==base+'/versions?bindings_inherit=strict':upload_attempts+=1
+        return raw_api(method,request_path,body,mime)
     progress('READ_ACTIVE_VERSION_AND_OWNED_CANDIDATE')
     report,active,settings=observe(api,base,doc)
-    if inspect_only or not report['readyForOwnedResume']:return {'status':'PASS' if report['readyForOwnedResume'] else 'PARTIAL','scope':'READ_ONLY_METADATA_REVIEW','review':report,'deploymentAttempted':False}
+    repair_ready=False
+    if replace_request_candidate and not inspect_only:
+        if fix_path.exists():doc,uploaded=stage_request_fix(api,base,doc,fix_path,source);report,active,settings=observe(api,base,doc)
+        else:request_fix_proof(api,base,doc);repair_ready=True
+    if inspect_only or not report['readyForOwnedResume'] and not repair_ready:return {'status':'PASS' if report['readyForOwnedResume'] else 'PARTIAL','scope':'READ_ONLY_METADATA_REVIEW','review':report,'deploymentAttempted':False}
     reader=upgrade.Reader();reader.denied();result=None
     try:
         progress('VERIFY_EXISTING_OWNER_AND_AUTHORITY')
@@ -118,6 +164,7 @@ def run(environment,account,token,user=None,password=None,*,inspect_only=False):
             if not isinstance(text,str) or upgrade.sha(text.encode())!=r.get('contentSha256') or r.get('date') not in listing['dates']:raise Stop('PRIVATE_SELECTED_HASH_UNCONFIRMED')
             reader.original()
             return {'sheetsApiRead':'PASS','serviceAccountRead':'PASS','txtOriginalHash':'PASS','selectedReport':{'date':r['date'],'bytes':len(text.encode()),'sha256':r['contentSha256'],'storage':selected.get('archiveStorage')},'storedSheetsOriginalHash':'PASS' if selected.get('archiveStorage')=='google-sheets' else 'NOT_RUN_NO_SELECTED_VERIFIED_SHEETS_REPORT','readSeconds':round(time.monotonic()-start,3),'scheduledAutomaticSave':'NOT_RUN','generalMemberLiveTest':'NOT_RUN'}
+        if replace_request_candidate and not fix_path.exists():doc,uploaded=stage_request_fix(api,base,doc,fix_path,source)
         result=complete_owned(api,base,doc,reader,verify)
     except Exception as error:
         result={'status':'PARTIAL','workerDeployment':'REVIEW_REQUIRED','failure':upgrade.safe_failure(error)}
@@ -132,21 +179,24 @@ def run(environment,account,token,user=None,password=None,*,inspect_only=False):
     if logout=='UNCONFIRMED':result['status']='PARTIAL'
     # Retain the original failed result unchanged.
     saved=json.loads(path.read_text())
-    if saved!=doc:raise Stop('CONCURRENT_PRIVATE_CHECKPOINT_STOP')
+    if saved!=audit_doc:raise Stop('CONCURRENT_PRIVATE_CHECKPOINT_STOP')
+    result.update(uploads=upload_attempts,newVersions=upload_attempts)
+    if upload_attempts and fix_path.exists() and json.loads(fix_path.read_text()).get('phase')=='UPLOAD_ATTEMPTED':result['newVersions']=None
     saved.setdefault('ownedReviewHistory',[]).append(result);upgrade.save_private(path,saved)
     return result
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--environment',type=Path,required=True);parser.add_argument('--inspect-only',action='store_true');args=parser.parse_args()
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--environment',type=Path,required=True);parser.add_argument('--inspect-only',action='store_true');parser.add_argument('--replace-request-candidate',action='store_true');args=parser.parse_args()
     try:
+        if args.inspect_only and args.replace_request_candidate:raise Stop('REVIEW_MODE_CONFLICT')
         if not __import__('sys').stdin.isatty():raise Stop('HIDDEN_OWNER_TERMINAL_REQUIRED')
         if subprocess.check_output(['git','status','--porcelain'],cwd=ROOT,text=True).strip():raise Stop('CLEAN_REVIEWED_SOURCE_REQUIRED')
         if not args.inspect_only:upgrade.wait_ci(subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip())
         account=getpass.getpass('Existing Cloudflare Account ID (hidden): ');token=getpass.getpass('Existing Cloudflare API token (hidden): ')
         user=None if args.inspect_only else getpass.getpass('Existing MY INVEST owner ID (hidden): ')
         password=None if args.inspect_only else getpass.getpass('Existing MY INVEST owner password (hidden): ')
-        result=run(args.environment,account,token,user,password,inspect_only=args.inspect_only)
+        result=run(args.environment,account,token,user,password,inspect_only=args.inspect_only,replace_request_candidate=args.replace_request_candidate)
     except Exception as error:result={'status':'PARTIAL','code':str(error) if isinstance(error,Stop) else 'OWNED_REVIEW_UNCONFIRMED','failure':upgrade.safe_failure(error)}
-    result.update(newVersions=0,uploads=0,bindingWrites=0,secretWrites=0,newKeys=0,gasWrites=0,primaryWorkerWrites=0,originalWrites=0,aclWrites=0,reservationChanges=0,nhCalls=0,accountCalls=0,orderCalls=0,credentialsIncluded=False)
+    result.update(newVersions=result.get('newVersions',0),uploads=result.get('uploads',0),bindingWrites=0,secretWrites=0,newKeys=0,gasWrites=0,primaryWorkerWrites=0,originalWrites=0,aclWrites=0,reservationChanges=0,nhCalls=0,accountCalls=0,orderCalls=0,credentialsIncluded=False)
     print(json.dumps(result));return 0 if result.get('status')=='PASS' else 1
 if __name__=='__main__':raise SystemExit(main())

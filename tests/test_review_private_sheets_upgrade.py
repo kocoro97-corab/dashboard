@@ -97,3 +97,62 @@ class OwnedReview(unittest.TestCase):
   self.assertEqual(d['archiveHttp'],403);self.assertEqual(d['archiveStage'],'SHEETS_INDEX');self.assertNotIn('PRIVATE_CANARY',json.dumps(d))
 
 if __name__=='__main__':unittest.main()
+
+class RequestMaskFix(unittest.TestCase):
+ def fixture(self):
+  fixed=m.upgrade.modules();broken=m.broken_request_modules();plains={'MYINVEST_ROLE':m.upgrade.package.ROLE,'MYINVEST_PRIVATE_BRIEFINGS':'true','MYINVEST_PRIVATE_BRIEFING_PROVIDER':'dedicated-drive','MYINVEST_NEWS_AUTHORITY':'gas-login-owner-v1','MYINVEST_PUBLIC_MARKET':'false','MYINVEST_ACCOUNT_READS':'false','MYINVEST_EXTERNAL_STORE':'false'}
+  rows=[{'name':k,'type':'plain_text','text':v} for k,v in plains.items()]+[{'name':k,'type':'secret_text'} for k in ('MYINVEST_GAS_URL','MYINVEST_EXPECTED_METADATA','MYINVEST_NEWS_OWNER_USER','MYINVEST_NEWS_READER_EMAIL','MYINVEST_NEWS_READER_PEM','MYINVEST_NEWS_FOLDER_ID')]+[{'name':'GATE','type':'durable_object_namespace','class_name':'RelayGate','namespace_id':'synthetic-namespace'}]
+  old={'bindings':rows,'compatibility_date':'2026-11-01','logpush':False};current=copy.deepcopy(old);current['bindings'] += [{'name':'MYINVEST_NEWS_SHEETS_ENABLED','type':'plain_text','text':'true'},{'name':'MYINVEST_NEWS_ARCHIVE_SHEET_ID','type':'secret_text'}]
+  doc={'phase':'CANDIDATE_UPLOADED','before':{'id':'original','version':OLD},'candidate':NEW,'settings':old,'result':{'sourceSha':m.ORIGINAL_SOURCE,'sheetsApiEnabled':True}}
+  newer='44444444-4444-4444-8444-444444444444';state={'active':OLD,'history':[{'id':NEW,'number':2},{'id':OLD,'number':1}],'settings':current,'modules':broken,'writes':[]}
+  def api(method,path,body=None,mime=None):
+   if path.endswith('/deployments'):return {'deployments':[{'id':'restored','versions':[{'version_id':state['active'],'percentage':100}]}]}
+   if path.endswith('/versions'):return {'items':state['history']}
+   if path.endswith('/settings'):return copy.deepcopy(state['settings'])
+   if path.endswith('/secrets'):return []
+   if path.endswith('/content/v2'):
+    raw,kind=m.upgrade.package.upload_body({},state['modules']);return {'body':raw,'contentType':kind}
+   if method=='POST' and path.endswith('/versions?bindings_inherit=strict'):
+    from email.parser import BytesParser
+    from email.policy import default
+    message=BytesParser(policy=default).parsebytes(('Content-Type: '+mime+'\r\n\r\n').encode()+body)
+    metadata=json.loads(next(message.iter_parts()).get_payload(decode=True))
+    assert all(r['type']=='inherit' and r['version_id']=='latest' and set(r)=={'name','type','version_id'} for r in metadata['bindings'])
+    assert 'migrations' not in metadata
+    state['writes'].append(path);state['modules']=fixed;state['history'].insert(0,{'id':newer,'number':3});return {'id':newer}
+   raise AssertionError((method,path))
+  return state,doc,api,newer
+ def test_only_exact_missing_parenthesis_changes_and_all_bindings_are_inherited(self):
+  s,d,api,new=self.fixture()
+  with tempfile.TemporaryDirectory() as t:
+   out,count=m.stage_request_fix(api,'/private',d,Path(t)/'journal.json','f'*40)
+   self.assertEqual(count,1);self.assertEqual(out['candidate'],new);self.assertEqual(out['intermediateCandidate'],NEW);self.assertEqual(s['active'],OLD);self.assertEqual(len(s['writes']),1)
+   self.assertTrue(m.observe(api,'/private',out)[0]['readyForOwnedResume'])
+ def test_repeated_fix_reuses_recorded_version_without_another_upload(self):
+  s,d,api,new=self.fixture()
+  with tempfile.TemporaryDirectory() as t:
+   path=Path(t)/'journal.json';m.stage_request_fix(api,'/private',d,path,'f'*40);out,count=m.stage_request_fix(api,'/private',d,path,'f'*40)
+   self.assertEqual(count,0);self.assertEqual(len(s['writes']),1);self.assertEqual(out['candidate'],new)
+ def test_unrelated_module_change_never_gets_overwritten(self):
+  s,d,api,new=self.fixture();s['modules']['drive-archive.mjs']+=b'\n// FOREIGN'
+  with self.assertRaisesRegex(m.Stop,'CODE_OR_SETTINGS'):m.request_fix_proof(api,'/private',d)
+  self.assertEqual(s['writes'],[])
+ def test_unowned_version_or_active_bad_candidate_stops_before_upload(self):
+  for active in (NEW,FOREIGN):
+   s,d,api,new=self.fixture();s['active']=active
+   with self.assertRaisesRegex(m.Stop,'LINEAGE'):m.request_fix_proof(api,'/private',d)
+   self.assertEqual(s['writes'],[])
+ def test_namespace_change_is_never_accepted_as_a_code_fix(self):
+  s,d,api,new=self.fixture();s['settings']['bindings'][-3]['name']='FOREIGN_GATE'
+  with self.assertRaisesRegex(m.Stop,'CODE_OR_SETTINGS'):m.request_fix_proof(api,'/private',d)
+  self.assertEqual(s['writes'],[])
+ def test_inspect_mode_still_cannot_upload_even_when_fix_is_requested(self):
+  with patch.object(m.upgrade,'scoped_api',return_value=(lambda *args:None,'/private')):
+   api,_=m.restricted_api('x','y',inspect_only=True,allow_request_fix=True)
+   with self.assertRaises(m.Stop):api('POST','/private/versions?bindings_inherit=strict',b'body')
+ def test_ambiguous_upload_checkpoint_is_not_uploaded_again(self):
+  s,d,api,new=self.fixture()
+  with tempfile.TemporaryDirectory() as t:
+   path=Path(t)/'journal.json';path.write_text(json.dumps({'phase':'UPLOAD_ATTEMPTED'}))
+   with self.assertRaisesRegex(m.Stop,'CHECKPOINT_REVIEW'):m.stage_request_fix(api,'/private',d,path,'f'*40)
+   self.assertEqual(s['writes'],[])
