@@ -32,31 +32,27 @@ function available(){
  return cfg?.mode==='relay'&&cfg?.devSession===true&&cfg?.privateBriefings===true&&
     root.DashboardTransport?.isRelay?.()===true;
 }
-// Verified originals are reused only in this tab's live session memory.
-// Lease ends after five minutes or the next 07:00 KST publication boundary.
-const shared=new Map(),REUSE_MS=300000;let sharedScope=null,sharedTimer=null;
-function clearSessionCache(){shared.clear();sharedScope=null;if(sharedTimer!==null)root.clearTimeout(sharedTimer);sharedTimer=null}
+// Verified originals stay in this tab's live session memory until explicit
+// refresh or session teardown. No age timer or publication-time refresh.
+const shared=new Map();let sharedScope=null;
+function clearSessionCache(){shared.clear();sharedScope=null}
 function scopeFor(token){
  const cfg=root.MYINVEST_TRANSPORT_CONFIG,relay=root.MYINVEST_PRIVATE_BRIEFING_RELAY,endpoint=cfg?.endpoint,privateEndpoint=relay?.endpoint;
  if(!available()||typeof token!=='string'||!/^[a-f0-9]{64}$/i.test(token)||typeof root.sessionLeftMs==='function'&&root.sessionLeftMs()<=0){clearSessionCache();return null}
  if(sharedScope&&(sharedScope.token!==token||sharedScope.config!==cfg||sharedScope.transport!==root.DashboardTransport||sharedScope.endpoint!==endpoint||sharedScope.privateEndpoint!==privateEndpoint))clearSessionCache();
  return sharedScope||(sharedScope={token,config:cfg,transport:root.DashboardTransport,endpoint,privateEndpoint});
 }
-function armCache(){
- if(sharedTimer!==null)root.clearTimeout(sharedTimer);sharedTimer=null;
- if(shared.size)sharedTimer=root.setTimeout(()=>{const now=Date.now();for(const [key,item] of shared)if(item.until<=now)shared.delete(key);if(!shared.size)sharedScope=null;armCache()},Math.max(1,Math.min(...Array.from(shared.values(),x=>x.until))-Date.now()));
-}
-function cachedReport(token,key){if(!scopeFor(token))return null;const item=shared.get(key);if(!item||item.until<=Date.now()){shared.delete(key);armCache();return null}return item.checked}
+function cachedReport(token,key){if(!scopeFor(token))return null;return shared.get(key)||null}
 function retainReport(token,key,checked){
  if(!checked.report||!scopeFor(token))return;
- const now=Date.now(),boundary=(Math.floor((now+7200000)/86400000)+1)*86400000-7200000;
- const item={checked,until:Math.min(now+REUSE_MS,boundary)};
- for(const k of new Set([key,checked.report.date])){shared.delete(k);shared.set(k,item)}
- while(shared.size>4)shared.delete(shared.keys().next().value);armCache();
+ for(const k of new Set([key,checked.report.date])){shared.delete(k);shared.set(k,checked)}
+ // The server contract exposes at most 90 dates plus the latest alias.
+ while(shared.size>MAX_DATES+1)shared.delete(shared.keys().next().value);
 }
-for(const event of ['pagehide','storage'])root.addEventListener?.(event,clearSessionCache);
+root.addEventListener?.('pagehide',clearSessionCache);
+root.addEventListener?.('storage',event=>{if(event.key===null||event.key==='invest_session_token')clearSessionCache()});
 root.addEventListener?.('myinvest:development-session',()=>{
- if(root.DevelopmentSession?.getStatus?.().state!=='VERIFIED')clearSessionCache();
+ if(['SIGNED_OUT','ENDED','PASSWORD_CHANGE_REQUIRED'].includes(root.DevelopmentSession?.getStatus?.().state))clearSessionCache();
  else scopeFor(typeof LS==='function'?LS('invest_session_token'):null);
 });
 function mount(host){

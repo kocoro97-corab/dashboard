@@ -12,22 +12,22 @@ function setup(now=Date.parse('2026-12-04T01:00:00Z')){
  DashboardTransport:{isRelay:()=>true,post:async()=>{calls++;return {ok:true,json:async()=>deny?{success:false,code:'PRIVATE_BRIEFING_FORBIDDEN'}:{success:true,schemaVersion:1,private:true,cacheable:false,dates:['2026-12-01'],report:{date:'2026-12-01',content:text,contentSha256:wrongHash?'0'.repeat(64):hash,savedAt:now-1000,origin:'scheduled-task-archive-unverified',format:'verbatim-text'}}}}}};
  vm.runInNewContext(fs.readFileSync('js/private-original-briefing.js','utf8'),root);
  const api=root.MYInvestPrivateOriginalBriefing;
- return {root,api,mount:()=>api.mount(new Element()),calls:()=>calls,advance:ms=>{now+=ms},token:x=>{token=x},deny:()=>{deny=true},badHash:()=>{wrongHash=true},fire:name=>listeners[name]?.(),timers};
+ return {root,api,mount:()=>api.mount(new Element()),calls:()=>calls,advance:ms=>{now+=ms},token:x=>{token=x},deny:()=>{deny=true},badHash:()=>{wrongHash=true},fire:(name,event={})=>listeners[name]?.(event),timers};
 }
 test('route remounts and selected date share the verified original; explicit refresh fetches',async()=>{
  const f=setup();let panel=f.mount();await panel.refreshIfNeeded();assert.equal(f.calls(),1);panel.destroy();panel=f.mount();assert.equal((await panel.refreshIfNeeded()).reused,true);await panel.refreshIfNeeded('2026-12-01');assert.equal(f.calls(),1);await panel.refresh();assert.equal(f.calls(),2);f.api.clearSessionCache();assert.equal(f.timers.size,0);
 });
-test('five-minute lease expires without extending on repeated menu visits',async()=>{
- const f=setup(),p=f.mount();await p.refreshIfNeeded();f.advance(299999);assert.equal((await p.refreshIfNeeded()).reused,true);f.advance(1);await p.refreshIfNeeded();assert.equal(f.calls(),2);f.api.clearSessionCache();
+test('active session reuses originals beyond five minutes without any expiry timer',async()=>{
+ const f=setup(),p=f.mount();await p.refreshIfNeeded();f.advance(299999);assert.equal((await p.refreshIfNeeded()).reused,true);f.advance(7200001);assert.equal((await p.refreshIfNeeded()).reused,true);assert.equal(f.calls(),1);assert.equal(f.timers.size,0);await p.refresh();assert.equal(f.calls(),2);f.api.clearSessionCache();
 });
-test('07:00 KST boundary expires even a recent original',async()=>{
- const f=setup(Date.parse('2026-12-03T21:59:59Z')),p=f.mount();await p.refreshIfNeeded();f.advance(1000);await p.refreshIfNeeded();assert.equal(f.calls(),2);f.api.clearSessionCache();
+test('07:00 KST boundary does not reread an already displayed original',async()=>{
+ const f=setup(Date.parse('2026-12-03T21:59:59Z')),p=f.mount();await p.refreshIfNeeded();f.advance(1000);assert.equal((await p.refreshIfNeeded()).reused,true);assert.equal(f.calls(),1);f.api.clearSessionCache();
 });
 test('token, endpoint configuration and transport changes never reuse prior originals',async()=>{
  const f=setup(),p=f.mount();await p.refreshIfNeeded();f.token('b'.repeat(64));await p.refreshIfNeeded();assert.equal(f.calls(),2);f.root.MYINVEST_TRANSPORT_CONFIG={...f.root.MYINVEST_TRANSPORT_CONFIG};await p.refreshIfNeeded();assert.equal(f.calls(),3);f.root.DashboardTransport={...f.root.DashboardTransport};await p.refreshIfNeeded();assert.equal(f.calls(),4);f.root.MYINVEST_TRANSPORT_CONFIG.endpoint='synthetic-other';await p.refreshIfNeeded();assert.equal(f.calls(),5);f.api.clearSessionCache();
 });
 test('logout signal and pagehide discard originals while verified same-session pulse retains them',async()=>{
- const f=setup(),p=f.mount();await p.refreshIfNeeded();f.root.DevelopmentSession={getStatus:()=>({state:'VERIFIED'})};f.fire('myinvest:development-session');assert.equal((await p.refreshIfNeeded()).reused,true);f.root.DevelopmentSession={getStatus:()=>({state:'SIGNED_OUT'})};f.fire('myinvest:development-session');await p.refreshIfNeeded();assert.equal(f.calls(),2);f.fire('pagehide');await p.refreshIfNeeded();assert.equal(f.calls(),3);f.api.clearSessionCache();
+ const f=setup(),p=f.mount();await p.refreshIfNeeded();f.root.DevelopmentSession={getStatus:()=>({state:'VERIFIED'})};f.fire('myinvest:development-session');assert.equal((await p.refreshIfNeeded()).reused,true);f.fire('storage',{key:'unrelated-preference'});assert.equal((await p.refreshIfNeeded()).reused,true);f.root.DevelopmentSession={getStatus:()=>({state:'RETRYING'})};f.fire('myinvest:development-session');assert.equal((await p.refreshIfNeeded()).reused,true);f.root.DevelopmentSession={getStatus:()=>({state:'SIGNED_OUT'})};f.fire('myinvest:development-session');await p.refreshIfNeeded();assert.equal(f.calls(),2);f.fire('pagehide');await p.refreshIfNeeded();assert.equal(f.calls(),3);f.api.clearSessionCache();
 });
 test('permission denial and invalid hash are never cached or replaced by a prior success',async()=>{
  const f=setup(),p=f.mount();await p.refreshIfNeeded();f.deny();assert.equal((await p.refresh()).code,'PRIVATE_BRIEFING_FORBIDDEN');assert.equal((await p.refreshIfNeeded()).ok,false);assert.equal(f.calls(),3);assert.equal(p.status().ready,false);f.api.clearSessionCache();
