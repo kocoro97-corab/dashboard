@@ -19,3 +19,7 @@ async def main():
      finally:await h.close()
    finally:await browser.close()
 asyncio.run(main())
+
+# Keep article-filter recovery in the existing synthetic news CI entry point.
+from browser_news_feed_controls import main as news_controls_main
+asyncio.run(news_controls_main())
