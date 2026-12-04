@@ -40,8 +40,9 @@ UI_PREVIEW_BRANCH = 'feat/mobile-sector-news-calendar-ui-20261126'
 UI_PREVIEW_PR = 14
 QUERY_PREVIEW_BRANCH = 'fix/verified-query-performance-20261126'
 VALIDATED_BRANCH = 'fix/validated-candidate-20261129'
+SHEETS_BRANCH = 'fix/private-briefing-sheets-20261202'
 VALIDATED_BASE_BRANCH = 'verify/synthetic-ci-base-20261129'
-APPROVED_SOURCE_BRANCHES = (SOURCE_BRANCH,PREVIEW_BRANCH,NEXT_PREVIEW_BRANCH,TIMING_PREVIEW_BRANCH,RETRY_PREVIEW_BRANCH,UI_PREVIEW_BRANCH,QUERY_PREVIEW_BRANCH,VALIDATED_BRANCH)
+APPROVED_SOURCE_BRANCHES = (SOURCE_BRANCH,PREVIEW_BRANCH,NEXT_PREVIEW_BRANCH,TIMING_PREVIEW_BRANCH,RETRY_PREVIEW_BRANCH,UI_PREVIEW_BRANCH,QUERY_PREVIEW_BRANCH,VALIDATED_BRANCH,SHEETS_BRANCH)
 # Accept the already deployed reader profile only as a prior marker, not as
 # a newly publishable branch through this tool.
 PRIOR_SOURCE_BRANCHES = APPROVED_SOURCE_BRANCHES + ('feat/private-original-briefing-read-20261126',)
@@ -166,9 +167,9 @@ def require_reviewed_preview(source_sha, source_branch):
         RETRY_PREVIEW_BRANCH:(RETRY_PREVIEW_PR,TIMING_PREVIEW_BRANCH),
         UI_PREVIEW_BRANCH:(UI_PREVIEW_PR,RETRY_PREVIEW_BRANCH),
     }
-    if source_branch in (QUERY_PREVIEW_BRANCH, VALIDATED_BRANCH):
+    if source_branch in (QUERY_PREVIEW_BRANCH, VALIDATED_BRANCH, SHEETS_BRANCH):
         from urllib.parse import urlencode
-        expected_base = VALIDATED_BASE_BRANCH if source_branch == VALIDATED_BRANCH else UI_PREVIEW_BRANCH
+        expected_base = VALIDATED_BRANCH if source_branch == SHEETS_BRANCH else VALIDATED_BASE_BRANCH if source_branch == VALIDATED_BRANCH else UI_PREVIEW_BRANCH
         candidates = api('repos/kocoro97-corab/dashboard/pulls?' + urlencode({
             'state':'open', 'head':'kocoro97-corab:' + source_branch,
             'base':expected_base}))
@@ -186,7 +187,7 @@ def require_reviewed_preview(source_sha, source_branch):
     repository=head.get('repo') or {}
     if head.get('ref') != source_branch or head.get('sha') != source_sha or        repository.get('full_name') != 'kocoro97-corab/dashboard' or base.get('ref') != expected_base:
         raise Stop('DEV_PREVIEW_PR_MISMATCH')
-    if source_branch in (QUERY_PREVIEW_BRANCH, VALIDATED_BRANCH):
+    if source_branch in (QUERY_PREVIEW_BRANCH, VALIDATED_BRANCH, SHEETS_BRANCH):
         number = pr.get('number')
         if type(number) is not int or number <= 0:
             raise Stop('DEV_PREVIEW_PR_MISMATCH')
@@ -268,6 +269,11 @@ def build_with_preserved_calendar(artifact, checkout, source_branch=SOURCE_BRANC
     """
     if source_branch == SOURCE_BRANCH:
         return build(artifact, public_data=checkout / 'data', **source)
+    if source_branch == SHEETS_BRANCH:
+        return build(artifact, public_data=checkout / 'data', source_branch=source_branch,
+                     relay_endpoint='https://myinvest-v2-dev-relay.kocoro97.workers.dev/api',
+                     private_briefing_endpoint='https://myinvest-v2-private-original-preview.kocoro97.workers.dev/api',
+                     preserve_verified_bls_history=True, **source)
     if source_branch == VALIDATED_BRANCH:
         return build(artifact, public_data=checkout / 'data', source_branch=source_branch,
                      relay_endpoint='https://myinvest-v2-dev-relay.kocoro97.workers.dev/api',

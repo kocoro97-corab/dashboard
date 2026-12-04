@@ -3,6 +3,7 @@
  */
 import policy from './policy.json' with {type:'json'};
 import {createDedicatedDriveArchiveReader,createServiceAccountToken,validDedicatedAccount,safeArchiveDiagnostic} from './drive-archive.mjs';
+import {sheetsEnabled,createConfiguredArchiveReader} from './configured-archive-reader.mjs';
 const ORIGIN='https://kocoro97-corab.github.io',TOKEN=/^[a-fA-F0-9]{64}$/,MAX_RESPONSE=2*1024*1024;
 const failure=(code,status=502)=>Object.assign(new Error(code),{code,status});
 const auth=new Set(policy.auth),reads=new Set(policy.reads),writes=new Set(policy.writes),privateReads=new Set(policy.privateReads||[]);
@@ -24,6 +25,7 @@ export function configuration(env){
  if(loginOwner&&(!dedicated||typeof env.MYINVEST_NEWS_OWNER_USER!=='string'||!/^[가-힣A-Za-z0-9][가-힣A-Za-z0-9_.@-]{1,63}$/.test(env.MYINVEST_NEWS_OWNER_USER)||env.MYINVEST_PUBLIC_MARKET!=='false'||env.MYINVEST_ACCOUNT_READS!=='false'||env.MYINVEST_EXTERNAL_STORE!=='false'))throw failure('RELAY_CONFIG_INVALID',503);
  if(env.MYINVEST_PRIVATE_BRIEFING_PROVIDER!==undefined&&!dedicated)throw failure('RELAY_CONFIG_INVALID',503);
  if(dedicated&&(env.MYINVEST_PRIVATE_BRIEFINGS!=='true'||!validDedicatedAccount(env.MYINVEST_NEWS_READER_EMAIL,env.MYINVEST_NEWS_READER_PEM,env.MYINVEST_NEWS_FOLDER_ID)))throw failure('RELAY_CONFIG_INVALID',503);
+ try{sheetsEnabled(env,{dedicated,loginOwner})}catch{throw failure('RELAY_CONFIG_INVALID',503)}
  if(env.MYINVEST_EXTERNAL_STORE==='true'&&env.MYINVEST_ACCOUNT_READS!=='true'||!env.GATE)throw failure('RELAY_CONFIG_INVALID',503);
  return {upstream:env.MYINVEST_GAS_URL,host:env.MYINVEST_PUBLIC_HOST,expected,market:env.MYINVEST_PUBLIC_MARKET==='true',futures:env.MYINVEST_PUBLIC_MARKET==='true'&&env.MYINVEST_PUBLIC_FUTURES==='true',accounts:env.MYINVEST_ACCOUNT_READS==='true',store:env.MYINVEST_EXTERNAL_STORE==='true',privateBriefings:env.MYINVEST_PRIVATE_BRIEFINGS==='true',dedicated,loginOwner};
 }
@@ -152,7 +154,7 @@ export function createHandler({fetcher=fetch,gatewayFactory=createGateway,readDe
   lease=(await quota.json()).lease;if(typeof lease!=='string')throw failure('RELAY_CONFIG_INVALID',503);
   const readSignal=action==='publicFetch'?readDeadline():null,gateway=gatewayFactory(config,fetcher,proof,readSignal),metadata=await readWithin(()=>gateway.verify(),readSignal);let result;
   if(privateReads.has(action)&&!config.loginOwner&&!metadata.features?.includes('privateMorningBriefing'))throw failure('RELAY_TARGET_MISMATCH',503);
-   if(action==='appVersion')result={...metadata,relayProfile:'persistent',developmentPublicMarket:config.market,developmentPublicFutures:config.futures,developmentIndustryMarket:config.market,developmentFuturesReadVersion:2,developmentReadResilienceVersion:1,developmentAccountReads:config.accounts,developmentPrivateBriefings:config.privateBriefings,developmentExternalStore:config.store,developmentExternalTestStore:false,...(config.loginOwner?{developmentPrivateBriefingAuthority:'gas-login-owner-v1',developmentPrivateBriefingRevision:/^[a-f0-9]{32}$/.test(env.MYINVEST_NEWS_DEPLOYMENT_MARKER||'')?env.MYINVEST_NEWS_DEPLOYMENT_MARKER:undefined,privateBriefingRelayFeatures:['privateMorningBriefing']}: {})};
+   if(action==='appVersion')result={...metadata,relayProfile:'persistent',developmentPublicMarket:config.market,developmentPublicFutures:config.futures,developmentIndustryMarket:config.market,developmentFuturesReadVersion:2,developmentReadResilienceVersion:1,developmentAccountReads:config.accounts,developmentPrivateBriefings:config.privateBriefings,...(sheetsEnabled(env,config)?{developmentPrivateSheetsBriefings:true}:{}),developmentExternalStore:config.store,developmentExternalTestStore:false,...(config.loginOwner?{developmentPrivateBriefingAuthority:'gas-login-owner-v1',developmentPrivateBriefingRevision:/^[a-f0-9]{32}$/.test(env.MYINVEST_NEWS_DEPLOYMENT_MARKER||'')?env.MYINVEST_NEWS_DEPLOYMENT_MARKER:undefined,privateBriefingRelayFeatures:['privateMorningBriefing']}: {})};
   else if(config.loginOwner&&action==='login'){
    result=await gateway.post(body);
    if(result.success===true&&result.isAdmin===true&&result.mustChangePassword===false&&body.user===env.MYINVEST_NEWS_OWNER_USER){
@@ -169,7 +171,7 @@ export function createHandler({fetcher=fetch,gatewayFactory=createGateway,readDe
    if(owner?.success!==true||owner?.isAdmin!==true||!permitted||owner?.mustChangePassword!==false)result={success:false,code:'PRIVATE_BRIEFING_FORBIDDEN',layer:'gas'};
    else{
     let read=readers.get(env);
-    if(!read){read=privateArchiveFactory({folderId:env.MYINVEST_NEWS_FOLDER_ID,fetcher,getToken:createServiceAccountToken({email:env.MYINVEST_NEWS_READER_EMAIL,pem:env.MYINVEST_NEWS_READER_PEM,fetcher})});readers.set(env,read)}
+    if(!read){const getToken=createServiceAccountToken({email:env.MYINVEST_NEWS_READER_EMAIL,pem:env.MYINVEST_NEWS_READER_PEM,fetcher});read=sheetsEnabled(env,config)?createConfiguredArchiveReader({env,config,fetcher,getToken,legacyFactory:privateArchiveFactory}):privateArchiveFactory({folderId:env.MYINVEST_NEWS_FOLDER_ID,fetcher,getToken});readers.set(env,read)}
     result=await read({mode:body.mode,date:body.date});
    }
   }

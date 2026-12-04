@@ -24,11 +24,13 @@ def fixed_relay(value):
 
 
 def build(output, root=ROOT, relay_endpoint=None, *, use_public_config=True, public_data=None,
-          source_branch='feat/nh-integration-v2', source_revision=None, private_briefing_endpoint=None, include_investment_read_adapter=False):
+          source_branch='feat/nh-integration-v2', source_revision=None, private_briefing_endpoint=None, include_investment_read_adapter=False, preserve_verified_bls_history=False):
     # Only the original V2 branch and this specific isolated performance review
     # may identify the source of a development Pages artifact.
-    if source_branch not in ('feat/nh-integration-v2','fix/visible-first-market-20261125','fix/visible-first-data-20261125','fix/relay-timing-diagnostics-20261125','fix/relay-retry-isolation-preview-20261126','feat/mobile-sector-news-calendar-ui-20261126','fix/verified-query-performance-20261126','feat/private-original-briefing-read-20261126','fix/validated-candidate-20261129'):
+    if source_branch not in ('feat/nh-integration-v2','fix/visible-first-market-20261125','fix/visible-first-data-20261125','fix/relay-timing-diagnostics-20261125','fix/relay-retry-isolation-preview-20261126','feat/mobile-sector-news-calendar-ui-20261126','fix/verified-query-performance-20261126','feat/private-original-briefing-read-20261126','fix/validated-candidate-20261129','fix/private-briefing-sheets-20261202'):
         raise ValueError('DEV_SOURCE_BRANCH_NOT_APPROVED')
+    if preserve_verified_bls_history and (source_branch!='fix/private-briefing-sheets-20261202' or public_data is None):
+        raise ValueError('DEV_HISTORICAL_OVERLAY_NOT_APPROVED')
     public_config=root/'config/development-relay.json'
     if use_public_config and relay_endpoint is None and public_config.is_file():
         doc=json.loads(public_config.read_text())
@@ -36,7 +38,7 @@ def build(output, root=ROOT, relay_endpoint=None, *, use_public_config=True, pub
         relay_endpoint=doc['endpoint']
     if relay_endpoint is not None:relay_endpoint=fixed_relay(relay_endpoint)
     private_endpoint='https://myinvest-v2-private-original-preview.kocoro97.workers.dev/api'
-    if private_briefing_endpoint is not None and (private_briefing_endpoint!=private_endpoint or relay_endpoint!='https://myinvest-v2-dev-relay.kocoro97.workers.dev/api' or source_branch not in ('feat/private-original-briefing-read-20261126','fix/validated-candidate-20261129')):
+    if private_briefing_endpoint is not None and (private_briefing_endpoint!=private_endpoint or relay_endpoint!='https://myinvest-v2-dev-relay.kocoro97.workers.dev/api' or source_branch not in ('feat/private-original-briefing-read-20261126','fix/validated-candidate-20261129','fix/private-briefing-sheets-20261202')):
         raise ValueError('DEV_PRIVATE_READER_ENDPOINT_INVALID')
     output = Path(output)
     if output.exists() and any(output.iterdir()):
@@ -149,13 +151,13 @@ def build(output, root=ROOT, relay_endpoint=None, *, use_public_config=True, pub
                 parsed=json.loads(status.read_text())
                 if isinstance(parsed,list) and len(parsed)<=5:prior_status=parsed
             except (ValueError,OSError):pass
-    def checked_calendar(file):
+    def checked_calendar(file, allow_history=False):
         if file.is_symlink():raise ValueError('DEV_CALENDAR_ASSET_SYMLINK')
         if not file.is_file():return None
         raw=file.read_bytes()
         if len(raw)>1500000:return None
-        program="const fs=require('fs');const {validate}=require(process.argv[1]);console.log(JSON.stringify(validate(JSON.parse(fs.readFileSync(0,'utf8')))))"
-        check=subprocess.run(['node','-e',program,str(root/'scripts/validate-calendar-snapshots.cjs')],input=raw,cwd=root,capture_output=True)
+        program="const fs=require('fs');const {validate}=require(process.argv[1]);const d=JSON.parse(fs.readFileSync(0,'utf8'));let m;try{m=validate(d)}catch(e){const age=Date.now()-Date.parse(d.retrievedAt);if(process.argv[2]!=='history'||d.source!=='BLS'||!Number.isFinite(age)||age<=48*3600000)throw e;m={...validate(d,Date.parse(d.retrievedAt)),expired:true}}console.log(JSON.stringify(m))"
+        check=subprocess.run(['node','-e',program,str(root/'scripts/validate-calendar-snapshots.cjs'),'history' if allow_history else 'current'],input=raw,cwd=root,capture_output=True)
         if check.returncode:return None
         return raw,json.loads(check.stdout)
     def calendar_time(value):return datetime.fromisoformat(value.replace('Z','+00:00')).timestamp()
@@ -175,7 +177,7 @@ def build(output, root=ROOT, relay_endpoint=None, *, use_public_config=True, pub
     for name in ['economic-events.json','bea-events.json','bok-stats-events.json','earnings-events.json','policy-events.json']:
         selected=checked_calendar(root/'data'/name)
         if public_data is not None:
-            candidate=checked_calendar(public_data/name)
+            candidate=checked_calendar(public_data/name,allow_history=preserve_verified_bls_history and name=='economic-events.json')
             if candidate and (not selected or calendar_time(candidate[1]['retrievedAt'])>=calendar_time(selected[1]['retrievedAt'])):selected=candidate
         if not selected:
             # Explicit unavailable resource, never an empty successful schedule.
@@ -184,7 +186,7 @@ def build(output, root=ROOT, relay_endpoint=None, *, use_public_config=True, pub
             calendar_validation.append(preserve_collection_failure({'file':name,'status':'UNAVAILABLE'},None,expected));continue
         raw,metadata=selected
         (output/'data'/name).write_bytes(raw)
-        row={'file':name,'status':'VERIFIED',**metadata}
+        row={'file':name,'status':'EXPIRED' if metadata.get('expired') else 'VERIFIED',**metadata}
         preserve_collection_failure(row,metadata['retrievedAt'],metadata['source'])
         calendar_validation.append(row)
     (output/'calendar-data-status.json').write_text(json.dumps(calendar_validation))

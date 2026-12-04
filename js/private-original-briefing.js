@@ -32,6 +32,29 @@ function available(){
  return cfg?.mode==='relay'&&cfg?.devSession===true&&cfg?.privateBriefings===true&&
     root.DashboardTransport?.isRelay?.()===true;
 }
+// Verified originals stay in this tab's live session memory until explicit
+// refresh or session teardown. No age timer or publication-time refresh.
+const shared=new Map();let sharedScope=null;
+function clearSessionCache(){shared.clear();sharedScope=null}
+function scopeFor(token){
+ const cfg=root.MYINVEST_TRANSPORT_CONFIG,relay=root.MYINVEST_PRIVATE_BRIEFING_RELAY,endpoint=cfg?.endpoint,privateEndpoint=relay?.endpoint;
+ if(!available()||typeof token!=='string'||!/^[a-f0-9]{64}$/i.test(token)||typeof root.sessionLeftMs==='function'&&root.sessionLeftMs()<=0){clearSessionCache();return null}
+ if(sharedScope&&(sharedScope.token!==token||sharedScope.config!==cfg||sharedScope.transport!==root.DashboardTransport||sharedScope.endpoint!==endpoint||sharedScope.privateEndpoint!==privateEndpoint))clearSessionCache();
+ return sharedScope||(sharedScope={token,config:cfg,transport:root.DashboardTransport,endpoint,privateEndpoint});
+}
+function cachedReport(token,key){if(!scopeFor(token))return null;return shared.get(key)||null}
+function retainReport(token,key,checked){
+ if(!checked.report||!scopeFor(token))return;
+ for(const k of new Set([key,checked.report.date])){shared.delete(k);shared.set(k,checked)}
+ // The server contract exposes at most 90 dates plus the latest alias.
+ while(shared.size>MAX_DATES+1)shared.delete(shared.keys().next().value);
+}
+root.addEventListener?.('pagehide',clearSessionCache);
+root.addEventListener?.('storage',event=>{if(event.key===null||event.key==='invest_session_token')clearSessionCache()});
+root.addEventListener?.('myinvest:development-session',()=>{
+ if(['SIGNED_OUT','ENDED','PASSWORD_CHANGE_REQUIRED'].includes(root.DevelopmentSession?.getStatus?.().state))clearSessionCache();
+ else scopeFor(typeof LS==='function'?LS('invest_session_token'):null);
+});
 function mount(host){
  if(!host||typeof host.replaceChildren!=='function')return {refresh:async()=>null,destroy(){}};
  const d=host.ownerDocument||root.document;
@@ -50,7 +73,7 @@ function mount(host){
  const controls=node('div',undefined,'mipr1-controls'),refreshBtn=node('button','오늘 원문 새로고침'),choose=node('select');
  refreshBtn.type='button';choose.setAttribute('aria-label','ChatGPT 원문 보관 날짜');
  refreshBtn.addEventListener('click',()=>{void refresh()});
- choose.addEventListener('change',()=>{selected=choose.value;void refresh(selected)});
+ choose.addEventListener('change',()=>{selected=choose.value;void refresh(selected,{reuse:true})});
  controls.append(refreshBtn,choose);wrap.append(status,controls);
  const metadata=node('p',undefined,'mipr1-meta'),content=node('pre'),reader=node('article',undefined,'mipr1-reader'),source=node('details',undefined,'mipr1-source');
  reader.setAttribute('aria-label','ChatGPT 투자 브리핑 뷰어');
@@ -68,7 +91,7 @@ function mount(host){
    if(current){
      const todayKst=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul'}).format(new Date());
      const label=current.date===todayKst?'오늘 원문':('지난 보관 원문 ('+current.date+')');
-     status.textContent=label+' · 비공개 Drive · 읽기 전용 · 앱에서 재작성하지 않음';
+     status.textContent=label+' · 비공개 보관함 · 읽기 전용 · 앱에서 재작성하지 않음'+(records[0]!==todayKst?' · 오늘 자료 미수신':'');
      metadata.textContent=current.date+' · 저장시각 '+new Date(current.savedAt).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+
        ' KST · 원문 SHA-256 대조 완료 · 작성 주체의 진위는 별도 검증 전'+(lastReadMs===null?'':' · 조회 '+(lastReadMs/1000).toFixed(1)+'초');
      content.textContent=current.content;
@@ -88,11 +111,12 @@ function mount(host){
      if(failureCode)status.textContent+=' ['+safeCode(failureCode)+']'+(lastReadMs===null?'':' · '+(lastReadMs/1000).toFixed(1)+'초');
    }
  }
- function refresh(date){
+ function refresh(date,{reuse=false}={}){
    if(closed)return Promise.resolve(null);
    if(date!==undefined&&!validDay(date))return Promise.resolve({ok:false,code:'INVALID_DATE'});
    const token=sessionToken(),key=date||'latest';
    const connected=available(),authorized=typeof token==='string'&&/^[a-f0-9]{64}$/i.test(token);
+   scopeFor(token);
    if(pending&&connected&&authorized&&pending.token===token&&pending.key===key)return pending.promise;
    if(pending){const previous=pending;pending=null;previous.cancel('READ_CANCELLED')}
    ++sequence;current=null;verifiedToken=null;failureCode='';lastReadMs=null;
@@ -100,6 +124,10 @@ function mount(host){
    content.textContent='';reader.replaceChildren();source.open=false;metadata.textContent='';
    if(!connected){records=[];selected='';show();return Promise.resolve({ok:false,code:'DISABLED'})}
    if(!authorized){records=[];selected='';failureCode='AUTH_REQUIRED';show();return Promise.resolve({ok:false,code:failureCode})}
+   const cached=reuse?cachedReport(token,key):null;
+   if(cached){records=cached.dates;recordsToken=token;current=cached.report;verifiedToken=token;selected=date||current.date;show();return Promise.resolve({ok:true,code:'OK',reused:true})}
+   // A deliberate refresh supersedes the previously verified snapshot.
+   if(!reuse)clearSessionCache();
    // Bound the entire UI wait, including the shared queue, response body and hash.
    // Cancelling the browser consumer never releases an already leased physical
    // relay slot early; transport.js keeps that lease until its own completion.
@@ -129,8 +157,8 @@ function mount(host){
      pending=null;lastReadMs=elapsed(start);
      if(token!==sessionToken()||!available()){records=[];recordsToken=null;selected='';failureCode='SESSION_CHANGED';show();return {ok:false,code:failureCode}}
      const checked=result.checked;
-     if(checked){records=checked.dates;recordsToken=token;current=checked.report;verifiedToken=current?token:null;selected=date||current?.date||records[0]||'';failureCode=current?'':'PRIVATE_BRIEFING_NOT_FOUND'}
-     else{failureCode=safeCode(result.code);if(['AUTH_REQUIRED','PRIVATE_BRIEFING_FORBIDDEN','SESSION_CHANGED'].includes(failureCode)){records=[];recordsToken=null;selected=''}}
+     if(checked){retainReport(token,key,checked);records=checked.dates;recordsToken=token;current=checked.report;verifiedToken=current?token:null;selected=date||current?.date||records[0]||'';failureCode=current?'':'PRIVATE_BRIEFING_NOT_FOUND'}
+     else{clearSessionCache();failureCode=safeCode(result.code);if(['AUTH_REQUIRED','PRIVATE_BRIEFING_FORBIDDEN','SESSION_CHANGED'].includes(failureCode)){records=[];recordsToken=null;selected=''}}
      show();return {ok:!!current,code:failureCode||'OK'};
    }).finally(()=>root.clearTimeout(timer));
    return job.promise;
@@ -139,9 +167,9 @@ function mount(host){
  function statusInfo(){const ready=!!current&&verifiedToken===sessionToken()&&available();return {ready,latest:ready&&current.date===records[0],connected:available(),private:true,loading:!!pending,lastReadMs}}
 
  show();
- return Object.freeze({refresh,destroy,status:statusInfo});
+ return Object.freeze({refresh,refreshIfNeeded:date=>refresh(date,{reuse:true}),destroy,status:statusInfo});
 }
-const api=Object.freeze({mount,validate,verifyText,available,validDay});
+const api=Object.freeze({mount,validate,verifyText,available,validDay,clearSessionCache});
 if(typeof module==='object'&&module.exports)module.exports=api;
 else root.MYInvestPrivateOriginalBriefing=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

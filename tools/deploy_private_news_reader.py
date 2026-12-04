@@ -132,7 +132,7 @@ def worker_modules():
     policy=json.loads((ROOT/'relay/private-original/policy.json').read_bytes())
     # The direct upload API accepts JSON metadata, not application/json modules.
     source=source.replace(marker,'const policy='+json.dumps(policy,ensure_ascii=False,separators=(',',':'))+';')
-    return {'worker.mjs':source.encode('utf-8'),'drive-archive.mjs':(ROOT/'relay/private-original/drive-archive.mjs').read_bytes()}
+    return {'worker.mjs':source.encode('utf-8'),**{name:(ROOT/'relay/private-original'/name).read_bytes() for name in ('drive-archive.mjs','configured-archive-reader.mjs','sheets-archive-reader.mjs','sheets-archive-contract.mjs')}}
 
 def validate_package(modules):
     if not shutil.which('node'):raise Stop('LOCAL_NODE_REQUIRED_BEFORE_KEY_CREATION')
