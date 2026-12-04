@@ -33,11 +33,19 @@ async def main():
       await h.page.locator('[data-strategy-block=private-original] button').click()
       await h.page.wait_for_function("()=>document.querySelector('[data-strategy-block=private-original] pre')?.textContent.includes('ChatGPT synthetic original')")
       assert h.private_requests==['latest','latest'],'manual refresh must fetch'
+      await h.page.evaluate('manualRefresh()')
+      await h.page.wait_for_function("()=>document.querySelector('[data-strategy-block=private-original] pre')?.textContent.includes('ChatGPT synthetic original')")
+      assert len(h.private_requests)==3,'strategy toolbar refresh must fetch'
+      await h.go('news');await h.page.wait_for_function("()=>document.querySelector('[data-news-block=private-original] pre')?.textContent.includes('ChatGPT synthetic original')")
+      assert len(h.private_requests)==3,'news remount must reuse refreshed original'
+      await h.page.evaluate('manualRefresh()')
+      await h.page.wait_for_function("()=>document.querySelector('[data-news-block=private-original] pre')?.textContent.includes('ChatGPT synthetic original')")
+      assert len(h.private_requests)==4,'news toolbar refresh must fetch'
       await h.page.evaluate('logout()');await h.page.wait_for_function('()=>!LS("invest_session_token")&&DashboardShell.getStatus().page===null')
       assert TEXT not in await h.page.locator('body').inner_text();assert not h.errors,h.errors
       await h.login('news');await h.page.wait_for_function("()=>document.querySelector('[data-news-block=private-original] pre')?.textContent.includes('ChatGPT synthetic original')")
-      assert len(h.private_requests)==3,'logout/re-login must discard shared originals'
-      print(json.dumps({'width':width,'status':'PASS','scope':'SYNTHETIC_NEWS_STRATEGY_ROUTES','sameRawHash':True,'routeReads':1,'manualRefreshRead':1,'reloginRead':1,'staleNotice':True,'noOverflow':True,'logoutClear':True,'actualGoogleCalls':0,'actualNhCalls':0}))
+      assert len(h.private_requests)==5,'logout/re-login must discard shared originals'
+      print(json.dumps({'width':width,'status':'PASS','scope':'SYNTHETIC_NEWS_STRATEGY_ROUTES','sameRawHash':True,'routeReads':1,'manualRefreshReads':3,'reloginRead':1,'staleNotice':True,'noOverflow':True,'logoutClear':True,'actualGoogleCalls':0,'actualNhCalls':0}))
      finally:await h.close()
    finally:await browser.close()
 if __name__=='__main__':asyncio.run(main())

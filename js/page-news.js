@@ -240,6 +240,7 @@ function create(){
  }
 
  return {mount,refresh:async(ctx,force)=>{
+   if(force===true)void privateOriginal?.refresh();
    const epoch=newsEpoch,current=()=>active&&epoch===newsEpoch;let sourceFailed=false;
    try{await legacy.refresh(ctx,force);if(current()){status.textContent='뉴스 원천 조회 완료 · 기사 출처·게시시각 확인';filterNewsByDay()}}
    catch{sourceFailed=true;if(current()){status.textContent='실시간 뉴스 원천 수신 실패 · 저장된 브리핑·일정은 계속 이용할 수 있습니다.';filterNewsByDay()}}
