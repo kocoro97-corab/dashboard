@@ -28,11 +28,14 @@ def restricted_api(account,token,*,inspect_only,allow_request_fix=False):
         return call(method,path,body,mime)
     return api,base
 
+def settings_match(doc,settings):
+    return worker.settings_equivalent(doc['settings'],settings) if doc.get('strictSettings') is True else upgrade.unchanged(doc['settings'],settings)
+
 def observe(api,base,doc):
     active=worker.active(api,base);history=worker.recent_versions(api,base);settings=api('GET',base+'/settings')
     known=upgrade.parse_modules(api('GET',base+'/content/v2'))==upgrade.modules()
     old,candidate=doc['before']['version'],doc['candidate']
-    core=upgrade.unchanged(doc['settings'],settings)
+    core=settings_match(doc,settings)
     # /content/v2 is the latest upload, not necessarily the running version.
     chain=[candidate,*([doc['intermediateCandidate']] if doc.get('intermediateCandidate') else []),old]
     lineage=len(history)>=len(chain) and [r['id'] for r in history[:len(chain)]]==chain
@@ -50,9 +53,9 @@ def wait_runtime(reader,enabled,*,pause=time.sleep):
 
 def guard_owned(api,base,doc,expected_active):
     current=worker.active(api,base)
-    if (current!=expected_active if isinstance(expected_active,dict) else current['version']!=expected_active) or worker.recent_versions(api,base)[0]['id']!=doc['candidate'] or not upgrade.unchanged(doc['settings'],api('GET',base+'/settings')):raise Stop('CONCURRENT_PRIVATE_CHANGE_STOP')
+    if (current!=expected_active if isinstance(expected_active,dict) else current['version']!=expected_active) or worker.recent_versions(api,base)[0]['id']!=doc['candidate'] or not settings_match(doc,api('GET',base+'/settings')):raise Stop('CONCURRENT_PRIVATE_CHANGE_STOP')
 
-def complete_owned(api,base,doc,reader,verify):
+def complete_owned(api,base,doc,reader,verify,*,recover_verify=None,recovery_label='PASS_PREVIOUS_RUNTIME_AND_TXT_RESTORED'):
     """No new version: use only this verified private checkpoint's candidate."""
     previous,candidate=doc['before']['version'],doc['candidate']
     first,active,settings=observe(api,base,doc)
@@ -80,10 +83,11 @@ def complete_owned(api,base,doc,reader,verify):
             if restored['version']!=previous:raise Stop('PRIVATE_RECOVERY_UNCONFIRMED')
             # Settings can still describe the latest uploaded candidate. The
             # immutable active version plus runtime and original receipt prove
-            # rollback; only the two already reviewed overrides may differ.
+            # rollback. Legacy records permit two reviewed overrides; code-only
+            # repairs set strictSettings and require the full configuration to match.
             old_enabled=next((b.get('text')=='true' for b in doc['settings']['bindings'] if b.get('name')=='MYINVEST_NEWS_SHEETS_ENABLED'),False)
-            wait_runtime(reader,old_enabled);reader.original();guard_owned(api,base,doc,restored)
-            recovery='PASS_PREVIOUS_RUNTIME_AND_TXT_RESTORED'
+            wait_runtime(reader,old_enabled);(recover_verify or reader.original)();guard_owned(api,base,doc,restored)
+            recovery=recovery_label
         except Exception as second:recovery_error=upgrade.safe_failure(second)
         return {'status':'FAIL' if recovery_error is None else 'PARTIAL','workerDeployment':'ROLLED_BACK' if recovery_error is None else 'REVIEW_REQUIRED','failure':upgrade.safe_failure(error),'recovery':recovery,'recoveryFailure':recovery_error,'deploymentAttempted':attempted,'newVersions':0}
 

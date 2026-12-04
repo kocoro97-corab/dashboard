@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {encodeRow,verifyRow,finalizeReadback,mergeDates,HEADER} from '../relay/private-original/sheets-archive-contract.mjs';
+import {encodeRow,verifyRow,finalizeReadback,mergeDates,HEADER,parseArchiveTimestamp} from '../relay/private-original/sheets-archive-contract.mjs';
 const date='2026-12-03', at=Date.parse('2026-12-02T22:00:00Z'), now=at+1000;
 const a='# MY INVEST 예약 저장 시험 — 실제 뉴스 아님\n한글·줄바꿈·특수문자: +1.25%\n';
 const b='=문자열 그대로\n<Chart content={{"chartType":"bar","xKey":"label","series":[{"dataKey":"value","label":"시험"}],"data":[{"label":"A","value":1}]}}/>\n';
@@ -21,3 +21,11 @@ test('unpaired surrogate rejected',async()=>assert.rejects(encodeRow(date,'\ud80
 test('TXT Sheets date overlap blocks selection',()=>{assert.deepEqual(mergeDates(['2026-12-01'],[date]),[date,'2026-12-01']);assert.throws(()=>mergeDates([date],[date]),/DUPLICATE_DATE/)});
 
 test('pending readback is never visible before verified status',async()=>{const r=await encodeRow(date,'abc',at,now);await assert.rejects(verifyRow(r,now),/STATUS_INVALID/);const other=await encodeRow(date,'abd',at,now);await assert.rejects(finalizeReadback(r,other,now),/READBACK_MISMATCH/);const v=await finalizeReadback(r,r.slice(0,7),now);assert.equal((await verifyRow(v,now)).content,'abc')});
+
+for(const ts of ['2026-12-02T22:00:00Z','2026-12-02T22:00:00+00:00','2026-12-02T22:00:00.0Z','2026-12-02T22:00:00.000000+00:00','2026-12-02T22:00:00.000999999Z'])test('UTC writer timestamp accepted without changing original: '+ts,async()=>{
+ const r=await verified(date,a+b,at,now);r[2]=ts;const before=[...r];const v=await verifyRow(r,now);assert.equal(v.savedAt,at);assert.equal(v.content,a+b);assert.equal(v.contentSha256,r[4]);assert.deepEqual(r,before);
+});
+for(const ts of ['2026-02-30T22:00:00Z','2026-12-02T24:00:00Z','2026-12-02T22:00:00','2026-12-02',' 2026-12-02T22:00:00Z','2026-12-02T22:00:00-00:00','2026-12-02T22:00:00+09:00','2026-12-02T22:00:00.0000000000Z','2026-12-02T22:00:00Z\n','2026-12-02T22:00:00Z\r\n'])test('invalid or non-UTC timestamp rejected: '+ts,()=>assert.ok(Number.isNaN(parseArchiveTimestamp(ts))));
+test('alternate timestamp formats retain future-clock and report-day guards',async()=>{
+ const r=await verified(date,a,at,now);r[2]='2026-12-02T22:00:02Z';await assert.rejects(verifyRow(r,now),/DATE_INVALID/);r[2]='2026-12-02T14:59:59Z';await assert.rejects(verifyRow(r,now),/DATE_INVALID/);
+});

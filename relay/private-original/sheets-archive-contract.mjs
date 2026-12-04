@@ -13,6 +13,15 @@ const exactUtf8 = s => {
   return b;
 };
 const digest = async b => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),v=>v.toString(16).padStart(2,'0')).join('');
+// Accept explicit UTC ISO timestamps from JS, Python and native Sheets writers.
+// Preserve the stored string; only the response's numeric clock uses milliseconds.
+export function parseArchiveTimestamp(value){
+ if(typeof value!=='string')return NaN;
+ const m=/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(?:Z|\+00:00)$/.exec(value);
+ if(!m||m[0]!==value)return NaN;
+ const canonical=m[1]+'.'+(m[2]||'').slice(0,3).padEnd(3,'0')+'Z',at=Date.parse(canonical);
+ return Number.isFinite(at)&&new Date(at).toISOString()===canonical?at:NaN;
+}
 export async function encodeRow(date,text,savedAt,now=Date.now()){
   if(!dayOK(date)||!Number.isSafeInteger(savedAt)||savedAt<0||savedAt>now||kstDay(savedAt)!==date)fail('DATE_INVALID');
   const bytes=exactUtf8(text);if(!bytes.length||bytes.length>MAX_BYTES)fail('SIZE_INVALID');
@@ -24,8 +33,8 @@ export async function encodeRow(date,text,savedAt,now=Date.now()){
 async function decodeRow(row,now,expectedStatus){
   if(!Array.isArray(row)||row.length<7||row.length>HEADER.length||row.some(v=>typeof v!=='string'))fail('ROW_INVALID');
   const [date,status,ts,size,hash,count,...parts]=row;
-  const savedAt=Date.parse(ts);
-  if(!dayOK(date)||!Number.isFinite(savedAt)||new Date(savedAt).toISOString()!==ts||savedAt<0||savedAt>now||kstDay(savedAt)!==date)fail('DATE_INVALID');
+  const savedAt=parseArchiveTimestamp(ts);
+  if(!dayOK(date)||!Number.isFinite(savedAt)||savedAt<0||savedAt>now||kstDay(savedAt)!==date)fail('DATE_INVALID');
   if(status!==expectedStatus)fail('STATUS_INVALID');
   if(!/^[1-9]\d*$/.test(size)||Number(size)>MAX_BYTES||!/^\d+$/.test(count)||Number(count)<1||Number(count)>MAX_PARTS||String(Number(count))!==count||!/^[a-f0-9]{64}$/.test(hash))fail('MANIFEST_INVALID');
   const n=Number(count);if(parts.length<n||parts.slice(0,n).some(p=>!p.length||p.length>PART_LIMIT)||parts.slice(n).some(Boolean))fail('PART_INVALID');

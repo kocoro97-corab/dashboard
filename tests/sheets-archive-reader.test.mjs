@@ -31,3 +31,7 @@ test('list does not invoke body fetch; pending collision remains held',async()=>
 test('legacy selection never loads sheet body',async()=>{
  const {reader,calls}=fixture();const combined=createCombinedArchiveReader({legacy:legacy(['2026-12-02']),sheets:reader});assert.equal((await combined({mode:'date',date:'2026-12-02'})).report.content,'legacy');assert.equal(calls.length,2);
 });
+
+for(const ts of ['2026-12-03T01:59:59Z','2026-12-03T01:59:59+00:00','2026-12-03T01:59:59.000123+00:00'])test('manifest and selected row accept the same valid UTC writer syntax: '+ts,async()=>{
+ const data=[...row];data[2]=ts;const {reader,calls}=fixture({data});const out=await reader({mode:'latest'});assert.equal(out.success,true);assert.equal(out.report.content,content);assert.equal(out.report.contentSha256,data[4]);assert.equal(calls.length,3);assert.equal(data[2],ts);
+});

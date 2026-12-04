@@ -1,5 +1,5 @@
 // Local candidate. Only invoke inside the existing authenticated private reader route.
-import {HEADER, verifyRow} from './sheets-archive-contract.mjs';
+import {HEADER, verifyRow, parseArchiveTimestamp} from './sheets-archive-contract.mjs';
 const ID=/^[A-Za-z0-9_-]{20,128}$/;
 const dayOK=d=>typeof d==='string'&&/^20[2-9]\d-\d{2}-\d{2}$/.test(d)&&Number.isFinite(Date.parse(d+'T00:00:00Z'))&&new Date(d+'T00:00:00Z').toISOString().slice(0,10)===d;
 const stages=new Set(['TOKEN','KEY_IMPORT','TOKEN_SIGN','TOKEN_REQUEST','TOKEN_RESPONSE','LIST','MEDIA','SHEET_DRIVE_METADATA','SHEETS_INDEX','SHEETS_BODY']);
@@ -23,8 +23,8 @@ function strings(row,width){
 function metadataOK(s,tab,sheetId){return s?.properties?.sheetId===sheetId&&s.properties.title===tab&&s.properties.gridProperties?.rowCount===91&&s.properties.gridProperties?.columnCount===18}
 function block(s,start){const matches=s.data?.filter(d=>(d.startRow??0)===start&&(d.startColumn??0)===0)??[];requireOK(matches.length===1);return matches[0].rowData??[]}
 function manifest(row,today,now){
- const [date,status,ts,size,hash,count]=row;const at=Date.parse(ts);
- requireOK(dayOK(date)&&date<=today&&Number.isFinite(at)&&new Date(at).toISOString()===ts&&at>=0&&at<=now&&new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul'}).format(new Date(at))===date);
+ const [date,status,ts,size,hash,count]=row;const at=parseArchiveTimestamp(ts);
+ requireOK(dayOK(date)&&date<=today&&Number.isFinite(at)&&at>=0&&at<=now&&new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul'}).format(new Date(at))===date);
  requireOK(['PENDING','VERIFIED'].includes(status)&&/^[1-9]\d*$/.test(size)&&Number(size)<=280000&&/^[a-f0-9]{64}$/.test(hash)&&/^(?:[1-9]|1[0-2])$/.test(count));
 }
 // Fixed 91x18 grid includes header + up to 90 rows. Never read unbounded columns.
