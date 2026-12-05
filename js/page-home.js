@@ -74,6 +74,7 @@ DashboardPages.register('home',()=>{
   const style=dir(m.delta??null);if(card.value.className!==style)card.value.className=style;
  }
  function render(view,ctx){
+  savedCloseUnmount?.refresh?.();
   if(!view)return;
   const region=effective(),marketPolicy=policy(),now=Date.now();
   setText(view.querySelector('.homev4-title'),(region==='KR'?'한국장':'미국장')+' 중심 · 핵심 지수');
@@ -124,11 +125,14 @@ DashboardPages.register('home',()=>{
    bottom.append(summary,assets);
    const actions=node('div',null,'homev4-actions');for(const [label,path] of [['시장 상세','market'],['산업·테마','sectors'],['투자전략','strategy']])actions.append(act(label,path));
    view.append(top,editor,main,node('p','보조 지표 · 다른 시장의 최근 수신값','homev4-muted'),support,bottom,actions);
+   savedCloseUnmount?.();
+   savedCloseUnmount=root.MyInvestKrxSavedClosePanel?.mount(view);
    viewRef=view;
   },
   refresh:(ctx,force)=>ctx.market(force,requested(),{homeOnly:true}),
   update(view,ctx){ctxRef=ctx;render(view,ctx)}
  });
+ let savedCloseUnmount;
  function requested(){
   const region=effective(),cards=[...policy().display(region,preferences),...policy().SECONDARY[region]].map(([id])=>id);
   const core=region==='KR'?['^KS11','^KQ11']:['^GSPC','^IXIC'];
@@ -144,7 +148,7 @@ DashboardPages.register('home',()=>{
    const ids=requested();
    return ctx.resumeMarket(ids).then(()=>{if(active&&ctxRef===ctx)render(viewRef,ctx)});
   },
-  unmount(){active=false;if(timer!==null){clearTimeout(timer);timer=null}ctxRef=null;editing=false;draft=null;preferences=null;lastEditorKey=null;legacy.unmount()},
+  unmount(){savedCloseUnmount?.();savedCloseUnmount=null;active=false;if(timer!==null){clearTimeout(timer);timer=null}ctxRef=null;editing=false;draft=null;preferences=null;lastEditorKey=null;legacy.unmount()},
   getStatus:()=>({...legacy.getStatus(),market:effective(),scope})
  };
 });

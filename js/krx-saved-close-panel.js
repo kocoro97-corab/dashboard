@@ -1,0 +1,138 @@
+(function(root){
+ 'use strict';
+ const endpoint='https://myinvest-v2-dev-relay.kocoro97.workers.dev/api';
+ const names=Object.freeze({'^KS11':'코스피','^KQ11':'코스닥'});
+ // This is the public portion of the same bounded schedule as the KRX pilot.
+ const schedule={"verified":true,"market":"KR","zone":"Asia/Seoul","venue":"KRX","version":"krx-dec26-regular-v1","evidenceRef":"krx-kind-notice-11637","observedAt":1796320020000,"validUntil":1798729200000,"from":"2026-12-03","through":"2026-12-31","days":[{"day":"2026-12-03","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-04","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-05","status":"closed"},{"day":"2026-12-06","status":"closed"},{"day":"2026-12-07","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-08","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-09","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-10","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-11","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-12","status":"closed"},{"day":"2026-12-13","status":"closed"},{"day":"2026-12-14","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-15","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-16","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-17","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-18","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-19","status":"closed"},{"day":"2026-12-20","status":"closed"},{"day":"2026-12-21","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-22","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-23","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-24","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-25","status":"closed"},{"day":"2026-12-26","status":"closed"},{"day":"2026-12-27","status":"closed"},{"day":"2026-12-28","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-29","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-30","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-31","status":"closed"}]};
+ const date=d=>typeof d==='string'&&/^20\d\d-\d\d-\d\d$/.test(d)&&Number.isFinite(Date.parse(d))&&new Date(d).toISOString().slice(0,10)===d;
+ const kst=t=>new Date(t+9*3600000).toISOString().slice(0,10);
+ const bind=()=>root.MYINVEST_TRANSPORT_CONFIG;
+ const token=()=>typeof LS==='function'?LS('invest_session_token'):null;
+ const stage=()=>root.DevelopmentSession?.getStatus()?.state;
+ const visible=()=>root.document?.hidden!==true&&root.document?.visibilityState!=='hidden';
+ const eligible=()=>{
+  const c=bind(),loc=root.location;
+  return !!(loc?.origin==='https://kocoro97-corab.github.io'&&['/dashboard-v2-dev/','/dashboard-v2-dev/index.html'].includes(loc.pathname)&&
+    !loc.search&&c?.mode==='relay'&&c.devSession===true&&c.persistentRelay===true&&c.endpoint===endpoint&&c.connectionPending!==true);
+ };
+ const validSession=()=>eligible()&&/^[a-fA-F0-9]{64}$/.test(token()||'')&&
+  ['VERIFIED','VERIFYING','RETRYING'].includes(stage())&&(typeof sessionLeftMs!=='function'||sessionLeftMs()>0);
+ const valid=()=>visible()&&validSession();
+ const startAllowed=()=>valid()&&stage()==='VERIFIED';
+ // Only completed responses. No second request scheduler, persistence, or cross-session fallback.
+ let saved=null,manualDay=null,owner=null,config=null;
+ let publicationMinute=null,publication=null;
+ const publishedAt=now=>{const minute=Math.floor(now/60000);if(publicationMinute!==minute){publicationMinute=minute;publication=root.MYInvestKrCompletedSessionCalendarV1?.lastOfficialPublication?.({now,schedule,requiredFrom:schedule.from})??null;}return publication;};
+ const clear=()=>{saved=null;manualDay=null;owner=null;config=null;};
+ function scope(){
+  if(!validSession()){clear();return false;}
+  if(!visible()){saved=null;return false;}
+  const t=token(),c=bind();
+  if(t!==owner||c!==config){clear();owner=t;config=c;}
+  if(saved&&Date.now()>=saved.until)saved=null;
+  return true;
+ }
+ const authEvents=['myinvest:development-session','focus','pageshow','storage'];
+ for(const e of authEvents)root.addEventListener?.(e,scope);
+ root.addEventListener?.('pagehide',()=>{saved=null;});
+ root.document?.addEventListener?.('visibilitychange',scope);
+ function mount(view){
+  if(!view||!eligible()||typeof root.DashboardTransport?.post!=='function')return ()=>{};
+  const el=(tag,text)=>{const n=document.createElement(tag);if(text)n.textContent=text;return n;};
+  const panel=el('details'),summary=el('summary','코스피·코스닥 공식 마감값 (KRX)'),label=el('label','거래일 '),input=el('input');
+  input.type='date';
+  const at=Date.now(),published=publishedAt(at);
+  scope();
+  const releasedDay=()=>publishedAt(Date.now())?.tradingDay??'';
+  let autoDay=published?.tradingDay??'';
+  input.max=autoDay||kst(at);
+  input.value=(date(manualDay)&&manualDay<=input.max?manualDay:null)??autoDay;
+  label.append(input);
+  const button=el('button','저장자료 조회');button.type='button';
+  const state=el('p',published?'정규장 공식 마감값만 표시합니다. 장중 지수와 별도입니다.':'공식 공개일을 확인할 수 없습니다. 거래일을 직접 선택하세요.');
+  state.setAttribute('aria-live','polite');
+  const automatic=el('button','최근 공개일로');automatic.type='button';
+  panel.append(summary,label,button,state,automatic);view.append(panel);
+  let alive=true,controller=null,timer=null,initialToken=token(),initialConfig=bind();
+  const syncButton=()=>{button.disabled=!startAllowed()||!!controller||!date(input.value)||input.value>input.max;};
+  const cancel=()=>{
+   if(timer!==null){root.clearTimeout(timer);timer=null;}
+   const c=controller;controller=null;c?.abort();syncButton();
+  };
+  const wipe=()=>{cancel();state.textContent='거래일을 선택해 저장자료를 조회하세요.';};
+  function draw(items,day){
+   state.replaceChildren(...items.map(i=>el('span',i.status==='stored'?
+    names[i.indexId]+' '+Number(i.closeValue).toLocaleString('ko-KR',{maximumFractionDigits:4})+' · '+day+' KRX 마감 ':
+    names[i.indexId]+(i.status==='missing'?' 저장자료 없음 ':' 저장자료 미확인 '))));
+  }
+  function readMemory(){
+   if(scope()&&date(input.value)&&input.value<=input.max&&saved?.day===input.value){
+    draw(saved.items,saved.day);return true;
+   }
+   return false;
+  }
+  function refreshPublication(force=false){
+   if(!alive||!visible())return;
+   const nextDay=releasedDay(),max=nextDay||kst(Date.now());
+   input.max=max;
+   let changed=nextDay!==autoDay||force||(input.value&&input.value>max);
+   if(manualDay&&manualDay>max){manualDay=null;changed=true;}
+   autoDay=nextDay;
+   const chosen=manualDay??autoDay;
+   if(changed&&input.value!==chosen){wipe();input.value=chosen;if(!readMemory()&&!chosen)state.textContent='공식 공개일을 확인할 수 없습니다. 거래일을 직접 선택하세요.';}
+   syncButton();
+  }
+  function sessionChanged(){
+   if(!scope()||initialToken!==token()||initialConfig!==bind()){
+    wipe();initialToken=token();initialConfig=bind();
+    refreshPublication(true);
+   }else refreshPublication();
+  }
+  function hide(){saved=null;wipe();}
+  const onVisibility=()=>visible()?sessionChanged():hide();
+  const select=()=>{wipe();saved=null;if(scope()){manualDay=date(input.value)&&input.value<=input.max?input.value:null;refreshPublication(!manualDay);}};
+  const autoSelect=()=>{if(!scope())return;manualDay=null;refreshPublication(true);};
+  for(const e of authEvents)root.addEventListener(e,sessionChanged);
+  root.addEventListener('myinvest:cancel-reads',wipe);
+  root.addEventListener('pagehide',hide);document.addEventListener('visibilitychange',onVisibility);
+  input.addEventListener('change',select);automatic.addEventListener('click',autoSelect);sessionChanged();readMemory();
+  const read=async()=>{
+   if(!alive||controller||!startAllowed())return;
+   refreshPublication();
+   const t=token(),c=bind(),day=input.value;
+   if(!date(day)||day>input.max){state.textContent='거래일을 확인하세요.';return;}
+   if(readMemory())return;
+   const run=new AbortController();controller=run;syncButton();
+   state.textContent='공식 마감 저장자료 확인 중…';
+   const current=()=>alive&&controller===run&&panel.isConnected&&token()===t&&bind()===c&&valid()&&input.value===day;
+   timer=root.setTimeout(()=>{if(controller!==run)return;const report=current();cancel();if(report)state.textContent='저장자료 조회 시간 초과 · 다시 조회하세요.';},25000);
+   try{
+    const res=await root.DashboardTransport.post({action:'krxSavedClose',token:t,tradingDay:day,indexIds:['^KS11','^KQ11']},{signal:run.signal,waitForCooldown:false});
+    if(!current())return;
+    const data=await res.json();
+    if(!current())return;
+    if(!res.ok||data?.success!==true||!Array.isArray(data.items)||data.items.length!==2||new Set(data.items.map(x=>x?.indexId)).size!==2)throw Error();
+    const items=data.items.map(i=>{
+     if(!Object.hasOwn(names,i?.indexId)||!['stored','missing','invalid'].includes(i.status))throw Error();
+     if(i.status!=='stored')return {indexId:i.indexId,status:i.status};
+     if(i.market!=='KR'||i.tradingDay!==day||i.session!=='REGULAR_CLOSE'||i.provider!=='KRX'||i.unit!=='INDEX_POINTS'||
+       !Number.isSafeInteger(i.revision)||i.revision<1||!Number.isSafeInteger(i.closeAt)||i.closeAt<1||i.closeAt>Date.now()||kst(i.closeAt)!==day||
+       typeof i.closeValue!=='string'||!/^\d{1,12}(?:\.\d{1,12})?$/.test(i.closeValue)||Number(i.closeValue)<=0)throw Error();
+     return {indexId:i.indexId,status:'stored',closeValue:i.closeValue};
+    });
+    if(!scope()||!current())return;
+    const count=items.filter(i=>i.status==='stored').length;
+    if(count&&!items.some(i=>i.status==='invalid'))saved={day,items,until:Date.now()+(count===2?60000:15000)};
+    draw(items,day);
+   }catch{if(current())state.textContent='공식 마감 저장자료를 조회할 수 없습니다.';}
+   finally{if(controller===run){if(timer!==null)root.clearTimeout(timer);timer=null;controller=null;syncButton();}}
+  };
+  button.addEventListener('click',read);
+  const close=()=>{alive=false;for(const e of authEvents)root.removeEventListener(e,sessionChanged);
+   root.removeEventListener('myinvest:cancel-reads',wipe);root.removeEventListener('pagehide',hide);
+   document.removeEventListener('visibilitychange',onVisibility);cancel();panel.remove();};
+  close.refresh=()=>refreshPublication();
+  return close;
+ }
+ root.MyInvestKrxSavedClosePanel=Object.freeze({mount});
+})(globalThis);
