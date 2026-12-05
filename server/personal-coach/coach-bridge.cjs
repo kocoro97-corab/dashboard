@@ -128,4 +128,4 @@ function createCoachBridge({ledger,authenticate,resolveAccount,authorize,readFac
 // Keep actual-fill preference, risk ceilings and corrected V6 comparisons callable
 // by the authorized host. They have their own independent evidence gates; do not
 // expose raw inputs to the browser or treat their outputs as execution instructions.
-module.exports=Object.freeze({completeEpisodes,createCoachBridge,buildPersonalEvidence,compareDeclaredPreference,sizeLongCandidate,compareStrategy:compare});
+module.exports=Object.freeze({completeEpisodes,episodesFromAnalysis,createCoachBridge,buildPersonalEvidence,compareDeclaredPreference,sizeLongCandidate,compareStrategy:compare});

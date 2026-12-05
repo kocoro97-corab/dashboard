@@ -34,12 +34,14 @@ function available(){
 }
 // Verified originals stay in this tab's live session memory until explicit
 // refresh or session teardown. No age timer or publication-time refresh.
-const shared=new Map();let sharedScope=null;
-function clearSessionCache(){shared.clear();sharedScope=null}
+const shared=new Map(),mounted=new Set();let sharedScope=null;
+function clearSessionCache(){shared.clear();sharedScope=null;for(const invalidate of mounted)invalidate()}
+function authorizedToken(token){return available()&&typeof token==='string'&&/^[a-f0-9]{64}$/i.test(token)&&!(typeof root.sessionLeftMs==='function'&&root.sessionLeftMs()<=0)}
+function scopeMatches(scope,token){const cfg=root.MYINVEST_TRANSPORT_CONFIG;return !!scope&&authorizedToken(token)&&scope.token===token&&scope.config===cfg&&scope.transport===root.DashboardTransport&&scope.endpoint===cfg?.endpoint&&scope.privateEndpoint===root.MYINVEST_PRIVATE_BRIEFING_RELAY?.endpoint}
 function scopeFor(token){
  const cfg=root.MYINVEST_TRANSPORT_CONFIG,relay=root.MYINVEST_PRIVATE_BRIEFING_RELAY,endpoint=cfg?.endpoint,privateEndpoint=relay?.endpoint;
- if(!available()||typeof token!=='string'||!/^[a-f0-9]{64}$/i.test(token)||typeof root.sessionLeftMs==='function'&&root.sessionLeftMs()<=0){clearSessionCache();return null}
- if(sharedScope&&(sharedScope.token!==token||sharedScope.config!==cfg||sharedScope.transport!==root.DashboardTransport||sharedScope.endpoint!==endpoint||sharedScope.privateEndpoint!==privateEndpoint))clearSessionCache();
+ if(!authorizedToken(token)){clearSessionCache();return null}
+ if(sharedScope&&!scopeMatches(sharedScope,token))clearSessionCache();
  return sharedScope||(sharedScope={token,config:cfg,transport:root.DashboardTransport,endpoint,privateEndpoint});
 }
 function cachedReport(token,key){if(!scopeFor(token))return null;return shared.get(key)||null}
@@ -50,7 +52,7 @@ function retainReport(token,key,checked){
  while(shared.size>MAX_DATES+1)shared.delete(shared.keys().next().value);
 }
 root.addEventListener?.('pagehide',clearSessionCache);
-root.addEventListener?.('storage',event=>{if(event.key===null||event.key==='invest_session_token')clearSessionCache()});
+root.addEventListener?.('storage',event=>{if([null,'invest_session_token','myinvest_v2_dev:invest_session_token'].includes(event.key))clearSessionCache()});
 root.addEventListener?.('myinvest:development-session',()=>{
  if(['SIGNED_OUT','ENDED','PASSWORD_CHANGE_REQUIRED'].includes(root.DevelopmentSession?.getStatus?.().state))clearSessionCache();
  else scopeFor(typeof LS==='function'?LS('invest_session_token'):null);
@@ -111,12 +113,16 @@ function mount(host){
      if(failureCode)status.textContent+=' ['+safeCode(failureCode)+']'+(lastReadMs===null?'':' · '+(lastReadMs/1000).toFixed(1)+'초');
    }
  }
+ function invalidate(){
+   if(closed)return;
+   sequence++;const previous=pending;pending=null;previous?.cancel('SESSION_CHANGED');
+   records=[];recordsToken=null;current=null;verifiedToken=null;selected='';failureCode='SESSION_CHANGED';lastReadMs=null;show();
+ }
  function refresh(date,{reuse=false}={}){
    if(closed)return Promise.resolve(null);
    if(date!==undefined&&!validDay(date))return Promise.resolve({ok:false,code:'INVALID_DATE'});
    const token=sessionToken(),key=date||'latest';
-   const connected=available(),authorized=typeof token==='string'&&/^[a-f0-9]{64}$/i.test(token);
-   scopeFor(token);
+   const connected=available(),requestScope=scopeFor(token),authorized=!!requestScope;
    if(pending&&connected&&authorized&&pending.token===token&&pending.key===key)return pending.promise;
    if(pending){const previous=pending;pending=null;previous.cancel('READ_CANCELLED')}
    ++sequence;current=null;verifiedToken=null;failureCode='';lastReadMs=null;
@@ -127,7 +133,7 @@ function mount(host){
    const cached=reuse?cachedReport(token,key):null;
    if(cached){records=cached.dates;recordsToken=token;current=cached.report;verifiedToken=token;selected=date||current.date;show();return Promise.resolve({ok:true,code:'OK',reused:true})}
    // A deliberate refresh supersedes the previously verified snapshot.
-   if(!reuse)clearSessionCache();
+   if(!reuse)shared.clear();
    // Bound the entire UI wait, including the shared queue, response body and hash.
    // Cancelling the browser consumer never releases an already leased physical
    // relay slot early; transport.js keeps that lease until its own completion.
@@ -135,7 +141,7 @@ function mount(host){
    let cancelResolve;const cancelled=new Promise(resolve=>{cancelResolve=resolve});
    const job={key,token,promise:null,cancel(code){cancelResolve({code});controller.abort()}};
    pending=job;show();status.textContent='비공개 원문 조회 대기·서버 응답 중… (최대 25초)';
-   const active=()=>!closed&&pending===job&&id===sequence&&token===sessionToken()&&available()&&!controller.signal.aborted;
+   const active=()=>!closed&&pending===job&&id===sequence&&token===sessionToken()&&sharedScope===requestScope&&scopeMatches(requestScope,token)&&!controller.signal.aborted;
    const input={action:ACTION,token,mode:date?'date':'latest'};if(date)input.date=date;
    const timer=root.setTimeout(()=>job.cancel('PRIVATE_BRIEFING_TIMEOUT'),READ_DEADLINE_MS);
    const perform=async()=>{
@@ -154,19 +160,19 @@ function mount(host){
    };
    job.promise=Promise.race([cancelled,perform()]).then(result=>{
      if(closed||pending!==job||id!==sequence)return null;
-     pending=null;lastReadMs=elapsed(start);
-     if(token!==sessionToken()||!available()){records=[];recordsToken=null;selected='';failureCode='SESSION_CHANGED';show();return {ok:false,code:failureCode}}
+     pending=null;const readMs=elapsed(start);lastReadMs=readMs;
+     if(token!==sessionToken()||sharedScope!==requestScope||!scopeMatches(requestScope,token)){clearSessionCache();failureCode='SESSION_CHANGED';show();return {ok:false,code:failureCode}}
      const checked=result.checked;
      if(checked){retainReport(token,key,checked);records=checked.dates;recordsToken=token;current=checked.report;verifiedToken=current?token:null;selected=date||current?.date||records[0]||'';failureCode=current?'':'PRIVATE_BRIEFING_NOT_FOUND'}
-     else{clearSessionCache();failureCode=safeCode(result.code);if(['AUTH_REQUIRED','PRIVATE_BRIEFING_FORBIDDEN','SESSION_CHANGED'].includes(failureCode)){records=[];recordsToken=null;selected=''}}
+     else{clearSessionCache();lastReadMs=readMs;failureCode=safeCode(result.code);if(['AUTH_REQUIRED','PRIVATE_BRIEFING_FORBIDDEN','SESSION_CHANGED'].includes(failureCode)){records=[];recordsToken=null;selected=''}}
      show();return {ok:!!current,code:failureCode||'OK'};
    }).finally(()=>root.clearTimeout(timer));
    return job.promise;
  }
- function destroy(){closed=true;sequence++;const previous=pending;pending=null;previous?.cancel('READ_CANCELLED');records=[];recordsToken=null;current=null;verifiedToken=null;selected='';failureCode='';content.textContent='';reader.replaceChildren();source.open=false;metadata.textContent='';host.replaceChildren()}
- function statusInfo(){const ready=!!current&&verifiedToken===sessionToken()&&available();return {ready,latest:ready&&current.date===records[0],connected:available(),private:true,loading:!!pending,lastReadMs}}
+ function destroy(){mounted.delete(invalidate);closed=true;sequence++;const previous=pending;pending=null;previous?.cancel('READ_CANCELLED');records=[];recordsToken=null;current=null;verifiedToken=null;selected='';failureCode='';content.textContent='';reader.replaceChildren();source.open=false;metadata.textContent='';host.replaceChildren()}
+ function statusInfo(){if((current||pending)&&!scopeMatches(sharedScope,sessionToken()))clearSessionCache();const ready=!!current&&verifiedToken===sessionToken()&&scopeMatches(sharedScope,sessionToken());return {ready,latest:ready&&current.date===records[0],connected:available(),private:true,loading:!!pending,lastReadMs}}
 
- show();
+ mounted.add(invalidate);show();
  return Object.freeze({refresh,refreshIfNeeded:date=>refresh(date,{reuse:true}),destroy,status:statusInfo});
 }
 const api=Object.freeze({mount,validate,verifyText,available,validDay,clearSessionCache});
