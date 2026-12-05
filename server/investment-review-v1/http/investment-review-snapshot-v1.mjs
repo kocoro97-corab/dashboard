@@ -1,5 +1,6 @@
 'use strict';
 // Host-owned read-only publication boundary. Not an HTTP route, no provider or DB writes.
+import {projectHoldingReview} from '../analysis/personal-coach/holding-review-view-v1.mjs';
 import {projectHabitReview} from '../analysis/personal-coach/habit-review-view-v1.mjs';
 import {equalFlatRecord as equal,validScope,validPin} from './review-web-primitives.mjs';
 const time=x=>Number.isSafeInteger(x)&&x>0;
@@ -16,14 +17,16 @@ function createInvestmentReviewSnapshot({resolveScope,authorize,readRevision,rea
  requireThat([resolveScope,authorize,readRevision,readSavedBundle,attestBundle,now].every(f=>typeof f==='function'));
  return async function read(session,{signal}={}){try{
  const t=now();requireThat(time(t)&&!signal?.aborted);const scope=structuredClone(await resolveScope(session));requireThat(validScope(scope)&&typeof scope.owner==='string'&&scope.owner.length>0&&scope.owner.length<=256&&id(scope.account)&&id(scope.generation));
- const allowed=async()=>!signal?.aborted&&equal(await resolveScope(session),scope)&&await authorize(scope.owner,scope.account,session)===true&&!signal?.aborted;
+ const live=()=>!signal?.aborted&&time(now())&&now()>=t&&(!Object.hasOwn(scope,'expiresAt')||now()<scope.expiresAt);
+ const allowed=async()=>live()&&equal(await resolveScope(session),scope)&&await authorize(scope.owner,scope.account,session)===true&&live()&&equal(await resolveScope(session),scope)&&live();
  requireThat(await allowed());const pin=structuredClone(await readRevision(scope.owner,scope.account,{signal}));requireThat(validPin(pin)&&/^[a-f0-9]{64}$/.test(pin.revision)&&time(pin.validUntil)&&pin.validUntil>t);
  const b=structuredClone(await readSavedBundle(scope.owner,scope.account,{asOf:t,revision:pin.revision,generation:scope.generation,signal}));requireThat(b?.source==='actual'&&equal(b.binding,{owner:scope.owner,account:scope.account,generation:scope.generation})&&b.revision===pin.revision&&time(b.validUntil)&&b.validUntil>t&&b.validUntil<=pin.validUntil);
  requireThat(await allowed()&&await attestBundle(scope.owner,scope.account,structuredClone(b),{revision:pin.revision,generation:scope.generation,signal})===true&&await allowed());
- const markets=rows(b.markets,2,x=>market(x,t));requireThat(new Set(markets.map(m=>m.market)).size===markets.length);const p=performance(b.performance,t),r=risk(b.risk,t);requireThat(!r||!r.plans.some(x=>x.quantity>0)||p!==null);const expiresAt=Math.min(b.validUntil,pin.validUntil,...markets.map(m=>m.expiresAt),p?.expiresAt??Infinity,r?.expiresAt??Infinity,...(r?.plans??[]).map(x=>x.validUntil));
+ const markets=rows(b.markets,2,x=>market(x,t));requireThat(new Set(markets.map(m=>m.market)).size===markets.length);const p=performance(b.performance,t),r=risk(b.risk,t);requireThat(!r||!r.plans.some(x=>x.quantity>0)||p!==null);const expiresAt=Math.min(b.validUntil,pin.validUntil,scope.expiresAt??Infinity,...markets.map(m=>m.expiresAt),p?.expiresAt??Infinity,r?.expiresAt??Infinity,...(r?.plans??[]).map(x=>x.validUntil));
  requireThat(await allowed()&&equal(await readRevision(scope.owner,scope.account,{signal}),pin)&&await allowed());const end=now();requireThat(time(end)&&end>=t&&end<expiresAt&&!signal?.aborted);
+ const holding=projectHoldingReview(b.holdingReview,end,pin.revision);
  const habits=projectHabitReview(b.habitReview,end,pin.revision);
- return {source:'actual',asOf:t,expiresAt,markets,performance:p,risk:r,...(habits?{habitReview:{source:habits.source,asOf:habits.asOf,expiresAt:habits.expiresAt,habits:habits.habits,comparisons:habits.comparisons}}:{})};
+ return {source:'actual',asOf:t,expiresAt,markets,performance:p,risk:r,...(holding?{holdingReview:{source:holding.source,asOf:holding.asOf,expiresAt:Math.min(holding.expiresAt,expiresAt),total:holding.total,items:holding.items}}:{}),...(habits?{habitReview:{source:habits.source,asOf:habits.asOf,expiresAt:habits.expiresAt,habits:habits.habits,comparisons:habits.comparisons}}:{})};
  }catch{return null;}};
 }
 export {createInvestmentReviewSnapshot};

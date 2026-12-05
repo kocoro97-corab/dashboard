@@ -1,7 +1,7 @@
 'use strict';
 // Read-only coaching analytics. Consumes independently authorized summaries;
 // never collects trades, matches lots, persists user data or executes orders.
-const {verifyInput}=require('./verify-input.cjs');
+const {verifyInput,verifyHoldings}=require('./verify-input.cjs');
 const DAY=86400000;
 const fmt=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'});
 const day=t=>fmt.format(t);
@@ -148,4 +148,15 @@ function createCoachPublisher({authenticate,authorize,readSummary,attest,now=Dat
   }catch{return empty();}
  };
 }
-module.exports=Object.freeze({createCoachPublisher,rules});
+// Reuse holding conditions without calculating or inventing a trade episode history.
+// Caller must independently attest the complete owned inventory and quote/context.
+function buildHoldingReview({holdings,coverage,asOf,validUntil,now=Date.now}={}){
+ try{
+  const t=now();if(!Number.isSafeInteger(t)||!Number.isSafeInteger(asOf)||asOf<=0||asOf>t||!Number.isSafeInteger(validUntil)||validUntil<=t||coverage?.complete!==true||!Number.isSafeInteger(coverage.asOf)||coverage.asOf<=0||coverage.asOf>asOf||t>=coverage.asOf+rules.quoteMaxMs)return null;
+  const rows=verifyHoldings(holdings,asOf),review=holdingReport([],rows,coverage,asOf);
+  const expiry=Math.min(validUntil,t+rules.displayMaxMs,coverage.asOf+rules.quoteMaxMs,...review.flatMap(h=>h.evidence.map(e=>e.asOf+(e.ref==='authorized-holding-quote'?rules.quoteMaxMs:rules.contextMaxMs))));
+  if(expiry<=now())return null;
+  return {asOf,expiresAt:expiry,total:rows.length,items:review.map(h=>({listingId:h.listingId,currency:h.currency,conditions:h.conditions}))};
+ }catch{return null;}
+}
+module.exports=Object.freeze({createCoachPublisher,rules,buildHoldingReview});

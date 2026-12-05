@@ -1,6 +1,7 @@
 // Node host candidate. Original V6 buildPlans and shared allocation are injected by the trusted host.
 // No browser invocation, order, provider, scheduler or storage provisioning.
 import {createStoredMarketPlanInputs} from './stored-market-plan-inputs-v1.mjs';
+import {projectHoldingReview} from '../analysis/personal-coach/holding-review-view-v1.mjs';
 import {projectHabitReview} from '../analysis/personal-coach/habit-review-view-v1.mjs';
 import {createReviewBundleProducer} from './review-bundle-producer-v1.mjs';
 import {equalEvidence as eq} from '../analysis/evidence-equality.mjs';
@@ -8,7 +9,7 @@ import {validScope,validPin} from '../http/review-web-primitives.mjs';
 const ck=x=>{if(!x)throw Error('PUBLICATION_UNAVAILABLE')};
 const bad=()=>({status:'unavailable',bundle:null});
 const time=x=>Number.isSafeInteger(x)&&x>0;
-export function createStoredReviewPublication({enabled=false,buildPlans,prepareSharedRisk,allocateSharedRisk,attestPublication,commitIfCurrent,...options}={}){
+export function createStoredReviewPublication({enabled=false,buildPlans,buildHoldingReview,prepareSharedRisk,allocateSharedRisk,attestPublication,commitIfCurrent,...options}={}){
  const {resolveScope,authorize,readRevision,readStoredInputs,composition,loadPublicScopes,readMarketRevision,now=Date.now}=options;
  ck(enabled===true&&[buildPlans,prepareSharedRisk,allocateSharedRisk,attestPublication,commitIfCurrent,resolveScope,authorize,readRevision,readStoredInputs,composition?.read,loadPublicScopes,readMarketRevision,now].every(f=>typeof f==='function'));
  return async function publish(session,{signal}={}){try{
@@ -23,6 +24,16 @@ export function createStoredReviewPublication({enabled=false,buildPlans,prepareS
   const select=createStoredMarketPlanInputs({...options,enabled:true,readStoredInputs:async(sess,opts)=>{ck(input===undefined&&await current());input=structuredClone(await readStoredInputs(sess,opts));return structuredClone(input)},composition:cachedComposition,loadPublicScopes:cachedScopes,now});
   const selected=await select(session,{signal});ck(['ready','performance-only'].includes(selected.status)&&await current());
   const habitReview=projectHabitReview(input.habitReview,now(),pin.revision);
+  // Private inputs already verified complete holdings against the FIFO ledger, with
+  // an independent attestHoldings callback. Never infer holdings from new candidates.
+  // The optional host callback must be the original read-only V1 holding rules.
+  let holdingReview=null;
+  const hf=input.planning?.facts;
+  if(typeof buildHoldingReview==='function'&&hf&&await current()){
+   try{const review=buildHoldingReview({holdings:structuredClone(hf.holdings),coverage:structuredClone(hf.holdingCoverage),asOf:hf.asOf,validUntil:Math.min(hf.expiresAt,pin.validUntil,s.expiresAt??Infinity),now});
+   if(review)holdingReview=projectHoldingReview({...review,source:'actual',revision:pin.revision},now(),pin.revision);}catch{holdingReview=null;}
+   ck(await current());
+  }
   const planning=selected.planning;let plans=[],allocationBasis=null;
   if(planning){ck(eq(planning.binding,s)&&planning.revision===pin.revision&&time(planning.validUntil)&&planning.validUntil>now()&&await marketsCurrent());
    const raw=input.planning;ck(raw&&eq(raw.analysis,input.performanceSnapshot.actual.analysis));
@@ -41,8 +52,9 @@ export function createStoredReviewPublication({enabled=false,buildPlans,prepareS
   const expiresAt=Math.min(pin.validUntil,selected.performance.expiresAt,planning?.validUntil??Infinity,s.expiresAt??Infinity,...plans.map(p=>p.validUntil),allocationBasis?planning.budget.validUntil:Infinity);
   ck(time(expiresAt)&&now()<expiresAt&&await current()&&await marketsCurrent());
   const coach={source:'actual',status:'ready',expiresAt,report:{plans,allocationBasis}};
-  const prepare=createReviewBundleProducer({enabled:true,resolveScope,authorize,readRevision,loadPublicScopes:cachedScopes,composition:cachedComposition,readCoach:async()=>structuredClone(coach),readPerformance:async()=>structuredClone(selected.performance),attestInputs:async(o,a,x)=>o===s.owner&&a===s.account&&eq(x.coach,coach)&&eq(x.performance,selected.performance)&&await current()&&await marketsCurrent()&&await attestPublication(o,a,structuredClone({inputs:x,planning,habitReview,marketPins:contexts.map(c=>({scope:c.scope,pin:c.pin}))}),{signal})===true,now});
+  const prepare=createReviewBundleProducer({enabled:true,resolveScope,authorize,readRevision,loadPublicScopes:cachedScopes,composition:cachedComposition,readCoach:async()=>structuredClone(coach),readPerformance:async()=>structuredClone(selected.performance),attestInputs:async(o,a,x)=>o===s.owner&&a===s.account&&eq(x.coach,coach)&&eq(x.performance,selected.performance)&&await current()&&await marketsCurrent()&&await attestPublication(o,a,structuredClone({inputs:x,planning,habitReview,holdingReview,marketPins:contexts.map(c=>({scope:c.scope,pin:c.pin}))}),{signal})===true,now});
   const result=await prepare(session,{signal});ck(result.status==='ready'&&eq(result.bundle.binding,{owner:s.owner,account:s.account,generation:s.generation})&&result.bundle.revision===pin.revision&&await current()&&await marketsCurrent()&&now()<result.bundle.validUntil);
+  if(holdingReview&&holdingReview.expiresAt>now())result.bundle.holdingReview=holdingReview;
   if(habitReview&&habitReview.expiresAt>now())result.bundle.habitReview=habitReview;
   // The existing authorized transactional host MUST compare account/session + all
   // market pins and expiry atomically with the write, not rely on preflight checks.
