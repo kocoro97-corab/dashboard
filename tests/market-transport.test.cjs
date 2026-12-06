@@ -389,3 +389,24 @@ test('home prioritizes the displayed market and FX without adding any provider r
  assert.deepEqual(await groups({homeOnly:true,homeRegion:'US'}),['^GSPC','^TNX','KRW=X','^KS11','^KQ11','CL=F']);
  assert.deepEqual(await groups({homeRegion:'US'}),['^KS11','^KQ11','^GSPC','^TNX','KRW=X','CL=F']);
 });
+
+test('home starts its existing NH futures batch after the primary lane and before slow auxiliary work',async()=>{
+ const f=setup(),started=[],events=[],timers=new Map();let release,finish;
+ const root=f.ctx.window;root.dispatchEvent=e=>events.push(e.type);
+ Object.assign(f.ctx,{Event,NHF:{k3:'A01'},hms:()=>'',renderCards(){},updateTickGauge(){},generateScenario(){},
+  setTimeout:(fn,ms)=>{timers.set(1,{fn,ms});return 1},clearTimeout:id=>timers.delete(id),
+  fillNaver:async (ids,found,onQuote)=>{started.push(ids.join(','));if(ids.includes('^TNX'))await new Promise(r=>release=r);
+   for(const id of ids){found.add(id);onQuote(id)}},
+  fillNH:(ids,opts)=>{started.push('NH:'+ids.join(','));assert.equal(opts.signal.aborted,false);return new Promise(r=>finish=r)},
+  fillQuotes:async ids=>assert.equal(ids.length,0)});
+ const result=f.ctx.refreshMarket(['^KS11','^KQ11','^TNX','KRW=X','k3'],{homeOnly:true,homeRegion:'KR'});
+ assert.deepEqual(started,['^KS11,^KQ11','NH:k3','KRW=X','^TNX']);
+ assert.equal(timers.get(1).ms,12000);
+ const before=events.length;
+ finish({ok:1,fail:0});
+ await new Promise(r=>setImmediate(r));
+ assert.ok(events.length>before,'the futures result signals a repaint before auxiliary work completes');
+ release();await result;
+ assert.equal(started.filter(x=>x==='NH:k3').length,1);
+ assert.equal(timers.size,0);
+});

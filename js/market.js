@@ -248,7 +248,7 @@ async function fillQuotes(list,onQuote=null,schedule=fn=>fn(),signal,isCurrent){
 // not block the existing Yahoo FX/global-futures fallback. Keep the same
 // four-slot cap for all Yahoo fallbacks combined.
 const quoteLane=s=>s?.endsWith('=X')||s==='DX-Y.NYB'?'fx':s?.endsWith('=F')?'futures':/^(?:\^KS11|\^KQ11|[0-9]{6}(?:\.(?:KS|KQ))?)$/.test(s)?'krEquity':'equity';
-async function refreshPublicQuoteLanes(want,onQuote,{includeFlow=true,forceFlow=false,signal,isCurrent,homeRegion}={}){
+async function refreshPublicQuoteLanes(want,onQuote,{includeFlow=true,forceFlow=false,signal,isCurrent,homeRegion,onPriorityStarted}={}){
  const groups={equity:[],krEquity:[],fx:[],futures:[]};
  for(const symbol of want)groups[quoteLane(symbol)].push(symbol);
  const current=publicReadScope(isCurrent),queue=[];let running=0;
@@ -263,11 +263,18 @@ async function refreshPublicQuoteLanes(want,onQuote,{includeFlow=true,forceFlow=
  // Home submits its displayed market and FX before the supporting market.
  // Same requests, same adapters and queue; the global market order is unchanged.
  const tasks=homeRegion==='KR'?[kr,fx,world,futures]:homeRegion==='US'?[world,fx,kr,futures]:[kr,world,fx,futures];
- const states=await Promise.allSettled(tasks.filter(([symbols,flow])=>symbols.length||flow).map(async([symbols,flow])=>{
+ const start=async([symbols,flow])=>{
+  if(!symbols.length&&!flow)return;
   const found=new Set();
   await fillNaver(symbols,found,onQuote,{includeFlow:flow,forceFlow,signal,isCurrent:current});
   if(current()&&!signal?.aborted)await fillQuotes(symbols.filter(s=>!found.has(s)),onQuote,schedule,signal,current);
- }));
+ };
+ const launched=[];
+ tasks.forEach((task,i)=>{
+  if(task[0].length||task[1])launched.push(start(task));
+  if(i===0)onPriorityStarted?.();
+ });
+ const states=await Promise.allSettled(launched);
  if(states.length&&states.every(x=>x.status==='rejected'))throw Error('PUBLIC_MARKET_LANES_UNAVAILABLE');
 }
 
@@ -312,20 +319,42 @@ async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,homeR
     const firstQuote=symbol=>{
      if(symbol)received.add(symbol);
      const lane=quoteLane(symbol);
-     if(visibleLanes.has(lane)||!current())return;
-     visibleLanes.add(lane);renderCards();updateTickGauge();
+     if((!homeOnly&&visibleLanes.has(lane))||!current())return;
+     visibleLanes.add(lane);
+     if(!homeOnly){renderCards();updateTickGauge();}
      if(typeof window.dispatchEvent==='function')window.dispatchEvent(new Event('myinvest:market-lane'));
     };
-    await refreshPublicQuoteLanes(due,firstQuote,{includeFlow:!resumeOnly&&!homeOnly,forceFlow:force,signal:gate?.signal,isCurrent:current,homeRegion:homeOnly&&!resumeOnly?homeRegion:null});
+    const requestedNH=dueFutures.filter(id=>NHF[id]), hasNH=requestedNH.length>0;
+    const daum=dueFutures.filter(id=>Object.hasOwn(FUT,id));
+    const none={ok:0,fail:0};
+    const readFutures=async()=>{
+      if(!current()||cooling())return {nh:none,fu:none};
+      const options={isCurrent:current,signal:gate?.signal};
+      const nh=hasNH?await fillNH(requestedNH,options):none;
+      if(!current()||cooling())return {nh,fu:none};
+      if(homeOnly&&nh.ok)firstQuote();
+      const fu=daum.length?await fillFutures(new Set(Object.keys(NQ)),daum,options):none;
+      if(homeOnly&&current()&&!cooling()&&fu.ok)firstQuote();
+      return {nh,fu};
+    };
+    const early=homeOnly&&!resumeOnly&&dueFutures.length>0;
+    let futureJob;
+    const startFutures=()=>{futureJob??=Promise.allSettled([readFutures()]);};
+    const publicJob=refreshPublicQuoteLanes(due,firstQuote,{includeFlow:!resumeOnly&&!homeOnly,forceFlow:force,signal:gate?.signal,isCurrent:current,homeRegion:homeOnly&&!resumeOnly?homeRegion:null,onPriorityStarted:early?startFutures:null});
+    let nh=none,fu=none;
+    if(early){
+      try{await publicJob;}finally{if(futureJob){
+        const [result]=await futureJob;
+        if(result.status==='fulfilled')({nh,fu}=result.value);
+        else if(current()&&!cooling())throw result.reason;
+      }}
+    }else{
+      await publicJob;
+      if(current()&&!cooling())({nh,fu}=await readFutures());
+    }
     if(!current())return;
     if(!visibleLanes.size&&want.some(c=>Q[c]))firstQuote();
     if(cooling())return {dataState:'degraded'};
-    const requestedNH=dueFutures.filter(id=>NHF[id]), hasNH=requestedNH.length>0;
-    const nh=hasNH?await fillNH(requestedNH,{isCurrent:current,signal:gate?.signal}):{ok:0,fail:0};if(!current())return;
-    if(cooling())return {dataState:'degraded'};
-    const daum=dueFutures.filter(id=>Object.hasOwn(FUT,id));
-    const fu=daum.length?await fillFutures(new Set(Object.keys(NQ)),daum,{isCurrent:current,signal:gate?.signal}):{ok:0,fail:0};
-    if(!current())return;
     if(!resumeOnly&&!homeOnly)await fillAuthorizedMarketSources(dueFutures.includes('k4'),current);
     if(!current())return;
     for(const id of due)if(!received.has(id)&&Q[id]&&Q[id].refreshFailed!==true)Q[id]={...Q[id],refreshFailed:true};

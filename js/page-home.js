@@ -139,8 +139,19 @@ DashboardPages.register('home',()=>{
   return [...new Set([...cards,...core,'^VIX','^SOX','KRW=X','^TNX'])].filter(id=>id!=='k4');
  }
  function tick(){if(!active)return;const delay=60000-Date.now()%60000+50;timer=setTimeout(()=>{if(active){const region=effective(),changed=scope==='AUTO'&&region!==lastRegion;lastRegion=region;render(viewRef,ctxRef);if(changed)void legacy.refresh(ctxRef,false).catch(()=>{});tick()}},delay)}
+ let lanePaint=null;
+ function showMarketLane(){
+  if(!active||lanePaint)return;
+  const ticket={};
+  lanePaint=ticket;
+  Promise.resolve().then(()=>{
+   if(lanePaint!==ticket)return;
+   lanePaint=null;
+   if(active&&viewRef&&ctxRef)render(viewRef,ctxRef);
+  });
+ }
  return {
-  mount(container,ctx){active=true;ctxRef=ctx;preferences=saved();editing=false;draft=null;lastEditorKey=null;lastRegion=effective();legacy.mount(container,ctx);tick()},
+  mount(container,ctx){active=true;ctxRef=ctx;preferences=saved();editing=false;draft=null;lastEditorKey=null;lastRegion=effective();legacy.mount(container,ctx);root.addEventListener?.('myinvest:market-lane',showMarketLane);tick()},
   refresh:(ctx,force)=>legacy.refresh(ctx,force),
   resume(ctx){
    if(!active)return;
@@ -148,7 +159,7 @@ DashboardPages.register('home',()=>{
    const ids=requested();
    return ctx.resumeMarket(ids).then(()=>{if(active&&ctxRef===ctx)render(viewRef,ctx)});
   },
-  unmount(){savedCloseUnmount?.();savedCloseUnmount=null;active=false;if(timer!==null){clearTimeout(timer);timer=null}ctxRef=null;editing=false;draft=null;preferences=null;lastEditorKey=null;legacy.unmount()},
+  unmount(){savedCloseUnmount?.();savedCloseUnmount=null;active=false;lanePaint=null;root.removeEventListener?.('myinvest:market-lane',showMarketLane);if(timer!==null){clearTimeout(timer);timer=null}ctxRef=null;editing=false;draft=null;preferences=null;lastEditorKey=null;legacy.unmount()},
   getStatus:()=>({...legacy.getStatus(),market:effective(),scope})
  };
 });
