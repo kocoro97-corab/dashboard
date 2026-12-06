@@ -1,6 +1,6 @@
 // Reuse original V6 episode assembler and report publisher. Host-only, opt-in.
 import {equalEvidence as eq} from '../analysis/evidence-equality.mjs';
-import {projectHabitReview} from '../analysis/personal-coach/habit-review-view-v1.mjs';
+import {projectHabitReview,breakdownFromReport} from '../analysis/personal-coach/habit-review-view-v1.mjs';
 const ck=x=>{if(!x)throw Error('HABIT_UNAVAILABLE')};
 export function createStoredHabitReview({enabled=false,episodesFromAnalysis,createCoachPublisher,resolveScope,authorize,readRevision,attestHabitEvidence,now=Date.now}={}){
  ck(enabled===true&&[episodesFromAnalysis,createCoachPublisher,resolveScope,authorize,readRevision,attestHabitEvidence,now].every(f=>typeof f==='function'));
@@ -16,6 +16,6 @@ export function createStoredHabitReview({enabled=false,episodesFromAnalysis,crea
   const proof=await attestHabitEvidence(s.owner,s.account,structuredClone({history:h,analysis:a,facts:f,input}),{revision:p.revision,signal});ck(proof===true&&await current());
   const publish=createCoachPublisher({authenticate:async()=>await current()?s.owner:null,authorize:async o=>o===s.owner&&await current(),readSummary:async()=>structuredClone(input),attest:async o=>o===s.owner&&await current(),now});
   const r=await publish(session);ck(r?.status==='ready'&&r.source==='actual'&&await current());
-  return projectHabitReview({source:'actual',revision:p.revision,asOf:r.asOf,expiresAt:r.expiresAt,habits:r.report.habits,comparisons:r.report.comparisons},now(),p.revision);
+  return projectHabitReview({source:'actual',revision:p.revision,asOf:r.asOf,expiresAt:r.expiresAt,habits:r.report.habits,comparisons:r.report.comparisons,breakdown:breakdownFromReport(r.report.periods,r.asOf)},now(),p.revision);
  }catch{return null;}};
 }

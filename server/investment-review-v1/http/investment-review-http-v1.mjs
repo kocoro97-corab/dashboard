@@ -16,8 +16,10 @@ async function parse(req,signal){
  const cancel=()=>{void reader.cancel().catch(()=>{});};signal.addEventListener('abort',cancel,{once:true});if(signal.aborted)cancel();
  try{while(true){const r=await reader.read();if(signal.aborted)throw Error('BODY');if(r.done)break;bytes+=r.value.byteLength;if(bytes>4096){cancel();throw Error('BODY');}parts.push(new Uint8Array(r.value));}const p=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(joinBytes(parts,bytes)));if(!exact(p,['action'])||p.action!==ACTION)throw Error('BODY');}finally{signal.removeEventListener('abort',cancel);reader.releaseLock();}
 }
-function createInvestmentReviewHttp({enabled=false,endpoint=ENDPOINT,origin=ORIGIN,resolveSession,authorize,readRevision,readSavedBundle,attestBundle,now=Date.now,timeoutMs=15000,maxConcurrent=4}={}){
+function createInvestmentReviewHttp({enabled=false,endpoint=ENDPOINT,origin=ORIGIN,resolveSession,authorize,readRevision,readSavedBundle,attestBundle,readHistoricalMarkets,attestHistoricalMarkets,readHistoricalHoldingBundle,attestHistoricalHoldingBundle,now=Date.now,timeoutMs=15000,maxConcurrent=4}={}){
  if(typeof enabled!=='boolean'||endpoint!==ENDPOINT||origin!==ORIGIN||![resolveSession,authorize,readRevision,readSavedBundle,attestBundle,now].every(f=>typeof f==='function')||!Number.isInteger(timeoutMs)||timeoutMs<1||timeoutMs>25000||!Number.isInteger(maxConcurrent)||maxConcurrent<1||maxConcurrent>16)throw Error('REVIEW_HTTP_CONFIG');
+ if(!((readHistoricalMarkets===undefined&&attestHistoricalMarkets===undefined)||(typeof readHistoricalMarkets==='function'&&typeof attestHistoricalMarkets==='function')))throw Error('REVIEW_HTTP_CONFIG');
+ if(!((readHistoricalHoldingBundle===undefined&&attestHistoricalHoldingBundle===undefined)||(typeof readHistoricalMarkets==='function'&&typeof attestHistoricalMarkets==='function'&&typeof readHistoricalHoldingBundle==='function'&&typeof attestHistoricalHoldingBundle==='function')))throw Error('REVIEW_HTTP_CONFIG');
  const headers={'Access-Control-Allow-Origin':origin,'Vary':'Origin','Cache-Control':'private, no-store','Referrer-Policy':'no-referrer','Content-Type':'application/json','X-Content-Type-Options':'nosniff'};
  const reply=(status,data)=>new Response(JSON.stringify(data),{status,headers});const fail=(status,code)=>reply(status,{success:false,code});let active=0;
  return async req=>{
@@ -39,12 +41,13 @@ function createInvestmentReviewHttp({enabled=false,endpoint=ENDPOINT,origin=ORIG
    if(!await allowed())return fail(403,'SCOPE_DENIED');
    // The public-facing snapshot receives no browser-controlled owner/account or revision.
    // Storage callbacks receive only server-resolved owner and account; never the token.
-   const read=createInvestmentReviewSnapshot({resolveScope:resolve,authorize:async(owner,account)=>!signal.aborted&&owner===initial.owner&&account===initial.account&&await authorize(initial,ACTION,ctx)===true&&!signal.aborted,readRevision,readSavedBundle,attestBundle,now});
+   const read=createInvestmentReviewSnapshot({resolveScope:resolve,authorize:async(owner,account)=>!signal.aborted&&owner===initial.owner&&account===initial.account&&await authorize(initial,ACTION,ctx)===true&&!signal.aborted,readRevision,readSavedBundle,attestBundle,readHistoricalMarkets,attestHistoricalMarkets,readHistoricalHoldingBundle,attestHistoricalHoldingBundle,now});
    const result=await read(null,{signal});
    if(!await allowed())return fail(403,'SCOPE_DENIED');const end=now();if(signal.aborted||!time(end)||end<start||end-start>=timeoutMs)return fail(503,'READ_EXPIRED');
    if(!result)return reply(200,{success:true,data:null});
    const expiresAt=Math.min(result.expiresAt,initial.expiresAt,start+30000);if(expiresAt<=end)return fail(503,'READ_EXPIRED');
-   const encoded=JSON.stringify({success:true,data:{...result,expiresAt}});if(new TextEncoder().encode(encoded).byteLength>2*1024*1024)return fail(503,'READ_RESPONSE_LIMIT');
+   const data={...result,expiresAt};if(data.historicalHoldingReview){const until=Math.min(data.historicalHoldingReview.expiresAt,expiresAt);if(until<=end)delete data.historicalHoldingReview;else data.historicalHoldingReview={...data.historicalHoldingReview,expiresAt:until};}
+   const encoded=JSON.stringify({success:true,data});if(new TextEncoder().encode(encoded).byteLength>2*1024*1024)return fail(503,'READ_RESPONSE_LIMIT');
    if(signal.aborted)return fail(400,'REQUEST_CANCELLED');return new Response(encoded,{status:200,headers});
   }catch{return fail(503,'READ_UNAVAILABLE');}finally{active--;}})();
   try{return await Promise.race([work,new Promise(resolve=>{timer=setTimeout(()=>{ctrl.abort();resolve(fail(503,'READ_TIMEOUT'));},timeoutMs);})]);}finally{clearTimeout(timer);req.signal.removeEventListener('abort',abort);}

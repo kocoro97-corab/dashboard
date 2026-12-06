@@ -9,7 +9,7 @@ const id=x=>typeof x==='string'&&/^[A-Za-z0-9._:-]{1,128}$/.test(x);
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const fail=()=>({status:'unavailable',performance:null,planning:null});
 const ck=x=>{if(!x)throw Error('PLAN_INPUT_UNAVAILABLE')};
-export function createStoredMarketPlanInputs({enabled=false,readStoredInputs,resolveScope,authorize,readRevision,generate,composition,loadPublicScopes,readMarketRevision,attestInventory,attestPlanBinding,buildPersonalEvidence,compareStrategy,attestActual,attestComparison,holdingMaxAgeMs,now=Date.now}={}){
+export function createStoredMarketPlanInputs({enabled=false,readStoredInputs,resolveScope,authorize,readRevision,generate,composition,loadPublicScopes,readMarketRevision,attestInventory,attestPlanBinding,buildPersonalEvidence,compareStrategy,attestActual,attestComparison,holdingMaxAgeMs,enableHoldingAddReview=false,now=Date.now}={}){
  if(enabled!==true||![readStoredInputs,resolveScope,authorize,readRevision,generate,composition?.read,loadPublicScopes,readMarketRevision,attestInventory,attestPlanBinding,buildPersonalEvidence,compareStrategy,attestActual,attestComparison,now].every(f=>typeof f==='function')||!time(holdingMaxAgeMs))throw Error('PLAN_INPUT_HOST_REQUIRED');
  return async function prepare(session,{signal}={}){try{
   const start=now(),s=structuredClone(await resolveScope(session));ck(time(start)&&s&&typeof s.owner==='string'&&s.owner.length>0&&s.owner.length<=256&&id(s.account)&&id(s.generation));
@@ -25,7 +25,7 @@ export function createStoredMarketPlanInputs({enabled=false,readStoredInputs,res
   const p=input.planning;if(!p)return await performanceOnly();
   ck(eq(p.analysis,input.performanceSnapshot.actual.analysis)&&p.facts?.revision===pin.revision&&time(p.facts.asOf)&&p.facts.asOf>=start&&p.facts.asOf<=now()&&time(p.facts.expiresAt)&&p.facts.expiresAt<=pin.validUntil);
   if(p.facts.expiresAt<=now())return await performanceOnly();
-  const select=createComposedMarketPlans({generate,composition,loadPublicScopes,readMarketRevision,readAccountRevision:async(o,a)=>await auth(o,a)?pin.revision:null,authorize:auth,attestInventory,attestPlanBinding,now,holdingMaxAgeMs});
+  const select=createComposedMarketPlans({generate,composition,loadPublicScopes,readMarketRevision,readAccountRevision:async(o,a)=>await auth(o,a)?pin.revision:null,authorize:auth,attestInventory,attestPlanBinding,enableHoldingAddReview,now,holdingMaxAgeMs});
   const result=await select({owner:s.owner,account:s.account,analysis:p.analysis,facts:p.facts,asOf:p.facts.asOf,revision:pin.revision},{signal});
   ck(await current()&&performance.expiresAt>now());
   if(result?.status!=='ready')return await performanceOnly();

@@ -11,7 +11,7 @@ const outputMoney=x=>Number.isSafeInteger(Number(x))?Number(x):null;
 async function buildPlans({owner,account,analysis,plans,evidence,preferences,holdings,heldPositions,authorize,attest,now,asOf,expiresAt}){
  if(plans==null)return [];
  if(!Array.isArray(plans)||plans.length>100||!Array.isArray(holdings)||!Array.isArray(heldPositions)||await authorize(owner,account)!==true)throw Error('PLAN_SCOPE');
- if(preferences!=null&&(!Array.isArray(preferences)||preferences.length>30||preferences.some(p=>!p||!['DAY','SWING','LONG'].includes(p.horizon)||!token(p.strategy))))throw Error('PLAN_PREFERENCE');
+ if(preferences!=null&&(!Array.isArray(preferences)||preferences.length>30||preferences.some(p=>!p||!['DAY','SWING','LONG'].includes(p.horizon)||!token(p.strategy)||p.currency!=null&&!['KRW','USD'].includes(p.currency)||p.marketRegime!=null&&(!token(p.marketRegime)||p.marketRegime==='UNKNOWN'))))throw Error('PLAN_PREFERENCE');
  let personal=null;
  if(evidence&&stamp(evidence.observedAt)&&evidence.observedAt<=asOf){personal=await buildPersonalEvidence({owner,account,input:{...evidence,analysis},authorize,attest,now});}
  const out=[],seen=new Set();
@@ -34,7 +34,7 @@ async function buildPlans({owner,account,analysis,plans,evidence,preferences,hol
   }
   let quantity=['conditional_ceiling','no_capacity'].includes(size?.status)?size.quantity:null;
   if(quantity!==null&&(outputMoney(size.plannedCostMinor)===null||outputMoney(size.modeledLossMinor)===null))quantity=null;
-  out.push({group,plan:{listingId:p.listingId,currency:p.currency,scope:p.scope,horizon:p.horizon,strategy:p.strategy,marketRegime:p.marketRegime,action:p.action,entryLowMinor:Number(lo),entryHighMinor:Number(hi),stopMinor:Number(stop),targetMinor:Number(target),condition:p.condition,invalidation:p.invalidation,reason:p.reason,observedAt:p.observedAt,validUntil:Math.min(p.validUntil,group?personal.validUntil:p.validUntil),preferenceMatch:preferences==null?null:preferences.some(x=>x.horizon===p.horizon&&x.strategy===p.strategy),historyN:group?.closedFills??null,historyReturn:group?Number(group.costWeightedReturnBps)/10000:null,quantity,plannedCostMinor:quantity===null?null:outputMoney(size.plannedCostMinor),modeledLossMinor:quantity===null?null:outputMoney(size.modeledLossMinor)}});
+  out.push({group,plan:{listingId:p.listingId,currency:p.currency,scope:p.scope,horizon:p.horizon,strategy:p.strategy,marketRegime:p.marketRegime,action:p.action,entryLowMinor:Number(lo),entryHighMinor:Number(hi),stopMinor:Number(stop),targetMinor:Number(target),condition:p.condition,invalidation:p.invalidation,reason:p.reason,observedAt:p.observedAt,validUntil:Math.min(p.validUntil,group?personal.validUntil:p.validUntil),preferenceMatch:preferences==null?null:preferences.some(x=>x.horizon===p.horizon&&x.strategy===p.strategy&&(x.currency==null||x.currency===p.currency)&&(x.marketRegime==null||x.marketRegime===p.marketRegime)),historyN:group?.closedFills??null,historyReturn:group?Number(group.costWeightedReturnBps)/10000:null,quantity,plannedCostMinor:quantity===null?null:outputMoney(size.plannedCostMinor),modeledLossMinor:quantity===null?null:outputMoney(size.modeledLossMinor)}});
  }
  if(await authorize(owner,account)!==true)throw Error('PLAN_EXPIRED');
  const finishedAt=now();

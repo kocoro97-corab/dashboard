@@ -11,7 +11,8 @@ export function createStoredReviewRefresh({enabled=false,createCoachRefresh,ledg
  // The host must distinguish confirmed missing/stale from unavailable, and
  // attest the entire input revision (account, market scopes, policies, expiry).
  async function state(session,s,signal){if(!await allowed(session,s,signal))return 'unavailable';const r=await readPublicationState(session,{scope:structuredClone(s),signal});return ['current','missing','stale'].includes(r?.status)&&await allowed(session,s,signal)?r.status:'unavailable';}
- async function verified(session,s,signal){if(!await allowed(session,s,signal))return fail();const r=await readSnapshot(session,{signal});if(r?.source!=='actual'||!time(r.expiresAt)||now()>=r.expiresAt||!await allowed(session,s,signal)||now()>=r.expiresAt)return fail();return {status:'ready',expiresAt:Math.min(r.expiresAt,s.expiresAt??Infinity)};}
+ async function verified(session,s,signal){if(!await allowed(session,s,signal))return fail();const r=await readSnapshot(session,{signal});// Historical-only reference may remain visible, but is never proof of current production.
+  if(r?.source!=='actual'||r.mode!==undefined||!time(r.expiresAt)||now()>=r.expiresAt||!await allowed(session,s,signal)||now()>=r.expiresAt)return fail();return {status:'ready',expiresAt:Math.min(r.expiresAt,s.expiresAt??Infinity)};}
  const runtime=createCoachRefresh({ledger,now,resolveScope,authorize,
   loadWork:async({signal}={})=>{const w=await loadWork({signal});if(w===null)return null;if(!w||!active)throw Error('WORK_UNAVAILABLE');const scope=structuredClone(w.scope),session=w.session,requiredEnd=w.requiredEnd,syncDue=w.syncDue;if(!await allowed(session,scope,signal))throw Error('WORK_UNAVAILABLE');active.scope=scope;active.session=session;return {session,scope:structuredClone(scope),requiredEnd,syncDue};},
   sync:async w=>{if(!await allowed(w.session,w.scope,w.signal))return fail();return sync(w);},

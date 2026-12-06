@@ -44,7 +44,10 @@ export function createStoredReviewPublication({enabled=false,buildPlans,buildHol
    // Independent source verification was already required by select; only these exact
    // original evidence and derived budget rows may reach the original sizing function.
    const attest=async(o,a,x)=>await authorized(o,a)&&(eq(x,actual)||!!shared&&source.some(p=>p.risk&&eq(x,p.risk)));
-   plans=await buildPlans({owner:s.owner,account:s.account,analysis:raw.analysis,plans:source,evidence:actual,holdings:raw.facts.holdings,heldPositions:raw.analysis.open,authorize:authorized,attest,now,asOf:planning.asOf,expiresAt:planning.validUntil});
+   // Reuse the validated, scoped declarations from the existing performance view.
+   // No user preference is inferred from past trades or from a browser-supplied score.
+   const preferences=selected.performance.preferences?.map(({currency,horizon,strategy,marketRegime})=>({currency,horizon,strategy,marketRegime}));
+   plans=await buildPlans({owner:s.owner,account:s.account,analysis:raw.analysis,plans:source,evidence:actual,preferences:preferences?.length?preferences:undefined,holdings:raw.facts.holdings,heldPositions:raw.analysis.open,authorize:authorized,attest,now,asOf:planning.asOf,expiresAt:planning.validUntil});
    const allocated=shared&&now()<shared.validUntil?allocateSharedRisk(plans,shared):null;
    if(allocated){plans=allocated;allocationBasis='shared-conditional';}
    else plans=plans.map(p=>({...p,quantity:null,plannedCostMinor:null,modeledLossMinor:null}));

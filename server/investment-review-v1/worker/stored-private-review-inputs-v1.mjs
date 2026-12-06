@@ -8,12 +8,17 @@ const requireThat=x=>{if(!x)throw Error('PRIVATE_INPUT_UNAVAILABLE');};
 const unavailable=()=>({status:'unavailable',performanceSnapshot:null,planning:null});
 const identity=x=>x&&typeof x.listingId==='string'&&/^(KR|US):[A-Z0-9._-]{1,24}:[A-Z0-9.-]{1,24}$/.test(x.listingId)&&x.currency===(x.listingId.startsWith('KR:')?'KRW':'USD')&&Number.isSafeInteger(x.quantity)&&x.quantity>0;
 const key=x=>JSON.stringify([x.listingId,x.currency]);
+// Optional declared preferences are not actual performance evidence. Accept only
+// exact, independently attested scoped declarations from the existing saved facts.
+function validPreferences(rows){
+ return Array.isArray(rows)&&rows.length<=30&&rows.every(p=>p&&typeof p==='object'&&!Array.isArray(p)&&Object.keys(p).length===4&&['KRW','USD'].includes(p.currency)&&['DAY','SWING','LONG'].includes(p.horizon)&&id(p.strategy)&&p.strategy!=='UNKNOWN'&&id(p.marketRegime)&&p.marketRegime!=='UNKNOWN')&&new Set(rows.map(p=>JSON.stringify([p.currency,p.horizon,p.strategy,p.marketRegime]))).size===rows.length;
+}
 function sameInventory(open,holdings){
  if(!Array.isArray(open)||!Array.isArray(holdings)||open.length!==holdings.length||open.length>10000||!open.every(identity)||!holdings.every(identity))return false;
  const m=new Map(open.map(x=>[key(x),x.quantity]));
  return m.size===open.length&&new Set(holdings.map(key)).size===holdings.length&&holdings.every(x=>m.get(key(x))===x.quantity);
 }
-export function createStoredPrivateReviewInputs({enabled=false,core,resolveScope,authorize,readRevision,readSavedFacts,attestPerformance,attestHoldings,attestBudget,prepareHabitReview,holdingMaxAgeMs,now=Date.now}={}){
+export function createStoredPrivateReviewInputs({enabled=false,core,resolveScope,authorize,readRevision,readSavedFacts,attestPerformance,attestHoldings,attestBudget,attestPreferences,prepareHabitReview,holdingMaxAgeMs,now=Date.now}={}){
  if(enabled!==true||![core?.analyze,resolveScope,authorize,readRevision,readSavedFacts,attestPerformance,attestHoldings,attestBudget,now].every(f=>typeof f==='function')||!Number.isSafeInteger(holdingMaxAgeMs)||holdingMaxAgeMs<=0)throw Error('PRIVATE_INPUT_HOST_REQUIRED');
  return async function read(session,{signal}={}){try{
   const t=now(),s=structuredClone(await resolveScope(session));
@@ -34,6 +39,12 @@ export function createStoredPrivateReviewInputs({enabled=false,core,resolveScope
   requireThat(await attestPerformance(s.owner,s.account,structuredClone(actual),ctx)===true&&await current());
   // Do not accept a separately supplied analysis, or fabricate labels for missing fills.
   const performanceSnapshot={source:'actual',revision:pin.revision,validUntil:p.validUntil,actual};
+  if(typeof attestPreferences==='function'&&validPreferences(saved.preferences)){
+   const preferenceEvidence={binding:{owner:s.owner,account:s.account},revision:pin.revision,validUntil:saved.validUntil,preferences:structuredClone(saved.preferences)};
+   let verified=false;try{verified=await attestPreferences(s.owner,s.account,structuredClone(preferenceEvidence),ctx)===true;}catch{/* optional data; preserve actual */}
+   requireThat(await current());
+   if(verified&&now()<saved.validUntil)performanceSnapshot.preferences=preferenceEvidence.preferences;
+  }
   // Only the exact same actual close-level cohort may reach the original comparison engine.
   if(saved.comparison&&eq(saved.comparison.actual,actual))performanceSnapshot.comparison=structuredClone(saved.comparison);
   let habitReview=null;
