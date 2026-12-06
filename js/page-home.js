@@ -129,7 +129,7 @@ DashboardPages.register('home',()=>{
    savedCloseUnmount=root.MyInvestKrxSavedClosePanel?.mount(view);
    viewRef=view;
   },
-  refresh:(ctx,force)=>ctx.market(force,requested(),{homeOnly:true}),
+  refresh:(ctx,force)=>ctx.market(force,requested(),{homeOnly:true,homeRegion:effective()}),
   update(view,ctx){ctxRef=ctx;render(view,ctx)}
  });
  let savedCloseUnmount;

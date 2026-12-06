@@ -373,3 +373,19 @@ test('session cleanup clears flow receipt and pending job before its late respon
  assert.equal(vm.runInContext('INV',f.ctx),null);assert.equal(vm.runInContext('FLOW_READ.token',f.ctx),undefined);
  assert.equal(vm.runInContext('FLOW_READ.pending',f.ctx),null);assert.equal(vm.runInContext('FLOW_READ.receivedAt',f.ctx),null);
 });
+
+test('home prioritizes the displayed market and FX without adding any provider requests',async()=>{
+ const symbols=['^KS11','^KQ11','^GSPC','KRW=X','^TNX','CL=F'];
+ const groups=async opts=>{
+  const f=setup(),seen=[];
+  Object.assign(f.ctx,{NHF:{},hms:()=>'',renderCards(){},updateTickGauge(){},generateScenario(){},
+   fillNaver:async (ids,found)=>{seen.push(...ids);ids.forEach(id=>found.add(id))},
+   fillQuotes:async ids=>assert.equal(ids.length,0)});
+  await f.ctx.refreshMarket(symbols,opts);
+  assert.deepEqual([...seen].sort(),[...symbols].sort());
+  return seen;
+ };
+ assert.deepEqual(await groups({homeOnly:true,homeRegion:'KR'}),['^KS11','^KQ11','KRW=X','^GSPC','^TNX','CL=F']);
+ assert.deepEqual(await groups({homeOnly:true,homeRegion:'US'}),['^GSPC','^TNX','KRW=X','^KS11','^KQ11','CL=F']);
+ assert.deepEqual(await groups({homeRegion:'US'}),['^KS11','^KQ11','^GSPC','^TNX','KRW=X','CL=F']);
+});

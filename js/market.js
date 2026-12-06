@@ -248,7 +248,7 @@ async function fillQuotes(list,onQuote=null,schedule=fn=>fn(),signal,isCurrent){
 // not block the existing Yahoo FX/global-futures fallback. Keep the same
 // four-slot cap for all Yahoo fallbacks combined.
 const quoteLane=s=>s?.endsWith('=X')||s==='DX-Y.NYB'?'fx':s?.endsWith('=F')?'futures':/^(?:\^KS11|\^KQ11|[0-9]{6}(?:\.(?:KS|KQ))?)$/.test(s)?'krEquity':'equity';
-async function refreshPublicQuoteLanes(want,onQuote,{includeFlow=true,forceFlow=false,signal,isCurrent}={}){
+async function refreshPublicQuoteLanes(want,onQuote,{includeFlow=true,forceFlow=false,signal,isCurrent,homeRegion}={}){
  const groups={equity:[],krEquity:[],fx:[],futures:[]};
  for(const symbol of want)groups[quoteLane(symbol)].push(symbol);
  const current=publicReadScope(isCurrent),queue=[];let running=0;
@@ -259,7 +259,10 @@ async function refreshPublicQuoteLanes(want,onQuote,{includeFlow=true,forceFlow=
   }
  };
  const schedule=fn=>new Promise((resolve,reject)=>{queue.push({fn,resolve,reject});pump()});
- const tasks=[[groups.krEquity,includeFlow],[groups.equity,false],[groups.fx,false],[groups.futures,false]];
+ const kr=[groups.krEquity,includeFlow],world=[groups.equity,false],fx=[groups.fx,false],futures=[groups.futures,false];
+ // Home submits its displayed market and FX before the supporting market.
+ // Same requests, same adapters and queue; the global market order is unchanged.
+ const tasks=homeRegion==='KR'?[kr,fx,world,futures]:homeRegion==='US'?[world,fx,kr,futures]:[kr,world,fx,futures];
  const states=await Promise.allSettled(tasks.filter(([symbols,flow])=>symbols.length||flow).map(async([symbols,flow])=>{
   const found=new Set();
   await fillNaver(symbols,found,onQuote,{includeFlow:flow,forceFlow,signal,isCurrent:current});
@@ -270,7 +273,7 @@ async function refreshPublicQuoteLanes(want,onQuote,{includeFlow=true,forceFlow=
 
 const HOME_MARKET_READ_BUDGET_MS=12000;
 let MK_BUSY=false, marketRefreshOwner=null;
-async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,force=false,isCurrent}={}){   // '시장 종합' 카드(지수·선물·수급)만 갱신
+async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,homeRegion,force=false,isCurrent}={}){   // '시장 종합' 카드(지수·선물·수급)만 갱신
   const scoped=publicReadScope(isCurrent);
   if(!scoped()||marketRefreshOwner?.current())return;
   const owner={current:()=>marketRefreshOwner===owner&&scoped()};
@@ -313,7 +316,7 @@ async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,force
      visibleLanes.add(lane);renderCards();updateTickGauge();
      if(typeof window.dispatchEvent==='function')window.dispatchEvent(new Event('myinvest:market-lane'));
     };
-    await refreshPublicQuoteLanes(due,firstQuote,{includeFlow:!resumeOnly&&!homeOnly,forceFlow:force,signal:gate?.signal,isCurrent:current});
+    await refreshPublicQuoteLanes(due,firstQuote,{includeFlow:!resumeOnly&&!homeOnly,forceFlow:force,signal:gate?.signal,isCurrent:current,homeRegion:homeOnly&&!resumeOnly?homeRegion:null});
     if(!current())return;
     if(!visibleLanes.size&&want.some(c=>Q[c]))firstQuote();
     if(cooling())return {dataState:'degraded'};
