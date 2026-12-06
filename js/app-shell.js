@@ -125,7 +125,7 @@
       refreshing.then(result=>{
         if(epoch!==revision)return;
         const degraded=result?.dataState==='degraded';
-        root.MYInvestWebPerformance?.finish(navMeasure,degraded?'failed':'ready');navMeasure=null;
+        root.MYInvestWebPerformance?.finish(navMeasure,degraded?'partial':'ready');navMeasure=null;
         if(presentation===statusVersion){
           const unavailable=privateReport(route.page)&&result?.dataState==='unavailable';
           if(unavailable)setStatus('unavailable',reportStatus(route.page));
@@ -154,7 +154,7 @@
       if(ownsStatus()){void savedPanel?.refreshIfNeeded();return page.refresh(ctx,force); }
     }).then(result=>{
       const degraded=result?.dataState==='degraded',owns=ownsStatus();
-      root.MYInvestWebPerformance?.finish(measure,!owns?'cancelled':degraded?'failed':'ready');
+      root.MYInvestWebPerformance?.finish(measure,!owns?'cancelled':degraded?'partial':'ready');
       if(!owns)return;
       const unavailable=privateReport(name)&&result?.dataState==='unavailable';
       if(unavailable)setStatus('unavailable',reportStatus(name));

@@ -2,7 +2,7 @@
 /* In-memory, anonymous UI latency measurement. Never sends or stores data. */
 const ALLOWED=new Set(['home','market','sectors','stocks','strategy','news','accounts','settings','diagnostics']);
 let now=()=>root.performance?.now?.()??Date.now();
-let serial=0,results=[],pending=new Map(),dataRows=[],dataEpoch=0;
+let serial=0,results=[],pending=new Map(),dataRows=[],marketRows=[],dataEpoch=0;
 function begin(page,phase='navigation'){
  if(!ALLOWED.has(page)||!['navigation','refresh','mount'].includes(phase))return null;
  const token=++serial;
@@ -13,16 +13,16 @@ function begin(page,phase='navigation'){
 function finish(token,result='ready'){
  if(!Number.isSafeInteger(token)||!pending.has(token))return false;
  const item=pending.get(token);pending.delete(token);
- if(!['ready','failed','cancelled'].includes(result))result='failed';
+ if(!['ready','partial','failed','cancelled'].includes(result))result='failed';
  const ms=now()-item.started;
  if(!Number.isFinite(ms)||ms<0||ms>86400000)return false;
  results.push(Object.freeze({page:item.page,phase:item.phase,result,
-  elapsedMs:Math.round(ms),atMs:Math.round(now())}));
+  elapsedMs:Math.round(ms),atMs:Math.round(now()),sampleId:token}));
  if(results.length>50)results=results.slice(-50);
  return true;
 }
 function snapshot(){
- const items=results.map(({page,phase,result,elapsedMs})=>({page,phase,result,elapsedMs}));
+ const items=results.map(({page,phase,result,elapsedMs,sampleId})=>({page,phase,result,elapsedMs,...(phase!=='mount'&&['home','market'].includes(page)?{sampleId}:{})}));
  const summary={},mountSummary={};
  for(const page of ALLOWED){
   const pageItems=items.filter(x=>x.page===page&&x.phase!=='mount');
@@ -32,13 +32,14 @@ function snapshot(){
   const durations=pageItems.filter(x=>x.result==='ready').map(x=>x.elapsedMs).sort((a,b)=>a-b);
   const cancelled=pageItems.filter(x=>x.result==='cancelled').map(x=>x.elapsedMs);
   const failed=pageItems.filter(x=>x.result==='failed');
+  const partial=pageItems.filter(x=>x.result==='partial');
   summary[page]={count:durations.length,
    medianMs:durations.length?durations[Math.floor((durations.length-1)/2)]:null,
    maxMs:durations.at(-1)??null,
    cancelledCount:cancelled.length,cancelledMaxMs:cancelled.length?Math.max(...cancelled):null,
-   failedCount:failed.length};
+   failedCount:failed.length,partialCount:partial.length,partialMaxMs:partial.length?Math.max(...partial.map(x=>x.elapsedMs)):null};
  }
- return {schemaVersion:1,scope:'UI route and DOM mount elapsed time, not API breakdown',samples:items,summary,mountSummary,
+ return {schemaVersion:1,scope:'UI route and DOM mount elapsed time, not API breakdown',samples:items,summary,mountSummary,marketReads:marketRows.map(row=>({...row})),
   memoryOnly:true,networkCalls:0,containsPrivateFields:false};
 }
 // Navigation/Resource Timing provides local-browser evidence without exposing
@@ -82,8 +83,28 @@ function dataStart(view,market,mode,options){
   }
  });
 }
+// Optional diagnostics only: no request URL, source code, headers or payload is accepted.
+function marketRead(page,kind){
+ if(!['home','market'].includes(page)||!['public_read','nh_quote'].includes(kind))return null;
+ const route=[...pending].reverse().find(([,sample])=>sample.page===page&&sample.phase!=='mount');
+ if(!route)return null;
+ const routeSampleId=route[0],epoch=dataEpoch,enqueued=now();
+ let dispatched=null,done=false;
+ const ms=(end,start)=>Math.max(0,Math.min(86400000,Math.round(end-start)));
+ return Object.freeze({
+  dispatch(){if(!done&&epoch===dataEpoch&&dispatched===null)dispatched=now()},
+  finish(outcome){
+   if(done||epoch!==dataEpoch)return;
+   done=true;
+   if(!['response','http_error','transport_error','cancelled'].includes(outcome))return;
+   const end=now();
+   marketRows.push({routeSampleId,page,kind,outcome,queueMs:ms(dispatched??end,enqueued),physicalMs:dispatched===null?null:ms(end,dispatched)});
+   if(marketRows.length>50)marketRows.shift();
+  }
+ });
+}
 function dataSnapshot(){return dataRows.map(row=>({...row}))}
-function clear(){pending.clear();results=[];dataRows=[];dataEpoch++}
-const api=Object.freeze({begin,finish,snapshot,browserSnapshot,dataStart,dataSnapshot,clear});
+function clear(){pending.clear();results=[];dataRows=[];marketRows=[];dataEpoch++}
+const api=Object.freeze({begin,finish,snapshot,browserSnapshot,dataStart,dataSnapshot,marketRead,clear});
 if(typeof module==='object'&&module.exports)module.exports=api;else root.MYInvestWebPerformance=api;
 })(globalThis);

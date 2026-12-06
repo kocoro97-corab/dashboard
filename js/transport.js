@@ -104,17 +104,17 @@
       if(headBackground&&[...running].some(j=>background(j)))return;
       if(running.size>=Math.min(head.limit,readClock()<throttleUntil?1:Infinity))return;
       const job=waiting.shift();if(job.cancelled||!job.current()){job.cancel(failure('SESSION_CHANGED'));continue}
-      running.add(job);job.started=true;job.startedAt=readClock();maxQueueWaitMs=Math.max(maxQueueWaitMs,elapsed(job.enqueuedAt));
+      running.add(job);job.started=true;job.metric?.dispatch();job.startedAt=readClock();maxQueueWaitMs=Math.max(maxQueueWaitMs,elapsed(job.enqueuedAt));
       // Do not abort a physical request on navigation: Worker lease release may
       // lag a browser abort. Keep its slot until the server response settles.
-      Promise.resolve().then(job.run).then(value=>{if(job.current()&&!job.cancelled)job.resolve(value);else job.cancel(failure('SESSION_CHANGED'))},error=>job.reject(error))
+      Promise.resolve().then(job.run).then(value=>{if(job.current()&&!job.cancelled){job.metric?.finish(value?.ok===true?'response':'http_error');job.resolve(value)}else{job.metric?.finish('cancelled');job.cancel(failure('SESSION_CHANGED'))}},error=>{job.metric?.finish(job.cancelled||!job.current()?'cancelled':'transport_error');job.reject(error)})
         .finally(()=>{maxPhysicalReadMs=Math.max(maxPhysicalReadMs,elapsed(job.startedAt));job.detach();running.delete(job);completed++;pump();root.dispatchEvent?.(new Event('myinvest:read-capacity'))});
     }
   }
-  function enqueueRead(run,current,signal,limit,sharedTag=null,accountRead=false,waitForCooldown=true,privateRead=false){
+  function enqueueRead(run,current,signal,limit,sharedTag=null,accountRead=false,waitForCooldown=true,privateRead=false,metric=null){
     if(waiting.length>=128)return Promise.reject(failure('READ_QUEUE_FULL'));
     return new Promise((resolve,reject)=>{
-      const job={run,current,resolve,reject,limit,sharedPublic:sharedTag!==null,sharedTag,accountRead,waitForCooldown,privateRead,cancelled:false,started:false,enqueuedAt:readClock(),startedAt:null,detach(){signal?.removeEventListener('abort',onAbort)},cancel(error){if(this.cancelled)return;this.cancelled=true;cancelled++;this.detach();reject(error)}};
+      const job={run,current,resolve,reject,limit,sharedPublic:sharedTag!==null,sharedTag,accountRead,waitForCooldown,privateRead,metric,cancelled:false,started:false,enqueuedAt:readClock(),startedAt:null,detach(){signal?.removeEventListener('abort',onAbort)},cancel(error){if(this.cancelled)return;this.cancelled=true;if(!this.started)this.metric?.finish('cancelled');cancelled++;this.detach();reject(error)}};
       const onAbort=()=>{job.cancel(abortError());pump()};
       if(signal?.aborted){job.cancel(abortError());return}
       signal?.addEventListener('abort',onAbort,{once:true});
@@ -203,7 +203,11 @@
     })
       .finally(()=>{if(timer!==null)root.clearTimeout(timer)});
     };
-    return queued?enqueueRead(send,current,options.signal,c.persistentRelay===true?2:1,sharedPublic?options.sharedTag:null,accountRead,investmentAction(data.action)?false:['publicFetch','privateMorningBriefing','krxSavedClose'].includes(data.action)?options.waitForCooldown!==false:true,data.action==='privateMorningBriefing'):send();
+    const metricRoute=!route||route==='#/home'?'home':route==='#/market'?'market':null;
+    const metricKind=data.action==='publicFetch'?'public_read':data.action==='nhQuotes'?'nh_quote':null;
+    const metric=c.devSession===true&&queued&&metricRoute&&metricKind&&!sharedPublic&&!accountRead
+      ?root.MYInvestWebPerformance?.marketRead?.(metricRoute,metricKind):null;
+    return queued?enqueueRead(send,current,options.signal,c.persistentRelay===true?2:1,sharedPublic?options.sharedTag:null,accountRead,investmentAction(data.action)?false:['publicFetch','privateMorningBriefing','krxSavedClose'].includes(data.action)?options.waitForCooldown!==false:true,data.action==='privateMorningBriefing',metric):send();
   }
 
   async function publicRead(url,options){
