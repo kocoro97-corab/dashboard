@@ -42,7 +42,7 @@ test('read decision does not grant storage, recalc or onscreen promotion',()=>{
  assert.equal(p.storage({category:'accountHoldings',verified:true,versionChanged:true,userScoped:true}),'private-only');
  assert.equal(p.storage({category:'accountHoldings',verified:true,versionChanged:true,publicOnly:true}),'skip');
  assert.equal(p.analysis({verified:true,alreadyComputed:true,changedInputs:['a'],affectedKeys:['x']}),'recompute-affected');
- assert.equal(p.analysis({verified:true,alreadyComputed:true,changedInputs:['a']}),'reuse');
+ assert.equal(p.analysis({verified:true,alreadyComputed:true,changedInputs:['a']}),'withhold');
  assert.equal(p.screen({verified:false,datedPrevious:true,waiting:true}),'previous-updating');
  assert.equal(p.screen({verified:false,datedPrevious:true,failed:true}),'previous-failed');
  assert.equal(p.screen({verified:true,revision:'r2',shownRevision:'r2'}),'keep-verified');
@@ -77,4 +77,13 @@ test('resume admits only due named domestic futures and only with the existing c
  assert.deepEqual(p.resumeMarketSymbols(ids,rx,now),['^KS11','NQ=F']);
  assert.deepEqual(p.resumeMarketSymbols(ids,rx,now,{publicFutures:true}),['k3','^KS11','NQ=F']);
  assert.deepEqual(p.resumeMarketSymbols(ids,rx,now+1000,{publicFutures:true}),['k3','k4','^KS11','NQ=F']);
+});
+test('changed source without impact proof is held; verified no impact alone permits reuse',()=>{
+ const a={verified:true,alreadyComputed:true,sourceHash:'b'.repeat(64),previousSourceHash:'a'.repeat(64)};
+ assert.equal(p.analysis(a),'withhold');
+ assert.equal(p.analysis({...a,changedInputs:['origin-1'],affectedKeys:['sector:1']}),'recompute-affected');
+ assert.equal(p.analysis({...a,impactVerified:true}),'reuse');
+ assert.equal(p.analysis({...a,sourceHash:a.previousSourceHash}),'reuse');
+ assert.equal(p.analysis({...a,sourceHash:a.previousSourceHash,methodVersion:'v2',previousMethodVersion:'v1'}),'compute');
+ assert.equal(p.analysis({...a,sourceHash:undefined}),'withhold');
 });

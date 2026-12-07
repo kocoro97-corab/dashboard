@@ -54,10 +54,21 @@ function storage({category,verified,versionChanged,publicOnly,finalProof,userSco
  if(publicOnly!==true||versionChanged!==true||!FINAL.has(category)||finalProof!==true)return 'skip';
  return 'save-confirmed';
 }
-function analysis({verified,changedInputs=[],affectedKeys=[],alreadyComputed=false}={}){
- if(verified!==true||!Array.isArray(changedInputs)||!Array.isArray(affectedKeys))return 'withhold';
+function analysis({verified,changedInputs=[],affectedKeys=[],impactVerified=false,alreadyComputed=false,
+                   sourceHash,previousSourceHash,methodVersion,previousMethodVersion}={}){
+ if(verified!==true||!Array.isArray(changedInputs)||!Array.isArray(affectedKeys)||
+    !changedInputs.every(validId)||!affectedKeys.every(validId))return 'withhold';
  if(!alreadyComputed)return 'compute';
- return changedInputs.length&&affectedKeys.length?'recompute-affected':'reuse';
+ const hasHashes=sourceHash!==undefined||previousSourceHash!==undefined;
+ const hashOK=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+ if(hasHashes&&(!hashOK(sourceHash)||!hashOK(previousSourceHash)))return 'withhold';
+ const hasMethod=methodVersion!==undefined||previousMethodVersion!==undefined;
+ if(hasMethod&&(!validId(methodVersion)||!validId(previousMethodVersion)))return 'withhold';
+ if(hasMethod&&methodVersion!==previousMethodVersion)return 'compute';
+ const changed=changedInputs.length>0||hasHashes&&sourceHash!==previousSourceHash;
+ if(!changed)return 'reuse';
+ if(affectedKeys.length)return 'recompute-affected';
+ return impactVerified===true?'reuse':'withhold';
 }
 function screen({revision,shownRevision,verified,datedPrevious,waiting,failed}={}){
  if(verified===true&&validId(revision)&&revision!==shownRevision)return 'replace-verified';
