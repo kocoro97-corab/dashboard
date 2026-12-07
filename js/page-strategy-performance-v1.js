@@ -145,7 +145,7 @@ function create(){
   phase=message;state=null;clearTimer();filters.disabled=true;options(inputs.industry,[['','전체']]);
   body.replaceChildren();status.textContent=PHASE[message];
  }
- function filterResult(){
+ function filterResult(timing){
   if(!state)return;
   const q={};
   for(const [key,n] of Object.entries(inputs))if(n.value)q[key]=n.value;
@@ -153,12 +153,13 @@ function create(){
    phase='filter';status.textContent='시작일이 종료일보다 늦지 않도록 날짜를 확인하세요.';body.replaceChildren();return;
   }
   const x=root.StrategyPerformanceV1.summarize(state.records,q,state.reviewPolicy);phase='ready';
+  timing?.mark('analysisCompleteMs');
   const rejected=state.rejected+x.rejected;
   status.textContent=SOURCE_LABEL[state.source]+' · 확인 기준 '+stampFormat.format(state.asOf)+
    (state.reviewPolicy?' · OHLCV 모의체결 (실체결 미검증)':'')+
    (Number.isSafeInteger(rejected)&&rejected>0?' · 형식·검증 조건에 맞지 않은 기록 '+count(rejected)+'건 제외':'');
   body.replaceChildren();
-  if(!x.total){body.append(element('p','선택한 조건에 맞는 검증 기록이 없습니다.','spv1-panel'));return}
+  if(!x.total){body.append(element('p','선택한 조건에 맞는 검증 기록이 없습니다.','spv1-panel'));return 'unavailable'}
   const overview=section('선택 범위 성과');
   const metrics=element('dl',null,'spv1-metrics');metricPairs(metrics,x);
   overview.append(metrics,
@@ -215,8 +216,9 @@ function create(){
    pager(history,page,rows.length,at=>{if(!usable())return;page=at;renderHistory();history.querySelector('summary')?.focus()});
   };
   renderHistory();body.append(history);
+  return rejected>0||x.assessment==='insufficient-or-incomparable'?'partial':'ready';
  }
- function paint(){try{filterResult()}catch{clear('error')}}
+ function paint(timing){try{return filterResult(timing)}catch{clear('error');return 'failed'}}
  function render(){if(syncSource())paint()}
  function arm(){
   clearTimer();
@@ -227,7 +229,7 @@ function create(){
    render();if(state)arm();
   },Math.max(1,Math.min(2147483647,state.expires-Date.now())));
  }
- function syncSource(force=false){
+ function syncSource(force=false,timing){
   if(!view||reading)return false;
   if(dormant||root.document.hidden===true){hide();return false}
   if(!active()){bind(null);clear('auth');return false}
@@ -238,6 +240,7 @@ function create(){
    bind(source);
    const raw=source?.getSnapshot?.(),next=snapshot(raw,Date.now());
    if(next.phase!=='ready'){clear(next.phase);return false;}
+   timing?.mark('savedSnapshotMs');
    if(typeof root.StrategyPerformanceV1?.summarize!=='function'||typeof root.StrategyPerformanceV1?.normalize!=='function'){clear('error');return false;}
    // Publisher revisions bind exact results and policy; plain legacy providers
    // supply immutable snapshot objects. Neither may reuse invalidated data.
@@ -256,7 +259,19 @@ function create(){
   }catch{clear('error');return false;}
   finally{reading=false}
  }
- function loadLocal(){if(syncSource(true))paint()}
+ function loadLocal(force=true){
+  const timing=root.MYInvestWebPerformance?.reportStart?.('performance','local-snapshot');
+  let result='unavailable';
+  try{
+   if(dormant||root.document.hidden===true)result='cancelled';
+   if(syncSource(force,timing)){
+    result=paint(timing)??'unavailable';
+    if(result==='ready'||result==='partial')timing?.mark('firstDisplayMs');
+   }else if(phase==='error')result='failed';
+   timing?.mark('finalDomMs');
+  }finally{timing?.end(result);}
+  return result;
+ }
  return {
   mount(container,context){
    ctx=context;phase='mounted';view=element('section',null,'spv1');view.dataset.strategyPerformance='v1';
@@ -277,7 +292,7 @@ function create(){
    intro.append(filters,status);
    body=element('div',null,'spv1');view.append(back,intro,body);container.replaceChildren(view);lifecycle(true);
   },
-  refresh(){loadLocal();return {dataState:phase==='ready'?'ready':'unavailable'}},resume:loadLocal,
+  refresh(_context,force){const result=loadLocal(force!==false);return {dataState:result==='partial'?'degraded':phase==='ready'&&result!=='unavailable'?'ready':'unavailable'}},resume:loadLocal,
   unmount(){
    lifecycle(false);clearTimer();bind(null);dormant=false;view?.remove();view=ctx=filters=inputs=status=body=state=null;
    page=0;groupPages.clear();expanded.clear();expanded.set('byStyle',true);expanded.set('history',true);phase='unmounted';

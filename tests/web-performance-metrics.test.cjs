@@ -97,3 +97,20 @@ const empty=noPerformance.module.exports.browserSnapshot();
 assert.equal(empty.navigation.domContentLoadedMs,null);
 assert.equal(empty.resourceTimingAvailable,false);
 console.log('Anonymous resource-count and browser-load diagnostics PASS');
+
+// Private reports distinguish unavailable from success and never infer a
+// network receipt merely because an existing local snapshot is displayed.
+{
+ const m=require('../js/web-performance-metrics.js');m.clear();
+ const noData=m.begin('coach','navigation');m.finish(noData,'unavailable');
+ assert.equal(m.snapshot().summary.coach.unavailableCount,1);
+ assert.equal(m.snapshot().summary.coach.count,0);
+ const report=m.reportStart('performance','local-snapshot');
+ report.mark('savedSnapshotMs');report.mark('analysisCompleteMs');report.mark('firstDisplayMs');
+ report.mark('finalDomMs');report.mark('account_number');report.end('partial');
+ const row=m.dataSnapshot()[0];assert.equal(row.status,'partial');assert.equal(row.newReceiptMs,null);
+ for(const k of ['savedSnapshotMs','analysisCompleteMs','firstDisplayMs','finalDomMs'])assert.ok(Number.isFinite(row[k]));
+ assert.equal(Object.hasOwn(row,'account_number'),false);
+ const abandoned=m.reportStart('coach','saved-review');
+ m.clear();abandoned.mark('finalDomMs');abandoned.end('ready');assert.deepEqual(m.dataSnapshot(),[]);
+}

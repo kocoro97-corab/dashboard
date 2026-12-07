@@ -62,7 +62,7 @@ function harness(initial){
 test('route and deployment include pinned assets without adding a root navigation item',()=>{
  const html=asset('index.html');
  assert.match(html,/css\/strategy-performance-v1\.css\?v=1/);
- assert.match(html,/js\/strategy-performance-v1\.js\?v=3-review-revision"><\/script>\s*<script defer src="js\/page-strategy-performance-v1\.js\?v=5-visibility"/);
+ assert.match(html,/js\/strategy-performance-v1\.js\?v=3-review-revision"><\/script>\s*<script defer src="js\/page-strategy-performance-v1\.js\?v=6-report-timing"/);
  assert.match(asset('js/page-strategy.js'),/performanceLink\.href='#\/performance'/);
  assert.match(asset('js/app-shell.js'),/if\(privateReport\(key\)\)continue/);
  assert.match(asset('js/app-shell.js'),/if\(!privateReport\(route\.page\)\)idlePrefetch\?\.armAccount/);

@@ -125,9 +125,9 @@
       refreshing.then(result=>{
         if(epoch!==revision)return;
         const degraded=result?.dataState==='degraded';
-        root.MYInvestWebPerformance?.finish(navMeasure,degraded?'partial':'ready');navMeasure=null;
+        const unavailable=privateReport(route.page)&&result?.dataState==='unavailable';
+        root.MYInvestWebPerformance?.finish(navMeasure,unavailable?'unavailable':degraded?'partial':'ready');navMeasure=null;
         if(presentation===statusVersion){
-          const unavailable=privateReport(route.page)&&result?.dataState==='unavailable';
           if(unavailable)setStatus('unavailable',reportStatus(route.page));
           else setStatus(degraded?'degraded':'ready',degraded?'화면 표시됨 · 일부 최신 자료 미수신 · 이전 자료는 수신 시각 확인':'연결됨 · 미확인 항목은 페이지에서 확인하세요.');
           if(!degraded&&!unavailable)root.DevelopmentDiagnostics?.pageResult(route.page,'ready');
@@ -154,9 +154,9 @@
       if(ownsStatus()){void savedPanel?.refreshIfNeeded();return page.refresh(ctx,force); }
     }).then(result=>{
       const degraded=result?.dataState==='degraded',owns=ownsStatus();
-      root.MYInvestWebPerformance?.finish(measure,!owns?'cancelled':degraded?'partial':'ready');
-      if(!owns)return;
       const unavailable=privateReport(name)&&result?.dataState==='unavailable';
+      root.MYInvestWebPerformance?.finish(measure,!owns?'cancelled':unavailable?'unavailable':degraded?'partial':'ready');
+      if(!owns)return;
       if(unavailable)setStatus('unavailable',reportStatus(name));
       else setStatus(degraded?'degraded':'ready',degraded?'화면 표시됨 · 일부 최신 자료 미수신 · 이전 자료는 수신 시각 확인':'갱신 요청 완료 · 각 영역의 수신 상태 확인');
       if(!degraded&&!unavailable)root.DevelopmentDiagnostics?.pageResult(name,'ready');
