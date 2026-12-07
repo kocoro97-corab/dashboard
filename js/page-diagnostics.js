@@ -122,7 +122,7 @@ DashboardPages.register('diagnostics',()=>{
       backpressureMs:safeCounter(relay.backpressureMs),
       oldestQueuedMs:safeCounter(relay.oldestQueuedMs),oldestActiveMs:safeCounter(relay.oldestActiveMs),
       maxQueueWaitMs:safeCounter(relay.maxQueueWaitMs),maxPhysicalReadMs:safeCounter(relay.maxPhysicalReadMs)}:null;
-    const data=hub.snapshot();const text=JSON.stringify({...data,session:sessionEvidence(),integrated:integrated(data),
+    const data=hub.snapshot();const text=JSON.stringify({...data,session:sessionEvidence(),integrated:integrated(data),serverCollectionEvidence:data.authenticated===true?(resourcePanel?.collectionSnapshot?.()??null):null,
       performance:{browser:meter?.browserSnapshot?.(),routes:meter?.snapshot?.(),data:data.authenticated===true?(meter?.dataSnapshot?.()??[]):[],relay:relaySummary}});try{await navigator.clipboard.writeText(text);if(active)copyStatus.textContent='인증정보·계좌자료를 제외한 검증 결과를 복사했습니다.'}catch{if(active){copyText.value=text;copyText.hidden=false;copyText.select();copyStatus.textContent='아래 결과를 선택해 복사하세요.'}}}
  async function copyPerformance(){
   const meter=root.MYInvestWebPerformance;
@@ -203,7 +203,7 @@ DashboardPages.register('diagnostics',()=>{
   performanceDetails.append(reloadPerformance,performanceHost);
   performanceDetails.addEventListener('toggle',()=>{if(performanceDetails.open)renderPerformance()});
   view.append(performanceDetails);
-  const resourceDetails=node('details'),resourceHost=node('div');resourceDetails.append(node('summary','데이터 제공처·서버 자원관리'),resourceHost);view.append(resourceDetails);
+  const resourceDetails=node('details'),resourceHost=node('div');resourceDetails.append(node('summary','서버 실행 증거·자원관리'),node('p','기존 서버 표본만 표시합니다. 미연결 또는 미관측이면 Cron·D1 저장·분석 재사용을 미확인으로 둡니다.','dv-muted'),resourceHost);view.append(resourceDetails);
   resourcePanel=root.MYInvestResourceMonitorPanelV1?.mount(resourceHost)||null;
   const storage=node('details'),storageInfo=node('p','저장 상태 미확인');
   storage.append(node('summary','공개 일봉 저장소 · 상태와 복구'),storageInfo,
