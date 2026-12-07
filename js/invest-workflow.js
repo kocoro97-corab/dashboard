@@ -4,12 +4,13 @@
 'use strict';
 const SELECT='myinvest_stock_selection_v2',STRATEGY='myinvest_strategy_selection_v2',TTL=3600000;
 const valid=s=>typeof s==='string'&&/^(?:[0-9]{6}|[A-Z][A-Z0-9.=-]{0,14})$/.test(s),text=v=>typeof v==='string'?v.replace(/[\x00-\x1f]/g,'').slice(0,120):'',finite=v=>typeof v==='number'&&Number.isFinite(v)?v:null;
-let analyzer=null,epoch=0;const analyses=new Map(),pending=new Map(),latest=new Map();let themeGroups=[];
+let analyzer=null,epoch=0;const analyses=new Map(),pending=new Map();let themeGroups=[];
 const event=name=>root.dispatchEvent(new Event(name));
 function clean(input){if(!input||!valid(input.symbol))return null;return {symbol:input.symbol,name:text(input.name),market:/^\d{6}$/.test(input.symbol)?'KR':'US',theme:text(input.theme),industry:text(input.industry),source:['theme','holding','search','analysis','strategy','industry','news'].includes(input.source)?input.source:'search',mode:input.mode==='day'?'day':'swing',period:input.mode==='day'?'1d':(['5d','20d','60d'].includes(input.period)?input.period:'20d'),rank:finite(input.rank),strength:finite(input.strength),themeReturn:finite(input.themeReturn),relativeStrength:finite(input.relativeStrength),themeReceivedAt:finite(input.themeReceivedAt),observedAt:finite(input.observedAt),dataScope:['kr_theme_daily','kr_industry_sample','us_sector_etf','us_theme_sample'].includes(input.dataScope)?input.dataScope:null,benchmark:['^KS11','SPY'].includes(input.benchmark)?input.benchmark:null,coveragePct:finite(input.coveragePct)!==null&&input.coveragePct>=0&&input.coveragePct<=100?input.coveragePct:null,stockReturn:finite(input.stockReturn),stockRelativeStrength:finite(input.stockRelativeStrength),instrumentId:/^[A-Z]{2}:[A-Z0-9]{3,8}:[A-Z0-9._-]{1,20}$/.test(input.instrumentId||'')?input.instrumentId:null,at:Date.now()}}
 function current(){for(const key of [SELECT,STRATEGY])try{const x=JSON.parse(sessionStorage.getItem(key)||'null');if(x&&valid(x.symbol)&&Number.isFinite(x.at)&&x.at<=Date.now()+60000&&Date.now()-x.at<TTL)return {...clean(x),at:x.at}}catch{}return null}
 function select(symbol,options={}){const value=clean({...options,symbol:String(symbol||'').trim().toUpperCase()});if(!value)return null;try{const json=JSON.stringify(value);sessionStorage.setItem(SELECT,json);sessionStorage.setItem(STRATEGY,json)}catch{return null}event('myinvest:workflow-selection');return value}
 function clear(){epoch++;root.MYInvestPublicTechnicalIndicatorsV1?.clear();root.MYInvestPublicOhlcvReceiptsV1?.clear();analyses.clear();pending.clear();latest.clear();themeGroups=[];for(const k of [SELECT,STRATEGY])try{sessionStorage.removeItem(k)}catch{}}
+const latest=new Map();
 const versionId=v=>typeof v==='string'&&/^[A-Za-z0-9._:^=-]{1,128}$/.test(v)?v:null;
 function windowFor(symbol,now){
  const market=/^\d{6}$/.test(symbol)?'KR':'US',clock=root.MYInvestDataFreshnessPolicyV1?.observationScope(market,now)??market;
