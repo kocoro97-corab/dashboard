@@ -59,8 +59,10 @@ function syncNhFutureDisplay(){
  if(!allowed||lastNhFutureOwner!==t||lastNhFutureConfig!==c){lastNhFuture.clear();lastNhFutureOwner=allowed?t:null;lastNhFutureConfig=allowed?c:null;}
  return allowed;
 }
-window.addEventListener?.('myinvest:development-session',syncNhFutureDisplay);
-window.addEventListener?.('pagehide',()=>lastNhFuture.clear());
+if(typeof window!=='undefined'){
+ window.addEventListener?.('myinvest:development-session',syncNhFutureDisplay);
+ window.addEventListener?.('pagehide',()=>lastNhFuture.clear());
+}
 function rememberNhFuture(id,d){
  if(!syncNhFutureDisplay())return;
  lastNhFuture.delete(id);
