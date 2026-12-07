@@ -84,9 +84,13 @@ export function createCombinedArchiveReader({legacy,sheets}={}){
    requireOK(a.dates.length<90,'ARCHIVE_LIMIT');
    const all=[...a.dates,...b.reservedDates];requireOK(all.every(dayOK)&&new Set(all).size===all.length,'DUPLICATE_DATE');
    requireOK(b.dates.every(d=>b.reservedDates.includes(d))&&new Set(b.dates).size===b.dates.length);
-   const dates=[...a.dates,...b.dates].sort().reverse().slice(0,90),latestDate=dates[0]??null,payload={success:true,schemaVersion:1,dates,latestDate,private:true,cacheable:false};
+   // Keep legacy files selectable, but never present them as persisted VERIFIED rows.
+   const latestVerifiedDate=[...b.dates].sort().at(-1)??null;
+   const dates=[...a.dates,...b.dates].sort().reverse().slice(0,90);
+   if(latestVerifiedDate&&!dates.includes(latestVerifiedDate))dates.splice(89,1,latestVerifiedDate);
+   const latestDate=dates[0]??null,payload={success:true,schemaVersion:1,dates,latestDate,latestVerifiedDate,private:true,cacheable:false};
    if(mode==='list')return payload;
-   const selected=mode==='date'?date:latestDate;if(!selected||!dates.includes(selected))return fail('NOT_FOUND');
+   const selected=mode==='date'?date:latestVerifiedDate;if(mode==='latest'&&!selected)return payload;if(!dates.includes(selected))return fail('NOT_FOUND');
    const r=await (a.dates.includes(selected)?typeof t.readSelected==='function'?t.readSelected(selected):legacy({mode:'date',date:selected}):typeof s.readSelected==='function'?s.readSelected(selected):sheets({mode:'date',date:selected}));if(!r?.success)return fail('ARCHIVE_UNAVAILABLE',r?.archiveDiagnostic);requireOK(r?.success&&r.report?.date===selected&&typeof r.report.content==='string'&&r.report.content.length>0&&/^[a-f0-9]{64}$/.test(r.report.contentSha256));
    return {...payload,archiveStorage:r.archiveStorage==='google-sheets'?'google-sheets':'private-txt',report:r.report};
   }catch(e){return fail(['ARCHIVE_LIMIT','DUPLICATE_DATE'].includes(e.message)?e.message:'READ_FAILED')}

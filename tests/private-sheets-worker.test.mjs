@@ -83,8 +83,10 @@ test('real TXT reader reuses its request snapshot instead of listing twice',asyn
   assert.equal(u.search,'?alt=media');return new Response(text);
  }});
  const sheets=async()=>({success:true,dates:[],reservedDates:[]});
- const r=await createCombinedArchiveReader({legacy,sheets})({mode:'latest'});
- assert.equal(r.report.content,text);assert.equal(r.archiveStorage,'private-txt');assert.deepEqual(calls,['/drive/v3/files','/drive/v3/files/'+file]);
+ const combined=createCombinedArchiveReader({legacy,sheets});
+ const latest=await combined({mode:'latest'});assert.equal(latest.report,undefined);assert.deepEqual(latest.dates,['2026-11-27']);assert.equal(latest.latestVerifiedDate,null);
+ const r=await combined({mode:'date',date:'2026-11-27'});
+ assert.equal(r.report.content,text);assert.equal(r.archiveStorage,'private-txt');assert.deepEqual(calls,['/drive/v3/files','/drive/v3/files','/drive/v3/files/'+file]);
  const snap=await legacy.snapshot();assert.equal((await snap.readSelected('2026-11-27')).success,true);assert.equal((await snap.readSelected('2026-11-27')).success,false);
 });
 

@@ -35,3 +35,5 @@ test('legacy selection never loads sheet body',async()=>{
 for(const ts of ['2026-12-03T01:59:59Z','2026-12-03T01:59:59+00:00','2026-12-03T01:59:59.000123+00:00'])test('manifest and selected row accept the same valid UTC writer syntax: '+ts,async()=>{
  const data=[...row];data[2]=ts;const {reader,calls}=fixture({data});const out=await reader({mode:'latest'});assert.equal(out.success,true);assert.equal(out.report.content,content);assert.equal(out.report.contentSha256,data[4]);assert.equal(calls.length,3);assert.equal(data[2],ts);
 });
+
+test('latest prefers the VERIFIED sheet date over a newer legacy date without reading the legacy body',async()=>{const l=legacy(['2026-12-04']);const f=fixture();const result=await createCombinedArchiveReader({legacy:l,sheets:f.reader})({mode:'latest'});assert.deepEqual(result.dates,['2026-12-04',day]);assert.equal(result.latestVerifiedDate,day);assert.equal(result.report.date,day);assert.equal(result.archiveStorage,'google-sheets');assert.equal(f.calls.length,3)});

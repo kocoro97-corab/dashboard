@@ -17,8 +17,8 @@ function setup(now=Date.parse('2026-12-04T01:00:00Z')){
 test('route remounts and selected date share the verified original; explicit refresh fetches',async()=>{
  const f=setup();let panel=f.mount();await panel.refreshIfNeeded();assert.equal(f.calls(),1);panel.destroy();panel=f.mount();assert.equal((await panel.refreshIfNeeded()).reused,true);await panel.refreshIfNeeded('2026-12-04');assert.equal(f.calls(),1);await panel.refresh();assert.equal(f.calls(),2);f.api.clearSessionCache();assert.equal(f.timers.size,0);
 });
-test('active session reuses originals beyond five minutes without any expiry timer',async()=>{
- const f=setup(),p=f.mount();await p.refreshIfNeeded();f.advance(299999);assert.equal((await p.refreshIfNeeded()).reused,true);f.advance(7200001);assert.equal((await p.refreshIfNeeded()).reused,true);assert.equal(f.calls(),1);assert.equal(f.timers.size,0);await p.refresh();assert.equal(f.calls(),2);f.api.clearSessionCache();
+test('reuse expires on demand at five minutes without any expiry timer',async()=>{
+ const f=setup(),p=f.mount();await p.refreshIfNeeded();f.advance(299999);assert.equal((await p.refreshIfNeeded()).reused,true);f.advance(1);assert.equal((await p.refreshIfNeeded()).reused,undefined);assert.equal(f.calls(),2);assert.equal(f.timers.size,0);await p.refresh();assert.equal(f.calls(),3);f.api.clearSessionCache();
 });
 test('07:00 KST refreshes the latest alias on use without polling or losing the dated original',async()=>{
  const f=setup(Date.parse('2026-12-04T21:59:59Z')),p=f.mount();

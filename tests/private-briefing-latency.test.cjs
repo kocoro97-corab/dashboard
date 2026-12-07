@@ -55,3 +55,36 @@ test('existing latest read checks after 07:00 KST and bounds misses without poll
  assert.equal((await f.view.refreshIfNeeded()).reused,true);
  assert.equal(f.calls.length,3);
 });
+
+test('latest score uses verified date rather than newest legacy option; one response supplies the dropdown',async()=>{
+ const f=viewFixture(),initial=f.view.refreshIfNeeded(),r=receipt(day,'VERIFIED');
+ r.dates=['2026-11-27',day,day2];r.latestVerifiedDate=day;
+ f.reply(f.calls[0],r);assert.equal((await initial).ok,true);
+ assert.equal(f.view.status().latest,true);
+ assert.deepEqual(f.find('mipr1-controls').children[1].children.map(o=>o.value),r.dates);
+ assert.match(f.find('mipr1-status').textContent,/브리핑 날짜 2026-11-26/);
+ assert.equal((await f.view.refreshIfNeeded()).reused,true);assert.equal(f.calls.length,1);
+});
+test('latest refresh replaces a same-day body and its saved time, also on direct date reuse',async()=>{
+ const f=viewFixture(),initial=f.view.refreshIfNeeded();f.reply(f.calls[0],receipt(day,'FIRST'));await initial;
+ const update=f.view.refresh();const latest=receipt(day,'CORRECTED');latest.report.savedAt+=3600000;
+ f.reply(f.calls[1],latest);assert.equal((await update).ok,true);
+ assert.match(f.find('mipr1-meta').textContent,/10:00:00/);
+ assert.equal((await f.view.refreshIfNeeded(day)).reused,true);
+ assert.equal(f.find('mipr1-reader').children[0].textContent,'CORRECTED');assert.equal(f.calls.length,2);
+});
+test('expired historical body revalidates on selection and replaces it without a full archive scan by the client',async()=>{
+ const f=viewFixture(),first=f.view.refreshIfNeeded(day2);f.reply(f.calls[0],receipt(day2,'OLD'));await first;
+ f.setWall('2026-12-01T00:05:01Z');
+ const next=f.view.refreshIfNeeded(day2);assert.equal(f.calls.length,2);
+ assert.equal(f.calls[1].input.mode,'date');assert.equal(f.calls[1].input.date,day2);
+ f.reply(f.calls[1],receipt(day2,'REVISED'));await next;
+ assert.equal(f.find('mipr1-reader').children[0].textContent,'REVISED');
+});
+test('without a VERIFIED default keep stored legacy date selectable and do not refetch on immediate rerender',async()=>{
+ const f=viewFixture(),first=f.view.refreshIfNeeded(),r=receipt();delete r.report;r.latestVerifiedDate=null;
+ f.reply(f.calls[0],r);assert.equal((await first).code,'PRIVATE_BRIEFING_NOT_FOUND');
+ assert.equal(f.find('mipr1-reader').hidden,true);
+ assert.deepEqual(f.find('mipr1-controls').children[1].children.map(o=>o.value),['',day,day2]);
+ assert.equal((await f.view.refreshIfNeeded()).reused,true);assert.equal(f.calls.length,1);
+});
