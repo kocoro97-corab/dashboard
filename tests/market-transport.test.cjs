@@ -515,3 +515,35 @@ test('global cooldown leaves 503 recovery in charge, but defers 429 exactly once
   assert.equal(deferred,http===429?1:0);
  }
 });
+
+test('a 429 lets the bounded cooldown recovery revalidate even a fresh retained quote',async()=>{
+ const f=setup(),events=new EventTarget(),calls=[];
+ const w=f.ctx.window;
+ Object.assign(w,{location:{hash:'#/market'},MYINVEST_TRANSPORT_CONFIG:{devSession:true,persistentRelay:true},
+  addEventListener:events.addEventListener.bind(events),removeEventListener:events.removeEventListener.bind(events),
+  dispatchEvent:events.dispatchEvent.bind(events),MYInvestDataFreshnessPolicyV1:require('../js/data-freshness-policy-v1.js')});
+ f.ctx.Event=Event;
+ vm.runInContext("Q['^KS11']={p:100};Q['^KQ11']={p:200};QT['^KS11']=QT['^KQ11']=Date.now()",f.ctx);
+ const originalReceipt=vm.runInContext("QT['^KS11']",f.ctx);
+ Object.assign(f.ctx,{NHF:{},sess:()=> 'KR',hms:()=>'',renderCards(){},updateTickGauge(){},generateScenario(){},
+  refreshPublicQuoteLanes:async(want,onQuote)=>{
+   calls.push([...want]);
+   if(calls.length===1){
+    onQuote('^KQ11');
+    events.dispatchEvent(Object.assign(new Event('myinvest:read-cooldown'),{http:429}));
+   }else{
+    vm.runInContext("Q['^KS11']={p:101};QT['^KS11']=Date.now()",f.ctx);
+    onQuote('^KS11');
+   }
+  }});
+ const symbols=['^KS11','^KQ11'];
+ assert.equal((await f.ctx.refreshMarket(symbols,{force:true})).dataState,'degraded');
+ assert.equal(vm.runInContext("Q['^KS11'].p",f.ctx),100);
+ assert.equal(vm.runInContext("QT['^KS11']",f.ctx),originalReceipt);
+ assert.equal(vm.runInContext("Q['^KS11'].refreshFailed",f.ctx),true);
+ assert.equal(vm.runInContext("Q['^KQ11'].refreshFailed",f.ctx),undefined);
+ await f.ctx.refreshMarket(symbols);
+ assert.deepEqual(calls,[symbols,['^KS11']]);
+ assert.equal(vm.runInContext("Q['^KS11'].p",f.ctx),101);
+ assert.equal(vm.runInContext("Q['^KS11'].refreshFailed",f.ctx),undefined);
+});

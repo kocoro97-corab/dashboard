@@ -336,7 +336,7 @@ async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,homeR
   const devGlobal=!homeOnly&&!resumeOnly&&window.MYINVEST_TRANSPORT_CONFIG?.devSession===true&&
     window.MYINVEST_TRANSPORT_CONFIG?.persistentRelay===true&&window.location?.hash==='#/market';
   const gate=(homeOnly||devGlobal)&&typeof AbortController==='function'?new AbortController():null;
-  let budget=null;
+  let budget=null,quotaDeferred=false;
   function releaseHomeBudget(){
     if(budget!==null){clearTimeout(budget);budget=null}
     if(gate){window.removeEventListener?.('myinvest:read-cooldown',cooldownStop);window.removeEventListener?.('myinvest:cancel-reads',stop)}
@@ -349,6 +349,7 @@ async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,homeR
   function cooldownStop(event){
     if(homeOnly){stop();return;}
     if(devGlobal&&event?.http===429){
+      quotaDeferred=true;
       // A quota response defers this attempt and requests exactly one later
       // refresh. A transient 503 must finish the existing bounded retry loop.
       if(current()&&typeof window.dispatchEvent==='function')window.dispatchEvent(new Event('myinvest:public-read-deferred'));
@@ -395,6 +396,17 @@ async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,homeR
     // Paint the first verified quote while the slower sources continue.
     // A route/session change must not update the old screen.
     const visibleLanes=new Set(),received=new Set();
+    function markUnreceived(){
+      for(const id of due)if(!received.has(id)&&Q[id]&&Q[id].refreshFailed!==true)Q[id]={...Q[id],refreshFailed:true};
+      for(const id of dueFutures)if(Q[id]&&Q[id]===priorFutures.get(id))Q[id]={...Q[id],refreshFailed:true};
+    }
+    function stoppedResult(){
+      if(!current())return;
+      // Keep prices and receipt times intact, but do not let the next refresh
+      // treat an interrupted quote as successfully refreshed before cooldown.
+      if(quotaDeferred){markUnreceived();if(st)st.textContent='요청 제한 · 이전 자료 유지'}
+      return partial();
+    }
     const firstQuote=symbol=>{
      if(symbol)received.add(symbol);
      const lane=quoteLane(symbol);
@@ -428,22 +440,21 @@ async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,homeR
         else if(current()&&!cooling())throw result.reason;
       }}
     }else{
-      if(await bounded(publicJob)===stopped)return current()?partial():undefined;
+      if(await bounded(publicJob)===stopped)return stoppedResult();
       if(current()&&!cooling()){
         const result=await bounded(readFutures());
-        if(result===stopped)return current()?partial():undefined;
+        if(result===stopped)return stoppedResult();
         ({nh,fu}=result);
       }
     }
     if(!current())return;
     if(!visibleLanes.size&&want.some(c=>Q[c]))firstQuote();
-    if(cooling())return {dataState:'degraded'};
+    if(cooling())return stoppedResult();
     if(!resumeOnly&&!homeOnly&&
        await bounded(fillAuthorizedMarketSources(dueFutures.includes('k4'),()=>current()&&!gate?.signal.aborted,gate?.signal))===stopped)
-      return current()?partial():undefined;
+      return stoppedResult();
     if(!current())return;
-    for(const id of due)if(!received.has(id)&&Q[id]&&Q[id].refreshFailed!==true)Q[id]={...Q[id],refreshFailed:true};
-    for(const id of dueFutures)if(Q[id]&&Q[id]===priorFutures.get(id))Q[id]={...Q[id],refreshFailed:true};
+    markUnreceived();
     const required=[...new Set([...want,...futures])], finishedAt=Date.now();
     const valid=id=>decisions.get(id)!=='defer'&&usable(id)&&(policy?policy.ageExpired(QT[id],ttl(id),finishedAt)===false:true);
     const got=required.filter(valid).length;
