@@ -44,15 +44,19 @@ function createRecalculator(seed=null){
  const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
  function run({market,source,basis,session,benchmark,series,groups,methodVersion,now}){
   assert(time(now)&&marketOK(market)&&[source,basis,session,methodVersion].every(token)&&Array.isArray(series)&&Array.isArray(groups)&&series.length<=500&&groups.length<=100,'ANALYSIS_INPUT');
-  const scope=[market,source,basis,session,methodVersion];
+  const scope=[market,source,basis,session];
   function clean(r){
    assert(r&&r.verified===true&&r.market===market&&r.source===source&&r.basis===basis&&r.session===session&&token(r.symbol)&&token(r.revision)&&r.lane==='REGULAR'&&r.currency===(market==='KR'?'KRW':'USD'),'SERIES_IDENTITY');
    const {times,bars,volume}=r;assert(Array.isArray(times)&&Array.isArray(bars)&&times.length===bars.length&&times.length>=2&&times.length<=1600&&times.every((v,i)=>time(v)&&v<=Math.floor(now/1000)&&(!i||v>times[i-1]))&&new Set(times.map(v=>new Date(v*1000).toISOString().slice(0,10))).size===times.length&&bars.every(v=>Number.isFinite(v)&&v>0)&&Array.isArray(volume)&&(volume.length===0||volume.length===times.length&&volume.every(v=>v===null||Number.isFinite(v)&&v>=0)),'SERIES_VALUES');
-   const sig=hash([scope,r.symbol,r.revision,times,bars,volume]);return {sig,value:Object.freeze({times:Object.freeze([...times]),bars:Object.freeze([...bars]),volume:Object.freeze([...volume])})};
+   // Only a verified content-hash contract distinguishes an external revision
+   // from a receipt/verification-only change. Legacy revisions stay conservative.
+   assert(r.sourceContentHash===undefined||typeof r.sourceContentHash==='string'&&/^[a-f0-9]{64}$/.test(r.sourceContentHash),'SERIES_SOURCE_HASH');
+   const rawKey=r.sourceContentHash===undefined?['legacy-revision',r.revision]:['source-hash',r.sourceContentHash];
+   const sig=hash([scope,r.symbol,rawKey,times,bars,volume]);return {sig,value:Object.freeze({times:Object.freeze([...times]),bars:Object.freeze([...bars]),volume:Object.freeze([...volume])})};
   }
   assert(benchmark?.symbol===(market==='KR'?'^KS11':'SPY'),'BENCHMARK');const incomingBase=clean(benchmark),base=priorBase?.sig===incomingBase.sig?priorBase:incomingBase,inputs=new Map(),nextStocks=new Map(),nextGroups=new Map(),stocks=[],results=[];let stockRuns=0,groupRuns=0;
-  for(const r of series){assert(symbolOK(market,r?.symbol)&&!inputs.has(r.symbol),'SERIES_DUPLICATE');const incoming=clean(r),old=priorStocks.get(r.symbol),v=old?.input?.sig===incoming.sig?old.input:incoming;inputs.set(r.symbol,v);const sig=hash([base.sig,v.sig]);const value=old?.sig===sig?old.value:(stockRuns++,insights.metrics(v.value,base.value));nextStocks.set(r.symbol,{sig,value,input:v});stocks.push({symbol:r.symbol,metrics:value});}
-  for(const g of groups){assert(g&&token(g.id)&&!nextGroups.has(g.id)&&Array.isArray(g.members)&&g.members.length>0&&g.members.length<=128&&new Set(g.members).size===g.members.length&&g.members.every(s=>symbolOK(market,s)),'GROUP_INPUT');const members=g.members.map(s=>inputs.get(s));const sig=hash([base.sig,g.members,members.map(v=>v?.sig??null)]),old=priorGroups.get(g.id);let value;
+  for(const r of series){assert(symbolOK(market,r?.symbol)&&!inputs.has(r.symbol),'SERIES_DUPLICATE');const incoming=clean(r),old=priorStocks.get(r.symbol),v=old?.input?.sig===incoming.sig?old.input:incoming;inputs.set(r.symbol,v);const sig=hash([methodVersion,base.sig,v.sig]);const value=old?.sig===sig?old.value:(stockRuns++,insights.metrics(v.value,base.value));nextStocks.set(r.symbol,{sig,value,input:v});stocks.push({symbol:r.symbol,metrics:value});}
+  for(const g of groups){assert(g&&token(g.id)&&!nextGroups.has(g.id)&&Array.isArray(g.members)&&g.members.length>0&&g.members.length<=128&&new Set(g.members).size===g.members.length&&g.members.every(s=>symbolOK(market,s)),'GROUP_INPUT');const members=g.members.map(s=>inputs.get(s));const sig=hash([methodVersion,base.sig,g.members,members.map(v=>v?.sig??null)]),old=priorGroups.get(g.id);let value;
    if(old?.sig===sig)value=old.value;else{groupRuns++;value=members.every(Boolean)?{status:'ready',metrics:insights.summarizeMetrics(g.members.map(s=>nextStocks.get(s).value))}:{status:'incomplete',missing:g.members.filter(s=>!inputs.has(s))};}
    nextGroups.set(g.id,{sig,value});results.push({id:g.id,...value});
   }
