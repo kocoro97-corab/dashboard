@@ -1,7 +1,7 @@
 'use strict';
 // Read-only coaching analytics. Consumes independently authorized summaries;
 // never collects trades, matches lots, persists user data or executes orders.
-const {verifyInput}=require('./verify-input.cjs');
+const {verifyInput,verifyHoldings}=require('./verify-input.cjs');
 const DAY=86400000;
 const fmt=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'});
 const day=t=>fmt.format(t);
@@ -74,6 +74,24 @@ function habits(rows,coverage){
  result.push({id:'post-loss',label:'종료 손실 이후 24시간 진입 빈도 변화',observed:selected.length>=r.postLossPairs?rose:0,eligible:selected.length>=r.postLossPairs?selected.length:0,unknown:rows.filter(x=>x.netMinor<0).length-(selected.length>=r.postLossPairs?selected.length:0),interpretation:'손실 종료 전후 각 24시간, 서로 겹치지 않는 창을 비교합니다. 최소 3건 필요. 요일·시장 개장 차이는 통제하지 못하며 심리·인과를 뜻하지 않습니다.'});
  return result;
 }
+// Shared existing healthy-zone predicate; price here is an observed reference,
+// never an executable entry or exit price.
+function healthyHoldingZone(c){return c.trend==='up'&&c.regime==='risk-on'&&c.referencePrice>c.support&&c.referencePrice<c.resistance;}
+// Return the original quote/context expiry, not an extended lease. Caller must
+// independently attest inventory, quote, context, and the exact generated plan.
+function holdingAddWindows(holdings,coverage,asOf,now){
+ const windows=new Map();
+ try{
+  if(coverage?.complete!==true||!Number.isSafeInteger(coverage.asOf)||coverage.asOf<=0||coverage.asOf>asOf||!Number.isSafeInteger(now)||now<asOf)return windows;
+  for(const h of verifyHoldings(holdings,asOf)){
+   const c=h.context;
+   if(h.quoteAt>coverage.asOf||!c||!ready(c,asOf)||![c.support,c.resistance,c.referencePrice].every(x=>Number.isFinite(x)&&x>0)||!healthyHoldingZone(c))continue;
+   const end=Math.min(coverage.asOf+rules.quoteMaxMs,h.quoteAt+rules.quoteMaxMs,c.availableAt+rules.contextMaxMs);
+   if(Number.isSafeInteger(end)&&end>now)windows.set(JSON.stringify([h.listingId,h.currency]),end);
+  }
+  return windows;
+ }catch{return new Map();}
+}
 function holdingReport(rows,holdings,coverage,asOf){
  if(!coverage?.complete||!Number.isFinite(coverage.asOf)||asOf-coverage.asOf>rules.quoteMaxMs)return [];
  const totals=new Map(),industryTotals=new Map();
@@ -89,7 +107,7 @@ function holdingReport(rows,holdings,coverage,asOf){
    zone=fresh&&Number.isFinite(c.support)&&Number.isFinite(c.resistance)&&Number.isFinite(c.referencePrice)&&c.support>0&&c.resistance>c.support&&c.referencePrice>0,
    conditions=[];
   if(zone){
-   const breached=c.referencePrice<=c.support,weak=c.trend==='down'||c.regime==='risk-off',healthy=c.trend==='up'&&c.regime==='risk-on'&&c.referencePrice>c.support&&c.referencePrice<c.resistance;
+   const breached=c.referencePrice<=c.support,weak=c.trend==='down'||c.regime==='risk-off',healthy=healthyHoldingZone(c);
    conditions.push({label:'추가매수 검토 조건',text:breached||weak?'지지 기준 이탈 또는 추세·시장 위험으로 추가매수 검토 보류.':healthy?'상승 추세와 지지 기준 유지 관측. 별도 위험예산·집중도 한도와 최신 시세 확인 후에만 추가매수를 검토합니다.':'상승 추세·시장 위험·가격 위치가 모두 확인될 때까지 추가매수 검토 보류.'},
     {label:'보유 검토 조건',text:breached?'참고가가 지지 기준 이하입니다. 기존 보유 근거를 즉시 재검토합니다.':weak?'추세 또는 시장 위험 악화 관측. 기존 보유 근거 및 위험한도를 재검토합니다.':'사전에 정한 위험 한도와 산업·종목 판단이 유효한지 확인합니다. 조건 충족은 매수·보유 지시가 아닙니다.'},
     {label:'비중축소·손절 재검토',text:breached?'지지 기준 '+c.support+' 이하 관측: 사전 손절·청산 계획 재검토. 실제 체결가나 주문 지시 아님.':weak?'추세 또는 시장 위험 악화 관측: 비중축소 검토 및 지지 기준 '+c.support+' 이탈 여부 확인.':'지지 기준 '+c.support+' 이탈, 산업 약화, 집중도 한도 초과 중 하나가 확인되면 사전 대응계획을 다시 검토합니다. 근거가 정정·만료되면 이 판단은 무효입니다.'},
@@ -148,4 +166,15 @@ function createCoachPublisher({authenticate,authorize,readSummary,attest,now=Dat
   }catch{return empty();}
  };
 }
-module.exports=Object.freeze({createCoachPublisher,rules});
+// Reuse holding conditions without calculating or inventing a trade episode history.
+// Caller must independently attest the complete owned inventory and quote/context.
+function buildHoldingReview({holdings,coverage,asOf,validUntil,now=Date.now}={}){
+ try{
+  const t=now();if(!Number.isSafeInteger(t)||!Number.isSafeInteger(asOf)||asOf<=0||asOf>t||!Number.isSafeInteger(validUntil)||validUntil<=t||coverage?.complete!==true||!Number.isSafeInteger(coverage.asOf)||coverage.asOf<=0||coverage.asOf>asOf||t>=coverage.asOf+rules.quoteMaxMs)return null;
+  const rows=verifyHoldings(holdings,asOf),review=holdingReport([],rows,coverage,asOf);
+  const expiry=Math.min(validUntil,t+rules.displayMaxMs,coverage.asOf+rules.quoteMaxMs,...review.flatMap(h=>h.evidence.map(e=>e.asOf+(e.ref==='authorized-holding-quote'?rules.quoteMaxMs:rules.contextMaxMs))));
+  if(expiry<=now())return null;
+  return {asOf,expiresAt:expiry,total:rows.length,items:review.map(h=>({listingId:h.listingId,currency:h.currency,conditions:h.conditions}))};
+ }catch{return null;}
+}
+module.exports=Object.freeze({createCoachPublisher,rules,buildHoldingReview,holdingAddWindows});

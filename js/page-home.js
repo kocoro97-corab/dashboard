@@ -74,13 +74,16 @@ DashboardPages.register('home',()=>{
   const style=dir(m.delta??null);if(card.value.className!==style)card.value.className=style;
  }
  function render(view,ctx){
+  savedCloseUnmount?.refresh?.();
   if(!view)return;
   const region=effective(),marketPolicy=policy(),now=Date.now();
   setText(view.querySelector('.homev4-title'),(region==='KR'?'한국장':'미국장')+' 중심 · 핵심 지수');
   setText(view.querySelector('.homev4-sub'),scope==='AUTO'?'한국시간 07:00~20:59 한국 우선 / 21:00~06:59 미국 우선 · 자동 전환':'직접 선택 · 다른 시장은 보조 지표에서 확인');
   for(const b of view.querySelectorAll('.homev4-switch button'))if(b.dataset.region)setAttr(b,'aria-pressed',String(b.dataset.region===scope));
   const model=([id,name])=>{
-   const observation=marketPolicy.quote(id,Q,SRC,QT,now);
+   const fresh=marketPolicy.quote(id,Q,SRC,QT,now);
+   const previous=!fresh.valid&&(id==='k3'||id==='k4')&&typeof previousNhFutureForDisplay==='function'?previousNhFutureForDisplay(id,now):null;
+   const observation=previous?{...previous,valid:true,delta:null,source:'NH · 마지막 정상값',stale:true}:fresh;
    return {id,name,observation,expired:root.MYInvestDataFreshnessPolicyV1?.ageExpired(observation.receivedAt,60000,now)};
   };
   const main=marketPolicy.display(region,preferences).map(model);
@@ -124,19 +127,33 @@ DashboardPages.register('home',()=>{
    bottom.append(summary,assets);
    const actions=node('div',null,'homev4-actions');for(const [label,path] of [['시장 상세','market'],['산업·테마','sectors'],['투자전략','strategy']])actions.append(act(label,path));
    view.append(top,editor,main,node('p','보조 지표 · 다른 시장의 최근 수신값','homev4-muted'),support,bottom,actions);
+   savedCloseUnmount?.();
+   savedCloseUnmount=root.MyInvestKrxSavedClosePanel?.mount(view);
    viewRef=view;
   },
-  refresh:(ctx,force)=>ctx.market(force,requested(),{homeOnly:true}),
+  refresh:(ctx,force)=>ctx.market(force,requested(),{homeOnly:true,homeRegion:effective()}),
   update(view,ctx){ctxRef=ctx;render(view,ctx)}
  });
+ let savedCloseUnmount;
  function requested(){
   const region=effective(),cards=[...policy().display(region,preferences),...policy().SECONDARY[region]].map(([id])=>id);
   const core=region==='KR'?['^KS11','^KQ11']:['^GSPC','^IXIC'];
   return [...new Set([...cards,...core,'^VIX','^SOX','KRW=X','^TNX'])].filter(id=>id!=='k4');
  }
  function tick(){if(!active)return;const delay=60000-Date.now()%60000+50;timer=setTimeout(()=>{if(active){const region=effective(),changed=scope==='AUTO'&&region!==lastRegion;lastRegion=region;render(viewRef,ctxRef);if(changed)void legacy.refresh(ctxRef,false).catch(()=>{});tick()}},delay)}
+ let lanePaint=null;
+ function showMarketLane(){
+  if(!active||lanePaint)return;
+  const ticket={};
+  lanePaint=ticket;
+  Promise.resolve().then(()=>{
+   if(lanePaint!==ticket)return;
+   lanePaint=null;
+   if(active&&viewRef&&ctxRef)render(viewRef,ctxRef);
+  });
+ }
  return {
-  mount(container,ctx){active=true;ctxRef=ctx;preferences=saved();editing=false;draft=null;lastEditorKey=null;lastRegion=effective();legacy.mount(container,ctx);tick()},
+  mount(container,ctx){active=true;ctxRef=ctx;preferences=saved();editing=false;draft=null;lastEditorKey=null;lastRegion=effective();legacy.mount(container,ctx);root.addEventListener?.('myinvest:market-lane',showMarketLane);tick()},
   refresh:(ctx,force)=>legacy.refresh(ctx,force),
   resume(ctx){
    if(!active)return;
@@ -144,7 +161,7 @@ DashboardPages.register('home',()=>{
    const ids=requested();
    return ctx.resumeMarket(ids).then(()=>{if(active&&ctxRef===ctx)render(viewRef,ctx)});
   },
-  unmount(){active=false;if(timer!==null){clearTimeout(timer);timer=null}ctxRef=null;editing=false;draft=null;preferences=null;lastEditorKey=null;legacy.unmount()},
+  unmount(){savedCloseUnmount?.();savedCloseUnmount=null;active=false;lanePaint=null;root.removeEventListener?.('myinvest:market-lane',showMarketLane);if(timer!==null){clearTimeout(timer);timer=null}ctxRef=null;editing=false;draft=null;preferences=null;lastEditorKey=null;legacy.unmount()},
   getStatus:()=>({...legacy.getStatus(),market:effective(),scope})
  };
 });

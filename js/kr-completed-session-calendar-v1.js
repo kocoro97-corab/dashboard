@@ -32,5 +32,19 @@ function build({now,schedule,requiredFrom,closeDelayMinutes=5}={}){
  // Schedule completion is NOT a provider receipt or revision verification.
  return Object.freeze({status:'ready',calendar:Object.freeze({verified:true,market:'KR',asOf:today,state,sessionId,latestCompletedDay:completed.at(-1),expectedDays:Object.freeze(completed),scheduleVersion:schedule.version,extendedEligible:false}),priceFinalityVerified:false});
 }
-const api=Object.freeze({build});if(typeof module==='object'&&module.exports)module.exports=api;else root.MYInvestKrCompletedSessionCalendarV1=api;
+// The Open API publishes each session on the following verified KRX business day.
+function lastOfficialPublication({now,schedule,requiredFrom}={}){
+ const checked=build({now,schedule,requiredFrom,closeDelayMinutes:0});
+ if(checked.status!=='ready')return null;
+ const regular=schedule.days.filter(x=>x.status==='regular');
+ let result=null;
+ for(let i=0;i+1<regular.length;i++){
+  const day=regular[i].day,availableAt=instant(regular[i+1].day,8*60);
+  if(availableAt>now)break;
+  if(day>=requiredFrom&&availableAt>instant(day,regular[i].closeMinute))
+   result=Object.freeze({tradingDay:day,availableAt,scheduleVersion:schedule.version});
+ }
+ return result;
+}
+const api=Object.freeze({build,lastOfficialPublication});if(typeof module==='object'&&module.exports)module.exports=api;else root.MYInvestKrCompletedSessionCalendarV1=api;
 })(globalThis);

@@ -1,0 +1,107 @@
+{
+  "source": "https://sheets.googleapis.com/$discovery/rest?version=v4",
+  "sourceSha256": "424cbd58e472151c25adcf23e0fcd445905b43c22585dcedd52912011d949fb5",
+  "schemas": {
+    "Spreadsheet": {
+      "properties": {
+        "spreadsheetId": {
+          "type": "string",
+          "description": "The ID of the spreadsheet. This field is read-only."
+        },
+        "sheets": {
+          "items": {
+            "$ref": "Sheet"
+          },
+          "description": "The sheets that are part of a spreadsheet.",
+          "type": "array"
+        }
+      }
+    },
+    "Sheet": {
+      "properties": {
+        "properties": {
+          "description": "The properties of the sheet.",
+          "$ref": "SheetProperties"
+        },
+        "data": {
+          "description": "Data in the grid, if this is a grid sheet. The number of GridData objects returned is dependent on the number of ranges requested on this sheet. For example, if this is representing `Sheet1`, and the spreadsheet was requested with ranges `Sheet1!A1:C10` and `Sheet1!D15:E20`, then the first GridData will have a startRow/startColumn of `0`, while the second one will have `startRow 14` (zero-based row 15), and `startColumn 3` (zero-based column D). For a DATA_SOURCE sheet, you can not request a specific range, the GridData contains all the values.",
+          "items": {
+            "$ref": "GridData"
+          },
+          "type": "array"
+        }
+      }
+    },
+    "SheetProperties": {
+      "properties": {
+        "sheetId": {
+          "type": "integer",
+          "format": "int32",
+          "description": "The ID of the sheet. Must be non-negative. This field cannot be changed once set."
+        },
+        "title": {
+          "description": "The name of the sheet.",
+          "type": "string"
+        },
+        "gridProperties": {
+          "$ref": "GridProperties",
+          "description": "Additional properties of the sheet if this sheet is a grid. (If the sheet is an object sheet, containing a chart or image, then this field will be absent.) When writing it is an error to set any grid properties on non-grid sheets. If this sheet is a DATA_SOURCE sheet, this field is output only but contains the properties that reflect how a data source sheet is rendered in the UI, e.g. row_count."
+        }
+      }
+    },
+    "GridProperties": {
+      "properties": {
+        "rowCount": {
+          "format": "int32",
+          "description": "The number of rows in the grid.",
+          "type": "integer"
+        },
+        "columnCount": {
+          "format": "int32",
+          "type": "integer",
+          "description": "The number of columns in the grid."
+        }
+      }
+    },
+    "GridData": {
+      "properties": {
+        "startRow": {
+          "description": "The first row this GridData refers to, zero-based.",
+          "type": "integer",
+          "format": "int32"
+        },
+        "startColumn": {
+          "type": "integer",
+          "description": "The first column this GridData refers to, zero-based.",
+          "format": "int32"
+        },
+        "rowData": {
+          "type": "array",
+          "description": "The data in the grid, one entry per row, starting with the row in startRow. The values in RowData will correspond to columns starting at start_column.",
+          "items": {
+            "$ref": "RowData"
+          }
+        }
+      }
+    },
+    "RowData": {
+      "properties": {
+        "values": {
+          "items": {
+            "$ref": "CellData"
+          },
+          "type": "array",
+          "description": "The values in the row, one per column."
+        }
+      }
+    },
+    "CellData": {
+      "properties": {
+        "userEnteredValue": {
+          "description": "The value the user entered in the cell. e.g., `1234`, `'Hello'`, or `=NOW()` Note: Dates, Times and DateTimes are represented as doubles in serial number format.",
+          "$ref": "ExtendedValue"
+        }
+      }
+    }
+  }
+}

@@ -79,6 +79,18 @@ function modelOf(m,asOf){
  return {opportunityId:m.opportunityId,listingId:m.listingId,currency:m.currency,knownAt:m.knownAt,readyAt:m.readyAt,netReturn:m.netReturn,
   comparisonKey:m.comparisonKey,costBasis:m.costBasis,preRegistered:true};
 }
+function verifyHoldings(rows,asOf){
+ check(Array.isArray(rows)&&rows.length<=MAX_HOLDINGS&&stamp(asOf),'COACH_INPUT_HOLDINGS');
+ const listingIds=new Set();
+ const holdings=[];
+ for(const h of rows){
+  check(plain(h)&&identity(h.listingId,h.currency)&&!listingIds.has(h.listingId)&&text(h.label),'COACH_INPUT_HOLDING_ID');
+  check(minor(h.valueMinor)&&stamp(h.quoteAt)&&h.quoteAt<=asOf,'COACH_INPUT_HOLDING_VALUE');
+  listingIds.add(h.listingId);
+  holdings.push({listingId:h.listingId,label:h.label,currency:h.currency,valueMinor:h.valueMinor,quoteAt:h.quoteAt,context:holdingContext(h.context,asOf)});
+ }
+ return holdings;
+}
 function verifyInput(input,{now=Date.now()}={}){
  check(plain(input)&&input.schemaVersion===1&&sources.has(input.source),'COACH_INPUT_SCHEMA');
  const {asOf,expiresAt,coverage,holdingCoverage}=input;
@@ -89,7 +101,7 @@ function verifyInput(input,{now=Date.now()}={}){
  check(Array.isArray(input.episodes)&&input.episodes.length===coverage.manifestCount,'COACH_INPUT_MANIFEST_COUNT');
  check(plain(holdingCoverage)&&typeof holdingCoverage.complete==='boolean'&&stamp(holdingCoverage.asOf)&&holdingCoverage.asOf<=asOf,'COACH_INPUT_HOLDING_COVERAGE');
  check(Array.isArray(input.holdings)&&input.holdings.length<=MAX_HOLDINGS,'COACH_INPUT_HOLDINGS');
- const ids=new Set(),listingIds=new Set();
+ const ids=new Set();
  const episodes=[];
  for(const e of input.episodes){
   check(plain(e)&&token(e.id)&&!ids.has(e.id)&&token(e.revision)&&identity(e.listingId,e.currency),'COACH_INPUT_EPISODE_ID');
@@ -103,13 +115,7 @@ function verifyInput(input,{now=Date.now()}={}){
    costMinor:e.costMinor,proceedsMinor:e.proceedsMinor,feesMinor:e.feesMinor,netMinor:e.netMinor,
    decision:decisionOf(e.decision,e.openAt),...(review?{review}:{}),...(comparison?{comparison}:{})});
  }
- const holdings=[];
- for(const h of input.holdings){
-  check(plain(h)&&identity(h.listingId,h.currency)&&!listingIds.has(h.listingId)&&text(h.label),'COACH_INPUT_HOLDING_ID');
-  check(minor(h.valueMinor)&&stamp(h.quoteAt)&&h.quoteAt<=asOf,'COACH_INPUT_HOLDING_VALUE');
-  listingIds.add(h.listingId);
-  holdings.push({listingId:h.listingId,label:h.label,currency:h.currency,valueMinor:h.valueMinor,quoteAt:h.quoteAt,context:holdingContext(h.context,asOf)});
- }
+ const holdings=verifyHoldings(input.holdings,asOf);
  const models=[];
  if(Array.isArray(input.models)&&input.models.length<=MAX_MODELS){
   const counts=new Map();
@@ -128,4 +134,4 @@ function verifyInput(input,{now=Date.now()}={}){
   coverage:{complete:true,from:coverage.from,to:coverage.to,tradeRevision:coverage.tradeRevision,manifestCount:coverage.manifestCount},
   holdingCoverage:{complete:holdingCoverage.complete,asOf:holdingCoverage.asOf},episodes,holdings,models};
 }
-module.exports=Object.freeze({verifyInput});
+module.exports=Object.freeze({verifyInput,verifyHoldings});

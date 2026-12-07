@@ -5,7 +5,7 @@ const {createStrategyPreparation}=require('../market-strategy-preparation-v1.cjs
 const {analyzeReference}=require('../../js/work-trading-strategy.js');
 const {validDailyBars,pullbackReference,intradayReference}=require('./market-plan-references.cjs');
 const {listingCurrencyCompatible}=require('./trade-ledger.cjs');
-const {rules}=require('../invest-coach/report.cjs');
+const {rules,holdingAddWindows}=require('../invest-coach/report.cjs');
 const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const stamp=x=>Number.isSafeInteger(x)&&x>=0;
 const token=x=>typeof x==='string'&&/^[A-Za-z0-9._:-]{1,96}$/.test(x);
@@ -25,7 +25,7 @@ function levels(p,currency,step,mode){
    (mode==='day'?2n*BigInt(target-entry)<3n*BigInt(entry-stop):BigInt(target-entry)<2n*BigInt(entry-stop)))return null;
  return {entryLowMinor:String(entry),entryHighMinor:String(entry),stopMinor:String(stop),targetMinor:String(target)};
 }
-function createSavedMarketPlans({storage,loadSavedBatch,authenticateEvidence,attestBars,authorize,now=Date.now}={}){
+function createSavedMarketPlans({storage,loadSavedBatch,authenticateEvidence,attestBars,authorize,enableHoldingAddReview=false,now=Date.now}={}){
  check(storage&&[loadSavedBatch,authenticateEvidence,attestBars,authorize,now].every(f=>typeof f==='function'),'AUTO_PLAN_CONFIG');
  const prep=createStrategyPreparation(storage);
  return async function generate({owner,account,analysis,facts,asOf,revision}){
@@ -37,6 +37,7 @@ function createSavedMarketPlans({storage,loadSavedBatch,authenticateEvidence,att
    if(analysis?.status!=='calculated'||!Array.isArray(open)||!Array.isArray(hold)||coverage?.complete!==true||!stamp(coverage.asOf)||coverage.asOf>asOf||now()>=coverage.asOf+rules.quoteMaxMs||open.length!==hold.length)return empty('INVENTORY');
    const owned=new Map(open.map(x=>[key(x),x.quantity]));
    if(owned.size!==open.length||new Set(hold.map(key)).size!==hold.length||!hold.every(h=>owned.has(key(h))&&owned.get(key(h))===h.quantity))return empty('INVENTORY');
+   const addWindows=enableHoldingAddReview===true?holdingAddWindows(hold,coverage,asOf,now()):new Map();
    // Public loader never receives owner/account, portfolio or requested sizes.
    const batch=structuredClone(await loadSavedBatch({asOf}));
    if(!batch||!token(batch.revision)||!stamp(batch.availableAt)||batch.availableAt>asOf||!stamp(batch.validUntil)||batch.validUntil<=now()||!Array.isArray(batch.items)||batch.items.length>100)return empty('MARKET_BATCH');
@@ -72,10 +73,14 @@ function createSavedMarketPlans({storage,loadSavedBatch,authenticateEvidence,att
      const held=owned.has(k);
      for(const opt of options){
       const price=levels(opt.plan,currency,priceStepMinor,query.mode);if(!price)continue;
-      const expiry=Math.min(opt.expiry,validUntil,batch.validUntil,facts.expiresAt,coverage.asOf+rules.quoteMaxMs);
+      // Opt-in only. A healthy existing holding does not grant any risk budget.
+      // Composition and publication still verify candidate, market, exact plan and budget.
+      const window=addWindows.get(k);
+      const addUntil=held&&window>now()?window:null;
+      const expiry=Math.min(opt.expiry,validUntil,batch.validUntil,facts.expiresAt,coverage.asOf+rules.quoteMaxMs,addUntil??Infinity);
       if(expiry<=now())continue;
       recheck.push(async()=>await attestBars(structuredClone(x))===true&&hash(await read())===hash(verified));
-      plans.push({listingId,currency,scope:held?'holding':'new',horizon:opt.horizon,strategy:opt.strategy,marketRegime,action:held?'hold-review':'entry-review',observedAt:opt.observedAt,validUntil:expiry,...price,condition:held?opt.label+' 조건 유지 및 가용 위험한도 확인; 추가매수 별도 검토':opt.label+' 이후 최신 시세·거래량 및 참조가격 확인',invalidation:'참조 손절가격 이탈 또는 시장·산업 근거 변경 시 재검토',reason:opt.label+' 산식·시장 및 산업 상대강도 검증; 모형상 가격 참조값'});
+      plans.push({listingId,currency,scope:held?'holding':'new',horizon:opt.horizon,strategy:opt.strategy,marketRegime,action:held?(addUntil?'add-review':'hold-review'):'entry-review',observedAt:opt.observedAt,validUntil:expiry,...price,condition:held?opt.label+(addUntil?' 및 기존 보유 상승·지지 조건 유지; 최신 시세와 공통 위험예산 확인 후 조건부 추가매수 검토':' 조건 유지 및 가용 위험한도 확인; 추가매수 별도 검토'):opt.label+' 이후 최신 시세·거래량 및 참조가격 확인',invalidation:'참조 손절가격 이탈 또는 시장·산업 근거 변경 시 재검토',reason:opt.label+' 산식·시장 및 산업 상대강도 검증; 모형상 가격 참조값'});
      }
      if(plans.length>100)return empty('PLAN_LIMIT');
     }catch{continue;}

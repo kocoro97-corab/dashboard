@@ -125,7 +125,7 @@
       refreshing.then(result=>{
         if(epoch!==revision)return;
         const degraded=result?.dataState==='degraded';
-        root.MYInvestWebPerformance?.finish(navMeasure,degraded?'failed':'ready');navMeasure=null;
+        root.MYInvestWebPerformance?.finish(navMeasure,degraded?'partial':'ready');navMeasure=null;
         if(presentation===statusVersion){
           const unavailable=privateReport(route.page)&&result?.dataState==='unavailable';
           if(unavailable)setStatus('unavailable',reportStatus(route.page));
@@ -154,7 +154,7 @@
       if(ownsStatus()){void savedPanel?.refreshIfNeeded();return page.refresh(ctx,force); }
     }).then(result=>{
       const degraded=result?.dataState==='degraded',owns=ownsStatus();
-      root.MYInvestWebPerformance?.finish(measure,!owns?'cancelled':degraded?'failed':'ready');
+      root.MYInvestWebPerformance?.finish(measure,!owns?'cancelled':degraded?'partial':'ready');
       if(!owns)return;
       const unavailable=privateReport(name)&&result?.dataState==='unavailable';
       if(unavailable)setStatus('unavailable',reportStatus(name));
@@ -174,7 +174,7 @@
     prepare();if(!LS('invest_session_token')||$('appContainer').style.display!=='block')return;
     if(started)return;if(root.DevelopmentDiagnostics){root.DevelopmentDiagnostics.synchronize();$('errBar')?.remove()}started=true;sessionListeners(true);root.MYInvestGoogleCalendarTransport?.initialize();clock();startTimers();manualRefresh=()=>refreshPage(true);router.start();
   }
-  function stop(){if(!started)return;clearDeferredRetry();root.MYInvestMarketSavedPanelV1?.clearSessionCache?.();sessionListeners(false);idlePrefetch?.clear();root.MYInvestSectorWarm?.clear();root.MYInvestWebPerformance?.clear();navMeasure=null;manualJob=null;started=false;revision++;root.DashboardTransport?.cancelReads?.();root.MYInvestCalendar?.close();root.MYInvestIcsCalendar?.clear();root.MYInvestGoogleCalendarSync?.disconnect();root.MYInvestGoogleCalendarAuth?.disconnect();root.MYInvestGoogleCalendarTransport?.clear();root.MYInvestCalendarPending=false;root.InvestWorkflow?.clear();root.ReadStatus?.clear();root.DevelopmentDiagnostics?.clear();router?.stop();unmount(current?.page);try{root.MYInvestCoachSourceV1?.clear?.()}catch{}try{root.MYInvestStrategyPerformanceSourceV1?.clear?.()}catch{}instances.clear();scrolls.clear();current=null;ctx.clear();viewport?.replaceChildren();
+  function stop(){root.MYInvestPrivateOriginalBriefing?.clearSessionCache?.();if(!started)return;clearDeferredRetry();root.MYInvestMarketSavedPanelV1?.clearSessionCache?.();sessionListeners(false);idlePrefetch?.clear();root.MYInvestSectorWarm?.clear();root.MYInvestWebPerformance?.clear();navMeasure=null;manualJob=null;started=false;revision++;root.DashboardTransport?.cancelReads?.();root.MYInvestCalendar?.close();root.MYInvestIcsCalendar?.clear();root.MYInvestGoogleCalendarSync?.disconnect();root.MYInvestGoogleCalendarAuth?.disconnect();root.MYInvestGoogleCalendarTransport?.clear();root.MYInvestCalendarPending=false;root.InvestWorkflow?.clear();root.ReadStatus?.clear();root.DevelopmentDiagnostics?.clear();router?.stop();unmount(current?.page);try{root.MYInvestCoachSourceV1?.clear?.()}catch{}try{root.MYInvestStrategyPerformanceSourceV1?.clear?.()}catch{}instances.clear();scrolls.clear();current=null;ctx.clear();viewport?.replaceChildren();
 
     // Detached page views are discarded on logout; original account clear logic
     // remains the authority for holdings, OCR, drafts and server session cleanup.

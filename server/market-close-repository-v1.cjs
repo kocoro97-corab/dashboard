@@ -69,6 +69,8 @@ function repository(storage){
   });},
   // Independent source verifier is mandatory; digest verification alone is not source proof.
   verify:async(j,artifact,authenticate)=>{try{checkJob(j);j=structuredClone(j);artifact=structuredClone(artifact);if(typeof authenticate!=='function'||!artifact||!bound(artifact,j))return false;const bundle=await storage.transaction(async tx=>readBundle(tx,j,artifact.ref,await regular(tx,j)));return await authenticate(j,bundle)===true;}catch{return false;}},
+  // Recheck only the authenticated publication pointer, without reloading immutable content.
+  readPublishedRef:async j=>{checkJob(j);j=structuredClone(j);return storage.transaction(tx=>published(tx,j));},
   // Server-owned job descriptor only. Staged but uncommitted objects are invisible.
   readPublished:async j=>{checkJob(j);j=structuredClone(j);return storage.transaction(async tx=>{const ref=await published(tx,j);if(ref===null)return null;return {...await readBundle(tx,j,ref,await regular(tx,j)),ref,canonical:false};});}
  });

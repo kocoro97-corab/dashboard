@@ -330,7 +330,8 @@ test('saved display lease expiration repaints after refresh completion without r
 test('integrated index does not reuse an obsolete dashboard script URL',()=>{
  const html=fs.readFileSync('index.html','utf8');
  assert.match(html,/js\/market\.js\?v=(?:1[2-9]|[2-9]\d)(?:[-"&])/);
- assert.match(html,/js\/page-news\.js\?v=briefing-latency-2"/);
+ assert.match(html,/js\/page-news\.js\?v=briefing-latency-3"/);
+ assert.match(html,/js\/private-original-briefing\.js\?v=6-archive-revision"/);
 });
 
 test('flow requests share an in-flight read and reuse its real receipt until expiry',async()=>{
@@ -372,4 +373,76 @@ test('session cleanup clears flow receipt and pending job before its late respon
  const read=f.ctx.fillNaver([],new Set());f.ctx.clearMarketFlow();finish({dealTrendInfo:{foreignValue:9,institutionalValue:0,personalValue:-9}});await read;
  assert.equal(vm.runInContext('INV',f.ctx),null);assert.equal(vm.runInContext('FLOW_READ.token',f.ctx),undefined);
  assert.equal(vm.runInContext('FLOW_READ.pending',f.ctx),null);assert.equal(vm.runInContext('FLOW_READ.receivedAt',f.ctx),null);
+});
+
+test('home prioritizes the displayed market and FX without adding any provider requests',async()=>{
+ const symbols=['^KS11','^KQ11','^GSPC','KRW=X','^TNX','CL=F'];
+ const groups=async opts=>{
+  const f=setup(),seen=[];
+  Object.assign(f.ctx,{NHF:{},hms:()=>'',renderCards(){},updateTickGauge(){},generateScenario(){},
+   fillNaver:async (ids,found)=>{seen.push(...ids);ids.forEach(id=>found.add(id))},
+   fillQuotes:async ids=>assert.equal(ids.length,0)});
+  await f.ctx.refreshMarket(symbols,opts);
+  assert.deepEqual([...seen].sort(),[...symbols].sort());
+  return seen;
+ };
+ assert.deepEqual(await groups({homeOnly:true,homeRegion:'KR'}),['^KS11','^KQ11','KRW=X','^GSPC','^TNX','CL=F']);
+ assert.deepEqual(await groups({homeOnly:true,homeRegion:'US'}),['^GSPC','^TNX','KRW=X','^KS11','^KQ11','CL=F']);
+ assert.deepEqual(await groups({homeRegion:'US'}),['^KS11','^KQ11','^GSPC','^TNX','KRW=X','CL=F']);
+});
+
+test('home starts its existing NH futures batch after the primary lane and before slow auxiliary work',async()=>{
+ const f=setup(),started=[],events=[],timers=new Map();let release,finish;
+ const root=f.ctx.window;root.dispatchEvent=e=>events.push(e.type);
+ Object.assign(f.ctx,{Event,NHF:{k3:'A01'},hms:()=>'',renderCards(){},updateTickGauge(){},generateScenario(){},
+  setTimeout:(fn,ms)=>{timers.set(1,{fn,ms});return 1},clearTimeout:id=>timers.delete(id),
+  fillNaver:async (ids,found,onQuote)=>{started.push(ids.join(','));if(ids.includes('^TNX'))await new Promise(r=>release=r);
+   for(const id of ids){found.add(id);onQuote(id)}},
+  fillNH:(ids,opts)=>{started.push('NH:'+ids.join(','));assert.equal(opts.signal.aborted,false);return new Promise(r=>finish=r)},
+  fillQuotes:async ids=>assert.equal(ids.length,0)});
+ const result=f.ctx.refreshMarket(['^KS11','^KQ11','^TNX','KRW=X','k3'],{homeOnly:true,homeRegion:'KR'});
+ assert.deepEqual(started,['^KS11,^KQ11','NH:k3','KRW=X','^TNX']);
+ assert.equal(timers.get(1).ms,12000);
+ const before=events.length;
+ finish({ok:1,fail:0});
+ await new Promise(r=>setImmediate(r));
+ assert.ok(events.length>before,'the futures result signals a repaint before auxiliary work completes');
+ release();await result;
+ assert.equal(started.filter(x=>x==='NH:k3').length,1);
+ assert.equal(timers.size,0);
+});
+
+function nhDisplayFixture(){
+ const f=setup();let token='a'.repeat(64),clock=Date.parse('2026-12-07T10:00:00+09:00'),state='VERIFIED';
+ Object.assign(f.ctx,{LS:()=>token,Date:class extends Date{static now(){return clock}},NHF:{k3:'A01',k4:'A06'},hms:()=>''});
+ Object.assign(f.ctx.window,{MYINVEST_TRANSPORT_CONFIG:{devSession:true,persistentRelay:true,publicFutures:true},
+  DevelopmentSession:{getStatus:()=>({state})},MYInvestDataFreshnessPolicyV1:require('../js/data-freshness-policy-v1.js')});
+ const ok=(id='k3',patch={})=>({ok:true,data:{[id]:{p:1500,prev:1490,observedAt:clock-500,code:id==='k3'?'A016C000':'A066C000',expiry:'20261210',contractVerified:true,...patch}},errors:{}});
+ const run=(r,id='k3')=>{f.ctx.nhFetch=async()=>r;return f.ctx.fillNH([id])};
+ return {f,ok,run,now:()=>clock,advance:n=>{clock+=n},rotate:()=>{token='b'.repeat(64)},expire:()=>{state='EXPIRED'}};
+}
+test('temporary futures failure retains only an unchanged bounded reading for presentation',async()=>{
+ const x=nhDisplayFixture(),ctx=x.f.ctx,t=x.now();
+ await x.run(x.ok());assert.equal(ctx.previousNhFutureForDisplay('k3'),null);
+ x.advance(65000);
+ await x.run({ok:false,code:'NH_NETWORK_ERROR'});
+ assert.equal(vm.runInContext('Q.k3 ?? NQ.k3 ?? QT.k3',ctx),undefined);
+ const prior=ctx.previousNhFutureForDisplay('k3');
+ assert.deepEqual(JSON.parse(JSON.stringify(prior)),{price:1500,observedAt:t-500,receivedAt:t});
+ assert.equal(ctx.previousNhFutureForDisplay('k4'),null);
+ x.advance(55000);
+ assert.equal(ctx.previousNhFutureForDisplay('k3'),null);
+});
+test('NH display fallback is revoked by scope, evidence failure, and auth errors',async()=>{
+ for(const fail of ['rotate','expire','forbidden','different-contract','unknown-observation']){
+  const x=nhDisplayFixture(),ctx=x.f.ctx;
+  await x.run(x.ok('k4'),'k4');await x.run({ok:false,code:'NH_TIMEOUT'},'k4');
+  assert.ok(ctx.previousNhFutureForDisplay('k4'));
+  if(fail==='rotate')x.rotate();
+  if(fail==='expire')x.expire();
+  if(fail==='forbidden')await x.run({ok:false,code:'RELAY_RATE_LIMIT',http:403});
+  if(fail==='different-contract')await x.run(x.ok('k4',{code:'A016C000'}),'k4');
+  if(fail==='unknown-observation')await x.run(x.ok('k4',{observedAt:null}),'k4');
+  assert.equal(ctx.previousNhFutureForDisplay('k4'),null,fail);
+ }
 });

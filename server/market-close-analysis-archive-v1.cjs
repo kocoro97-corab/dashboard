@@ -35,6 +35,7 @@ function createArchive(storage){const repo=repository(storage);
   if(!phaseCore(j)){ok(regularJob?.phase==='REGULAR_CLOSE'&&regularJob.market===j.market&&regularJob.day===j.day&&regularJob.target<j.target,'ARCHIVE_REGULAR_JOB');const rb=await repo.readPublished(regularJob);ok(rb&&rb.manifest.rawRef===b.analysis.regularRawRef,'ARCHIVE_REGULAR_MISMATCH');regular={job:regularJob,b:rb,key:k(regularJob,s)};}
   return {key,b,regular};}
  async function base(tx,c){if(!c.regular)return null;const r=decode(await tx.get(c.regular.key),c.regular.key);ok(r,'ARCHIVE_REGULAR_MISSING');match(r,c.regular.job,c.regular.b);return r;}
+ async function readSavedContext(job,selection,{regularJob=null}={}){const j=structuredClone(job),s=structuredClone(selection);const c=await context(j,s,structuredClone(regularJob));if(!c)return null;return storage.transaction(async tx=>{const v=decode(await tx.get(c.key),c.key);if(!v)return null;match(v,j,c.b);const r=await base(tx,c);ok(v.regularArchiveRef===(r?.ref??null),'ARCHIVE_REGULAR_CHANGED');return {bundle:c.b,view:{status:'historical-reference',canonical:false,day:j.day,market:j.market,phase:j.phase,cutoff:j.target,ref:v.ref,closeRef:v.closeRef,rawRef:v.rawRef,data:v.data,regular:r?{ref:r.ref,data:r.data}:null}};});}
  return Object.freeze({
  async publish(job,selection,{regularJob=null,input=null,authenticate}={}){
   const j=structuredClone(job),s=structuredClone(selection);regularJob=structuredClone(regularJob);input=structuredClone(input);const c=await context(j,s,regularJob);ok(c,'ARCHIVE_CLOSE_NOT_PUBLISHED');
@@ -50,6 +51,8 @@ function createArchive(storage){const repo=repository(storage);
    else {const selected=new Set(b.raw.rows.filter(v=>v.venue===s.venue&&v.source===s.source).map(v=>v.symbol));const rows=b.analysis.rows.filter(v=>v.venue===s.venue&&selected.has(v.symbol));ok(rows.length>0&&rows.length===selected.size,'ARCHIVE_AFTER_COVERAGE');data={rows};}
    ok(finiteTree(data),'ARCHIVE_NONFINITE');const text=JSON.stringify({key,cutoff:j.target,phase:j.phase,closeRef:b.ref,rawRef:b.manifest.rawRef,regularRawRef:b.analysis.regularRawRef,regularArchiveRef:r?.ref??null,inputRef,data});ok(Buffer.byteLength(text)<=cap,'ARCHIVE_SIZE');const digest=hash(text);await tx.put(key,{text,digest});return {status:'stored',ref:digest,stockRuns,groupRuns};});
  },
- async readSaved(job,selection,{regularJob=null}={}){const j=structuredClone(job),s=structuredClone(selection);const c=await context(j,s,structuredClone(regularJob));if(!c)return null;return storage.transaction(async tx=>{const v=decode(await tx.get(c.key),c.key);if(!v)return null;match(v,j,c.b);const r=await base(tx,c);ok(v.regularArchiveRef===(r?.ref??null),'ARCHIVE_REGULAR_CHANGED');return {status:'historical-reference',canonical:false,day:j.day,market:j.market,phase:j.phase,cutoff:j.target,ref:v.ref,closeRef:v.closeRef,rawRef:v.rawRef,data:v.data,regular:r?{ref:r.ref,data:r.data}:null};});}
+ async readSaved(job,selection,options){const result=await readSavedContext(job,selection,options);return result?.view??null;},
+ // Internal only; the public read continues to emit the original projection.
+ readSavedContext
  });}
 module.exports=Object.freeze({createArchive});

@@ -44,3 +44,28 @@ test('oversized and malformed bodies rejected, including streamed oversized data
 test('catalogue mismatch or future cutoff fail closed',async t=>{const s=local(t);for(const j of [{...job(),day:'2026-11-26'},{...job(),target:now()+1}]){const {h}=handler(s,{resolveScope:async()=>({job:j,selection:scope})});assert.equal((await h(requestFor())).status,503);}});
 test('damaged archive fails closed without internal error or credential disclosure',async t=>{const s=local(t);await published(s);s.db.prepare("UPDATE kv SET v=? WHERE k LIKE 'market-close-derived-v1:%'").run(JSON.stringify({text:'secret internal error',digest:'invalid'}));const {h}=handler(s);const r=await h(requestFor());assert.equal(r.status,503);assert.deepEqual(await r.json(),{success:false,code:'SAVED_DATA_UNAVAILABLE'});});
 test('missing auth or catalogue and insecure endpoint cannot construct route',async t=>{const s=local(t);assert.throws(()=>handler(s,{authenticate:null}),/CONFIG/);assert.throws(()=>handler(s,{resolveScope:null}),/CONFIG/);assert.throws(()=>handler(s,{endpoint:'http://staging.example/api/market-prepared-v1'}),/CONFIG/);});
+test('weekend read of the existing stored close and candidate causes zero writes or new pipeline calls',async t=>{const s=local(t),{p,calls}=setup(s);await p.tick(request());const n=s.writes(),before={...calls};const {h}=handler(s,{now:()=>now()+2*86400000});const a=await (await h(requestFor())).json(),b=await (await h(requestFor(cand))).json();assert.equal(a.data.day,day);assert.equal(a.data.cutoff,job().target);assert.equal(b.data.day,day);assert.equal(b.data.checkedAt,now());assert.equal(b.data.view.action,'review-only');assert.equal(s.writes(),n);assert.deepEqual(calls,before);});
+
+test('strategy view reuses the same verified close bundle and reloads only its publication pointer',async t=>{
+ const s=local(t);await published(s);const seen=[];
+ const ro={transaction:fn=>s.transaction(tx=>fn({get:async k=>{seen.push(k);return tx.get(k);}}))};
+ const {h}=handler(s,{storage:ro});const before=s.writes();
+ const reply=await h(requestFor(cand));assert.equal(reply.status,200);
+ assert.equal((await reply.json()).data.view.action,'review-only');
+ assert.equal(seen.filter(k=>k.startsWith('market-close-content-v1:')).length,3);
+ assert.equal(seen.filter(k=>k==='market-close-v1:'+job().key).length,2);
+ assert.equal(seen.length,7);assert.equal(s.writes(),before);
+});
+
+test('changed published close pointer suppresses the saved strategy response without rereading a new bundle',async t=>{
+ const s=local(t);await published(s);let pointers=0,contents=0;
+ const ro={transaction:fn=>s.transaction(tx=>fn({get:async k=>{
+  const original=await tx.get(k);
+  if(k.startsWith('market-close-content-v1:'))contents++;
+  if(k==='market-close-v1:'+job().key&&++pointers===2)return {...original,artifact:{...original.artifact,ref:'a'.repeat(64)}};
+  return original;
+ }}))};
+ const {h}=handler(s,{storage:ro});const r=await h(requestFor(cand));
+ assert.equal(r.status,503);assert.deepEqual(await r.json(),{success:false,code:'SAVED_DATA_UNAVAILABLE'});
+ assert.equal(pointers,2);assert.equal(contents,3);
+});

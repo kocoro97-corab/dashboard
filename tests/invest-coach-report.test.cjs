@@ -150,3 +150,18 @@ test('private transport extras are never retained by the browser session adapter
 test('support breach gives holding-only exit review without fake entry or target',async()=>{const f=fixture();const c=f.input.holdings[0].context;c.referencePrice=89;c.trend='up';c.regime='risk-on';const {report:r}=await f.run();const h=r.holdings[0];a.match(h.conditions[0].text,/추가매수 검토 보류/);a.match(h.conditions[2].text,/손절·청산 계획 재검토/);a.equal(h.targetMinor,undefined);});
 test('risk-off or down trend blocks addition even above support',async()=>{const {report:r}=await fixture().run();a.match(r.holdings[0].conditions[0].text,/추가매수 검토 보류/);a.match(r.holdings[0].conditions[2].text,/비중축소 검토/);});
 test('positive holding context only allows conditional add after separate budget check',async()=>{const f=fixture(),c=f.input.holdings[0].context;c.trend='up';c.regime='risk-on';let h=(await f.run()).report.holdings[0];a.match(h.conditions[0].text,/별도 위험예산/);c.referencePrice=120;h=(await f.run()).report.holdings[0];a.match(h.conditions[0].text,/보류/);});
+
+test('range industry/theme projection uses original net cost weighting and separates currencies',async()=>{
+ const {breakdownFromReport,projectHabitReview}=require('../server/investment-review-v1/analysis/personal-coach/habit-review-view-v1.mjs');
+ const {report:r}=await fixture().run();const b=breakdownFromReport(r.periods,T);
+ a.equal(b.total,4);for(const dimension of ['industry','theme']){const k=b.rows.find(x=>x.dimension===dimension&&x.currency==='KRW');const u=b.rows.find(x=>x.dimension===dimension&&x.currency==='USD');a.equal(k.n,3);a.equal(k.weightedReturn,2700/40000);a.equal(k.winRate,2/3);a.equal(k.payoff,1900/1100);a.equal(u.n,1);a.equal(u.weightedReturn,null);}
+ a.doesNotMatch(JSON.stringify(b),/netMinor|private-|ticket-|costMinor/);
+ const revision='a'.repeat(64),v={source:'actual',revision,asOf:T,expiresAt:T+1000,habits:r.habits,comparisons:r.comparisons,breakdown:b};
+ a.deepEqual(projectHabitReview(v,T,revision).breakdown,b);a.equal(projectHabitReview(v,T+1000,revision),null);a.equal(projectHabitReview(v,T,'b'.repeat(64)),null);
+ for(const edit of [x=>x.rows[0].winRate=2,x=>x.to='2027-01-01',x=>x.rows[0].key='<script>',x=>x.rows[1]={...x.rows[0]}]){const x=structuredClone(v);edit(x.breakdown);a.equal(projectHabitReview(x,T,revision).breakdown,undefined);}
+});
+test('bounded group projection explicitly retains total without exporting raw trades',()=>{
+ const {breakdownFromReport}=require('../server/investment-review-v1/analysis/personal-coach/habit-review-view-v1.mjs');
+ const stats=Array.from({length:101},(_,i)=>({dimension:'industry',key:'group'+i,currency:'KRW',n:3,weightedReturn:.1,winRate:1,payoff:null,netMinor:100,private:'secret'}));
+ const b=breakdownFromReport([{kind:'range',from:'2026-11-01',to:'2026-11-29',stats}],T);a.equal(b.total,101);a.equal(b.rows.length,100);a.doesNotMatch(JSON.stringify(b),/secret|netMinor/);
+});

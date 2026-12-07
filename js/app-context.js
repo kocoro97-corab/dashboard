@@ -84,18 +84,21 @@
         releaseMarketLane();
       },
       clear(){scope=null;revision++;jobs.clear();releaseMarketLane();listeners.clear();if(typeof clearMarketFlow==='function')clearMarketFlow()},
-      market(force=false,symbols=[],{homeOnly=false}={}){
+      market(force=false,symbols=[],{homeOnly=false,homeRegion}={}){
         if(!publicConnected())return Promise.resolve({dataState:'degraded'});
         const requested=[...new Set(Array.isArray(symbols)?symbols.filter(x=>typeof x==='string'&&/^[A-Za-z0-9^=.-]{1,32}$/.test(x)).slice(0,24):[])].sort();
-        return once((homeOnly?'market-home:':'market:')+requested.join(','),current=>
-          queueMarket(current,isCurrent=>refreshMarket(requested,{homeOnly,force,isCurrent})),force,homeOnly?0:60*1000);
+        const region=homeOnly&&(homeRegion==='KR'||homeRegion==='US')?homeRegion:null;
+        return once((homeOnly?'market-home:'+(region||'default')+':':'market:')+requested.join(','),current=>
+          queueMarket(current,isCurrent=>refreshMarket(requested,{homeOnly,homeRegion:region,force,isCurrent})),force,homeOnly?0:60*1000);
       },
       resumeMarket(symbols){
         const token=synchronize();if(!token||!development()||!publicConnected())return Promise.resolve();
-        const candidates=root.MYInvestDataFreshnessPolicyV1?.resumeMarketSymbols(symbols,typeof QT!=='undefined'?QT:null)||[];
+        const futureCapability=()=>({publicFutures:root.MYINVEST_TRANSPORT_CONFIG?.persistentRelay===true&&root.MYINVEST_TRANSPORT_CONFIG?.publicFutures===true});
+        const received=()=>typeof QT!=='undefined'?QT:null;
+        const candidates=root.MYInvestDataFreshnessPolicyV1?.resumeMarketSymbols(symbols,received(),Date.now(),futureCapability())||[];
         if(!candidates.length)return Promise.resolve();
         return once('market-resume:'+candidates.slice().sort().join(','),current=>queueMarket(current,isCurrent=>{
-          const pending=root.MYInvestDataFreshnessPolicyV1.resumeMarketSymbols(candidates,QT);
+          const pending=root.MYInvestDataFreshnessPolicyV1.resumeMarketSymbols(candidates,received(),Date.now(),futureCapability());
           if(pending.length)return refreshMarket(pending,{resumeOnly:true,isCurrent});
         }),false,1500);
       },

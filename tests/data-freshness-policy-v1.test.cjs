@@ -71,3 +71,10 @@ test('stock re-entry expires at 30 seconds without expiring index and FX receipt
  assert.deepEqual(p.resumeMarketSymbols(ids,received,now-1),[]);
  assert.deepEqual(p.resumeMarketSymbols(ids,received,now+30000),ids);
 });
+
+test('resume admits only due named domestic futures and only with the existing capability',()=>{
+ const now=86400000,ids=['k3','k4','k9','TICK','^KS11','NQ=F','k3'],rx={k4:now-59000};
+ assert.deepEqual(p.resumeMarketSymbols(ids,rx,now),['^KS11','NQ=F']);
+ assert.deepEqual(p.resumeMarketSymbols(ids,rx,now,{publicFutures:true}),['k3','^KS11','NQ=F']);
+ assert.deepEqual(p.resumeMarketSymbols(ids,rx,now+1000,{publicFutures:true}),['k3','k4','^KS11','NQ=F']);
+});

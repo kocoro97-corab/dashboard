@@ -18,7 +18,7 @@ function callbackSessions({key,now=()=>Date.now()}={}){
    const cookies=(request.headers.get('Cookie')||'').split(';').map(s=>s.trim()).filter(s=>s.startsWith(NAME+'='));
    if(cookies.length!==1)throw Error();const value=cookies[0].slice(NAME.length+1);
    if(!/^[A-Za-z0-9_-]{40,3500}$/.test(value))throw Error();
-   const raw=Buffer.from(value,'base64url'),decipher=crypto.createDecipheriv('aes-256-gcm',key,raw.subarray(0,12));decipher.setAAD(AAD);decipher.setAuthTag(raw.subarray(12,28));
+   const raw=Buffer.from(value,'base64url');if(raw.toString('base64url')!==value)throw new Error('AUTH_REQUIRED');const decipher=crypto.createDecipheriv('aes-256-gcm',key,raw.subarray(0,12));decipher.setAAD(AAD);decipher.setAuthTag(raw.subarray(12,28));
    const r=JSON.parse(Buffer.concat([decipher.update(raw.subarray(28)),decipher.final()]).toString('utf8'));
    if(typeof r.token!=='string'||!r.token||!Number.isFinite(r.expiresAt)||r.expiresAt<=now()||r.expiresAt>now()+600000)throw Error();
    return r.token;
