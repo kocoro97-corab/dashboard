@@ -1,6 +1,6 @@
 (function(root){'use strict';
 /* In-memory, anonymous UI latency measurement. Never sends or stores data. */
-const ALLOWED=new Set(['home','market','sectors','stocks','strategy','news','accounts','settings','diagnostics']);
+const ALLOWED=new Set(['home','market','sectors','stocks','strategy','news','accounts','settings','diagnostics','coach','performance']);
 let now=()=>root.performance?.now?.()??Date.now();
 let serial=0,results=[],pending=new Map(),dataRows=[],marketRows=[],dataEpoch=0;
 function begin(page,phase='navigation'){
@@ -13,7 +13,7 @@ function begin(page,phase='navigation'){
 function finish(token,result='ready',{cacheHit=false}={}){
  if(!Number.isSafeInteger(token)||!pending.has(token))return false;
  const item=pending.get(token);pending.delete(token);
- if(!['ready','partial','failed','cancelled'].includes(result)&&!(item.phase==='saved_lookup'&&result==='missing'))result='failed';
+ if(!['ready','partial','failed','cancelled'].includes(result)&&!(['coach','performance'].includes(item.page)&&result==='unavailable')&&!(item.phase==='saved_lookup'&&result==='missing'))result='failed';
  const ms=now()-item.started;
  if(!Number.isFinite(ms)||ms<0||ms>86400000)return false;
  results.push(Object.freeze({page:item.page,phase:item.phase,result,
@@ -37,7 +37,7 @@ function snapshot(){
    medianMs:durations.length?durations[Math.floor((durations.length-1)/2)]:null,
    maxMs:durations.at(-1)??null,
    cancelledCount:cancelled.length,cancelledMaxMs:cancelled.length?Math.max(...cancelled):null,
-   failedCount:failed.length,partialCount:partial.length,partialMaxMs:partial.length?Math.max(...partial.map(x=>x.elapsedMs)):null};
+   failedCount:failed.length,...(['coach','performance'].includes(page)?{unavailableCount:pageItems.filter(x=>x.result==='unavailable').length}:{}),partialCount:partial.length,partialMaxMs:partial.length?Math.max(...partial.map(x=>x.elapsedMs)):null};
  }
  return {schemaVersion:1,scope:'UI route and DOM mount elapsed time, not API breakdown',samples:items,summary,mountSummary,marketReads:marketRows.map(row=>({...row})),
   memoryOnly:true,networkCalls:0,containsPrivateFields:false};
@@ -106,8 +106,23 @@ function marketRead(page,kind,savedSampleId){
   }
  });
 }
+function reportStart(view,kind){
+ if(!['coach','performance'].includes(view)||!['local-snapshot','saved-review'].includes(kind))return null;
+ const started=now(),epoch=dataEpoch,stages={firstDisplayMs:null,savedSnapshotMs:null,newReceiptMs:null,analysisCompleteMs:null,finalDomMs:null};
+ let done=false;
+ const valid=()=>!done&&epoch===dataEpoch;
+ const elapsed=()=>Math.max(0,Math.min(86400000,Math.round(now()-started)));
+ function mark(stage){if(valid()&&Object.hasOwn(stages,stage)&&stages[stage]===null)stages[stage]=elapsed();}
+ return Object.freeze({mark,end(status){
+  if(!valid())return;
+  done=true;
+  dataRows.push({view,market:'ANY',mode:'general',kind,firstMs:stages.firstDisplayMs,totalMs:elapsed(),
+   status:['ready','partial','unavailable','failed','cancelled'].includes(status)?status:'failed',...stages});
+  if(dataRows.length>50)dataRows.shift();
+ }});
+}
 function dataSnapshot(){return dataRows.map(row=>({...row}))}
 function clear(){pending.clear();results=[];dataRows=[];marketRows=[];dataEpoch++}
-const api=Object.freeze({begin,finish,snapshot,browserSnapshot,dataStart,dataSnapshot,marketRead,clear});
+const api=Object.freeze({begin,finish,snapshot,browserSnapshot,dataStart,dataSnapshot,reportStart,marketRead,clear});
 if(typeof module==='object'&&module.exports)module.exports=api;else root.MYInvestWebPerformance=api;
 })(globalThis);

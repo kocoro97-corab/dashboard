@@ -292,15 +292,19 @@ function create(){
   if(pageDormant||root.document.hidden===true){hide();return {dataState:'unavailable'};}
   let validSession=false;try{validSession=isAuth()}catch{}
   if(!validSession){bind(null);clear('auth');return {dataState:'unavailable'};}
+  const timing=root.MYInvestWebPerformance?.reportStart?.('coach','local-snapshot');
+  let result='unavailable';
   reading=true;
   try{
    const source=root.MYInvestCoachSourceV1??null;bind(source);
    const previous=state,raw=source?.getSnapshot?.();
    const next=snapshot(raw,Date.now());
-   if(next.phase!=='ready'){clear(previous&&previous.expiresAt<=Date.now()&&next.phase==='unavailable'?'stale':next.phase);return {dataState:'unavailable'};}
-   state=next;phase='ready';render();arm();return {dataState:'ready'};
-  }catch{clear('error');return {dataState:'unavailable'};}
-  finally{reading=false;}
+   if(next.phase!=='ready'){clear(previous&&previous.expiresAt<=Date.now()&&next.phase==='unavailable'?'stale':next.phase);result=next.phase==='error'?'failed':'unavailable';return {dataState:'unavailable'};}
+   timing?.mark('savedSnapshotMs');
+   state=next;phase='ready';timing?.mark('analysisCompleteMs');render();timing?.mark('firstDisplayMs');arm();
+   result='ready';return {dataState:'ready'};
+  }catch{clear('error');result='failed';return {dataState:'unavailable'};}
+  finally{reading=false;timing?.mark('finalDomMs');timing?.end(result);}
  }
  return {
   mount(container,context){
@@ -324,16 +328,26 @@ function create(){
 }
 const api=Object.freeze({create,snapshot});
 if(typeof module==='object'&&module.exports)module.exports=api;
-else root.DashboardPages.register('coach',()=>{const legacy=create();let panel=null,ctx=null,host=null,scope=null,active=false,dormant=false;
+else root.DashboardPages.register('coach',()=>{const legacy=create();let panel=null,ctx=null,host=null,scope=null,active=false,dormant=false,reviewTiming=null;
  const current=()=>{try{return active&&!dormant&&root.document.hidden!==true&&ctx?.authenticated?.()===true&&root.MYInvestReviewHostV1===host&&host?.enabled===true&&host.currentScope()===scope}catch{return false}};
- const hide=()=>{dormant=true;panel?.invalidate();};const wake=()=>{if(root.document.hidden!==true)dormant=false;};
+ const hide=()=>{dormant=true;reviewTiming?.end('cancelled');reviewTiming=null;panel?.invalidate();};const wake=()=>{if(root.document.hidden!==true)dormant=false;};
  const visibility=()=>{if(root.document.hidden===true)hide();else wake();};
  const storage=event=>{if(event.key===null||event.key==='invest_session_token'||event.key==='myinvest_v2_dev:invest_session_token')panel?.invalidate();};
  const lifecycle=add=>{const method=add?'addEventListener':'removeEventListener';root[method]?.('pagehide',hide);root[method]?.('pageshow',wake);root[method]?.('storage',storage);root.document[method]?.('visibilitychange',visibility);};
  return {mount(container,context){ctx=context;host=root.MYInvestReviewHostV1;active=true;
-  try{if(ctx.authenticated()===true&&host?.enabled===true&&typeof host.currentScope==='function'&&typeof host.readSaved==='function'&&typeof host.subscribeInvalidation==='function'&&root.MYInvestReviewPanelV1){dormant=root.document.hidden===true;scope=host.currentScope();if(typeof scope==='string'&&scope.length>0&&scope.length<=256){const mountPoint=container.ownerDocument.createElement('div');container.replaceChildren(mountPoint);panel=root.MYInvestReviewPanelV1.mount(mountPoint,{isCurrent:current,readSaved:async options=>{if(!current())return null;const v=await host.readSaved(options);return current()?v:null;},subscribeInvalidation:fn=>host.subscribeInvalidation(fn)});lifecycle(true);return;}}}catch{panel?.unmount();panel=null;}
+  try{if(ctx.authenticated()===true&&host?.enabled===true&&typeof host.currentScope==='function'&&typeof host.readSaved==='function'&&typeof host.subscribeInvalidation==='function'&&root.MYInvestReviewPanelV1){dormant=root.document.hidden===true;scope=host.currentScope();if(typeof scope==='string'&&scope.length>0&&scope.length<=256){const mountPoint=container.ownerDocument.createElement('div');container.replaceChildren(mountPoint);panel=root.MYInvestReviewPanelV1.mount(mountPoint,{isCurrent:current,readSaved:async options=>{if(!current())return null;const v=await host.readSaved(options);if(current()&&v)reviewTiming?.mark('savedSnapshotMs');return current()?v:null;},subscribeInvalidation:fn=>host.subscribeInvalidation(fn)});lifecycle(true);return;}}}catch{panel?.unmount();panel=null;}
   legacy.mount(container,context);
- },refresh(context,force=false){if(!panel)return legacy.refresh();if(!current()){panel.invalidate();return {dataState:'unavailable'}}const requestedPanel=panel;return Promise.resolve(force?requestedPanel.refresh():requestedPanel.refreshIfNeeded()).then(()=>({dataState:panel===requestedPanel&&current()&&requestedPanel.isReady()?'ready':'unavailable'}));},resume(){if(!panel)return legacy.resume();if(!current()){panel.invalidate();return {dataState:'unavailable'}}// Resume checks cached validity only; never forces an extra read.
- return {dataState:panel.isReady()?'ready':'unavailable'};},unmount(){active=false;if(panel){lifecycle(false);panel.unmount();panel=null;}else legacy.unmount();ctx=host=scope=null;},getStatus(){return panel?{status:panel.isReady()?'ready':'unavailable'}:legacy.getStatus()}};
+ },refresh(context,force=false){if(!panel)return legacy.refresh();if(!current()){panel.invalidate();return {dataState:'unavailable'}}const requestedPanel=panel;reviewTiming?.end('cancelled');
+ const metric=root.MYInvestWebPerformance?.reportStart?.('coach','saved-review');reviewTiming=metric;
+ if(requestedPanel.isReady())metric?.mark('firstDisplayMs');
+ let pending;try{pending=force?requestedPanel.refresh():requestedPanel.refreshIfNeeded();}
+ catch(error){metric?.end('failed');if(reviewTiming===metric)reviewTiming=null;throw error;}
+ return Promise.resolve(pending).then(()=>{
+  if(panel!==requestedPanel||!current()){metric?.end('cancelled');return {dataState:'unavailable'}}
+  const ready=requestedPanel.isReady();if(ready)metric?.mark('firstDisplayMs');
+  metric?.mark('finalDomMs');metric?.end(ready?'ready':'unavailable');
+  return {dataState:ready?'ready':'unavailable'};
+ }).catch(error=>{metric?.end(current()?'failed':'cancelled');throw error;}).finally(()=>{if(reviewTiming===metric)reviewTiming=null});},resume(){if(!panel)return legacy.resume();if(!current()){panel.invalidate();return {dataState:'unavailable'}}// Resume checks cached validity only; never forces an extra read.
+ return {dataState:panel.isReady()?'ready':'unavailable'};},unmount(){active=false;reviewTiming?.end('cancelled');reviewTiming=null;if(panel){lifecycle(false);panel.unmount();panel=null;}else legacy.unmount();ctx=host=scope=null;},getStatus(){return panel?{status:panel.isReady()?'ready':'unavailable'}:legacy.getStatus()}};
 });
 })(globalThis);
