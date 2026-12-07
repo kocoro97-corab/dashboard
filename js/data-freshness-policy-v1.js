@@ -90,12 +90,23 @@ function resumeMarketSymbols(requested,received,now=Date.now(),{publicFutures=fa
    (id==='k3'||id==='k4'?publicFutures===true:/^[A-Z0-9^][A-Z0-9.=-]{0,31}$/.test(id)&&id!=='TICK')&&
    ageExpired(received?.[id],marketQuoteTtl(id),now)).slice(0,24);
 }
+// A dated receipt supports view reuse, not a claim of close/finality.
+function marketQuoteRequest({id,category,marketState='unknown',received,usable,force=false,now=Date.now()}={}){
+ const maxAge=marketQuoteTtl(id);
+ if(force||usable!==true||!validTime(received)||received===0||received>now)return 'revalidate';
+ if(!['regular','closed','extended'].includes(marketState)||!['indices','quotes'].includes(category))
+  return ageExpired(received,maxAge,now)?'revalidate':'reuse';
+ const decision=request({category,trigger:'automatic',now,marketState,verifiedAt:received,
+   integrity:true,currentScope:'market-quote',storedScope:'market-quote'});
+ // Preserve the original per-symbol TTL during an ordinary open session.
+ return decision==='defer'?'defer':ageExpired(received,maxAge,now)?'revalidate':'reuse';
+}
 function balanceRefreshDue(received,now=Date.now()){
  if(!validTime(received)||received===0||!validTime(now)||now<received)return false;
  const kst=9*60*60*1000;
  return Math.floor((now+kst)/DAY)>Math.floor((received+kst)/DAY);
 }
-const api=Object.freeze({TTL_MS,level,request,storage,analysis,screen,observationScope,ageExpired,marketQuoteTtl,resumeMarketSymbols,balanceRefreshDue});
+const api=Object.freeze({TTL_MS,level,request,storage,analysis,screen,observationScope,ageExpired,marketQuoteTtl,marketQuoteRequest,resumeMarketSymbols,balanceRefreshDue});
 if(typeof module==='object'&&module.exports)module.exports=api;
 else root.MYInvestDataFreshnessPolicyV1=api;
 })(globalThis);
