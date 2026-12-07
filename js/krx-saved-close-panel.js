@@ -20,21 +20,23 @@
  const valid=()=>visible()&&validSession();
  const startAllowed=()=>valid()&&stage()==='VERIFIED';
  // Only completed responses. No second request scheduler, persistence, or cross-session fallback.
- let saved=null,manualDay=null,owner=null,config=null;
+ let saved=null,manualDay=null,owner=null,config=null,readback=null;
  let publicationMinute=null,publication=null;
  const publishedAt=now=>{const minute=Math.floor(now/60000);if(publicationMinute!==minute){publicationMinute=minute;publication=root.MYInvestKrCompletedSessionCalendarV1?.lastOfficialPublication?.({now,schedule,requiredFrom:schedule.from})??null;}return publication;};
- const clear=()=>{saved=null;manualDay=null;owner=null;config=null;};
+ const clear=()=>{saved=null;readback=null;manualDay=null;owner=null;config=null;};
  function scope(){
   if(!validSession()){clear();return false;}
-  if(!visible()){saved=null;return false;}
+  if(!visible()){saved=null;readback=null;return false;}
   const t=token(),c=bind();
   if(t!==owner||c!==config){clear();owner=t;config=c;}
-  if(saved&&Date.now()>=saved.until)saved=null;
+  const now=Date.now();
+  if(saved&&now>=saved.until)saved=null;
+  if(readback&&(now<readback.observedAt||now-readback.observedAt>=300000))readback=null;
   return true;
  }
  const authEvents=['myinvest:development-session','focus','pageshow','storage'];
  for(const e of authEvents)root.addEventListener?.(e,scope);
- root.addEventListener?.('pagehide',()=>{saved=null;});
+ root.addEventListener?.('pagehide',()=>{saved=null;readback=null;});
  root.document?.addEventListener?.('visibilitychange',scope);
  function mount(view){
   if(!view||!eligible()||typeof root.DashboardTransport?.post!=='function')return ()=>{};
@@ -126,9 +128,13 @@
      if(i.market!=='KR'||i.tradingDay!==day||i.session!=='REGULAR_CLOSE'||i.provider!=='KRX'||i.unit!=='INDEX_POINTS'||
        !Number.isSafeInteger(i.revision)||i.revision<1||!Number.isSafeInteger(i.closeAt)||i.closeAt<1||i.closeAt>Date.now()||kst(i.closeAt)!==day||
        typeof i.closeValue!=='string'||!/^\d{1,12}(?:\.\d{1,12})?$/.test(i.closeValue)||Number(i.closeValue)<=0)throw Error();
-     return {indexId:i.indexId,status:'stored',closeValue:i.closeValue};
+     return {indexId:i.indexId,status:'stored',closeValue:i.closeValue,revision:i.revision};
     });
     if(!scope()||!current())return;
+    // Reuse the already authenticated reply; never log any price, credential,
+    // upstream timestamp, or claim Cron started it. Missing is not a D1 absence proof.
+    readback={scope:'EXISTING_AUTHENTICATED_KRX_READBACK',tradingDay:day,observedAt:Date.now(),
+      items:items.map(i=>({indexId:i.indexId,status:i.status,revision:i.revision??null})),cron:null,d1Write:null};
     const count=items.filter(i=>i.status==='stored').length;
     if(count&&!items.some(i=>i.status==='invalid'))saved={day,items,until:Date.now()+(count===2?60000:15000)};
     draw(items,day);finishLookup(count===2?'ready':items.every(i=>i.status==='missing')?'missing':'partial');
@@ -142,5 +148,9 @@
   close.refresh=()=>refreshPublication();
   return close;
  }
- root.MyInvestKrxSavedClosePanel=Object.freeze({mount});
+ function evidence(){
+  if(!scope()||stage()!=='VERIFIED'||!readback)return null;
+  return {...readback,items:readback.items.map(i=>({...i}))};
+ }
+ root.MyInvestKrxSavedClosePanel=Object.freeze({mount,evidence});
 })(globalThis);

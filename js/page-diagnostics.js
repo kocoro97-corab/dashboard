@@ -98,6 +98,7 @@ DashboardPages.register('diagnostics',()=>{
   if(data.authenticated===true)try{publicRows=root.MYInvestDiagnosticSummaryV2.publicQuotes({quotes:typeof Q==='undefined'?null:Q,received:typeof QT==='undefined'?null:QT,sources:typeof SRC==='undefined'?null:SRC,ttl:id=>root.MYInvestDataFreshnessPolicyV1?.marketQuoteTtl(id),now});}catch{}
   return root.MYInvestDiagnosticSummaryV2.build({snapshot:data,session:sessionEvidence(),routes:meter?.snapshot?.(),data:meter?.dataSnapshot?.(),relay:root.DashboardTransport?.readState?.(),publicRows,now,version:buildVersion});
  }
+ const krxReadback=data=>data.authenticated===true?(root.MyInvestKrxSavedClosePanel?.evidence?.()??null):null;
  function renderIntegrated(data){if(!integratedHost)return;const report=integrated(data);integratedHost.replaceChildren();
   const state={REVIEW:'확인 필요',IN_PROGRESS:'진행 중',OBSERVED_PARTIAL:'일부 관측 · 종합 미확정',NOT_OBSERVED:'미관측'};
   const t=table(['기능군','현재 관측 상태','오류/회복 기록']);for(const g of report.groups){const tr=node('tr');tr.append(node('td',g.label),node('td',state[g.status]),node('td',g.activeIssueIndexes.length+' / '+g.recoveredRecords));t.append(tr)}
@@ -112,6 +113,17 @@ DashboardPages.register('diagnostics',()=>{
   const perf=node('details');perf.append(node('summary','요청 경로별 대기·응답 및 저장자료 재사용'));
   const pt=table(['요청 경로','관측/오류/취소','최대 대기/응답']);for(const r of report.performance.lanes){const tr=node('tr');tr.append(node('td',r.kind),node('td',r.count+' / '+(r.httpError+r.transportError)+' / '+r.cancelled),node('td',(r.maxQueueMs??'미측정')+' / '+(r.maxPhysicalMs??'미측정')+' ms'));pt.append(tr)}
   const saved=report.performance.savedLookups;perf.append(pt,node('p','KRX 저장자료 표시 관측 '+saved.count+'건 · 메모리 재사용 '+saved.cacheHits+'건 · 분석 계측 '+report.performance.analysisSamples+'건. HTTP 응답은 데이터 정확성을 보증하지 않습니다.'));integratedHost.append(perf);
+  const krx=node('details');krx.append(node('summary','KRX 공식 마감 저장본 응답 증거'));
+  const sample=krxReadback(data);
+  if(!sample)krx.append(node('p','미확인 · 최근 5분 내 이 로그인에서 검증된 저장 조회 응답이 없습니다.'));
+  else{
+   krx.append(node('p',sample.tradingDay+' 거래일 · 브라우저 응답 '+time(sample.observedAt)+' KST. 실제 저장 시각 및 Cron 발동은 미확인.'));
+   const rows=table(['지수','응답 결과','리비전']);
+   const names={'^KS11':'코스피','^KQ11':'코스닥'},states={stored:'저장본 재조회 응답',missing:'저장본 응답 없음',invalid:'응답 자료 검증 불일치'};
+   for(const item of sample.items){const tr=node('tr');tr.append(node('td',names[item.indexId]),node('td',states[item.status]),node('td',String(item.revision??'미확인')));rows.append(tr);}
+   krx.append(rows);
+  }
+  integratedHost.append(krx);
  }
  const DevelopmentDiagnosticLabels={home:'홈',market:'글로벌 시장',sectors:'산업·테마',stocks:'종목 분석',strategy:'투자 전략',news:'뉴스·이벤트',accounts:'내 계좌관리',settings:'설정',diagnostics:'검증·진단',shared:'공통'};
  async function copy(){const meter=root.MYInvestWebPerformance;const relay=root.DashboardTransport?.readState?.();
@@ -122,7 +134,7 @@ DashboardPages.register('diagnostics',()=>{
       backpressureMs:safeCounter(relay.backpressureMs),
       oldestQueuedMs:safeCounter(relay.oldestQueuedMs),oldestActiveMs:safeCounter(relay.oldestActiveMs),
       maxQueueWaitMs:safeCounter(relay.maxQueueWaitMs),maxPhysicalReadMs:safeCounter(relay.maxPhysicalReadMs)}:null;
-    const data=hub.snapshot();const text=JSON.stringify({...data,session:sessionEvidence(),integrated:integrated(data),serverCollectionEvidence:data.authenticated===true?(resourcePanel?.collectionSnapshot?.()??null):null,
+    const data=hub.snapshot();const text=JSON.stringify({...data,session:sessionEvidence(),integrated:integrated(data),krxSavedReadback:krxReadback(data),serverCollectionEvidence:data.authenticated===true?(resourcePanel?.collectionSnapshot?.()??null):null,
       performance:{browser:meter?.browserSnapshot?.(),routes:meter?.snapshot?.(),data:data.authenticated===true?(meter?.dataSnapshot?.()??[]):[],relay:relaySummary}});try{await navigator.clipboard.writeText(text);if(active)copyStatus.textContent='인증정보·계좌자료를 제외한 검증 결과를 복사했습니다.'}catch{if(active){copyText.value=text;copyText.hidden=false;copyText.select();copyStatus.textContent='아래 결과를 선택해 복사하세요.'}}}
  async function copyPerformance(){
   const meter=root.MYInvestWebPerformance;

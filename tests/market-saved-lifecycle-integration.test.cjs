@@ -154,3 +154,32 @@ test('hiding and returning does not rejoin an older saved index request',async()
  wire[0].resolve(new Response('{"old":true}'));wire[1].resolve(new Response('{"new":true}'));
  assert.deepEqual(await (await next).json(),{new:true});
 });
+
+test('KRX diagnostics reuses one authenticated reply and excludes prices, token and write attribution',async()=>{
+ const f=fixture(),p=f.context.MyInvestKrxSavedClosePanel;
+ assert.equal(p.evidence(),null);
+ const home=f.open('home');home.button.click();await flush();
+ f.requests[0].resolve(f.response(['stored','missing']));await flush();
+ home.close();f.context.location.hash='#/diagnostics';
+ const e=JSON.parse(JSON.stringify(p.evidence()));
+ assert.deepEqual(e.items,[{indexId:'^KS11',status:'stored',revision:1},{indexId:'^KQ11',status:'missing',revision:null}]);
+ assert.equal(e.tradingDay,'2026-12-04');assert.equal(e.cron,null);assert.equal(e.d1Write,null);
+ assert.doesNotMatch(JSON.stringify(e),/1234|678\.90|a{64}|closeValue/);
+ e.items[0].revision=0;assert.equal(p.evidence().items[0].revision,1);
+ assert.equal(f.count,1,'diagnostic reads no new network or upstream calls');
+ f.advance(300000);assert.equal(p.evidence(),null);
+});
+test('KRX diagnostics never accepts a late reply, and hides completed evidence on session rotation',async()=>{
+ const f=fixture(),p=f.context.MyInvestKrxSavedClosePanel,h=f.open('home');
+ h.button.click();await flush();f.requests[0].resolve(f.response());await flush();
+ assert.ok(p.evidence());f.rotate();assert.equal(p.evidence(),null);
+ h.button.click();await flush();f.logout();
+ f.requests[1].resolve(f.response());await flush();assert.equal(p.evidence(),null);
+ h.close();
+});
+test('invalid KRX payload does not create a diagnostics receipt',async()=>{
+ const f=fixture(),h=f.open('home');h.button.click();await flush();
+ const r=await f.response().json();r.items[0].revision=0;
+ f.requests[0].resolve(new Response(JSON.stringify(r)));await flush();
+ assert.equal(f.context.MyInvestKrxSavedClosePanel.evidence(),null);h.close();
+});
