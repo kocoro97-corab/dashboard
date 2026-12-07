@@ -24,7 +24,7 @@ def fixed_relay(value):
 
 
 def build(output, root=ROOT, relay_endpoint=None, *, use_public_config=True, public_data=None,
-          source_branch='feat/nh-integration-v2', source_revision=None, private_briefing_endpoint=None, include_investment_read_adapter=False, preserve_verified_bls_history=False):
+          source_branch='feat/nh-integration-v2', source_revision=None, private_briefing_endpoint=None, include_investment_read_adapter=False, preserve_verified_bls_history=False, saved_index_providers=None):
     # Only the original V2 branch and this specific isolated performance review
     # may identify the source of a development Pages artifact.
     if source_branch not in ('feat/nh-integration-v2','fix/visible-first-market-20261125','fix/visible-first-data-20261125','fix/relay-timing-diagnostics-20261125','fix/relay-retry-isolation-preview-20261126','feat/mobile-sector-news-calendar-ui-20261126','fix/verified-query-performance-20261126','feat/private-original-briefing-read-20261126','fix/validated-candidate-20261129','fix/private-briefing-sheets-20261202'):
@@ -109,6 +109,24 @@ def build(output, root=ROOT, relay_endpoint=None, *, use_public_config=True, pub
     shell_anchor='<script defer src="js/app-shell.js?v=12-unavailable-timing"></script>'
     if text.count(shell_anchor)!=1:raise ValueError('DEV_SHELL_ANCHOR_CHANGED')
     text=text.replace(shell_anchor, '<script defer src="js/market-saved-panel-v1.js?v=3-saved-navigation"></script>\n<script defer src="js/resource-monitor-view-v1.js?v=1"></script>\n<script defer src="js/resource-monitor-panel-v1.js?v=2-collection-evidence"></script>\n<script defer src="js/page-diagnostics.js?v=10-krx-readback"></script>\n<script defer src="js/view-idle-preload.js?v=1"></script>\n'+shell_anchor)
+    # Explicit build-time opt-in to the existing Worker pilot; default public
+    # builds do not probe an unverified route or broaden the supported scopes.
+    if saved_index_providers is not None:
+        if (relay_endpoint != 'https://myinvest-v2-dev-relay.kocoro97.workers.dev/api'
+                or not isinstance(saved_index_providers,dict) or not 1 <= len(saved_index_providers) <= 2
+                or any(not isinstance(k,str) or not re.fullmatch(r'[a-z][a-z0-9-]{0,31}',k)
+                       or re.match(r'^nh(?:$|-)',k,re.I) or v not in ('N','Y')
+                       for k,v in saved_index_providers.items())
+                or len(set(saved_index_providers.values())) != len(saved_index_providers)):
+            raise ValueError('DEV_SAVED_INDEX_PROFILE_INVALID')
+        binding={'enabled':True,'profile':'krx-saved-index-only',
+                 'endpoint':relay_endpoint+'/market-saved-v1','nativeHeadStart':True,
+                 'nativeIndexReuse':{'enabled':True,'targets':{
+                      '^KS11':{'venue':'KRX','listing':'KRX:KOSPI','basis':'INDEX:price'},
+                      '^KQ11':{'venue':'KRX','listing':'KRX:KOSDAQ','basis':'INDEX:price'}},
+                    'providers':saved_index_providers}}
+        text=text.replace(shell_anchor,'<script>window.MYINVEST_MARKET_SAVED_CONFIG=Object.freeze('+
+                          json.dumps(binding,separators=(',',':'))+');</script>\n'+shell_anchor)
     auth_anchor = '<script defer src="js/auth.js?v=16-account-lifecycle"></script>'
     if text.count(auth_anchor) != 1:
         raise ValueError('DEV_AUTH_ANCHOR_CHANGED')

@@ -103,13 +103,13 @@ async function fillNH(requested=Object.keys(NHF),{isCurrent,signal}={}){
 // Read-only fallback priority: only adapters backed by approved provider credentials are attempted.
 // NH PLUG remains the primary futures source. No quote is copied from a visual iframe.
 let MARKET_SOURCE_ATTEMPTS={futures:[],tick:[]};
-async function fillAuthorizedMarketSources(needFuture=true,isCurrent){
+async function fillAuthorizedMarketSources(needFuture=true,isCurrent,signal){
  const current=publicReadScope(isCurrent),scope=LS('invest_session_token'),resolver=window.MyInvestMarketSourcePriority;
  if(!resolver)return;
  if(needFuture){
   if(['W','F','K','C'].includes(SRC.k4)){delete Q.k4;delete SRC.k4;delete QT.k4}
   if(!Q.k4){
-  const r=await resolver.resolve('futures');if(scope!==LS('invest_session_token')||!current())return;
+  const r=await resolver.resolve('futures',{signal});if(scope!==LS('invest_session_token')||!current())return;
   MARKET_SOURCE_ATTEMPTS.futures=r.attempts;
   if(r.quote){
    const d=r.quote;Q.k4={p:d.p,prev:d.prev,observedAt:d.observedAt,contractCode:d.contractCode,expiry:d.expiry,contractVerified:true,delayed:d.delayed,stale:d.stale};
@@ -118,7 +118,7 @@ async function fillAuthorizedMarketSources(needFuture=true,isCurrent){
   }
  }
  if(!current())return;
- const tick=await resolver.resolve('tick');if(scope!==LS('invest_session_token')||!current())return;
+ const tick=await resolver.resolve('tick',{signal});if(scope!==LS('invest_session_token')||!current())return;
  MARKET_SOURCE_ATTEMPTS.tick=tick.attempts;
  if(tick.quote&&!tick.quote.stale){
   Q.TICK={p:tick.quote.p,observedAt:tick.quote.observedAt,delayed:tick.quote.delayed};
@@ -226,7 +226,11 @@ async function readMarketFlow(read,current,force=false){
 const QT={};   // 종목별 마지막 수신 시각
 const SRC_NAME={N:'네이버',Y:'Yahoo',D:'다음',H:'NH 나무증권',W:'NH PLUG 실시간',F:'NH선물',K:'한국투자증권',C:'코스콤',I:'IBKR',X:'dxFeed',M:'수동'},SRC_SHORT={N:'네',Y:'Y',D:'다',H:'NH',W:'NH-WSS',F:'NH선물',K:'KIS',C:'코스콤',I:'IBKR',X:'dx',M:'수'};
 let NH_STATUS='아직 연결 전';   // 나무증권 연동 상태 (🩺 진단에 표시)
-const srcTag=(k,full)=>{const s=SRC[k];if(!s||!Q[k])return '';return full?(SRC_NAME[s]||s)+(QT[k]?' · '+hms(new Date(QT[k])):''):(SRC_SHORT[s]||s)};
+const savedQuoteDates=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'});
+const srcTag=(k,full)=>{const s=SRC[k],q=Q[k];if(!s||!q)return '';
+  if(q.serverSaved===true&&Number.isSafeInteger(q.observedAt)&&q.observedAt>0&&q.observedAt<=8640000000000000)
+    return full?(SRC_NAME[s]||s)+' · 저장자료 · '+savedQuoteDates.format(q.observedAt)+' KST'+(QT[k]?' · '+hms(new Date(QT[k])):''):'저장 '+(SRC_SHORT[s]||s);
+  return full?(SRC_NAME[s]||s)+(QT[k]?' · '+hms(new Date(QT[k])):''):(SRC_SHORT[s]||s)};
 const srcSummary=keys=>{const c={};keys.forEach(k=>{const s=SRC[k];if(Q[k]&&s)c[s]=(c[s]||0)+1});return Object.keys(c).map(s=>(SRC_NAME[s]||s)+' '+c[s]).join(' · ')||'수신 없음'};
 const srcLine=t=>t?`<div class="mini" style="font-size:9px;margin-top:2px;opacity:.75">출처 ${t}</div>`:'';
 
@@ -244,7 +248,7 @@ async function fillNaver(want,fr,onQuote=null,{includeFlow=true,forceFlow=false,
   for(const k of want){if(!W.has(k)||!current())continue;let used=false;
     try{used=(window.MYInvestMarketSavedPanelV1?.useNativeQuote??window.MYInvestMarketSavedPanelV1?.useNativeIndex)?.(k,v=>{
       if(!current()||!v?.quote||!Number.isFinite(v.quote.p)||v.quote.p<=0||!Number.isFinite(v.quote.prev)||v.quote.prev<=0||!['N','Y'].includes(v.source)||!Number.isSafeInteger(v.receivedAt)||!Number.isSafeInteger(v.until)||v.until<=Date.now()||(Number.isFinite(Q[k]?.observedAt)?Q[k].observedAt>v.quote.observedAt:Q[k]&&Number.isFinite(QT[k])&&QT[k]>v.receivedAt))return null;
-      const record={...v.quote};Q[k]=record;SRC[k]=v.source;QT[k]=v.receivedAt;
+      const record={...v.quote,serverSaved:true};Q[k]=record;SRC[k]=v.source;QT[k]=v.receivedAt;
       return ()=>{if(Q[k]!==record)return;delete Q[k];delete SRC[k];delete QT[k];if(displayCurrent()){try{renderCards();window.dispatchEvent?.(new Event('myinvest:market-lane'));}catch{}}};
     })===true;}catch{}
     if(used){W.delete(k);fr.add(k);n++;if(typeof onQuote==='function')onQuote(k)}
@@ -321,6 +325,7 @@ async function refreshPublicQuoteLanes(want,onQuote,{includeFlow=true,forceFlow=
 }
 
 const HOME_MARKET_READ_BUDGET_MS=12000;
+const DEV_GLOBAL_READ_BUDGET_MS=25000;
 let MK_BUSY=false, marketRefreshOwner=null;
 async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,homeRegion,force=false,isCurrent}={}){   // '시장 종합' 카드(지수·선물·수급)만 갱신
   const scoped=publicReadScope(isCurrent);
@@ -328,15 +333,24 @@ async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,homeR
   const owner={current:()=>marketRefreshOwner===owner&&scoped()};
   marketRefreshOwner=owner;MK_BUSY=true;
   const current=owner.current,btn=$('mkBtn'),st=$('mkSt');
-  const gate=homeOnly&&typeof AbortController==='function'?new AbortController():null;
+  const devGlobal=!homeOnly&&!resumeOnly&&window.MYINVEST_TRANSPORT_CONFIG?.devSession===true&&
+    window.MYINVEST_TRANSPORT_CONFIG?.persistentRelay===true&&window.location?.hash==='#/market';
+  const gate=(homeOnly||devGlobal)&&typeof AbortController==='function'?new AbortController():null;
   let budget=null;
   function releaseHomeBudget(){
     if(budget!==null){clearTimeout(budget);budget=null}
     if(gate){window.removeEventListener?.('myinvest:read-cooldown',stop);window.removeEventListener?.('myinvest:cancel-reads',stop)}
   }
+  const stopped=Symbol('market-foreground-stopped');
+  const stopSignal=gate?new Promise(resolve=>gate.signal.addEventListener('abort',()=>resolve(stopped),{once:true})):null;
+  const bounded=promise=>stopSignal?Promise.race([promise,stopSignal]):promise;
+  const partial=()=>({dataState:'degraded'});
   function stop(){releaseHomeBudget();gate?.abort()}
   if(gate){
-    budget=setTimeout(stop,HOME_MARKET_READ_BUDGET_MS);
+    budget=setTimeout(()=>{
+      if(devGlobal&&current())window.DevelopmentDiagnostics?.note?.({source:'read',code:'READ_TIMEOUT',layer:'browser',scope:'public'});
+      stop();
+    },devGlobal?DEV_GLOBAL_READ_BUDGET_MS:HOME_MARKET_READ_BUDGET_MS);
     window.addEventListener?.('myinvest:read-cooldown',stop);
     window.addEventListener?.('myinvest:cancel-reads',stop);
   }
@@ -405,13 +419,19 @@ async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,homeR
         else if(current()&&!cooling())throw result.reason;
       }}
     }else{
-      await publicJob;
-      if(current()&&!cooling())({nh,fu}=await readFutures());
+      if(await bounded(publicJob)===stopped)return current()?partial():undefined;
+      if(current()&&!cooling()){
+        const result=await bounded(readFutures());
+        if(result===stopped)return current()?partial():undefined;
+        ({nh,fu}=result);
+      }
     }
     if(!current())return;
     if(!visibleLanes.size&&want.some(c=>Q[c]))firstQuote();
     if(cooling())return {dataState:'degraded'};
-    if(!resumeOnly&&!homeOnly)await fillAuthorizedMarketSources(dueFutures.includes('k4'),current);
+    if(!resumeOnly&&!homeOnly&&
+       await bounded(fillAuthorizedMarketSources(dueFutures.includes('k4'),()=>current()&&!gate?.signal.aborted,gate?.signal))===stopped)
+      return current()?partial():undefined;
     if(!current())return;
     for(const id of due)if(!received.has(id)&&Q[id]&&Q[id].refreshFailed!==true)Q[id]={...Q[id],refreshFailed:true};
     for(const id of dueFutures)if(Q[id]&&Q[id]===priorFutures.get(id))Q[id]={...Q[id],refreshFailed:true};

@@ -31,16 +31,21 @@
       const preferred=hour>=7&&hour<21?'KR':'US';
       const market=['KR','US'].includes(visibleMarket)?visibleMarket:
         ['stocks','strategy'].includes(current?.page)?selection?.market||preferred:preferred;
-      return {page:current?.page,revision,scope:LS('invest_session_token'),market,selection,
+      return {page:current?.page,revision,freshness:root.MYInvestDataFreshnessPolicyV1?.observationScope?.(market,Date.now()),scope:LS('invest_session_token'),market,selection,
        accountAllowed:ctx.canWarmAccount?.()===true,enabled:!privateReport(current?.page)&&config?.devSession===true&&config?.persistentRelay===true,
        authenticated:started&&ctx.authenticated(),publicConnected:ctx.publicConnected(),visible:!document.hidden};
     },
     readState:()=>root.DashboardTransport?.readState?.(),
     loadAccount:()=>ctx.warmAccount(),
-    load:(item,signal)=>item.kind==='benchmark'?
-      root.MYInvestSectorWarm?.benchmark(ctx,item.market,signal):item.kind==='market-inputs'?
-      root.MYInvestSectorWarm?.inputs(ctx,item.market,signal):root.InvestWorkflow?.ensure({symbol:item.symbol},false,{signal,background:true})
+    load:async(item,signal,onReuse)=>{
+      if(item.kind==='benchmark')return root.MYInvestSectorWarm?.benchmark(ctx,item.market,signal,onReuse);
+      if(item.kind==='market-inputs')return root.MYInvestSectorWarm?.inputs(ctx,item.market,signal,onReuse);
+      const value=await root.InvestWorkflow?.ensure({symbol:item.symbol},false,{signal,background:true,onReuse});
+      return value?.symbol===item.symbol&&Array.isArray(value.bars)&&value.bars.length>=21;
+    }
   });
+  // Development diagnostics export fixed numeric counters only, never the scope.
+  root.MYInvestPublicWarmupStats=()=>idlePrefetch?.publicStats?.()??null;
   const releaseCapacity=()=>idlePrefetch?.capacity();
   root.MYInvestForegroundRead=()=>idlePrefetch?.hold()||(()=>{});
   const resumeWarmups=()=>{if(document.hidden)idlePrefetch?.suspend();else{idlePrefetch?.resume();resumeDeferredPublic()}};
@@ -106,12 +111,13 @@
     if(!started||!ctx.authenticated())return;
     clearDeferredRetry();
     idlePrefetch?.cancel();
-    if(current){const keepSharedPublic=ctx.development()&&ctx.publicConnected();root.DashboardTransport?.cancelReads?.({keepSharedPublic,keepAccountRead:ctx.canWarmAccount?.()===true});ctx.cancelPending?.({keepSharedPublic});scrolls.set(current.path,viewport.scrollTop);unmount(current.page)}
+    if(current){const keepSharedPublic=ctx.development()&&ctx.publicConnected();root.DashboardTransport?.cancelReads?.({keepSharedPublic,destinationPage:route.page,keepAccountRead:ctx.canWarmAccount?.()===true});ctx.cancelPending?.({keepSharedPublic});scrolls.set(current.path,viewport.scrollTop);unmount(current.page)}
     if(navMeasure!==null)root.MYInvestWebPerformance?.finish(navMeasure,'cancelled');
     navMeasure=root.MYInvestWebPerformance?.begin(route.page,'navigation')??null;
     current=route;manualJob=null;const epoch=++revision,presentation=++statusVersion;title.textContent=titles[route.page];title.focus({preventScroll:true});
     for(const a of nav.querySelectorAll('a')){if(a.dataset.page===route.page)a.setAttribute('aria-current','page');else if(privateReport(route.page)&&a.dataset.page==='strategy')a.setAttribute('aria-current','location');else a.removeAttribute('aria-current')}
     setStatus('loading','페이지 연결 중');root.DevelopmentDiagnostics?.pageResult(route.page,'mounted');
+    const releaseForeground=idlePrefetch?.hold?.()??(()=>{});
     try{
       if(!instances.has(route.page))instances.set(route.page,DashboardPages.create(route.page));
       const page=instances.get(route.page);page.setRoute?.(route);
@@ -133,12 +139,13 @@
           if(!degraded&&!unavailable)root.DevelopmentDiagnostics?.pageResult(route.page,'ready');
         }
         if(!degraded&&!privateReport(route.page))idlePrefetch?.schedule(route.page);
+        else if(degraded&&['home','market'].includes(route.page))idlePrefetch?.schedule(route.page,{partial:true});
       }).catch(()=>{
         if(epoch!==revision)return;
         root.MYInvestWebPerformance?.finish(navMeasure,'failed');navMeasure=null;
         if(presentation===statusVersion)error();
-      });
-    }catch{root.MYInvestWebPerformance?.finish(navMeasure,'failed');navMeasure=null;viewport.replaceChildren(DashboardPages.note('해당 페이지를 열지 못했습니다. 다른 메뉴를 이용할 수 있습니다.'));error()}
+      }).finally(releaseForeground);
+    }catch{releaseForeground();root.MYInvestWebPerformance?.finish(navMeasure,'failed');navMeasure=null;viewport.replaceChildren(DashboardPages.note('해당 페이지를 열지 못했습니다. 다른 메뉴를 이용할 수 있습니다.'));error()}
   }
   function refreshPage(force=true){
     if(!started||!current)return Promise.resolve();

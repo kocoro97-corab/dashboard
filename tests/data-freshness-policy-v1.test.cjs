@@ -87,3 +87,29 @@ test('changed source without impact proof is held; verified no impact alone perm
  assert.equal(p.analysis({...a,sourceHash:a.previousSourceHash,methodVersion:'v2',previousMethodVersion:'v1'}),'compute');
  assert.equal(p.analysis({...a,sourceHash:undefined}),'withhold');
 });
+
+test('30/60-minute collection never extends display or day-analysis freshness',()=>{
+ const P=require('../js/data-freshness-policy-v1.js');
+ const now=1796126400000;
+ const row={now,observedAt:now-20*60000,receivedAt:now-1000,storedAt:now-500,integrity:true,scopeMatches:true,marketState:'regular'};
+ assert.deepEqual(P.savedMarketUse({...row,category:'indices',purpose:'day',collectionIntervalMs:30*60000}),
+  {display:'dated',refresh:'revalidate',analysis:'withhold'});
+ assert.deepEqual(P.savedMarketUse({...row,category:'quotes',purpose:'day',collectionIntervalMs:60*60000}),
+  {display:'dated',refresh:'revalidate',analysis:'withhold'});
+ const recent={...row,observedAt:now-40000,category:'indices',purpose:'day'};
+ assert.equal(P.savedMarketUse(recent).analysis,'intraday-input');
+ assert.equal(P.savedMarketUse({...recent,category:'quotes'}).analysis,'withhold');
+ assert.equal(P.savedMarketUse({...row,category:'indices',marketState:'closed'}).refresh,'defer');
+});
+test('final close is not age-based, but revisions, manual requests and wrong scopes stay safe',()=>{
+ const P=require('../js/data-freshness-policy-v1.js');
+ const now=1796126400000, old=now-3*86400000;
+ const fact={category:'finalDaily',now,observedAt:old,receivedAt:old+10,storedAt:old+20,integrity:true,
+  scopeMatches:true,finalRevision:'rev-1',expectedRevision:'rev-1'};
+ assert.deepEqual(P.savedMarketUse({...fact,purpose:'swing'}),{display:'final',refresh:'reuse',analysis:'historical-input'});
+ assert.equal(P.savedMarketUse({...fact,purpose:'day'}).analysis,'withhold');
+ assert.equal(P.savedMarketUse({...fact,trigger:'manual'}).refresh,'revalidate');
+ assert.equal(P.savedMarketUse({...fact,hasAuthoritativeDelta:true}).refresh,'revalidate');
+ assert.equal(P.savedMarketUse({...fact,scopeMatches:false}).display,'unverified');
+ assert.equal(P.savedMarketUse({...fact,storedAt:now+10}).display,'unverified');
+});

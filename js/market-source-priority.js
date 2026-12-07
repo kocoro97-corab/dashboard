@@ -32,14 +32,16 @@ function register(kind,provider,fetcher){
  if(!ORDER[kind]?.includes(provider)||typeof fetcher!=='function')return false;
  registry.set(kind+':'+provider,fetcher);return true;
 }
-async function resolve(kind){
+async function resolve(kind,{signal}={}){
  if(!ORDER[kind])return {quote:null,attempts:[]};
  const attempts=[];
  for(const provider of ORDER[kind]){
+  if(signal?.aborted)break;
   const fn=registry.get(kind+':'+provider);
   if(!fn){attempts.push({provider,status:'NOT_CONFIGURED'});continue}
   try{
-   const result=await fn();
+   const result=await fn({signal});
+   if(signal?.aborted)break;
    const quote=kind==='futures'?normalizeFutures(result,provider):normalizeTick(result,provider);
    if(quote&&!(kind==='tick'&&quote.stale)){attempts.push({provider,status:'OK'});return {quote,attempts}}
    attempts.push({provider,status:'INVALID_OR_STALE'});

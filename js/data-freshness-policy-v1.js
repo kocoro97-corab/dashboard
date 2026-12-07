@@ -112,12 +112,34 @@ function marketQuoteRequest({id,category,marketState='unknown',received,usable,f
  // Preserve the original per-symbol TTL during an ordinary open session.
  return decision==='defer'?'defer':ageExpired(received,maxAge,now)?'revalidate':'reuse';
 }
+// Storage cadence describes the collector, never the age of a market value.
+function savedMarketUse({category,now,observedAt,receivedAt,storedAt=null,marketState='unknown',venueState='unknown',
+ integrity=false,scopeMatches=false,finalRevision,expectedRevision,hasAuthoritativeDelta=false,trigger='automatic',
+ purpose='display'}={}){
+ const result=(display,refresh,analysis)=>Object.freeze({display,refresh,analysis});
+ if(!validTime(now)||!validTime(observedAt)||observedAt===0||!validTime(receivedAt)||observedAt>receivedAt||receivedAt>now||
+    storedAt!==null&&(!validTime(storedAt)||storedAt<receivedAt||storedAt>now)||!integrity||!scopeMatches)
+  return result('unverified','missing','withhold');
+ if(!['display','day','swing'].includes(purpose)||!['entry','automatic','reload','manual'].includes(trigger))
+  return result('unverified','missing','withhold');
+ const confirmed=FINAL.has(category)&&validId(expectedRevision)&&finalRevision===expectedRevision&&!hasAuthoritativeDelta;
+ if(confirmed)return result('final',trigger==='manual'?'revalidate':'reuse',purpose==='swing'?'historical-input':'withhold');
+ if(FINAL.has(category))return result('dated','revalidate','withhold');
+ const max=category==='quotes'||category==='extendedQuotes'?TTL_MS.quotes:
+           ['indices','fx','futures','fxFutures'].includes(category)?ttl(category):null;
+ if(max===null)return result('dated','revalidate','withhold');
+ const decision=request({category,now,verifiedAt:observedAt,storedScope:'saved-quote',currentScope:'saved-quote',
+  integrity:true,marketState,venueState,hasAuthoritativeDelta,trigger,extendedEligible:marketState==='extended'});
+ const fresh=!ageExpired(observedAt,max,now)&&decision==='reuse';
+ return result(fresh?'live-compatible':'dated',decision==='reuse'&&!fresh?'revalidate':decision,
+  fresh&&purpose==='day'?'intraday-input':'withhold');
+}
 function balanceRefreshDue(received,now=Date.now()){
  if(!validTime(received)||received===0||!validTime(now)||now<received)return false;
  const kst=9*60*60*1000;
  return Math.floor((now+kst)/DAY)>Math.floor((received+kst)/DAY);
 }
-const api=Object.freeze({TTL_MS,level,request,storage,analysis,screen,observationScope,ageExpired,marketQuoteTtl,marketQuoteRequest,resumeMarketSymbols,balanceRefreshDue});
+const api=Object.freeze({TTL_MS,level,request,storage,analysis,screen,observationScope,ageExpired,marketQuoteTtl,marketQuoteRequest,resumeMarketSymbols,savedMarketUse,balanceRefreshDue});
 if(typeof module==='object'&&module.exports)module.exports=api;
 else root.MYInvestDataFreshnessPolicyV1=api;
 })(globalThis);

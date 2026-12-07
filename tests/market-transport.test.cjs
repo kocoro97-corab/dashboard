@@ -475,3 +475,22 @@ test('closed-session cache reuse neither masks missing values nor disables manua
  await run();assert.deepEqual(quotes,['^KS11']);await run();assert.equal(quotes.length,1);
  await run({force:true});assert.equal(quotes.length,2);
 });
+
+test('isolated global market deadline marks partial and preserves the existing quote without fallback',async()=>{
+ const f=setup(),notes=[],timers=[],requests=[];let finish;
+ const w=f.ctx.window;
+ w.location={hash:'#/market'};
+ Object.assign(w.MYINVEST_TRANSPORT_CONFIG,{devSession:true,persistentRelay:true});
+ w.DevelopmentDiagnostics={note:e=>notes.push(e.code)};
+ Object.assign(f.ctx,{setTimeout:(fn,ms)=>{timers.push({fn,ms});return 1;},
+  hms:()=>'',sess:()=> 'KR',renderCards(){},updateTickGauge(){},generateScenario(){},
+  getJSON:async(url,{signal})=>{requests.push({url,signal});return new Promise(r=>{finish=r});}});
+ vm.runInContext("Q['^KS11']={p:100,prev:99};QT['^KS11']=1",f.ctx);
+ const result=f.ctx.refreshMarket(['^KS11'],{force:true});
+ assert.ok(requests.length>0);assert.equal(requests[0].signal.aborted,false);
+ timers.find(t=>t.ms===25000).fn();assert.equal((await result).dataState,'degraded');
+ assert.equal(requests[0].signal.aborted,true);
+ assert.equal(vm.runInContext("Q['^KS11'].p",f.ctx),100);
+ assert.deepEqual(notes,['READ_TIMEOUT']);
+ const n=requests.length;finish(null);await new Promise(setImmediate);assert.equal(requests.length,n);
+});

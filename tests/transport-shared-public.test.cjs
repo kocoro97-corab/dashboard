@@ -201,3 +201,25 @@ test('cancelled route releases its UI result but still reports occupied physical
  assert.equal(f.api.readState().active,0);
  assert.equal(f.api.readState().maxPhysicalReadMs,1500);
 });
+
+test('navigation cancels an unneeded queued shared job, but not a needed read or a physical lease', async()=>{
+ const f=fixture();
+ const sector=f.api.publicRead(sectorUrl,{sharedPublic:true,sharedTag:'sectors'});
+ const abortSector=assert.rejects(sector,/SESSION_CHANGED/);
+ const news=f.api.publicRead(newsUrl,{sharedPublic:true,sharedTag:'news'});
+ const other=f.api.publicRead(newsUrl.replace('q=test','q=another'),{sharedPublic:true,sharedTag:'news'});
+ const abortOther=assert.rejects(other,/SESSION_CHANGED/);
+ await f.tick();assert.equal(f.calls.length,1);
+ f.location.hash='#/sectors';
+ f.api.cancelReads({keepSharedPublic:true,destinationPage:'sectors'});
+ await abortOther;await assert.rejects(news,/SESSION_CHANGED/);
+ assert.equal(f.api.readState().active,1);assert.equal(f.calls.length,1);
+ const joined=f.api.publicRead(sectorUrl,{sharedPublic:true,sharedTag:'sectors'});
+ await f.tick();assert.equal(f.calls.length,1);
+ f.location.hash='#/home';
+ const abortJoined=assert.rejects(joined,/SESSION_CHANGED/);
+ f.api.cancelReads({keepSharedPublic:true,destinationPage:'home'});
+ await Promise.all([abortSector,abortJoined]);
+ assert.equal(f.api.readState().active,1);
+ f.releases[0]();await f.tick();assert.equal(f.api.readState().active,0);
+});

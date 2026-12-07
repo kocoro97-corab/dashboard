@@ -47,9 +47,16 @@
   function cancelReads(options={}){
     const keepShared=options?.keepSharedPublic===true;
     const keepAccount=options?.keepAccountRead===true;
+    // A route transition keeps only reads the destination can consume.
+    // Cancelled in-flight jobs still occupy their physical slot until settled.
+    const destination=options?.destinationPage;
+    const needed=j=>keepShared&&j.sharedPublic&&(destination===undefined||
+      (j.sharedTag===savedTag?['home','market'].includes(destination):j.sharedTag===destination));
     epoch++;if(!keepShared)sharedEpoch++;if(!keepAccount)accountEpoch++;
     for(const job of [...waiting,...running])
-      if(!(keepShared&&job.sharedPublic)&&!(keepAccount&&job.accountRead))job.cancel(failure('SESSION_CHANGED'));
+      if(!needed(job)&&!(keepAccount&&job.accountRead))job.cancel(failure('SESSION_CHANGED'));
+    if(destination!==undefined&&(!keepShared||!['home','market'].includes(destination)))pendingSavedIndices=null;
+    if(destination!==undefined)for(const [url,read] of publicPending){if(read.shared&&(!keepShared||read.tag!==destination))publicPending.delete(url);}
     root.dispatchEvent?.(new Event('myinvest:cancel-reads'));pump();
   }
   function promoteShared(tag){
@@ -155,6 +162,8 @@
       c.connectionPending!==true&&root.DevelopmentSession?.getStatus()?.state==='VERIFIED';
   }
   function savedPayloadOK(data){
+    if(root.MYINVEST_MARKET_SAVED_CONFIG?.profile==='krx-saved-index-only'&&
+       (data.dataset!=='indices'||data.market!=='KR'))return false;
     const periodic=['candidates','strategies'].includes(data.dataset);
     return Object.keys(data).sort().join(',')===(periodic?'action,dataset,market,period,token':'action,dataset,market,token')&&
       savedDatasets.has(data.dataset)&&['KR','US'].includes(data.market)&&(!periodic||[1,5,20,60].includes(data.period))&&
@@ -281,7 +290,7 @@
     const waitForCooldown=options.waitForCooldown!==false;
     if(options.signal?.aborted)throw abortError();
     if(mode==='relay'&&!waitForCooldown&&readClock()<pauseUntil)throw cooldownError();
-    const prior=publicPending.get(url);if(prior&&prior.current()&&prior.signal===options.signal&&prior.waitForCooldown===waitForCooldown){if(shared)sharedJoins++;return prior.promise;}
+    const prior=publicPending.get(url);if(prior&&prior.current()&&prior.signal===options.signal&&prior.waitForCooldown===waitForCooldown&&prior.shared===shared&&prior.tag===options.sharedTag){if(shared)sharedJoins++;return prior.promise;}
     const perform=async()=>{
       if(!isRelay()){const r=await root.fetch(MYP()+(MYP().includes('?')?'&':'?')+'url='+encodeURIComponent(url),options);if(!r.ok){const e=failure('GAS_HTTP');e.http=r.status;throw e}const text=await r.text();return {ok:true,status:r.status,text:async()=>text}}
       const response=await post({action:'publicFetch',url,token},
@@ -298,7 +307,7 @@
         root.ReadStatus?.note?.(error,{key:url,scope:'public'});
       throw error;
     }):root.ReadStatus?root.ReadStatus.execute(url,perform,{current,signal:options.signal}):perform();
-    const job={promise,current,signal:options.signal,waitForCooldown};publicPending.set(url,job);try{return await promise}finally{if(publicPending.get(url)===job)publicPending.delete(url)}
+    const job={promise,current,signal:options.signal,waitForCooldown,shared,tag:options.sharedTag};publicPending.set(url,job);try{return await promise}finally{if(publicPending.get(url)===job)publicPending.delete(url)}
   }
   root.DashboardTransport=Object.freeze({post,publicRead,savedIndicesRead,isRelay,cancelReads,readState,deferReads,promoteShared});
   if(typeof module==='object'&&module.exports)module.exports=root.DashboardTransport;

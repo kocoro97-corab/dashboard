@@ -64,3 +64,31 @@ test('partial success preserves available data while applying missing-row retry 
  f.setTime('2026-12-07T21:30:48+09:00');v=f.mount();await tick();assert.equal(f.calls.length,1);v.close();
  f.setTime('2026-12-07T21:31:00+09:00');v=f.mount();await tick();assert.equal(f.calls.length,2);v.close();
 });
+
+test('native cards may read only the latest same-session KRX snapshot, without starting any requests',async()=>{
+ const f=setup();let v=f.mount();
+ const api=f.scope.MyInvestKrxSavedClosePanel;
+ assert.equal(api.latestCloseForDisplay('^KS11'),null);
+ f.verify();await tick();
+ const value=api.latestCloseForDisplay('^KS11');
+ assert.equal(value.price,5241.55);
+ assert.equal(value.tradingDay,'2026-12-04');
+ assert.equal(value.source,'KRX 공식 마감값');
+ value.price=1;assert.equal(api.latestCloseForDisplay('^KS11').price,5241.55);
+ assert.equal(api.latestCloseForDisplay('^GSPC'),null);
+ assert.equal(f.calls.length,1);
+ v.input.value='2026-12-03';v.input.emit('change');v.read.emit('click');await tick();
+ assert.equal(f.calls.length,2);
+ assert.equal(api.latestCloseForDisplay('^KS11'),null,'manual historical browse cannot change native headline');
+ f.logout();assert.equal(api.latestCloseForDisplay('^KS11'),null);v.close();
+});
+test('native close view respects original lease and clears during hide or expiry',async()=>{
+ const f=setup();f.verify();const v=f.mount();await tick();
+ const api=f.scope.MyInvestKrxSavedClosePanel;
+ assert.ok(api.latestCloseForDisplay('^KQ11'));
+ f.setTime('2026-12-07T21:31:00+09:00');
+ assert.equal(api.latestCloseForDisplay('^KQ11'),null);assert.equal(f.calls.length,1);
+ v.read.emit('click');await tick();assert.ok(api.latestCloseForDisplay('^KQ11'));
+ f.scope.document.hidden=true;f.scope.document.visibilityState='hidden';
+ f.scope.document.emit('visibilitychange');assert.equal(api.latestCloseForDisplay('^KQ11'),null);v.close();
+});

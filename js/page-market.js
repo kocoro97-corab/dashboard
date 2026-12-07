@@ -33,6 +33,9 @@ function quote(id){
 }
 function cardQuote(id,now){
  const latest=quote(id);
+ const close=(!latest||latest.stale)&&root.MyInvestKrxSavedClosePanel?.latestCloseForDisplay?.(id);
+ if(close)return {p:close.price,delta:null,stale:true,staleReason:'실시간 아님',source:'KRX 공식 마감',
+  observed:timeLabel(close.closeAt,'관측시각 미확인'),received:'수신시각 미제공',closeReference:close};
  if(latest||(id!=='k3'&&id!=='k4')||typeof previousNhFutureForDisplay!=='function')return latest;
  const p=previousNhFutureForDisplay(id,now);
  return p?{p:p.price,delta:null,stale:true,staleReason:'NH 최근 갱신 실패',source:'NH · 마지막 정상값',
@@ -88,7 +91,7 @@ function create(){
   const full=q?q.source+(q.stale?' · 이전 자료 · '+q.staleReason:'')+' · 관측 '+q.observed+' · 수신 '+q.received:'시세 미연결 · 상세 화면에서 연결 상태 확인';
   setAttr(c.node,'title',name+' · '+full);setAttr(c.node,'aria-label',name+' · '+(q?format(q.p):'미연결'));
   const time=q?.received.match(/\d{2}:\d{2}:\d{2}/)?.[0];
-  setText(c.provenance,q?(q.stale?'이전 자료':q.source)+(time?' · '+time:''):'수신 없음');
+  setText(c.provenance,q?.closeReference?'KRX 공식 마감 · '+q.closeReference.tradingDay+' · 실시간 아님':q?(q.stale?'이전 자료':q.source)+(time?' · '+time:''):'수신 없음');
  }
  function draw(){
   savedCloseUnmount?.refresh?.();
@@ -219,12 +222,12 @@ function create(){
  eventsProof.addEventListener('toggle',()=>{
   if(!eventsProof.open)return;drawEvidence();
   root.MYInvestEventContext?.refreshAll().then(()=>{if(alive&&eventsProof.isConnected&&eventsProof.open)drawEvidence()}).catch(()=>{});
- });legacy.mount(container,ctx);const legacyContent=container.querySelector(':scope > .page-content');if(legacyContent){legacyDetails=el('div');legacyDetails.hidden=true;legacyContent.replaceWith(legacyDetails);legacyDetails.append(legacyContent)}container.prepend(view);savedCloseUnmount?.();savedCloseUnmount=root.MyInvestKrxSavedClosePanel?.mount(view);root.addEventListener('myinvest:market-lane',draw);draw();const checkRegion=()=>{if(!alive)return;if(!manualRegion){const next=regionAt();if(next!==region){region=next;if(regionBtnRef)regionBtnRef.textContent=regionLabel();requestVisible()}}draw();regionTimer=setTimeout(checkRegion,60000-Date.now()%60000+5)};regionTimer=setTimeout(checkRegion,60000-Date.now()%60000+5)}
+ });legacy.mount(container,ctx);const legacyContent=container.querySelector(':scope > .page-content');if(legacyContent){legacyDetails=el('div');legacyDetails.hidden=true;legacyContent.replaceWith(legacyDetails);legacyDetails.append(legacyContent)}container.prepend(view);savedCloseUnmount?.();savedCloseUnmount=root.MyInvestKrxSavedClosePanel?.mount(view);root.addEventListener('myinvest:market-lane',draw);root.addEventListener('myinvest:krx-close-reference',draw);draw();const checkRegion=()=>{if(!alive)return;if(!manualRegion){const next=regionAt();if(next!==region){region=next;if(regionBtnRef)regionBtnRef.textContent=regionLabel();requestVisible()}}draw();regionTimer=setTimeout(checkRegion,60000-Date.now()%60000+5)};regionTimer=setTimeout(checkRegion,60000-Date.now()%60000+5)}
  return {mount,resume(ctx){
    if(!alive)return;
    draw();
    return ctx.resumeMarket([...settings[region],'^VIX','KRW=X','^TNX','^SOX']).then(()=>{if(alive&&connectionContext===ctx)draw()});
- },refresh:async(ctx,force)=>{const result=await legacy.refresh(ctx,force);if(alive)draw();return result},unmount:()=>{savedCloseUnmount?.();savedCloseUnmount=null;alive=false;root.removeEventListener('myinvest:market-lane',draw);connectionContext=null;if(regionTimer!==null){clearTimeout(regionTimer);regionTimer=null}regionBtnRef=null;manualRegion=false;close();view?.remove();paintCards=null;grid=null;legacy.unmount();legacyDetails?.remove();legacyDetails=null},getStatus:()=>({status:alive?'ready':'unmounted'})};
+ },refresh:async(ctx,force)=>{const result=await legacy.refresh(ctx,force);if(alive)draw();return result},unmount:()=>{savedCloseUnmount?.();savedCloseUnmount=null;alive=false;root.removeEventListener('myinvest:market-lane',draw);root.removeEventListener('myinvest:krx-close-reference',draw);connectionContext=null;if(regionTimer!==null){clearTimeout(regionTimer);regionTimer=null}regionBtnRef=null;manualRegion=false;close();view?.remove();paintCards=null;grid=null;legacy.unmount();legacyDetails?.remove();legacyDetails=null},getStatus:()=>({status:alive?'ready':'unmounted'})};
  }
  DashboardPages.register('market',create);
 })(window);
