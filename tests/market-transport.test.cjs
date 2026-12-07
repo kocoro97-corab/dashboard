@@ -410,3 +410,38 @@ test('home starts its existing NH futures batch after the primary lane and befor
  assert.equal(started.filter(x=>x==='NH:k3').length,1);
  assert.equal(timers.size,0);
 });
+
+function nhDisplayFixture(){
+ const f=setup();let token='a'.repeat(64),clock=Date.parse('2026-12-07T10:00:00+09:00'),state='VERIFIED';
+ Object.assign(f.ctx,{LS:()=>token,Date:class extends Date{static now(){return clock}},NHF:{k3:'A01',k4:'A06'},hms:()=>''});
+ Object.assign(f.ctx.window,{MYINVEST_TRANSPORT_CONFIG:{devSession:true,persistentRelay:true,publicFutures:true},
+  DevelopmentSession:{getStatus:()=>({state})},MYInvestDataFreshnessPolicyV1:require('../js/data-freshness-policy-v1.js')});
+ const ok=(id='k3',patch={})=>({ok:true,data:{[id]:{p:1500,prev:1490,observedAt:clock-500,code:id==='k3'?'A016C000':'A066C000',expiry:'20261210',contractVerified:true,...patch}},errors:{}});
+ const run=(r,id='k3')=>{f.ctx.nhFetch=async()=>r;return f.ctx.fillNH([id])};
+ return {f,ok,run,now:()=>clock,advance:n=>{clock+=n},rotate:()=>{token='b'.repeat(64)},expire:()=>{state='EXPIRED'}};
+}
+test('temporary futures failure retains only an unchanged bounded reading for presentation',async()=>{
+ const x=nhDisplayFixture(),ctx=x.f.ctx,t=x.now();
+ await x.run(x.ok());assert.equal(ctx.previousNhFutureForDisplay('k3'),null);
+ x.advance(65000);
+ await x.run({ok:false,code:'NH_NETWORK_ERROR'});
+ assert.equal(vm.runInContext('Q.k3 ?? NQ.k3 ?? QT.k3',ctx),undefined);
+ const prior=ctx.previousNhFutureForDisplay('k3');
+ assert.deepEqual(JSON.parse(JSON.stringify(prior)),{price:1500,observedAt:t-500,receivedAt:t});
+ assert.equal(ctx.previousNhFutureForDisplay('k4'),null);
+ x.advance(55000);
+ assert.equal(ctx.previousNhFutureForDisplay('k3'),null);
+});
+test('NH display fallback is revoked by scope, evidence failure, and auth errors',async()=>{
+ for(const fail of ['rotate','expire','forbidden','different-contract','unknown-observation']){
+  const x=nhDisplayFixture(),ctx=x.f.ctx;
+  await x.run(x.ok('k4'),'k4');await x.run({ok:false,code:'NH_TIMEOUT'},'k4');
+  assert.ok(ctx.previousNhFutureForDisplay('k4'));
+  if(fail==='rotate')x.rotate();
+  if(fail==='expire')x.expire();
+  if(fail==='forbidden')await x.run({ok:false,code:'RELAY_RATE_LIMIT',http:403});
+  if(fail==='different-contract')await x.run(x.ok('k4',{code:'A016C000'}),'k4');
+  if(fail==='unknown-observation')await x.run(x.ok('k4',{observedAt:null}),'k4');
+  assert.equal(ctx.previousNhFutureForDisplay('k4'),null,fail);
+ }
+});

@@ -84,10 +84,11 @@ function marketQuoteTtl(id){
  if(typeof id==='string'&&(id.startsWith('^')||id==='DX-Y.NYB'))return TTL_MS.indices;
  return TTL_MS.quotes;
 }
-function resumeMarketSymbols(requested,received,now=Date.now()){
+function resumeMarketSymbols(requested,received,now=Date.now(),{publicFutures=false}={}){
  if(!Array.isArray(requested))return [];
- return [...new Set(requested)].filter(id=>typeof id==='string'&&/^[A-Z0-9^][A-Z0-9.=-]{0,31}$/.test(id)&&
-   id!=='TICK'&&ageExpired(received?.[id],marketQuoteTtl(id),now)).slice(0,24);
+ return [...new Set(requested)].filter(id=>typeof id==='string'&&
+   (id==='k3'||id==='k4'?publicFutures===true:/^[A-Z0-9^][A-Z0-9.=-]{0,31}$/.test(id)&&id!=='TICK')&&
+   ageExpired(received?.[id],marketQuoteTtl(id),now)).slice(0,24);
 }
 function balanceRefreshDue(received,now=Date.now()){
  if(!validTime(received)||received===0||!validTime(now)||now<received)return false;

@@ -1,8 +1,80 @@
-/* Development verification center. Reading the overview never calls any API. */
+/* Integrated read-only diagnostic projection. No requests, writes or timers. */
+(function(root){
+'use strict';
+const GROUPS=[
+ ['connection','공통 연결',['settings','shared'],[],['인증 상태','Worker·GAS·D1 구간별 실환경 증거']],
+ ['market','시장데이터',['home','market'],['aapl5m','korean5m'],['원천 정확성·거래일·실제 시세 검증']],
+ ['storage','데이터 관리',[],[],['미접속 자동수집','영속 저장·재조회·마감·정정 증거']],
+ ['analysis','투자분석',['sectors','stocks'],[],['시장·산업·종목 분석 근거 및 리비전 검증']],
+ ['strategy','투자전략',['strategy','coach','performance'],[],['투자코치·투자성과 실제 호스트 및 저장분석 증거']],
+ ['account','계좌관리',['accounts'],['accountLive','externalStore'],['승인된 실계좌 자료 정확성·개인정보 분리']],
+ ['information','정보 제공',['news'],['briefingLive'],['07시 원문 자동저장·신규 날짜 인식·캘린더 검증']],
+ ['speed','성능·자원',['diagnostics'],[],['서버 전체 호출량·무료 사용량·중복 처리 증거']]
+];
+const PUBLIC_IDS=['^KS11','^KQ11','k3','k4','^GSPC','^IXIC','^DJI','^SOX','^VIX','^TNX','^IRX','KRW=X','DX-Y.NYB','ES=F','NQ=F','YM=F','GC=F','CL=F','TICK'];
+const SOURCES={N:'네이버',Y:'Yahoo',D:'다음',H:'NH',W:'NH PLUG',F:'NH선물',K:'KIS',C:'코스콤',I:'IBKR',X:'dxFeed',M:'수동'};
+const PAGES=new Set(GROUPS.flatMap(g=>g[2]));
+const STATES=new Set(['NOT_VISITED','mounted','ready','error']);
+const CHECK_STATES=new Set(['NOT_RUN','NOT_CONNECTED','RUNNING','BLOCKED','CANCELLED','PASS','PARTIAL','FAIL']);
+const LAYERS=new Set(['browser','relay','gas','nh','storage','unknown']);
+const count=v=>Number.isSafeInteger(v)&&v>=0?v:null;
+const ms=v=>Number.isSafeInteger(v)&&v>=0&&v<=86400000?v:null;
+const time=(v,now)=>Number.isSafeInteger(v)&&v>0&&v<=now?v:null;
+const list=v=>Array.isArray(v)?v:[];
+const known=(v,set,fallback)=>set.has(v)?v:fallback;
+function publicQuotes({quotes,received,sources,ttl,now=Date.now()}={}){
+ if(!quotes||typeof quotes!=='object'||!Number.isSafeInteger(now))return [];
+ return PUBLIC_IDS.map(id=>{
+  const q=quotes[id],has=Number.isFinite(q?.p)&&(id==='TICK'||q.p>0),at=time(received?.[id],now),obs=time(q?.observedAt,now),maxAge=typeof ttl==='function'?ttl(id):null;
+  const status=!has?'NO_MEMORY_VALUE':q.refreshFailed===true?'REFRESH_FAILED':q.stale===true?'STALE_FLAG':!at||!Number.isFinite(maxAge)||maxAge<=0?'AGE_UNKNOWN':now-at>=maxAge?'RECEIPT_EXPIRED':'RECEIPT_VALID';
+  return {id,status,source:Object.hasOwn(SOURCES,sources?.[id])?SOURCES[sources[id]]:null,observedAt:obs,receivedAt:at,receiptAgeMs:at===null?null:now-at,contractVerified:['k3','k4'].includes(id)?q?.contractVerified===true:null};
+ });
+}
+function build({snapshot,session,routes,data,relay,publicRows=[],now=Date.now(),version=null}={}){
+ const auth=snapshot?.authenticated===true;
+ const pages=auth?list(snapshot.pages).filter(r=>PAGES.has(r?.page)):[];
+ const checks=auth?list(snapshot.checks):[];
+ const issues=auth?list(snapshot.issues).slice(0,100):[];
+ const samples=auth?list(routes?.samples).slice(-50):[];
+ const timings=auth?list(data).slice(-50):[];
+ const marketReads=auth?list(routes?.marketReads).slice(-50):[];
+ // Fixed identifiers and enums only. Never include raw input objects or error messages.
+ const quoteRows=auth?list(publicRows).filter(r=>PUBLIC_IDS.includes(r?.id)).map(r=>({id:r.id,status:known(r.status,new Set(['NO_MEMORY_VALUE','REFRESH_FAILED','STALE_FLAG','AGE_UNKNOWN','RECEIPT_EXPIRED','RECEIPT_VALID']),'AGE_UNKNOWN'),source:Object.values(SOURCES).includes(r.source)?r.source:null,observedAt:time(r.observedAt,now),receivedAt:time(r.receivedAt,now),receiptAgeMs:count(r.receiptAgeMs),contractVerified:typeof r.contractVerified==='boolean'?r.contractVerified:null})):[];
+ const groups=GROUPS.map(([id,label,ps,cs,gaps])=>{
+  const pageStates=ps.filter(p=>p!=='shared').map(page=>{const row=pages.find(r=>r.page===page);return {page,status:row?known(row.status,STATES,'NOT_VISITED'):'NOT_CONNECTED'};});
+  const checkStates=cs.map(id=>({id,status:known(checks.find(r=>r.id===id)?.status,CHECK_STATES,'NOT_CONNECTED')}));
+  const hits=issues.map((r,i)=>({r,i})).filter(({r})=>ps.includes(r?.page)&&r.active===true).map(({i})=>i);
+  const recovered=issues.filter(r=>ps.includes(r?.page)&&r.active===false).length;
+  const routeSamples=samples.filter(r=>ps.includes(r?.page)&&['navigation','refresh'].includes(r.phase));
+  const relatedData=timings.filter(r=>ps.includes(r?.view)||(id==='analysis'&&r?.view==='themes'));
+  const badCheck=checkStates.some(r=>['FAIL','PARTIAL','BLOCKED'].includes(r.status));
+  const pending=pageStates.some(r=>r.status==='mounted')||checkStates.some(r=>r.status==='RUNNING');
+  const badPage=pageStates.some(r=>r.status==='error');
+  const latestBy=(rows,key)=>[...new Map(rows.map(r=>[key(r),r])).values()];
+  const latestRoutes=latestBy(routeSamples,r=>r.page),latestData=latestBy(relatedData,r=>[r.view,r.market,r.mode,r.period].join('|'));
+  const savedFailures=id==='storage'&&latestBy(samples.filter(r=>r.phase==='saved_lookup'),r=>r.page).some(r=>['failed','missing','partial'].includes(r.result));
+  const adverse=['failed','partial','stale'];
+  const quoteWarning=id==='market'&&quoteRows.some(r=>['REFRESH_FAILED','STALE_FLAG','RECEIPT_EXPIRED'].includes(r.status));
+  const observed=pageStates.some(r=>r.status==='ready')||checkStates.some(r=>r.status==='PASS')||routeSamples.length>0||relatedData.length>0||(id==='market'&&quoteRows.some(r=>r.status!=='NO_MEMORY_VALUE'))||(id==='connection'&&session?.state==='VERIFIED')||(id==='storage'&&samples.some(r=>r.phase==='saved_lookup'))||(id==='speed'&&(samples.length>0||marketReads.length>0||timings.length>0));
+  const status=!auth?'NOT_OBSERVED':hits.length||badPage||badCheck||quoteWarning||savedFailures||latestRoutes.some(r=>adverse.includes(r.result))||latestData.some(r=>adverse.includes(r.status))?'REVIEW':pending?'IN_PROGRESS':observed?'OBSERVED_PARTIAL':'NOT_OBSERVED';
+  return {id,label,status,pages:pageStates,checks:checkStates,activeIssueIndexes:hits,recoveredRecords:recovered,routeSamples:routeSamples.length,analysisSamples:relatedData.length,unverified:gaps};
+ });
+ // Group by observed layer/scope, NOT by assumed root cause; indexes link the original safe hub records.
+ const buckets=new Map();issues.forEach((r,i)=>{if(r?.active!==true)return;const layer=known(r.layer,LAYERS,'unknown'),scope=r.scope==='account'?'account':r.scope==='public'?'public':'other',key=layer+'|'+scope;let b=buckets.get(key);if(!b){b={layer,scope,issueIndexes:[],pages:[]};buckets.set(key,b)}b.issueIndexes.push(i);if(PAGES.has(r.page)&&!b.pages.includes(r.page))b.pages.push(r.page)});
+ const lanes=['public_read','nh_quote','krx_saved_close'].map(kind=>{const rows=marketReads.filter(r=>r?.kind===kind);const queues=rows.map(r=>ms(r.queueMs)).filter(v=>v!==null);const physical=rows.map(r=>ms(r.physicalMs)).filter(v=>v!==null);return {kind,count:rows.length,response:rows.filter(r=>r.outcome==='response').length,httpError:rows.filter(r=>r.outcome==='http_error').length,transportError:rows.filter(r=>r.outcome==='transport_error').length,cancelled:rows.filter(r=>r.outcome==='cancelled').length,maxQueueMs:queues.length?Math.max(...queues):null,maxPhysicalMs:physical.length?Math.max(...physical):null}});
+ const saved=samples.filter(r=>r.phase==='saved_lookup');
+ return {schemaVersion:2,scope:'PASSIVE_CURRENT_SESSION_AND_PUBLIC_MEMORY',authenticated:auth,version:typeof version==='string'&&/^[a-f0-9]{12}$/.test(version)?version:null,generatedAt:time(now,now),groups,issueBuckets:[...buckets.values()],publicQuotes:quoteRows,performance:{lanes,savedLookups:{count:saved.length,cacheHits:saved.filter(r=>r.cacheHit===true).length,failed:saved.filter(r=>r.result==='failed').length,missing:saved.filter(r=>r.result==='missing').length,cancelled:saved.filter(r=>r.result==='cancelled').length},analysisSamples:timings.length,relayActive:auth?count(relay?.active):null,relayQueued:auth?count(relay?.queued):null},limitations:['NO_NEW_NETWORK_CALLS','NO_INDEPENDENT_DATA_ACCURACY_ATTESTATION','NO_SERVER_STORAGE_OR_CRON_ATTESTATION','NO_END_TO_END_PASS_FROM_ROUTE_READY','NO_ROOT_CAUSE_FROM_LAYER_BUCKET','FIXED_PUBLIC_SYMBOLS_ONLY'],networkCalls:0,credentialsIncluded:false,accountDataIncluded:false};
+}
+const api=Object.freeze({build,publicQuotes});
+if(typeof module==='object'&&module.exports)module.exports=api;else root.MYInvestDiagnosticSummaryV2=api;
+})(typeof globalThis!=='undefined'?globalThis:this);
+
+if(typeof window!=='undefined') /* Development verification center. Reading the overview never calls any API. */
 (function(root){
 'use strict';
 if(!root.DevelopmentDiagnostics||!AppRouter.routes.includes('diagnostics'))return;
 const {node,button}=DashboardPages,hub=root.DevelopmentDiagnostics;
+const buildVersion=(()=>{try{return new URL(root.document.currentScript.src).searchParams.get('dev')}catch{return null}})();
 const labels={NOT_VISITED:'미점검',mounted:'화면 구성됨 · 데이터 확인 중',ready:'화면 연결 확인',error:'화면 처리 오류',NOT_RUN:'실행 전',NOT_CONNECTED:'결과 수집 미연결',RUNNING:'실행 중',BLOCKED:'실행 불가',CANCELLED:'취소됨',PASS:'성공 · 브라우저 관측',PARTIAL:'일부 성공',FAIL:'실행 오류'};
 function checkHint(row){switch(row.status){case 'NOT_CONNECTED':return '이 통합표의 검사 결과 수집이 아직 연결되지 않았습니다.';case 'NOT_RUN':return '아래 수동 연결 검사에서 조회 버튼을 눌러 실행하세요.';case 'RUNNING':return row.phase==='CAPABILITY'?'중계 연결 조건 확인 중':'자료 요청·수신 중';case 'BLOCKED':return '실행을 시도했으나 중계 연결 조건이 충족되지 않았습니다.';case 'CANCELLED':return '완료 전에 화면 이동·닫기 등으로 취소되었습니다. 다시 실행할 수 있습니다.';case 'FAIL':return '실행했으나 요청 또는 자료 검증에 실패했습니다. 오류 코드를 확인하세요.';case 'PASS':return '수신·검증 완료'+(row.bars?' · '+row.bars+'개 봉':'')+' · 실시간 여부 미검증';case 'PARTIAL':return '자료 일부를 확인했습니다. 수동 검사 패널의 누락·주의 내용을 확인하세요.';default:return '상태 확인 필요'}}
 const sessionStates={VERIFIED:'인증 확인',VERIFYING:'인증 확인 중',RESTORING:'기존 세션 복원 중',RETRYING:'연결 재확인 중',ENDED:'종료',SIGNED_OUT:'로그아웃',PASSWORD_CHANGE_REQUIRED:'비밀번호 변경 필요'};
@@ -11,8 +83,8 @@ const layer={browser:'브라우저',relay:'중계',gas:'GAS',nh:'NH',storage:'�
 const time=value=>value?new Date(value).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',hour12:false}):'미확인';
 const table=headers=>{const t=node('table'),head=node('tr');for(const h of headers)head.append(node('th',h));t.append(head);return t};
 DashboardPages.register('diagnostics',()=>{
- let view,summary,issues,coverage,checks,copyText,copyStatus,sessionStatus,performanceHost,performanceDetails,probe=null,resourcePanel=null,active=false,filter='all',pageFilter='all';
- function draw(){if(!active)return;const data=hub.snapshot(),fail=data.issues.filter(r=>r.active).length,unvisited=data.pages.filter(r=>r.status==='NOT_VISITED').length;
+ let view,summary,issues,coverage,checks,copyText,copyStatus,sessionStatus,performanceHost,performanceDetails,integratedHost,probe=null,resourcePanel=null,active=false,filter='all',pageFilter='all';
+ function draw(){if(!active)return;const data=hub.snapshot();renderIntegrated(data);const fail=data.issues.filter(r=>r.active).length,unvisited=data.pages.filter(r=>r.status==='NOT_VISITED').length;
   const session=sessionEvidence();if(sessionStatus)sessionStatus.textContent='세션: 화면 활동 기준 60분 · 서버 정책 '+(session?.serverPolicyIdleMs?session.serverPolicyIdleMs/60000+'분':'미확인')+' · 현재 인증 세션 '+(session?.serverIdleMs?session.serverIdleMs/60000+'분':'미확인')+' · 서버 응답 '+(sessionStates[session.state]||'미확인')+(session?.code?' · '+session.code:'');
   summary.replaceChildren();for(const [title,value] of [['수집 오류',fail],['해결 기록',data.issues.length-fail],['미점검 메뉴',unvisited],['실행 전 검사',data.checks.filter(r=>r.status==='NOT_RUN').length],['실행 중 검사',data.checks.filter(r=>r.status==='RUNNING').length],['검사 오류',data.checks.filter(r=>r.status==='FAIL').length]]){const card=node('div');card.append(node('small',title),node('strong',String(value)));summary.append(card)}
   const rows=data.issues.filter(r=>(filter==='all'||(filter==='active'?r.active:!r.active))&&(pageFilter==='all'||r.page===pageFilter));issues.replaceChildren();
@@ -20,6 +92,26 @@ DashboardPages.register('diagnostics',()=>{
   else{const t=table(['메뉴·상태','오류 코드','발생 구간·HTTP','최근 관측']);for(const row of rows.slice().reverse()){const tr=node('tr');tr.dataset.diagnosticCode=row.code;tr.append(node('td',(DevelopmentDiagnosticLabels[row.page]||'공통')+' · '+(row.active?'발생 기록':'후속 요청으로 해결')),node('td',row.code+(row.context?' · '+row.context:'')+(row.count>1?' · '+row.count+'건':'')),node('td',(row.source==='read'?(row.scope==='account'?'계좌 읽기 · ':'공개 읽기 · '):'')+layer[row.layer]+(row.http?' · '+row.http:'')),node('td',time(row.at)));t.append(tr)}issues.append(t)}
   coverage.replaceChildren();const pages=table(['메뉴','화면 연결','수집 오류','이동']);for(const row of data.pages){const tr=node('tr'),go=node('td'),link=node('a',row.label+' 열기');link.href='#/'+row.page;go.append(link);tr.append(node('td',row.label),node('td',labels[row.status]),node('td',String(data.issues.filter(r=>r.page===row.page&&r.active).length)),go);pages.append(tr)}coverage.append(pages);
   checks.replaceChildren();const t=table(['검사','현재 세션 결과','최근 상태 시각']);for(const row of data.checks){const tr=node('tr'),state=node('td');tr.dataset.checkId=row.id;tr.dataset.checkState=row.status;state.append(node('strong',labels[row.status]||'상태 미확인'),node('p',checkHint(row),'dv-muted'));if(row.code)state.append(node('small',row.code+(row.http?' · HTTP '+row.http:'')));tr.append(node('td',row.label),state,node('td',time(row.at)));t.append(tr)}checks.append(t,node('p','실행 전은 버튼을 누르기 전이며 자동 실행 대기가 아닙니다. 결과 수집 미연결은 이 표의 수집 기능을 뜻하며 기존 기능의 성공·실패 판정이 아닙니다. 현재 로그인에서 관측한 결과만 표시하며 페이지 새로고침·재로그인 시 초기화됩니다.','dv-muted'));
+ }
+ function integrated(data=hub.snapshot()){
+  const meter=root.MYInvestWebPerformance,now=Date.now();let publicRows=[];
+  if(data.authenticated===true)try{publicRows=root.MYInvestDiagnosticSummaryV2.publicQuotes({quotes:typeof Q==='undefined'?null:Q,received:typeof QT==='undefined'?null:QT,sources:typeof SRC==='undefined'?null:SRC,ttl:id=>root.MYInvestDataFreshnessPolicyV1?.marketQuoteTtl(id),now});}catch{}
+  return root.MYInvestDiagnosticSummaryV2.build({snapshot:data,session:sessionEvidence(),routes:meter?.snapshot?.(),data:meter?.dataSnapshot?.(),relay:root.DashboardTransport?.readState?.(),publicRows,now,version:buildVersion});
+ }
+ function renderIntegrated(data){if(!integratedHost)return;const report=integrated(data);integratedHost.replaceChildren();
+  const state={REVIEW:'확인 필요',IN_PROGRESS:'진행 중',OBSERVED_PARTIAL:'일부 관측 · 종합 미확정',NOT_OBSERVED:'미관측'};
+  const t=table(['기능군','현재 관측 상태','오류/회복 기록']);for(const g of report.groups){const tr=node('tr');tr.append(node('td',g.label),node('td',state[g.status]),node('td',g.activeIssueIndexes.length+' / '+g.recoveredRecords));t.append(tr)}
+  integratedHost.append(node('p','현재 로그인 및 공개 시세 메모리의 수동·자동 실행 결과를 모아 표시합니다. 미관측·화면 연결·일부 관측은 정상 완료 판정이 아닙니다. 개발 빌드: '+(report.version||'미확인'),'dv-muted'),t);
+  const detail=node('details');detail.append(node('summary','오류 발생 구간과 추가 검증 필요사항'));
+  for(const b of report.issueBuckets)detail.append(node('p',(layer[b.layer]||'구간 미확인')+' · '+(b.scope==='account'?'계좌 읽기':b.scope==='public'?'공개 읽기':'기타')+' · '+b.issueIndexes.length+'건 · 관측 메뉴 '+b.pages.map(p=>DevelopmentDiagnosticLabels[p]||p).join(', ')+' · 공통 원인 확정 아님'));
+  for(const g of report.groups){const unknown=g.pages.filter(p=>p.status==='NOT_CONNECTED').map(p=>DevelopmentDiagnosticLabels[p.page]||({coach:'투자코치',performance:'투자성과'})[p.page]||p.page);detail.append(node('p',g.label+' — '+g.unverified.join(' / ')+(unknown.length?' · 화면 상태 수집 미연결: '+unknown.join(', '):'')));}integratedHost.append(detail);
+  const quotes=node('details');quotes.append(node('summary','공개 주요 지표 메모리 상태 (현재 시세 정확성 판정 아님)'));
+  const qt=table(['지표','수신 상태·출처','관측/수신 시각']);const qs={NO_MEMORY_VALUE:'메모리 값 없음',REFRESH_FAILED:'최근 갱신 실패',STALE_FLAG:'지연 표시',AGE_UNKNOWN:'유효성 미확인',RECEIPT_EXPIRED:'수신 유효시간 경과',RECEIPT_VALID:'수신 유효시간 내'};
+  for(const q of report.publicQuotes){const tr=node('tr');tr.append(node('td',q.id),node('td',qs[q.status]+' · '+(q.source||'미확인')+(q.contractVerified===null?'':q.contractVerified?' · 계약 확인':' · 계약 미확인')),node('td',time(q.observedAt)+' / '+time(q.receivedAt)));qt.append(tr)}
+  quotes.append(report.publicQuotes.length?qt:node('p','공개 메모리 관측 없음'));integratedHost.append(quotes);
+  const perf=node('details');perf.append(node('summary','요청 경로별 대기·응답 및 저장자료 재사용'));
+  const pt=table(['요청 경로','관측/오류/취소','최대 대기/응답']);for(const r of report.performance.lanes){const tr=node('tr');tr.append(node('td',r.kind),node('td',r.count+' / '+(r.httpError+r.transportError)+' / '+r.cancelled),node('td',(r.maxQueueMs??'미측정')+' / '+(r.maxPhysicalMs??'미측정')+' ms'));pt.append(tr)}
+  const saved=report.performance.savedLookups;perf.append(pt,node('p','KRX 저장자료 표시 관측 '+saved.count+'건 · 메모리 재사용 '+saved.cacheHits+'건 · 분석 계측 '+report.performance.analysisSamples+'건. HTTP 응답은 데이터 정확성을 보증하지 않습니다.'));integratedHost.append(perf);
  }
  const DevelopmentDiagnosticLabels={home:'홈',market:'글로벌 시장',sectors:'산업·테마',stocks:'종목 분석',strategy:'투자 전략',news:'뉴스·이벤트',accounts:'내 계좌관리',settings:'설정',diagnostics:'검증·진단',shared:'공통'};
  async function copy(){const meter=root.MYInvestWebPerformance;const relay=root.DashboardTransport?.readState?.();
@@ -30,8 +122,8 @@ DashboardPages.register('diagnostics',()=>{
       backpressureMs:safeCounter(relay.backpressureMs),
       oldestQueuedMs:safeCounter(relay.oldestQueuedMs),oldestActiveMs:safeCounter(relay.oldestActiveMs),
       maxQueueWaitMs:safeCounter(relay.maxQueueWaitMs),maxPhysicalReadMs:safeCounter(relay.maxPhysicalReadMs)}:null;
-    const text=JSON.stringify({...hub.snapshot(),session:sessionEvidence(),
-      performance:{browser:meter?.browserSnapshot?.(),routes:meter?.snapshot?.(),relay:relaySummary}});try{await navigator.clipboard.writeText(text);if(active)copyStatus.textContent='인증정보·계좌자료를 제외한 검증 결과를 복사했습니다.'}catch{if(active){copyText.value=text;copyText.hidden=false;copyText.select();copyStatus.textContent='아래 결과를 선택해 복사하세요.'}}}
+    const data=hub.snapshot();const text=JSON.stringify({...data,session:sessionEvidence(),integrated:integrated(data),
+      performance:{browser:meter?.browserSnapshot?.(),routes:meter?.snapshot?.(),data:data.authenticated===true?(meter?.dataSnapshot?.()??[]):[],relay:relaySummary}});try{await navigator.clipboard.writeText(text);if(active)copyStatus.textContent='인증정보·계좌자료를 제외한 검증 결과를 복사했습니다.'}catch{if(active){copyText.value=text;copyText.hidden=false;copyText.select();copyStatus.textContent='아래 결과를 선택해 복사하세요.'}}}
  async function copyPerformance(){
   const meter=root.MYInvestWebPerformance;
   const text=JSON.stringify({schemaVersion:1,browser:meter?.browserSnapshot?.(),routes:meter?.snapshot?.(),data:meter?.dataSnapshot?.()??[]});
@@ -104,7 +196,7 @@ DashboardPages.register('diagnostics',()=>{
   summary=node('div',null,'dv-summary');issues=node('div',null,'dv-issues');coverage=node('div');checks=node('div');copyText=node('textarea');copyText.readOnly=true;copyText.hidden=true;copyText.setAttribute('aria-label','통합 검증 결과');copyStatus=node('p');copyStatus.setAttribute('role','status');
   const actions=node('div',null,'dv-actions'),select=node('select');select.setAttribute('aria-label','오류 상태 필터');for(const [value,text] of [['all','전체 기록'],['active','발생 오류'],['resolved','해결 기록']]){const option=node('option',text);option.value=value;select.append(option)}select.value=filter;select.addEventListener('change',()=>{filter=select.value;draw()});
   const pageSelect=node('select');pageSelect.setAttribute('aria-label','오류 메뉴 필터');for(const [value,text] of [['all','전체 메뉴'],...Object.entries(DevelopmentDiagnosticLabels)]){const option=node('option',text);option.value=value;pageSelect.append(option)}pageSelect.value=pageFilter;pageSelect.addEventListener('change',()=>{pageFilter=pageSelect.value;draw()});
-  actions.append(select,pageSelect,button('상태 새로고침',draw),button('전체 결과 복사',copy),button('속도 결과만 복사',copyPerformance));view.append(summary,actions,copyStatus,copyText,issues);
+  actions.append(select,pageSelect,button('상태 새로고침',draw),button('전체 결과 복사',copy),button('속도 결과만 복사',copyPerformance));integratedHost=node('div');view.append(summary,actions,copyStatus,copyText,node('h3','기능군별 종합 진단 · 실제 관측 기반'),integratedHost,issues);
   performanceDetails=node('details');performanceDetails.id='devBrowserPerformance';performanceDetails.append(node('summary','현재 PC·휴대폰 브라우저 속도 측정'));
   performanceHost=node('div');performanceHost.id='devBrowserPerformanceResults';
   const reloadPerformance=button('현재 브라우저 측정값 새로고침',renderPerformance);
@@ -140,6 +232,6 @@ DashboardPages.register('diagnostics',()=>{
   const references=node('details');references.append(node('summary','자동 테스트·오프라인 검증 기록'));for(const [label,url] of [['GitHub 자동 테스트','https://github.com/kocoro97-corab/dashboard/actions'],['국내 분봉 연결 전 검증','https://github.com/kocoro97-corab/dashboard/blob/integration/news-strategy-20261121/docs/KOREAN_INTRADAY_QUALIFICATION.md']]){const p=node('p'),link=node('a',label);link.href=url;link.target='_blank';link.rel='noopener noreferrer';p.append(link);references.append(p)}references.append(node('p','정적·합성·오프라인 검증 기록은 현재 로그인에서의 실제 수신 결과와 구분합니다.'));view.append(references);
   container.replaceChildren(view);root.addEventListener('myinvest:development-diagnostics',draw);root.addEventListener('myinvest:development-session',draw);draw();
  }
- return {mount,refresh(){draw()},unmount(){active=false;root.removeEventListener('myinvest:development-diagnostics',draw);root.removeEventListener('myinvest:development-session',draw);probe?.destroy();probe=null;resourcePanel?.destroy();resourcePanel=null;view?.remove();copyText=null;performanceHost=null;performanceDetails=null},getStatus:()=>({status:active?'ready':'unmounted'})};
+ return {mount,refresh(){draw()},unmount(){active=false;root.removeEventListener('myinvest:development-diagnostics',draw);root.removeEventListener('myinvest:development-session',draw);probe?.destroy();probe=null;resourcePanel?.destroy();resourcePanel=null;view?.remove();copyText=null;performanceHost=null;performanceDetails=null;integratedHost=null},getStatus:()=>({status:active?'ready':'unmounted'})};
 });
 })(window);

@@ -39,7 +39,7 @@ test('clean success clears only the corresponding futures error',()=>{
 test('missing response does not become a false expired-contract or observation error',()=>{
  assert.match(src,/!d\?'NH_NO_PRICE'/);
  assert.match(src,/!validObservation\?'NH_OBSERVATION'/);
- assert.match(src,/!validContract\(d\)\?'NH_CONTRACT'/);
+ assert.match(src,/!validNhFutureContract\(d\)\?'NH_CONTRACT'/);
 });
 test('no account secret or upstream text in error banner',()=>{
  assert.ok(!diagnostics.includes('JSON.stringify(error)'));

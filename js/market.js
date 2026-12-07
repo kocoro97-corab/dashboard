@@ -43,18 +43,58 @@ function rootFutureStatus(id,error){
  if(error===null){ReadStatus.clear('future:'+id);return}
  ReadStatus.note({code:futureErrorCode(error)},{scope:'public',key:'future:'+id});
 }
+function validNhFutureContract(d,now=Date.now()){
+ if(d?.contractVerified!==true||!/^\d{8}$/.test(d.expiry||''))return false;
+ const y=Number(d.expiry.slice(0,4)),m=Number(d.expiry.slice(4,6)),day=Number(d.expiry.slice(6,8));
+ const date=new Date(Date.UTC(y,m-1,day)),today=new Date(now+9*3600000).toISOString().slice(0,10).replace(/-/g,'');
+ return date.toISOString().slice(0,10).replace(/-/g,'')===d.expiry&&d.expiry>=today&&String(y%10)===d.code?.[3]&&'123456789ABC'[m-1]===d.code?.[4];
+}
+// Presentation-only receipt. Never feed an old failed NH read into Q, QT, NQ or any analysis.
+const lastNhFuture=new Map();
+let lastNhFutureOwner=null,lastNhFutureConfig=null;
+function syncNhFutureDisplay(){
+ const c=window.MYINVEST_TRANSPORT_CONFIG,t=LS('invest_session_token');
+ const allowed=c?.devSession===true&&c.persistentRelay===true&&c.publicFutures===true&&typeof t==='string'&&/^[a-fA-F0-9]{64}$/.test(t)&&
+   window.DevelopmentSession?.getStatus?.()?.state==='VERIFIED'&&(typeof sessionLeftMs!=='function'||sessionLeftMs()>0);
+ if(!allowed||lastNhFutureOwner!==t||lastNhFutureConfig!==c){lastNhFuture.clear();lastNhFutureOwner=allowed?t:null;lastNhFutureConfig=allowed?c:null;}
+ return allowed;
+}
+window.addEventListener?.('myinvest:development-session',syncNhFutureDisplay);
+window.addEventListener?.('pagehide',()=>lastNhFuture.clear());
+function rememberNhFuture(id,d){
+ if(!syncNhFutureDisplay())return;
+ lastNhFuture.delete(id);
+ const receivedAt=QT[id],observedAt=d.observedAt;
+ if(!validNhFutureContract(d)||!Number.isSafeInteger(observedAt)||observedAt<=0||observedAt>receivedAt||receivedAt-observedAt>4*86400000)return;
+ lastNhFuture.set(id,{p:d.p,observedAt,receivedAt,expiry:d.expiry,code:d.code,contractVerified:true,failed:false});
+}
+function retainNhFutureOnFailure(id,error,http){
+ if(!syncNhFutureDisplay())return;
+ if(http===401||http===403){lastNhFuture.clear();return;}
+ const raw=typeof error==='string'?error:typeof error?.code==='string'?error.code:'';
+ const transient=/^(?:nh\s*\/\s*)?(?:NH_NO_PRICE|NH_TIMEOUT|NH_NETWORK_ERROR|NH_NETWORK|RELAY_BUSY|RELAY_RATE_LIMIT)(?:\s*\/\s*HTTP\s*(?:429|50[0234]))?$/i.test(raw.trim());
+ if(!transient){lastNhFuture.delete(id);return;}
+ const row=lastNhFuture.get(id);
+ if(row)row.failed=true;
+}
+function previousNhFutureForDisplay(id,now=Date.now()){
+ if(!syncNhFutureDisplay())return null;
+ const r=lastNhFuture.get(id),ttl=window.MYInvestDataFreshnessPolicyV1?.marketQuoteTtl(id);
+ if(!r?.failed||!Number.isFinite(ttl)||ttl<=0)return null;
+ if(r.receivedAt>now||now-r.receivedAt>=Math.min(120000,ttl*2)||!validNhFutureContract(r,now)){lastNhFuture.delete(id);return null;}
+ return {price:r.p,observedAt:r.observedAt,receivedAt:r.receivedAt};
+}
 async function fillNH(requested=Object.keys(NHF),{isCurrent,signal}={}){
-  const validContract=d=>{if(d?.contractVerified!==true||!/^\d{8}$/.test(d.expiry||''))return false;const y=Number(d.expiry.slice(0,4)),m=Number(d.expiry.slice(4,6)),day=Number(d.expiry.slice(6,8)),date=new Date(Date.UTC(y,m-1,day)),today=new Date(Date.now()+9*3600000).toISOString().slice(0,10).replace(/-/g,'');return date.toISOString().slice(0,10).replace(/-/g,'')===d.expiry&&d.expiry>=today&&String(y%10)===d.code?.[3]&&'123456789ABC'[m-1]===d.code?.[4]};
   const ids=[...new Set(requested.filter(id=>Object.prototype.hasOwnProperty.call(NHF,id)))],t=hms(new Date());if(!ids.length)return {ok:0,fail:0};
   const guard=typeof publicReadScope==='function'?publicReadScope(isCurrent):()=>true;
   const current=()=>guard()&&!signal?.aborted;
   if(!current())return {ok:0,fail:0,discarded:true};
   const scope=LS('invest_session_token'),r=await nhFetch(ids.map(id=>({k:id,t:'fut',c:NHF[id]})),{signal});if(scope!==LS('invest_session_token')||!current())return {ok:0,fail:0,discarded:true};
-  if(!r.ok){ids.forEach(id=>{delete NQ[id];if(SRC[id]==='H'){delete Q[id];delete SRC[id];delete QT[id]};window.ReadStatus?.note({code:r.code,http:r.http,verifiedLayer:r.layer},{scope:'public',key:'future:'+id})});NH_STATUS='실패 · '+r.msg+' · '+t;return{ok:0,fail:ids.length}}
+  if(!r.ok){ids.forEach(id=>{retainNhFutureOnFailure(id,r.code,r.http);delete NQ[id];if(SRC[id]==='H'){delete Q[id];delete SRC[id];delete QT[id]};window.ReadStatus?.note({code:r.code,http:r.http,verifiedLayer:r.layer},{scope:'public',key:'future:'+id})});NH_STATUS='실패 · '+r.msg+' · '+t;return{ok:0,fail:ids.length}}
   let ok=0;const ds=[],er=[];
   ids.forEach(id=>{const d=r.data[id],validObservation=d&&Number.isFinite(d.observedAt)&&d.observedAt>0&&d.observedAt<=Date.now()+300000&&Date.now()-d.observedAt<=4*86400000;
-    if(d&&(id!=='k4'||validObservation&&validContract(d))&&Number.isFinite(d.p)&&d.p>0&&Number.isFinite(d.prev)&&d.prev>0&&typeof d.code==='string'&&new RegExp('^'+NHF[id]+'[0-9][1-9ABC]000$').test(d.code)){NQ[id]={p:d.p,prev:d.prev,basis:d.basis,t:d.t||t,at:t,code:d.code,expiry:d.expiry||null,contractVerified:d.contractVerified===true};Q[id]={p:d.p,prev:d.prev,observedAt:d.observedAt||null,contractCode:d.code||null,expiry:d.expiry||null,contractVerified:d.contractVerified===true,observationKind:d.observationKind||null,marketState:d.marketState||'UNVERIFIED',delayStatus:d.delayStatus||'UNVERIFIED',volume:Number.isFinite(d.volume)?d.volume:null,turnover:Number.isFinite(d.turnover)?d.turnover:null};SRC[id]='H';QT[id]=Date.now();rootFutureStatus(id,null);ok++;ds.push(id+':'+d.code+'('+d.dir+')')}
-    else{delete NQ[id];if(SRC[id]==='H'){delete Q[id];delete SRC[id];delete QT[id]};rootFutureStatus(id,(r.errors||{})[id]||(!d?'NH_NO_PRICE':id==='k4'&&!validObservation?'NH_OBSERVATION':id==='k4'&&!validContract(d)?'NH_CONTRACT':'NH_NO_PRICE'));er.push(id+': '+((r.errors||{})[id]||(d?'계약·관측시각 또는 시세 검증 실패':'응답 없음')))}});
+    if(d&&(id!=='k4'||validObservation&&validNhFutureContract(d))&&Number.isFinite(d.p)&&d.p>0&&Number.isFinite(d.prev)&&d.prev>0&&typeof d.code==='string'&&new RegExp('^'+NHF[id]+'[0-9][1-9ABC]000$').test(d.code)){NQ[id]={p:d.p,prev:d.prev,basis:d.basis,t:d.t||t,at:t,code:d.code,expiry:d.expiry||null,contractVerified:d.contractVerified===true};Q[id]={p:d.p,prev:d.prev,observedAt:d.observedAt||null,contractCode:d.code||null,expiry:d.expiry||null,contractVerified:d.contractVerified===true,observationKind:d.observationKind||null,marketState:d.marketState||'UNVERIFIED',delayStatus:d.delayStatus||'UNVERIFIED',volume:Number.isFinite(d.volume)?d.volume:null,turnover:Number.isFinite(d.turnover)?d.turnover:null};SRC[id]='H';QT[id]=Date.now();rememberNhFuture(id,d);rootFutureStatus(id,null);ok++;ds.push(id+':'+d.code+'('+d.dir+')')}
+    else{const providerError=(r.errors||{})[id];retainNhFutureOnFailure(id,providerError||(!d?'NH_NO_PRICE':'REJECTED_DATA'));delete NQ[id];if(SRC[id]==='H'){delete Q[id];delete SRC[id];delete QT[id]};rootFutureStatus(id,providerError||(!d?'NH_NO_PRICE':id==='k4'&&!validObservation?'NH_OBSERVATION':id==='k4'&&!validNhFutureContract(d)?'NH_CONTRACT':'NH_NO_PRICE'));er.push(id+': '+((r.errors||{})[id]||(d?'계약·관측시각 또는 시세 검증 실패':'응답 없음')))}});
   NH_STATUS='선물 '+ok+'/'+ids.length+' 성공 · '+t+(ds.length?' · '+ds.join(' '):'')+(er.length?' · 실패 '+er.join(' / '):'');
   return{ok:ok,fail:ids.length-ok};
 }
@@ -332,7 +372,7 @@ async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,homeR
       const options={isCurrent:current,signal:gate?.signal};
       const nh=hasNH?await fillNH(requestedNH,options):none;
       if(!current()||cooling())return {nh,fu:none};
-      if(homeOnly&&nh.ok)firstQuote();
+      if(homeOnly&&(nh.ok||nh.fail))firstQuote();
       const fu=daum.length?await fillFutures(new Set(Object.keys(NQ)),daum,options):none;
       if(homeOnly&&current()&&!cooling()&&fu.ok)firstQuote();
       return {nh,fu};

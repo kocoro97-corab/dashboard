@@ -81,7 +81,9 @@ DashboardPages.register('home',()=>{
   setText(view.querySelector('.homev4-sub'),scope==='AUTO'?'한국시간 07:00~20:59 한국 우선 / 21:00~06:59 미국 우선 · 자동 전환':'직접 선택 · 다른 시장은 보조 지표에서 확인');
   for(const b of view.querySelectorAll('.homev4-switch button'))if(b.dataset.region)setAttr(b,'aria-pressed',String(b.dataset.region===scope));
   const model=([id,name])=>{
-   const observation=marketPolicy.quote(id,Q,SRC,QT,now);
+   const fresh=marketPolicy.quote(id,Q,SRC,QT,now);
+   const previous=!fresh.valid&&(id==='k3'||id==='k4')&&typeof previousNhFutureForDisplay==='function'?previousNhFutureForDisplay(id,now):null;
+   const observation=previous?{...previous,valid:true,delta:null,source:'NH · 마지막 정상값',stale:true}:fresh;
    return {id,name,observation,expired:root.MYInvestDataFreshnessPolicyV1?.ageExpired(observation.receivedAt,60000,now)};
   };
   const main=marketPolicy.display(region,preferences).map(model);

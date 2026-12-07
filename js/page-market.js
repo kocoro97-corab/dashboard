@@ -31,6 +31,13 @@ function quote(id){
   delta:Number.isFinite(prev)&&prev!==0?(p-prev)/prev*100:null,source:typeof SRC!=='undefined'?({N:'Naver',Y:'Yahoo',D:'Daum',H:'NH',W:'NH PLUG 실시간',F:'NH선물',K:'KIS',C:'코스콤',I:'IBKR',X:'dxFeed',M:'수동'}[SRC[id]]||'출처 미확인'):'출처 미확인',
   observed:timeLabel(q.observedAt,'관측시각 미확인'),received:typeof QT!=='undefined'?timeLabel(QT[id],'수신시각 미확인'):'수신시각 미확인'};
 }
+function cardQuote(id,now){
+ const latest=quote(id);
+ if(latest||(id!=='k3'&&id!=='k4')||typeof previousNhFutureForDisplay!=='function')return latest;
+ const p=previousNhFutureForDisplay(id,now);
+ return p?{p:p.price,delta:null,stale:true,staleReason:'NH 최근 갱신 실패',source:'NH · 마지막 정상값',
+  observed:timeLabel(p.observedAt,'관측시각 미확인'),received:timeLabel(p.receivedAt,'수신시각 미확인')}:null;
+}
 function format(v){return Number.isFinite(v)?v.toLocaleString('ko-KR',{maximumFractionDigits:3}):'미연결'}
 function create(){
  const legacy=DashboardPages.legacy({ids:['marketSection','tickSection','workMacroLivePreview'],intro:'기존 시장 지표 및 거시경제 화면',refresh:async(ctx,force,current)=>{const result=await ctx.market(force,[...settings[region],'^VIX','KRW=X','^TNX','^SOX']);if(!current())return;if(!ctx.development())await ctx.once('tick-widget',()=>{const ti=LS('invest_tick');if(ti){$('tin').value=ti;setTick()}TS.w='wait';tickStatus();embed($('tickq'),'single-quote',{symbol:'USI:TICK',width:'100%',colorTheme:'dark',isTransparent:true,locale:'kr'},ok=>{if(current()){TS.w=ok?'ok':'fail';TS.wAt=new Date();tickStatus()}})});return result}});
@@ -86,7 +93,7 @@ function create(){
  function draw(){
   savedCloseUnmount?.refresh?.();
   if(!alive)return;
-  const now=Date.now(),ids=settings[region].slice(0,9).filter(id=>byId(id)),models=ids.map(id=>({id,q:id==='TICK'?tickObservation(now):quote(id)}));
+  const now=Date.now(),ids=settings[region].slice(0,9).filter(id=>byId(id)),models=ids.map(id=>({id,q:id==='TICK'?tickObservation(now):cardQuote(id,now)}));
   if(settings[region].length<9)models.push({id:'empty',q:null});
   paintCards(models,createCard,renderCard);
  }

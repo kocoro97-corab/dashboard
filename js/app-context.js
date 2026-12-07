@@ -93,10 +93,12 @@
       },
       resumeMarket(symbols){
         const token=synchronize();if(!token||!development()||!publicConnected())return Promise.resolve();
-        const candidates=root.MYInvestDataFreshnessPolicyV1?.resumeMarketSymbols(symbols,typeof QT!=='undefined'?QT:null)||[];
+        const futureCapability=()=>({publicFutures:root.MYINVEST_TRANSPORT_CONFIG?.persistentRelay===true&&root.MYINVEST_TRANSPORT_CONFIG?.publicFutures===true});
+        const received=()=>typeof QT!=='undefined'?QT:null;
+        const candidates=root.MYInvestDataFreshnessPolicyV1?.resumeMarketSymbols(symbols,received(),Date.now(),futureCapability())||[];
         if(!candidates.length)return Promise.resolve();
         return once('market-resume:'+candidates.slice().sort().join(','),current=>queueMarket(current,isCurrent=>{
-          const pending=root.MYInvestDataFreshnessPolicyV1.resumeMarketSymbols(candidates,QT);
+          const pending=root.MYInvestDataFreshnessPolicyV1.resumeMarketSymbols(candidates,received(),Date.now(),futureCapability());
           if(pending.length)return refreshMarket(pending,{resumeOnly:true,isCurrent});
         }),false,1500);
       },
