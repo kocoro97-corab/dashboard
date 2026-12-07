@@ -20,10 +20,10 @@
  const valid=()=>visible()&&validSession();
  const startAllowed=()=>valid()&&stage()==='VERIFIED';
  // Only completed responses. No second request scheduler, persistence, or cross-session fallback.
- let saved=null,manualDay=null,owner=null,config=null,readback=null;
+ let saved=null,manualDay=null,owner=null,config=null,readback=null,negativeRead=null;
  let publicationMinute=null,publication=null;
  const publishedAt=now=>{const minute=Math.floor(now/60000);if(publicationMinute!==minute){publicationMinute=minute;publication=root.MYInvestKrCompletedSessionCalendarV1?.lastOfficialPublication?.({now,schedule,requiredFrom:schedule.from})??null;}return publication;};
- const clear=()=>{saved=null;readback=null;manualDay=null;owner=null;config=null;};
+ const clear=()=>{saved=null;readback=null;manualDay=null;owner=null;config=null;negativeRead=null;};
  function scope(){
   if(!validSession()){clear();return false;}
   if(!visible()){saved=null;readback=null;return false;}
@@ -42,7 +42,7 @@
   if(!view||!eligible()||typeof root.DashboardTransport?.post!=='function')return ()=>{};
   const el=(tag,text)=>{const n=document.createElement(tag);if(text)n.textContent=text;return n;};
   const panel=el('details'),summary=el('summary','코스피·코스닥 공식 마감값 (KRX)'),label=el('label','거래일 '),input=el('input');
-  input.type='date';
+  input.type='date';panel.open=true;
   const at=Date.now(),published=publishedAt(at);
   scope();
   const releasedDay=()=>publishedAt(Date.now())?.tradingDay??'';
@@ -88,34 +88,39 @@
    const chosen=manualDay??autoDay;
    if(changed&&input.value!==chosen){wipe();input.value=chosen;if(!readMemory()&&!chosen)state.textContent='공식 공개일을 확인할 수 없습니다. 거래일을 직접 선택하세요.';}
    syncButton();
+   if(changed)queueAutomatic();
   }
   function sessionChanged(){
    if(!scope()||initialToken!==token()||initialConfig!==bind()){
     wipe();initialToken=token();initialConfig=bind();
     refreshPublication(true);
    }else refreshPublication();
+   queueAutomatic();
   }
   function hide(){saved=null;wipe();}
   const onVisibility=()=>visible()?sessionChanged():hide();
-  const select=()=>{wipe();saved=null;if(scope()){manualDay=date(input.value)&&input.value<=input.max?input.value:null;refreshPublication(!manualDay);}};
-  const autoSelect=()=>{if(!scope())return;manualDay=null;refreshPublication(true);};
+  const select=()=>{wipe();if(scope()){manualDay=date(input.value)&&input.value<=input.max?input.value:null;refreshPublication(!manualDay);}};
+  const autoSelect=()=>{if(!scope())return;manualDay=null;refreshPublication(true);readMemory();queueAutomatic();};
   for(const e of authEvents)root.addEventListener(e,sessionChanged);
   root.addEventListener('myinvest:cancel-reads',wipe);
   root.addEventListener('pagehide',hide);document.addEventListener('visibilitychange',onVisibility);
-  input.addEventListener('change',select);automatic.addEventListener('click',autoSelect);sessionChanged();readMemory();
-  const read=async()=>{
+  input.addEventListener('change',select);automatic.addEventListener('click',autoSelect);
+  const read=async(automaticRun=false)=>{
    if(!alive||controller||!startAllowed())return;
    refreshPublication();
    const t=token(),c=bind(),day=input.value;
    if(!date(day)||day>input.max){state.textContent='거래일을 확인하세요.';return;}
    const route=root.location?.hash;
    const page=!route||route==='#/home'?'home':route==='#/market'?'market':null;
+   const latest=page&&manualDay===null&&day===autoDay;
+   if(automaticRun&&(!latest||negativeRead?.day===day))return;
+   const suppressAutomatic=(status)=>{if(latest)negativeRead={day,status};};
    measurement=root.MYInvestWebPerformance?.begin?.(page,'saved_lookup')??null;
    if(readMemory()){finishLookup(saved.items.every(i=>i.status==='stored')?'ready':'partial',true);return;}
    const run=new AbortController();controller=run;syncButton();
    state.textContent='공식 마감 저장자료 확인 중…';
    const current=()=>alive&&controller===run&&panel.isConnected&&token()===t&&bind()===c&&valid()&&input.value===day;
-   timer=root.setTimeout(()=>{if(controller!==run)return;const report=current();if(report)finishLookup('failed');cancel();if(report)state.textContent='저장자료 조회 시간 초과 · 다시 조회하세요.';},25000);
+   timer=root.setTimeout(()=>{if(controller!==run)return;const report=current();if(report){suppressAutomatic('failed');finishLookup('failed');}cancel();if(report)state.textContent='저장자료 조회 시간 초과 · 다시 조회하세요.';},25000);
    try{
     const res=await root.DashboardTransport.post({action:'krxSavedClose',token:t,tradingDay:day,indexIds:['^KS11','^KQ11']},{signal:run.signal,waitForCooldown:false,savedSampleId:measurement});
     if(!current())return;
@@ -136,12 +141,26 @@
     readback={scope:'EXISTING_AUTHENTICATED_KRX_READBACK',tradingDay:day,observedAt:Date.now(),
       items:items.map(i=>({indexId:i.indexId,status:i.status,revision:i.revision??null})),cron:null,d1Write:null};
     const count=items.filter(i=>i.status==='stored').length;
-    if(count&&!items.some(i=>i.status==='invalid'))saved={day,items,until:Date.now()+(count===2?60000:15000)};
+    if(count&&!items.some(i=>i.status==='invalid')){
+     if(negativeRead?.day===day)negativeRead=null;
+     saved={day,items,until:Date.now()+(count===2?60000:15000)};
+    }else suppressAutomatic(items.every(i=>i.status==='missing')?'missing':'invalid');
     draw(items,day);finishLookup(count===2?'ready':items.every(i=>i.status==='missing')?'missing':'partial');
-   }catch{if(current()){state.textContent='공식 마감 저장자료를 조회할 수 없습니다.';finishLookup('failed');}}
+   }catch{if(current()){suppressAutomatic('failed');state.textContent='공식 마감 저장자료를 조회할 수 없습니다.';finishLookup('failed');}}
    finally{if(controller===run){finishLookup('cancelled');if(timer!==null)root.clearTimeout(timer);timer=null;controller=null;syncButton();}}
   };
-  button.addEventListener('click',read);
+  let autoQueued=false;
+  function queueAutomatic(){
+   if(autoQueued||!alive||controller||!panel.isConnected||!startAllowed()||manualDay!==null||
+      !date(autoDay)||input.value!==autoDay||negativeRead?.day===autoDay)return;
+   autoQueued=true;
+   Promise.resolve().then(()=>{
+    autoQueued=false;
+    if(alive&&panel.isConnected&&scope()&&manualDay===null&&input.value===autoDay&&!readMemory())void read(true);
+   });
+  }
+  button.addEventListener('click',()=>void read());
+  sessionChanged();readMemory();
   const close=()=>{alive=false;for(const e of authEvents)root.removeEventListener(e,sessionChanged);
    root.removeEventListener('myinvest:cancel-reads',wipe);root.removeEventListener('pagehide',hide);
    document.removeEventListener('visibilitychange',onVisibility);cancel();panel.remove();};
