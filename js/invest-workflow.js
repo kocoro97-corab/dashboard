@@ -34,7 +34,7 @@ function publish(analysis){
  analyses.set(analysis.symbol,{value:{...analysis,receivedAt,analysisContext:Object.freeze({...context})},context});
  while(analyses.size>64)analyses.delete(analyses.keys().next().value);return true;
 }
-async function ensure(selection,force=false,{signal,background=false}={}){
+async function ensure(selection,force=false,{signal,background=false,onReuse}={}){
  if(!selection||!valid(selection.symbol)||!analyzer)throw Error('ANALYSIS_UNAVAILABLE');
  if(signal?.aborted)throw Error('READ_CANCELLED');
  const symbol=selection.symbol,now=Date.now(),scope=windowFor(symbol,now),cached=analyses.get(symbol);
@@ -44,14 +44,14 @@ async function ensure(selection,force=false,{signal,background=false}={}){
  const sameVersion=cached&&(!expected||cached.context.sourceRevision===expected)&&(!method||cached.context.method===method);
  const verifiedFinal=sameVersion&&expected&&cached.context.final&&scope.latestCompletedDay===cached.context.tradingDay;
  if(!force&&cached&&now>=cached.value.receivedAt&&(verifiedFinal||
-  sameVersion&&cached.context.scope===scope.scope&&now-cached.value.receivedAt<(root.MYInvestDataFreshnessPolicyV1?.TTL_MS.strategyAnalysis??300000)))return cached.value;
+  sameVersion&&cached.context.scope===scope.scope&&now-cached.value.receivedAt<(root.MYInvestDataFreshnessPolicyV1?.TTL_MS.strategyAnalysis??300000))){onReuse?.();return cached.value;}
  const key=JSON.stringify([symbol,scope.scope,expected,method]),prior=pending.get(key);
  if(prior&&!prior.signal?.aborted){
-  if(!force||prior.force)return prior.job;
+  if(!force||prior.force){const value=await prior.job;if(signal?.aborted)throw Error('READ_CANCELLED');onReuse?.();return value;}
   const priorEpoch=epoch;
   try{await prior.job}catch{}
   if(priorEpoch!==epoch||signal?.aborted)throw Error('READ_CANCELLED');
-  return ensure(selection,true,{signal,background});
+  return ensure(selection,true,{signal,background,onReuse});
  }
  const generation=epoch,diagnosticRoute=root.location?.hash,ticket=Symbol();
  // Keep a request for a superseded revision from replacing a newer symbol result.

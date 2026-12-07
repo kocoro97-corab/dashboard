@@ -134,7 +134,13 @@ DashboardPages.register('diagnostics',()=>{
       backpressureMs:safeCounter(relay.backpressureMs),
       oldestQueuedMs:safeCounter(relay.oldestQueuedMs),oldestActiveMs:safeCounter(relay.oldestActiveMs),
       maxQueueWaitMs:safeCounter(relay.maxQueueWaitMs),maxPhysicalReadMs:safeCounter(relay.maxPhysicalReadMs)}:null;
-    const data=hub.snapshot();const text=JSON.stringify({...data,session:sessionEvidence(),integrated:integrated(data),krxSavedReadback:krxReadback(data),serverCollectionEvidence:data.authenticated===true?(resourcePanel?.collectionSnapshot?.()??null):null,
+    const data=hub.snapshot();
+    const warm=data.authenticated===true?root.MYInvestPublicWarmupStats?.():null;
+    const publicBackground=warm?Object.fromEntries(['scheduled','started','completed','unavailable','failed','cancelled','skipped','reused','recentSkips','partialScheduled'].map(k=>[k,safeCounter(warm[k])])):null;
+    const native=data.authenticated===true?root.MYInvestMarketSavedPanelV1?.diagnosticSnapshot?.():null;
+    const savedMarketUse=native?Object.fromEntries(['responses','noData','errors','leasedResponses','nativeQuoteInstalls'].map(k=>[k,safeCounter(native[k])])):null;
+    const collection=data.authenticated===true?(resourcePanel?.collectionSnapshot?.()??null):null;
+    const text=JSON.stringify({...data,session:sessionEvidence(),integrated:integrated(data),krxSavedReadback:krxReadback(data),serverCollectionEvidence:collection,publicBackground,savedMarketUse,serverEvidenceStatus:collection?'EVIDENCE_ATTACHED_CHECK_EACH_LANE':'UNVERIFIED',
       performance:{browser:meter?.browserSnapshot?.(),routes:meter?.snapshot?.(),data:data.authenticated===true?(meter?.dataSnapshot?.()??[]):[],relay:relaySummary}});try{await navigator.clipboard.writeText(text);if(active)copyStatus.textContent='인증정보·계좌자료를 제외한 검증 결과를 복사했습니다.'}catch{if(active){copyText.value=text;copyText.hidden=false;copyText.select();copyStatus.textContent='아래 결과를 선택해 복사하세요.'}}}
  async function copyPerformance(){
   const meter=root.MYInvestWebPerformance;

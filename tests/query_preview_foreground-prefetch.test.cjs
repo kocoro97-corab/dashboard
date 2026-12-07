@@ -8,7 +8,7 @@ function setup(loadExtra,loadAccount){
  let time=0,idx=0,relay={active:0,queued:0,backpressureMs:0};const queue=new Map(),loads=[];
  const state={enabled:true,authenticated:true,publicConnected:true,visible:true,scope:'session',page:'home',revision:1,market:'KR',selection:{symbol:'005930',market:'KR'}};
  const scheduler=create({state:()=>({...state}),readState:()=>relay,loadAccount,now:()=>time,later:fn=>{queue.set(++idx,fn);return idx},clearLater:i=>queue.delete(i),
-  load(item,signal){loads.push({item,signal});return loadExtra?.(item,signal)}});
+  load(item,signal){loads.push({item,signal});return loadExtra ? loadExtra(item,signal) : true}});
  async function run(){time+=1100;const [i,job]=queue.entries().next().value||[];if(job){queue.delete(i);void job();await settle()}}
  return {scheduler,state,loads,queue,run,setRelay:v=>{relay={...relay,...v}}};
 }
@@ -59,10 +59,11 @@ test('aborted speculative chart cannot override or clear a foreground chart cach
  calls[0].finish('aborted');await assert.rejects(pref,/READ_CANCELLED/);
  assert.equal((await flow.ensure({symbol:'AAPL'})).tag,'foreground');
 });
-test('shell arms warming only in successful data completion and no legacy fan-out',()=>{
+test('shell arms bounded warmups after successful or partial market completion without legacy fan-out',()=>{
  const shell=fs.readFileSync('js/app-shell.js','utf8'),init=fs.readFileSync('js/init.js','utf8');
- assert.equal((shell.match(/idlePrefetch\?\.schedule/g)||[]).length,1);
+ assert.equal((shell.match(/idlePrefetch\?\.schedule/g)||[]).length,2);
  assert.match(shell,/refreshing\.then[\s\S]*?if\(!degraded&&!privateReport\(route\.page\)\)\s*idlePrefetch\?\.schedule\(route\.page\)/);
+ assert.match(shell,/degraded&&\['home','market'\]\.includes\(route\.page\).*schedule\(route\.page,\{partial:true\}\)/);
  const legacy=init.slice(init.indexOf('async function initDashboard'),init.indexOf('async function loadProtectedHoldings'));
  assert.doesNotMatch(legacy,/loadNHAccounts|loadExternalAssets|fetchTopThemes|loadNews/);
 });
@@ -76,4 +77,23 @@ test('authorized NH uses a spare lane without waiting for current screen complet
  setRelay({queued:0});scheduler.capacity();await settle();assert.deepEqual(calls,['session']);
  scheduler.cancel();state.page='market';state.revision++;scheduler.armAccount();await settle();assert.deepEqual(calls,['session']);
  scheduler.clear();state.authenticated=false;scheduler.armAccount();await settle();assert.deepEqual(calls,['session']);
+});
+
+test('foreground hold blocks a new account start, including the dispatch microtask',async()=>{
+ const calls=[];
+ const {scheduler,state,setRelay}=setup(null,()=>calls.push('started'));
+ state.accountAllowed=true;state.singleReadConfirmed=true;
+ setRelay({active:1,limit:2});scheduler.armAccount();await settle();assert.equal(calls.length,1);
+
+ const next=setup(null,()=>calls.push('after'));
+ next.state.accountAllowed=true;next.state.singleReadConfirmed=true;
+ next.setRelay({active:1,limit:2});
+ const first=next.scheduler.hold(),second=next.scheduler.hold();
+ next.scheduler.armAccount();await settle();assert.equal(calls.length,1);
+ first();await settle();assert.equal(calls.length,1);
+ second(); // Capacity has queued the start microtask, but not dispatched.
+ const raced=next.scheduler.hold();
+ await settle();assert.equal(calls.length,1);
+ raced();await settle();assert.deepEqual(calls,['started','after']);
+ next.scheduler.cancel();next.scheduler.armAccount();await settle();assert.equal(calls.length,2);
 });

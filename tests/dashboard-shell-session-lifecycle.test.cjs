@@ -28,13 +28,13 @@ function fixture(privateReports=false){
   AppContext:{create:()=>({authenticated:()=>!!auth,development:()=>true,publicConnected:()=>true,clear:()=>clearCalls++,state:()=>({})})},
   DashboardPages:{
    button:createNode,node:(_tag,value)=>Object.assign(createNode(),{textContent:value}),setText:(el,text)=>el.textContent=text,
-   setAttr:(el,k,v)=>el.setAttribute(k,v),
+   setAttr:(el,k,v)=>el.setAttribute(k,v),note:value=>Object.assign(createNode(),{textContent:value}),
    create:name=>({mount(){},unmount(){if(privateReports)activity.push('unmount:'+name)},resume(){if(privateReports)activity.push('resume:'+name)},refresh:()=>{refreshCalls++;return new Promise(r=>afterRefresh=r)},getStatus:()=>({})})
   }
  });
  vm.runInContext('window=globalThis; function manualRefresh(){}',context);
  vm.runInContext(source,context);
- return {activity,shell:context.DashboardShell,windowListener,documentListener,main,timers,calls:()=>refreshCalls,expire:()=>{sessionRemaining=0},
+ return {context,activity,shell:context.DashboardShell,windowListener,documentListener,main,timers,calls:()=>refreshCalls,expire:()=>{sessionRemaining=0},
   defer:ms=>{pausedUntil=now+ms;for(const fn of windowListener.get('myinvest:public-read-deferred')||[])fn()},
   advance:ms=>{now+=ms;for(const [id,t] of [...timers])if(t.at<=now){timers.delete(id);t.fn()}},logout:()=>{
   auth=null;app.style.display='none';authObserver();
@@ -96,4 +96,21 @@ test('private routes do not mount public saved panels, warm an account or re-run
   assert.equal(f.main.children.at(-2).children.at(-1).attrs['data-phase'],'unavailable');
  }
  f.logout();assert.deepEqual(f.activity.slice(-3),['unmount:coach','clear:coach','clear:performance']);
+});
+
+test('a failed page mount and throwing status cannot hide the visible error or disable later navigation',async()=>{
+ const f=fixture(true),original=f.context.DashboardPages.create;
+ f.context.DashboardPages.create=name=>name==='settings'?{
+  mount(){throw Error('fixture mount');},refresh(){},unmount(){throw Error('fixture unmount');},getStatus(){throw Error('fixture status');}
+ }:original(name);
+ // Make foreground release re-enter the same optional page status reader.
+ vm.runInContext(`MYInvestIdlePrefetch.create=({state})=>({cancel(){},clear(){},capacity(){},suspend(){},
+   hold:()=>()=>state(),armAccount(){},schedule(){}})`,f.context);
+ vm.runInContext(source,f.context);
+ const shell=f.context.DashboardShell;shell.start();f.complete({dataState:'ready'});await tick();
+ shell.navigate('/settings');
+ const status=f.main.children.at(-2).children.at(-1);
+ assert.equal(status.attrs['data-phase'],'error');assert.match(status.textContent,/이 페이지 처리 실패/);
+ shell.navigate('/home');f.complete({dataState:'ready'});await tick();
+ assert.equal(shell.getStatus().page,'home');assert.equal(status.attrs['data-phase'],'ready');
 });

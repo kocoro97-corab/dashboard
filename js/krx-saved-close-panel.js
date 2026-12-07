@@ -26,20 +26,22 @@
    (negativeRead.automaticFailures>=MAX_AUTOMATIC_UNSUCCESSFUL||now<negativeRead.retryAt);
  let publicationMinute=null,publication=null;
  const publishedAt=now=>{const minute=Math.floor(now/60000);if(publicationMinute!==minute){publicationMinute=minute;publication=root.MYInvestKrCompletedSessionCalendarV1?.lastOfficialPublication?.({now,schedule,requiredFrom:schedule.from})??null;}return publication;};
- const clear=()=>{saved=null;readback=null;manualDay=null;owner=null;config=null;negativeRead=null;};
+ const announce=()=>{if(typeof root.Event==='function')root.dispatchEvent?.(new root.Event('myinvest:krx-close-reference'));};
+ const dropSaved=()=>{if(saved){saved=null;Promise.resolve().then(announce);}};
+ const clear=()=>{dropSaved();readback=null;manualDay=null;owner=null;config=null;negativeRead=null;};
  function scope(){
   if(!validSession()){clear();return false;}
-  if(!visible()){saved=null;readback=null;return false;}
+  if(!visible()){dropSaved();readback=null;return false;}
   const t=token(),c=bind();
   if(t!==owner||c!==config){clear();owner=t;config=c;}
   const now=Date.now();
-  if(saved&&now>=saved.until)saved=null;
+  if(saved&&now>=saved.until)dropSaved();
   if(readback&&(now<readback.observedAt||now-readback.observedAt>=300000))readback=null;
   return true;
  }
  const authEvents=['myinvest:development-session','focus','pageshow','storage'];
  for(const e of authEvents)root.addEventListener?.(e,scope);
- root.addEventListener?.('pagehide',()=>{saved=null;readback=null;});
+ root.addEventListener?.('pagehide',()=>{dropSaved();readback=null;});
  root.document?.addEventListener?.('visibilitychange',scope);
  function mount(view){
   if(!view||!eligible()||typeof root.DashboardTransport?.post!=='function')return ()=>{};
@@ -141,7 +143,7 @@
      if(i.market!=='KR'||i.tradingDay!==day||i.session!=='REGULAR_CLOSE'||i.provider!=='KRX'||i.unit!=='INDEX_POINTS'||
        !Number.isSafeInteger(i.revision)||i.revision<1||!Number.isSafeInteger(i.closeAt)||i.closeAt<1||i.closeAt>Date.now()||kst(i.closeAt)!==day||
        typeof i.closeValue!=='string'||!/^\d{1,12}(?:\.\d{1,12})?$/.test(i.closeValue)||Number(i.closeValue)<=0)throw Error();
-     return {indexId:i.indexId,status:'stored',closeValue:i.closeValue,revision:i.revision};
+     return {indexId:i.indexId,status:'stored',closeValue:i.closeValue,closeAt:i.closeAt,revision:i.revision};
     });
     if(!scope()||!current())return;
     // Reuse the already authenticated reply; never log any price, credential,
@@ -150,7 +152,8 @@
       items:items.map(i=>({indexId:i.indexId,status:i.status,revision:i.revision??null})),cron:null,d1Write:null};
     const count=items.filter(i=>i.status==='stored').length;
     const invalid=items.some(i=>i.status==='invalid');
-    if(count&&!invalid)saved={day,items,until:Date.now()+(count===2?60000:15000)};
+    if(count&&!invalid){saved={day,items,until:Date.now()+(count===2?60000:15000)};announce();}
+    else if(saved?.day===day)dropSaved();
     if(count===2){if(negativeRead?.day===day)negativeRead=null;}
     else suppressAutomatic(invalid?'invalid':count?'partial':'missing');
     draw(items,day);finishLookup(count===2?'ready':items.every(i=>i.status==='missing')?'missing':'partial');
@@ -175,6 +178,12 @@
   close.refresh=()=>refreshPublication();
   return close;
  }
+ // Presentation-only: no additional request or extension of the receipt lease.
+ function latestCloseForDisplay(indexId){
+  if(!Object.hasOwn(names,indexId)||!scope()||stage()!=='VERIFIED'||!saved||saved.day!==publishedAt(Date.now())?.tradingDay)return null;
+  const row=saved.items.find(item=>item.indexId===indexId&&item.status==='stored');
+  return row?{price:Number(row.closeValue),tradingDay:saved.day,closeAt:row.closeAt,revision:row.revision,source:'KRX 공식 마감값'}:null;
+ }
  function evidence(){
   if(!scope()||stage()!=='VERIFIED'||!readback)return null;
   return {...readback,items:readback.items.map(i=>({...i}))};
@@ -183,5 +192,5 @@
   return root.MYInvestKrCompletedSessionCalendarV1?.build?.({now,schedule,requiredFrom:schedule.from,closeDelayMinutes:0})?.calendar??null;
  }
  function sessionState(now){return sessionCalendar(now)?.state??'unknown';}
- root.MyInvestKrxSavedClosePanel=Object.freeze({mount,evidence,sessionCalendar,sessionState});
+ root.MyInvestKrxSavedClosePanel=Object.freeze({mount,evidence,sessionCalendar,sessionState,latestCloseForDisplay});
 })(globalThis);

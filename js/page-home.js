@@ -59,6 +59,11 @@ DashboardPages.register('home',()=>{
  }
  function renderCard(card,{id,name,observation:m,expired}){
   if(id==='empty')return;
+  if(m.closeReference){
+   setText(card.value,num(m.price)+unit(id));setText(card.change,'장중 시세 미수신 · 공식 마감 참고값');
+   if(card.change.className!=='homev4-percent neutral')card.change.className='homev4-percent neutral';
+   setText(card.source,'KRX 공식 마감 · '+m.closeReference.tradingDay+' · 실시간 아님');return;
+  }
   setText(card.value,m.valid?num(m.price)+unit(id):'미수신');
   setText(card.change,m.valid?pct(m.delta):'등락률 미확인');
   const style='homev4-percent '+dir(m.delta??null);
@@ -83,7 +88,8 @@ DashboardPages.register('home',()=>{
   const model=([id,name])=>{
    const fresh=marketPolicy.quote(id,Q,SRC,QT,now);
    const previous=!fresh.valid&&(id==='k3'||id==='k4')&&typeof previousNhFutureForDisplay==='function'?previousNhFutureForDisplay(id,now):null;
-   const observation=previous?{...previous,valid:true,delta:null,source:'NH · 마지막 정상값',stale:true}:fresh;
+   const close=(!fresh.valid||fresh.stale)&&['^KS11','^KQ11'].includes(id)?root.MyInvestKrxSavedClosePanel?.latestCloseForDisplay?.(id):null;
+   const observation=close?{valid:true,price:close.price,delta:null,closeReference:close}:previous?{...previous,valid:true,delta:null,source:'NH · 마지막 정상값',stale:true}:fresh;
    return {id,name,observation,expired:root.MYInvestDataFreshnessPolicyV1?.ageExpired(observation.receivedAt,60000,now)};
   };
   const main=marketPolicy.display(region,preferences).map(model);
@@ -153,7 +159,7 @@ DashboardPages.register('home',()=>{
   });
  }
  return {
-  mount(container,ctx){active=true;ctxRef=ctx;preferences=saved();editing=false;draft=null;lastEditorKey=null;lastRegion=effective();legacy.mount(container,ctx);root.addEventListener?.('myinvest:market-lane',showMarketLane);tick()},
+  mount(container,ctx){active=true;ctxRef=ctx;preferences=saved();editing=false;draft=null;lastEditorKey=null;lastRegion=effective();legacy.mount(container,ctx);root.addEventListener?.('myinvest:market-lane',showMarketLane);root.addEventListener?.('myinvest:krx-close-reference',showMarketLane);tick()},
   refresh:(ctx,force)=>legacy.refresh(ctx,force),
   resume(ctx){
    if(!active)return;
@@ -161,7 +167,7 @@ DashboardPages.register('home',()=>{
    const ids=requested();
    return ctx.resumeMarket(ids).then(()=>{if(active&&ctxRef===ctx)render(viewRef,ctx)});
   },
-  unmount(){savedCloseUnmount?.();savedCloseUnmount=null;active=false;lanePaint=null;root.removeEventListener?.('myinvest:market-lane',showMarketLane);if(timer!==null){clearTimeout(timer);timer=null}ctxRef=null;editing=false;draft=null;preferences=null;lastEditorKey=null;legacy.unmount()},
+  unmount(){savedCloseUnmount?.();savedCloseUnmount=null;active=false;lanePaint=null;root.removeEventListener?.('myinvest:market-lane',showMarketLane);root.removeEventListener?.('myinvest:krx-close-reference',showMarketLane);if(timer!==null){clearTimeout(timer);timer=null}ctxRef=null;editing=false;draft=null;preferences=null;lastEditorKey=null;legacy.unmount()},
   getStatus:()=>({...legacy.getStatus(),market:effective(),scope})
  };
 });

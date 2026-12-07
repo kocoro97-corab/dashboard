@@ -93,31 +93,37 @@ function joinSeries(symbol,entry,signal){
   entry.job.then(value=>settle(resolve,value),error=>settle(reject,error));
  });
 }
-async function series(ctx,symbol,{refresh=false}={}){
+async function series(ctx,symbol,{refresh=false,onReuse}={}){
  const signal=ctx.signal;
  if(signal?.aborted)throw readCancelled();
+ const marketForSymbol=/^(?:\^KS11|\^KQ11)$|\.(?:KS|KQ)$/.test(symbol)?'KR':'US';
+ const marketScope=ordinaryScope(marketForSymbol), token=typeof LS==='function'?LS('invest_session_token'):null;
+ const current=()=>marketScope===ordinaryScope(marketForSymbol)&&token===(typeof LS==='function'?LS('invest_session_token'):null);
  const cached=SERIES_CACHE.get(symbol);
  let entry=SERIES_PENDING.get(symbol);
- if(entry&&(!refresh||entry.refresh))return joinSeries(symbol,entry,signal);
- if(!refresh&&cached&&within(cached.at,historyTTL())&&
-    cached.ordinarySession&&cached.ordinarySession===ordinaryScope(cached.market))return cached.value;
+ if(entry&&entry.marketScope===marketScope&&entry.token===token&&(!refresh||entry.refresh)){
+  const value=await joinSeries(symbol,entry,signal);if(!current())throw readCancelled();onReuse?.();return value;
+ }
+ if(!refresh&&cached&&cached.token===token&&within(cached.at,historyTTL())&&
+    cached.ordinarySession&&cached.ordinarySession===marketScope){onReuse?.();return cached.value;}
  if(entry)retireSeries(symbol,entry);
  const controller=new AbortController(),request=++seriesRequest,epoch=seriesEpoch;
- entry={controller,refresh,request,epoch,subscribers:0,settled:false};
+ entry={controller,refresh,request,epoch,marketScope,token,subscribers:0,settled:false};
  SERIES_PENDING.set(symbol,entry);
  // Providing a signal bypasses getTxt's direct-mode default timeout.
  const timeout=root.DashboardTransport?.isRelay?.()===false?root.setTimeout(()=>controller.abort(),9000):null;
- entry.job=readSeries(ctx,symbol,controller.signal,refresh).then(({value,meta,sourceAt,accept})=>{
+ entry.job=readSeries(ctx,symbol,controller.signal,refresh).then(({value,meta,sourceAt,accept,reused})=>{
   const previous=SERIES_CACHE.get(symbol);
-  if(controller.signal.aborted||epoch!==seriesEpoch||
+  if(controller.signal.aborted||!current()||epoch!==seriesEpoch||
      SERIES_PENDING.get(symbol)?.request!==request||previous?.request>request)throw readCancelled();
-  const selected=reuseOrCorrect(previous?.value,value);
+  const selected=reuseOrCorrect(previous?.token===token?previous?.value:null,value);
   if(!selected)throw Error('CHART_OBSERVATION_REGRESSION');
   if(previous&&root.MYInvestPublicSectorEvidenceV1&&!sameAnalysisInput(previous.value,selected))root.MYInvestPublicSectorEvidenceV1?.advance(symbol);
   EVIDENCE_VERSIONS.set(selected,root.MYInvestPublicSectorEvidenceV1?.version(symbol)??0);
   const at=sourceAt??Date.now(),market=selected.currency==='KRW'?'KR':'US';
-  SERIES_CACHE.set(symbol,{at,value:selected,request,market,ordinarySession:ordinaryScope(market,at)});
+  SERIES_CACHE.set(symbol,{at,value:selected,request,market,token,ordinarySession:ordinaryScope(market,at)});
   accept?.();
+  if(reused)onReuse?.();
   root.InstrumentNames?.ingest(symbol,meta);
   return selected;
  }).finally(()=>{
@@ -157,7 +163,7 @@ async function readSeries(ctx,symbol,signal,force=false){
   sessionDates:proven?bars.map(x=>x.sessionDay):null,
   sessionProof:proven?{status:'ready',zone:proof.zone,closedDates:bars.map(x=>x.sessionDay),excludedOpenBars:proof.openDates.length,sourceCloseDay:proof.sourceCloseDay,sourceCloseClock:proof.sourceCloseClock}:{status:'unavailable',reason:proof?.reason||'원천 거래일 확인 불가'}});
  const sourceAt=shared?.at??Date.now();
- return {value,meta:result.meta,sourceAt,accept:!shared&&scope?()=>receipts.remember(url,raw,scope,sourceAt):null};
+ return {value,meta:result.meta,sourceAt,reused:shared!=null,accept:!shared&&scope?()=>receipts.remember(url,raw,scope,sourceAt):null};
 }
 function seriesDay(value,i){
  if(value?.sessionProof?.status==='ready')
@@ -224,8 +230,8 @@ function sameAnalysisInput(a,b){
 }
 
 let US_UNIVERSE=null,US_UNIVERSE_PENDING=null;
-async function usUniverse(){
- if(US_UNIVERSE)return US_UNIVERSE;if(US_UNIVERSE_PENDING)return US_UNIVERSE_PENDING;
+async function usUniverse({onReuse}={}){
+ if(US_UNIVERSE){onReuse?.();return US_UNIVERSE}if(US_UNIVERSE_PENDING){const value=await US_UNIVERSE_PENDING;onReuse?.();return value;}
  US_UNIVERSE_PENDING=(async()=>{const response=await fetch('data/us-theme-instruments.json',{cache:'no-cache'});if(!response.ok)throw Error('US_UNIVERSE_UNAVAILABLE');const doc=await response.json();
  if(doc.schemaVersion!==1||doc.scope!=='ISSUER_THEMATIC_EQUITY_SAMPLES'||!Array.isArray(doc.themes)||!doc.themes.length)throw Error('INVALID_US_UNIVERSE');
  const ids=new Set();for(const t of doc.themes){if(!/^[A-Z0-9]{2,12}$/.test(t.id)||ids.has(t.id)||typeof t.name!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(t.asOf)||!Number.isFinite(Date.parse(t.asOf))||Date.parse(t.asOf)>Date.now()||!t.source?.startsWith('https://assets.ark-funds.com/fund-documents/')||!Array.isArray(t.instruments)||t.instruments.length<2)throw Error('INVALID_US_THEME');ids.add(t.id);const seen=new Set();for(const r of t.instruments){if(!/^[A-Z][A-Z0-9.-]{0,14}$/.test(r.symbol)||seen.has(r.symbol)||r.currency!=='USD'||r.instrumentType!=='EQUITY'||typeof r.name!=='string'||!r.name||typeof r.exchange!=='string')throw Error('INVALID_US_MEMBER');seen.add(r.symbol)}}
@@ -1127,16 +1133,21 @@ function create(){
 }
 DashboardPages.register('sectors',create);
 root.MYInvestSectorWarm=Object.freeze({
- benchmark(ctx,market,signal){
-  if(signal?.aborted||!['KR','US'].includes(market))return Promise.reject(Error('READ_CANCELLED'));
-  if(root.MYInvestSectorClosedPreviewV1?.session(market))return Promise.resolve(null);
+ async benchmark(ctx,market,signal,onReuse){
+  if(signal?.aborted||!['KR','US'].includes(market))throw readCancelled();
+  if(root.MYInvestSectorClosedPreviewV1?.session(market))return 'skipped';
   const scope={signal,seriesRead:(url,options)=>ctx.data.publicRead(url,options)};
-  return series(scope,market==='KR'?'^KS11':'SPY');
+  const value=await series(scope,market==='KR'?'^KS11':'SPY',{onReuse});
+  return Array.isArray(value?.bars)&&value.bars.length>0;
  },
- inputs(ctx,market,signal){
-  if(signal?.aborted)throw Error('READ_CANCELLED');
-  if(market==='US')return usUniverse();
-  if(market==='KR'&&root.MYINVEST_TRANSPORT_CONFIG?.publicIndustries===true)return root.IndustryData.read(ctx,null,false,{signal});
+ async inputs(ctx,market,signal,onReuse){
+  if(signal?.aborted)throw readCancelled();
+  if(market==='US')return !!(await usUniverse({onReuse}));
+  if(market==='KR'&&root.MYINVEST_TRANSPORT_CONFIG?.publicIndustries===true){
+   const value=await root.IndustryData.read(ctx,null,false,{signal,onReuse});
+   return Array.isArray(value?.rows)&&value.rows.length>0&&value.fullyParsed===true;
+  }
+  return 'skipped';
  },
  clear(){clearSeries();root.MYInvestPublicSectorEvidenceV1?.clear();root.MYInvestKrThemePresentationV1?.clear();root.MYInvestSectorCacheRotationBridge?.clear();root.MYInvestSectorRotation?.clear();root.MYInvestSectorPublicPreviewV1?.clearGeneralMemo()}
 });

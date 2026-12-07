@@ -32,3 +32,20 @@ test('completed constituent retention is bounded and does not evict active share
  assert.equal(calls.filter(x=>x==='groups').length,1);
  await api.read(ctx,'1');assert.equal(calls.filter(x=>x==='1').length,2);
 });
+
+test('same source and scope joins, while force, login or market-window changes do not use the old result',async()=>{
+ let window='KR:day:1',token='fixture-session-A';
+ const root={MYInvestDataFreshnessPolicyV1:{observationScope:()=>window}};
+ const c=vm.createContext({window:root,Date,LS:()=>token});
+ vm.runInContext(fs.readFileSync('js/industry-data.js','utf8'),c);
+ const {read}=root.IndustryData;
+ const releases=[],ctx={data:{publicRead:async()=>new Promise(resolve=>releases.push(()=>resolve(JSON.stringify(groups))))}};
+ let reused=0;
+ const a=read(ctx),same=read(ctx,null,false,{onReuse:()=>reused++}),forced=read(ctx,null,true);
+ assert.equal(releases.length,2);
+ releases[0]();releases[1]();await Promise.all([a,same,forced]);assert.equal(reused,1);
+ await read(ctx,null,false,{onReuse:()=>reused++});assert.equal(releases.length,2);assert.equal(reused,2);
+ window='KR:day:2';const next=read(ctx);assert.equal(releases.length,3);
+ token='fixture-session-B';const newLogin=read(ctx);assert.equal(releases.length,4);
+ releases[2]();releases[3]();await assert.rejects(next,/READ_CANCELLED/);await newLogin;
+});

@@ -475,3 +475,75 @@ test('closed-session cache reuse neither masks missing values nor disables manua
  await run();assert.deepEqual(quotes,['^KS11']);await run();assert.equal(quotes.length,1);
  await run({force:true});assert.equal(quotes.length,2);
 });
+
+test('isolated global market deadline marks partial and preserves the existing quote without fallback',async()=>{
+ const f=setup(),notes=[],timers=[],requests=[];let finish;
+ const w=f.ctx.window;
+ w.location={hash:'#/market'};
+ Object.assign(w.MYINVEST_TRANSPORT_CONFIG,{devSession:true,persistentRelay:true});
+ w.DevelopmentDiagnostics={note:e=>notes.push(e.code)};
+ Object.assign(f.ctx,{setTimeout:(fn,ms)=>{timers.push({fn,ms});return 1;},
+  hms:()=>'',sess:()=> 'KR',renderCards(){},updateTickGauge(){},generateScenario(){},
+  getJSON:async(url,{signal})=>{requests.push({url,signal});return new Promise(r=>{finish=r});}});
+ vm.runInContext("Q['^KS11']={p:100,prev:99};QT['^KS11']=1",f.ctx);
+ const result=f.ctx.refreshMarket(['^KS11'],{force:true});
+ assert.ok(requests.length>0);assert.equal(requests[0].signal.aborted,false);
+ timers.find(t=>t.ms===25000).fn();assert.equal((await result).dataState,'degraded');
+ assert.equal(requests[0].signal.aborted,true);
+ assert.equal(vm.runInContext("Q['^KS11'].p",f.ctx),100);
+ assert.deepEqual(notes,['READ_TIMEOUT']);
+ const n=requests.length;finish(null);await new Promise(setImmediate);assert.equal(requests.length,n);
+});
+
+test('global cooldown leaves 503 recovery in charge, but defers 429 exactly once',async()=>{
+ for(const http of [503,429]){
+  const f=setup(),events=new EventTarget();let attempts=0,deferred=0,signal;
+  const w=f.ctx.window;
+  w.location={hash:'#/market'};
+  Object.assign(w,{addEventListener:events.addEventListener.bind(events),removeEventListener:events.removeEventListener.bind(events),
+   dispatchEvent:events.dispatchEvent.bind(events),MYINVEST_TRANSPORT_CONFIG:{devSession:true,persistentRelay:true,publicMarket:true}});
+  f.ctx.Event=Event;
+  events.addEventListener('myinvest:public-read-deferred',()=>deferred++);
+  Object.assign(f.ctx,{sess:()=> 'KR',hms:()=>'',renderCards(){},updateTickGauge(){},generateScenario(){},
+   refreshPublicQuoteLanes:async(want,onQuote,options)=>{
+    signal=options.signal;attempts++;
+    events.dispatchEvent(Object.assign(new Event('myinvest:read-cooldown'),{http}));
+    if(http===503){assert.equal(signal.aborted,false);attempts+=2;}
+   }});
+  await f.ctx.refreshMarket(['^KS11'],{force:true});
+  assert.equal(attempts,http===503?3:1);assert.equal(signal.aborted,http===429);
+  assert.equal(deferred,http===429?1:0);
+ }
+});
+
+test('a 429 lets the bounded cooldown recovery revalidate even a fresh retained quote',async()=>{
+ const f=setup(),events=new EventTarget(),calls=[];
+ const w=f.ctx.window;
+ Object.assign(w,{location:{hash:'#/market'},MYINVEST_TRANSPORT_CONFIG:{devSession:true,persistentRelay:true},
+  addEventListener:events.addEventListener.bind(events),removeEventListener:events.removeEventListener.bind(events),
+  dispatchEvent:events.dispatchEvent.bind(events),MYInvestDataFreshnessPolicyV1:require('../js/data-freshness-policy-v1.js')});
+ f.ctx.Event=Event;
+ vm.runInContext("Q['^KS11']={p:100};Q['^KQ11']={p:200};QT['^KS11']=QT['^KQ11']=Date.now()",f.ctx);
+ const originalReceipt=vm.runInContext("QT['^KS11']",f.ctx);
+ Object.assign(f.ctx,{NHF:{},sess:()=> 'KR',hms:()=>'',renderCards(){},updateTickGauge(){},generateScenario(){},
+  refreshPublicQuoteLanes:async(want,onQuote)=>{
+   calls.push([...want]);
+   if(calls.length===1){
+    onQuote('^KQ11');
+    events.dispatchEvent(Object.assign(new Event('myinvest:read-cooldown'),{http:429}));
+   }else{
+    vm.runInContext("Q['^KS11']={p:101};QT['^KS11']=Date.now()",f.ctx);
+    onQuote('^KS11');
+   }
+  }});
+ const symbols=['^KS11','^KQ11'];
+ assert.equal((await f.ctx.refreshMarket(symbols,{force:true})).dataState,'degraded');
+ assert.equal(vm.runInContext("Q['^KS11'].p",f.ctx),100);
+ assert.equal(vm.runInContext("QT['^KS11']",f.ctx),originalReceipt);
+ assert.equal(vm.runInContext("Q['^KS11'].refreshFailed",f.ctx),true);
+ assert.equal(vm.runInContext("Q['^KQ11'].refreshFailed",f.ctx),undefined);
+ await f.ctx.refreshMarket(symbols);
+ assert.deepEqual(calls,[symbols,['^KS11']]);
+ assert.equal(vm.runInContext("Q['^KS11'].p",f.ctx),101);
+ assert.equal(vm.runInContext("Q['^KS11'].refreshFailed",f.ctx),undefined);
+});
