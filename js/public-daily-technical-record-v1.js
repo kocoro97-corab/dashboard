@@ -16,12 +16,13 @@ const date=x=>typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)&&
 const numbers=['last','change','ma5','ma20','ma60','rsi','high20','low20','volumeRatio'];
 const wording=new Set(['추세 판단 대기','상승 추세 관찰','하락 추세 관찰','혼조 · 방향 확인 필요']);
 const version=()=>root.MYInvestPublicTechnicalIndicatorsV1?.VERSION??(local?require('./public-technical-indicators-v1.js').VERSION:null);
-function ready(a,now){
+function ready(a,now,allowPriorMethod=false){
  if(!at(now)||!route(a?.symbol,a?.provider)||a.currency!==(market(a.symbol)==='KR'?'KRW':'USD')||
    !/^[A-Z0-9]{1,20}$/.test(a.exchange)||!['raw','split-adjusted','total-return-adjusted','unspecified'].includes(a.basis)||
    !at(a.startedAt)||!at(a.receivedAt)||a.receivedAt<a.startedAt||a.receivedAt>now||
    !Array.isArray(a.bars)||a.bars.length<21||a.bars.length>370||a.observedAt!==a.bars.at(-1)?.t||
-   ![a.analysisVersion,version()].every(Boolean)||a.analysisVersion!==version())return null;
+   !version()||typeof a.analysisVersion!=='string'||!/^[A-Za-z0-9._:-]{1,96}$/.test(a.analysisVersion)||
+   !allowPriorMethod&&a.analysisVersion!==version())return null;
  if(market(a.symbol)==='KR'&&!(a.provider.endsWith('.KQ')?/^(KOE|KOSDAQ)$/:/^(KSC|KOSPI|KRX|SEOUL)$/).test(a.exchange))return null;
  let prior=0;const bars=[];
  for(const b of a.bars){
@@ -65,13 +66,15 @@ async function decode(wire,symbol,provider,now=Date.now()){
   if(typeof wire!=='string'||wire.length>MAX_WIRE)return null;
   const {body,checksum}=JSON.parse(wire);
   if(typeof body!=='string'||typeof checksum!=='string'||await sha(body)!==checksum)return null;
-  const stored=JSON.parse(body),data=ready(stored,now);
+  const stored=JSON.parse(body),data=ready(stored,now,true);
   if(!data||data.symbol!==symbol||data.provider!==provider||now-data.receivedAt>=RETENTION||await sha(inputs(data))!==stored.inputVersion)return null;
   for(const bar of data.bars)Object.freeze(bar);Object.freeze(data.bars);
   for(const key of ['dates','closedDates','openDates'])if(data.sessionProof[key])Object.freeze(data.sessionProof[key]);
   Object.freeze(data.sessionProof);Object.freeze(data.metrics);
   const ttl=policy.TTL_MS.strategyAnalysis;
-  return {sourceRevision:stored.inputVersion,fresh:now-data.receivedAt<ttl&&data.scope===policy.observationScope(market(symbol),now),
+  const rawFresh=now-data.receivedAt<ttl&&data.scope===policy.observationScope(market(symbol),now);
+  const currentMethod=data.analysisVersion===version();
+  return {sourceRevision:stored.inputVersion,rawFresh,currentMethod,fresh:rawFresh&&currentMethod,
    data:Object.freeze({...data,source:'Yahoo Finance ('+provider+')'})};
  }catch{return null}
 }
