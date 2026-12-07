@@ -3,7 +3,7 @@ const code=require('node:fs').readFileSync('js/krx-saved-close-panel.js','utf8')
 const events=()=>({hooks:new Map(),addEventListener(e,f){if(!this.hooks.has(e))this.hooks.set(e,new Set());this.hooks.get(e).add(f)},removeEventListener(e,f){this.hooks.get(e)?.delete(f)},emit(e){for(const f of this.hooks.get(e)??[])f()}});
 function el(tag){return {...events(),tag,isConnected:true,textContent:'',children:[],setAttribute(){},append(...v){this.children.push(...v)},replaceChildren(...v){this.children=v},remove(){this.isConnected=false}}}
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
-function setup({missing=false,defer=false}={}){
+function setup({missing=false,defer=false,failures=[]}={}){
  let at=Date.parse('2026-12-07T21:30:00+09:00'),status='VERIFYING',session='a'.repeat(64),resolve;
  const calls=[],document=Object.assign(events(),{createElement:el,hidden:false,visibilityState:'visible'});
  class Clock extends Date{static now(){return at}}
@@ -13,8 +13,8 @@ function setup({missing=false,defer=false}={}){
   MYINVEST_TRANSPORT_CONFIG:{mode:'relay',devSession:true,persistentRelay:true,endpoint:'https://myinvest-v2-dev-relay.kocoro97.workers.dev/api'},
   DevelopmentSession:{getStatus:()=>({state:status})},LS:()=>session,
   MYInvestKrCompletedSessionCalendarV1:{lastOfficialPublication:({now})=>({tradingDay:now>=Date.parse('2026-12-08T08:00:00+09:00')?'2026-12-07':'2026-12-04'})},
-  DashboardTransport:{async post(payload,options){calls.push({payload,options});if(defer)await new Promise(r=>resolve=r);
-   return {ok:true,json:async()=>({success:true,items:payload.indexIds.map((indexId,i)=>missing?{indexId,status:'missing'}:{indexId,status:'stored',market:'KR',tradingDay:payload.tradingDay,session:'REGULAR_CLOSE',provider:'KRX',unit:'INDEX_POINTS',revision:1,closeAt:Date.parse(payload.tradingDay+'T15:30:00+09:00'),closeValue:i?'711.39':'5241.55'})})};
+  DashboardTransport:{async post(payload,options){calls.push({payload,options});const trouble=failures[calls.length-1];if(trouble==='failed')throw Error('fixture failed');if(defer)await new Promise(r=>resolve=r);
+   return {ok:true,json:async()=>({success:true,items:payload.indexIds.map((indexId,i)=>missing||trouble==='missing'||trouble==='partial'&&i===1?{indexId,status:'missing'}:{indexId,status:'stored',market:'KR',tradingDay:payload.tradingDay,session:'REGULAR_CLOSE',provider:'KRX',unit:'INDEX_POINTS',revision:1,closeAt:Date.parse(payload.tradingDay+'T15:30:00+09:00'),closeValue:i?'711.39':'5241.55'})})};
   }}
  };
  vm.runInNewContext(code,scope);
@@ -39,4 +39,28 @@ test('new publication triggers one automatic lookup; explicit historical date re
 test('late automatic reply after logout is discarded',async()=>{
  const f=setup({defer:true});f.verify();const v=f.mount();await tick();assert.equal(f.calls.length,1);f.logout();f.finish();await tick();
  assert.equal(f.calls[0].options.signal.aborted,true);assert.equal(f.scope.MyInvestKrxSavedClosePanel.evidence(),null);v.close();
+});
+
+test('missing storage is rechecked after a bounded delay, then successful data is reused',async()=>{
+ const f=setup({failures:['missing']});f.verify();let v=f.mount();await tick();assert.equal(f.calls.length,1);v.close();
+ f.setTime('2026-12-07T21:30:59+09:00');v=f.mount();await tick();assert.equal(f.calls.length,1);v.close();
+ f.setTime('2026-12-07T21:31:00+09:00');v=f.mount();await tick();assert.equal(f.calls.length,2);
+ assert.match(v.output.children[0].textContent,/5,241.55/);
+ f.scope.emit('focus');await tick();assert.equal(f.calls.length,2);v.close();
+});
+test('failed lookup is retried on return, not immediately, and stops at three automatic failures',async()=>{
+ const f=setup({failures:['failed','failed','failed']});f.verify();const v=f.mount();await tick();
+ const move=s=>{f.scope.document.hidden=true;f.scope.document.visibilityState='hidden';f.scope.document.emit('visibilitychange');
+ f.setTime(s);f.scope.document.hidden=false;f.scope.document.visibilityState='visible';f.scope.document.emit('visibilitychange')};
+ move('2026-12-07T21:31:59+09:00');await tick();assert.equal(f.calls.length,1);
+ move('2026-12-07T21:32:00+09:00');await tick();assert.equal(f.calls.length,2);
+ move('2026-12-07T21:34:00+09:00');await tick();assert.equal(f.calls.length,3);
+ move('2026-12-07T22:00:00+09:00');await tick();assert.equal(f.calls.length,3);
+ v.read.emit('click');await tick();assert.equal(f.calls.length,4);v.close();
+});
+test('partial success preserves available data while applying missing-row retry limits',async()=>{
+ const f=setup({failures:['partial']});f.verify();let v=f.mount();await tick();
+ assert.match(v.output.children[0].textContent,/5,241.55/);v.close();
+ f.setTime('2026-12-07T21:30:48+09:00');v=f.mount();await tick();assert.equal(f.calls.length,1);v.close();
+ f.setTime('2026-12-07T21:31:00+09:00');v=f.mount();await tick();assert.equal(f.calls.length,2);v.close();
 });
