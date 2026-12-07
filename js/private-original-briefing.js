@@ -32,10 +32,13 @@ function available(){
  return cfg?.mode==='relay'&&cfg?.devSession===true&&cfg?.privateBriefings===true&&
     root.DashboardTransport?.isRelay?.()===true;
 }
-// Verified originals stay in this tab's live session memory until explicit
-// refresh or session teardown. No age timer or publication-time refresh.
-const shared=new Map(),mounted=new Set();let sharedScope=null;
-function clearSessionCache(){shared.clear();sharedScope=null;for(const invalidate of mounted)invalidate()}
+// Verified dated originals remain in session memory. The 'latest' alias
+// revalidates on an existing user-driven read, not on a timer or in the background.
+const shared=new Map(),mounted=new Set();let sharedScope=null,latestCheck=null;
+const LATEST_RECHECK_MS=5*60*1000;
+// UTC + 9h (KST) minus the 07:00 publication boundary.
+const publicationDay=ms=>new Date(ms+2*60*60*1000).toISOString().slice(0,10);
+function clearSessionCache(){shared.clear();latestCheck=null;sharedScope=null;for(const invalidate of mounted)invalidate()}
 function authorizedToken(token){return available()&&typeof token==='string'&&/^[a-f0-9]{64}$/i.test(token)&&!(typeof root.sessionLeftMs==='function'&&root.sessionLeftMs()<=0)}
 function scopeMatches(scope,token){const cfg=root.MYINVEST_TRANSPORT_CONFIG;return !!scope&&authorizedToken(token)&&scope.token===token&&scope.config===cfg&&scope.transport===root.DashboardTransport&&scope.endpoint===cfg?.endpoint&&scope.privateEndpoint===root.MYINVEST_PRIVATE_BRIEFING_RELAY?.endpoint}
 function scopeFor(token){
@@ -44,7 +47,11 @@ function scopeFor(token){
  if(sharedScope&&!scopeMatches(sharedScope,token))clearSessionCache();
  return sharedScope||(sharedScope={token,config:cfg,transport:root.DashboardTransport,endpoint,privateEndpoint});
 }
-function cachedReport(token,key){if(!scopeFor(token))return null;return shared.get(key)||null}
+function cachedReport(token,key){if(!scopeFor(token))return null;
+ const cached=shared.get(key);if(!cached||key!=='latest')return cached||null;
+ const now=Date.now(),period=publicationDay(now);
+ return cached.report.date>=period||latestCheck?.period===period&&now>=latestCheck.at&&now-latestCheck.at<LATEST_RECHECK_MS?cached:null;
+}
 function retainReport(token,key,checked){
  if(!checked.report||!scopeFor(token))return;
  for(const k of new Set([key,checked.report.date])){shared.delete(k);shared.set(k,checked)}
@@ -133,11 +140,11 @@ function mount(host){
    const cached=reuse?cachedReport(token,key):null;
    if(cached){records=cached.dates;recordsToken=token;current=cached.report;verifiedToken=token;selected=date||current.date;show();return Promise.resolve({ok:true,code:'OK',reused:true})}
    // A deliberate refresh supersedes the previously verified snapshot.
-   if(!reuse)shared.clear();
+   if(!reuse){shared.clear();latestCheck=null;}
    // Bound the entire UI wait, including the shared queue, response body and hash.
    // Cancelling the browser consumer never releases an already leased physical
    // relay slot early; transport.js keeps that lease until its own completion.
-   const controller=new root.AbortController(),start=clock(),id=sequence;
+   const controller=new root.AbortController(),start=clock(),requestedAt=Date.now(),id=sequence;
    let cancelResolve;const cancelled=new Promise(resolve=>{cancelResolve=resolve});
    const job={key,token,promise:null,cancel(code){cancelResolve({code});controller.abort()}};
    pending=job;show();status.textContent='비공개 원문 조회 대기·서버 응답 중… (최대 25초)';
@@ -163,7 +170,7 @@ function mount(host){
      pending=null;const readMs=elapsed(start);lastReadMs=readMs;
      if(token!==sessionToken()||sharedScope!==requestScope||!scopeMatches(requestScope,token)){clearSessionCache();failureCode='SESSION_CHANGED';show();return {ok:false,code:failureCode}}
      const checked=result.checked;
-     if(checked){retainReport(token,key,checked);records=checked.dates;recordsToken=token;current=checked.report;verifiedToken=current?token:null;selected=date||current?.date||records[0]||'';failureCode=current?'':'PRIVATE_BRIEFING_NOT_FOUND'}
+     if(checked){if(key==='latest'&&checked.report)latestCheck={period:publicationDay(requestedAt),at:Date.now()};retainReport(token,key,checked);records=checked.dates;recordsToken=token;current=checked.report;verifiedToken=current?token:null;selected=date||current?.date||records[0]||'';failureCode=current?'':'PRIVATE_BRIEFING_NOT_FOUND'}
      else{clearSessionCache();lastReadMs=readMs;failureCode=safeCode(result.code);if(['AUTH_REQUIRED','PRIVATE_BRIEFING_FORBIDDEN','SESSION_CHANGED'].includes(failureCode)){records=[];recordsToken=null;selected=''}}
      show();return {ok:!!current,code:failureCode||'OK'};
    }).finally(()=>root.clearTimeout(timer));
