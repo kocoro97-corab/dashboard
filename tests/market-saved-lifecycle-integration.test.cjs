@@ -67,3 +67,90 @@ test('rotating the authorized session revokes a prior official receipt and does 
  assert.deepEqual(rows.map(x=>x.result),['cancelled','missing']);
  h.close();assert.equal(f.timers.size,0);
 });
+
+const savedEp='https://myinvest-v2-dev-relay.kocoro97.workers.dev/api/market-saved-v1';
+function savedFixture(){
+ const f=fixture(),c=f.context;
+ c.MYINVEST_MARKET_SAVED_CONFIG={enabled:true,endpoint:savedEp};
+ c.window=c;
+ vm.runInContext(code('market-saved-panel-v1'),c);
+ const wire=[];
+ c.fetch=(url,options)=>new Promise(resolve=>wire.push({url,options,resolve}));
+ return {f,c,wire,query:()=>({action:'marketSavedV1',token:c.LS(),dataset:'indices',market:'KR'})};
+}
+test('market saved panel uses common queue and the existing strictly pinned JSON contract',async()=>{
+ const {c,wire}=savedFixture(),host=new Element('section');
+ const panel=c.MYInvestMarketSavedPanelV1.mount(host,'home');
+ await flush();assert.equal(c.DashboardTransport.readState().active,1);assert.equal(wire.length,1);
+ const w=wire[0];assert.equal(w.url,savedEp);
+ assert.deepEqual({...w.options.headers},{'Content-Type':'application/json'});
+ assert.deepEqual(JSON.parse(w.options.body),{action:'marketSavedV1',token:c.LS(),dataset:'indices',market:'KR'});
+ assert.equal(w.options.referrerPolicy,'no-referrer');assert.equal(w.options.credentials,'omit');
+ w.resolve(new Response(JSON.stringify({success:true,canonical:false,dataset:'indices',market:'KR',status:'not-ready'})));
+ await flush();await flush();assert.equal(c.DashboardTransport.readState().active,0);assert.match(text(host),/준비되지 않음/);
+ panel.destroy();
+});
+test('saved read shares physical slots and navigation waits for cancelled reads to settle',async()=>{
+ const {c,wire,query}=savedFixture();const ctrl=new AbortController();
+ const a=c.DashboardTransport.post(query(),{signal:ctrl.signal}).catch(e=>e.code);
+ const b=c.DashboardTransport.post({action:'krxSavedClose',token:c.LS()});
+ const p=c.DashboardTransport.post(query());
+ await flush();assert.equal(wire.length,2);assert.equal(c.DashboardTransport.readState().queued,1);
+ ctrl.abort();assert.equal(await a,'READ_CANCELLED');await flush();
+ assert.equal(wire.length,2);assert.equal(c.DashboardTransport.readState().active,2);
+ wire[0].resolve(new Response('{}'));await flush();await flush();assert.equal(wire.length,3);
+ wire[1].resolve(new Response('{}'));wire[2].resolve(new Response('{}'));await Promise.all([b,p]);
+});
+test('saved read rejects changed endpoint, wrong scope or unverified session before any physical call',()=>{
+ const {c,f,wire,query}=savedFixture();
+ assert.throws(()=>c.DashboardTransport.post({...query(),url:'https://other.example/'}),/SAVED_READ_UNAVAILABLE/);
+ assert.throws(()=>c.DashboardTransport.post({...query(),token:'b'.repeat(64)}),/SAVED_READ_UNAVAILABLE/);
+ c.MYINVEST_MARKET_SAVED_CONFIG.endpoint='https://other.example/api/market-saved-v1';
+ assert.throws(()=>c.DashboardTransport.post(query()),/SAVED_READ_UNAVAILABLE/);
+ c.MYINVEST_MARKET_SAVED_CONFIG.endpoint=savedEp;f.logout();
+ assert.throws(()=>c.DashboardTransport.post(query()),/SAVED_READ_UNAVAILABLE/);
+ assert.equal(wire.length,0);
+});
+
+test('home-to-market navigation joins a pending KR index request without keeping the old view alive',async()=>{
+ const {c,wire,query}=savedFixture();c.MYINVEST_TRANSPORT_CONFIG.publicMarket=true;
+ const abortHome=new AbortController();
+ const old=c.DashboardTransport.savedIndicesRead(query(),{signal:abortHome.signal}).catch(e=>e.code);
+ await flush();assert.equal(wire.length,1);
+ c.DashboardTransport.cancelReads({keepSharedPublic:true});
+ c.location.hash='#/market';abortHome.abort();
+ assert.equal(await old,'READ_CANCELLED');
+ const market=c.DashboardTransport.savedIndicesRead(query());
+ await flush();assert.equal(wire.length,1);
+ wire[0].resolve(new Response(JSON.stringify({success:true,canonical:false,dataset:'indices',market:'KR',status:'not-ready'})));
+ assert.equal((await (await market).json()).status,'not-ready');
+ await flush();assert.equal(c.DashboardTransport.readState().sharedJoins,1);
+});
+test('separate routes cannot consume saved KR work after session rotates or fabricate an eligible scope',async()=>{
+ const {c,wire,query,f}=savedFixture();c.MYINVEST_TRANSPORT_CONFIG.publicMarket=true;
+ assert.throws(()=>c.DashboardTransport.savedIndicesRead({...query(),market:'US'}),/SAVED_READ_UNAVAILABLE/);
+ c.location.hash='#/accounts';assert.throws(()=>c.DashboardTransport.savedIndicesRead(query()),/SAVED_READ_UNAVAILABLE/);
+ c.location.hash='#/home';
+ const old=c.DashboardTransport.savedIndicesRead(query()).catch(e=>e.code);
+ await flush();assert.equal(wire.length,1);
+ f.rotate();c.DashboardTransport.cancelReads({keepSharedPublic:true});
+ c.location.hash='#/market';
+ const next=c.DashboardTransport.savedIndicesRead(query());await flush();
+ assert.equal(wire.length,2);
+ wire[0].resolve(new Response('{"old":true}'));wire[1].resolve(new Response('{"new":true}'));
+ assert.equal(await old,'READ_CANCELLED');
+ assert.deepEqual(await (await next).json(),{new:true});
+});
+
+test('hiding and returning does not rejoin an older saved index request',async()=>{
+ const {c,wire,query}=savedFixture();c.MYINVEST_TRANSPORT_CONFIG.publicMarket=true;
+ const old=c.DashboardTransport.savedIndicesRead(query()).catch(e=>e.code);
+ await flush();
+ c.document.hidden=true;c.document.dispatchEvent(new Event('visibilitychange'));
+ c.document.hidden=false;
+ assert.equal(await old,'READ_CANCELLED');
+ const next=c.DashboardTransport.savedIndicesRead(query());await flush();
+ assert.equal(wire.length,2);
+ wire[0].resolve(new Response('{"old":true}'));wire[1].resolve(new Response('{"new":true}'));
+ assert.deepEqual(await (await next).json(),{new:true});
+});
