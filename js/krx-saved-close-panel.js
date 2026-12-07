@@ -21,6 +21,9 @@
  const startAllowed=()=>valid()&&stage()==='VERIFIED';
  // Only completed responses. No second request scheduler, persistence, or cross-session fallback.
  let saved=null,manualDay=null,owner=null,config=null,readback=null,negativeRead=null;
+ const MAX_AUTOMATIC_UNSUCCESSFUL=3, RETRY_MISSING_MS=60000, RETRY_FAILED_MS=120000;
+ const autoBlocked=(day,now=Date.now())=>negativeRead?.day===day&&
+   (negativeRead.automaticFailures>=MAX_AUTOMATIC_UNSUCCESSFUL||now<negativeRead.retryAt);
  let publicationMinute=null,publication=null;
  const publishedAt=now=>{const minute=Math.floor(now/60000);if(publicationMinute!==minute){publicationMinute=minute;publication=root.MYInvestKrCompletedSessionCalendarV1?.lastOfficialPublication?.({now,schedule,requiredFrom:schedule.from})??null;}return publication;};
  const clear=()=>{saved=null;readback=null;manualDay=null;owner=null;config=null;negativeRead=null;};
@@ -113,8 +116,13 @@
    const route=root.location?.hash;
    const page=!route||route==='#/home'?'home':route==='#/market'?'market':null;
    const latest=page&&manualDay===null&&day===autoDay;
-   if(automaticRun&&(!latest||negativeRead?.day===day))return;
-   const suppressAutomatic=(status)=>{if(latest)negativeRead={day,status};};
+   if(automaticRun&&(!latest||autoBlocked(day)))return;
+   const suppressAutomatic=(status)=>{
+    if(!latest)return;
+    const previous=negativeRead?.day===day?negativeRead.automaticFailures:0;
+    negativeRead={day,status,automaticFailures:previous+Number(automaticRun===true),
+     retryAt:Date.now()+(['missing','partial'].includes(status)?RETRY_MISSING_MS:RETRY_FAILED_MS)};
+   };
    measurement=root.MYInvestWebPerformance?.begin?.(page,'saved_lookup')??null;
    if(readMemory()){finishLookup(saved.items.every(i=>i.status==='stored')?'ready':'partial',true);return;}
    const run=new AbortController();controller=run;syncButton();
@@ -141,10 +149,10 @@
     readback={scope:'EXISTING_AUTHENTICATED_KRX_READBACK',tradingDay:day,observedAt:Date.now(),
       items:items.map(i=>({indexId:i.indexId,status:i.status,revision:i.revision??null})),cron:null,d1Write:null};
     const count=items.filter(i=>i.status==='stored').length;
-    if(count&&!items.some(i=>i.status==='invalid')){
-     if(negativeRead?.day===day)negativeRead=null;
-     saved={day,items,until:Date.now()+(count===2?60000:15000)};
-    }else suppressAutomatic(items.every(i=>i.status==='missing')?'missing':'invalid');
+    const invalid=items.some(i=>i.status==='invalid');
+    if(count&&!invalid)saved={day,items,until:Date.now()+(count===2?60000:15000)};
+    if(count===2){if(negativeRead?.day===day)negativeRead=null;}
+    else suppressAutomatic(invalid?'invalid':count?'partial':'missing');
     draw(items,day);finishLookup(count===2?'ready':items.every(i=>i.status==='missing')?'missing':'partial');
    }catch{if(current()){suppressAutomatic('failed');state.textContent='공식 마감 저장자료를 조회할 수 없습니다.';finishLookup('failed');}}
    finally{if(controller===run){finishLookup('cancelled');if(timer!==null)root.clearTimeout(timer);timer=null;controller=null;syncButton();}}
@@ -152,7 +160,7 @@
   let autoQueued=false;
   function queueAutomatic(){
    if(autoQueued||!alive||controller||!panel.isConnected||!startAllowed()||manualDay!==null||
-      !date(autoDay)||input.value!==autoDay||negativeRead?.day===autoDay)return;
+      !date(autoDay)||input.value!==autoDay||autoBlocked(autoDay))return;
    autoQueued=true;
    Promise.resolve().then(()=>{
     autoQueued=false;
