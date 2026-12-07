@@ -347,11 +347,25 @@ async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,homeR
     const now=Date.now(),policy=window.MYInvestDataFreshnessPolicyV1;
     const usable=id=>Number.isFinite(Q[id]?.p)&&Q[id].p>0&&Q[id].refreshFailed!==true&&Q[id].stale!==true;
     const ttl=id=>policy?.marketQuoteTtl(id)??0;
-    const fresh=id=>!force&&usable(id)&&policy?.ageExpired(QT[id],ttl(id),now)===false;
-    const due=want.filter(id=>!fresh(id));
+    // Each equity venue has its own calendar. Unknown coverage keeps the old
+    // TTL behavior; a local date or an index-shaped name is not finality proof.
+    const krState=window.MyInvestKrxSavedClosePanel?.sessionState?.(now)??'unknown';
+    const usClosed=!!window.MYInvestSectorClosedPreviewV1?.session?.('US',now);
+    const decisions=new Map();
+    const quoteRequest=id=>{
+      if(decisions.has(id))return decisions.get(id);
+      const lane=quoteLane(id);
+      const ownVenue=lane==='fx'||lane==='futures'||id==='k3'||id==='k4'||Object.hasOwn(FUT,id)||/^(?:\^TNX|\^IRX|\^TYX)$/.test(id);
+      const marketState=ownVenue?'unknown':lane==='krEquity'?krState:usClosed?'closed':'unknown';
+      const category=ownVenue?'fxFutures':id.startsWith('^')?'indices':'quotes';
+      const decision=policy?.marketQuoteRequest?.({id,category,marketState,received:QT[id],usable:usable(id),force,now})??
+       (!force&&usable(id)&&policy?.ageExpired(QT[id],ttl(id),now)===false?'reuse':'revalidate');
+      decisions.set(id,decision);return decision;
+    };
+    const due=want.filter(id=>quoteRequest(id)==='revalidate');
     const requestedFutures=Array.isArray(requested)?requested.filter(id=>id==='k3'||id==='k4'):[];
     const futures=[...new Set([...requestedFutures,...list.filter(x=>NHF[x.id]||x.fut).map(x=>x.id)])];
-    const dueFutures=futures.filter(id=>!fresh(id));
+    const dueFutures=futures.filter(id=>quoteRequest(id)==='revalidate');
     const priorFutures=new Map(dueFutures.map(id=>[id,Q[id]]));
     const cooling=()=>gate?.signal.aborted||homeOnly&&typeof DashboardTransport!=='undefined'&&DashboardTransport.readState?.().pausedMs>0;
     if(cooling()&&(due.length||dueFutures.length))return {dataState:'degraded'};
@@ -382,7 +396,7 @@ async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,homeR
     const early=homeOnly&&!resumeOnly&&dueFutures.length>0;
     let futureJob;
     const startFutures=()=>{futureJob??=Promise.allSettled([readFutures()]);};
-    const publicJob=refreshPublicQuoteLanes(due,firstQuote,{includeFlow:!resumeOnly&&!homeOnly,forceFlow:force,signal:gate?.signal,isCurrent:current,homeRegion:homeOnly&&!resumeOnly?homeRegion:null,onPriorityStarted:early?startFutures:null});
+    const publicJob=refreshPublicQuoteLanes(due,firstQuote,{includeFlow:!resumeOnly&&!homeOnly&&(force||krState!=='closed'),forceFlow:force,signal:gate?.signal,isCurrent:current,homeRegion:homeOnly&&!resumeOnly?homeRegion:null,onPriorityStarted:early?startFutures:null});
     let nh=none,fu=none;
     if(early){
       try{await publicJob;}finally{if(futureJob){
@@ -402,13 +416,15 @@ async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,homeR
     for(const id of due)if(!received.has(id)&&Q[id]&&Q[id].refreshFailed!==true)Q[id]={...Q[id],refreshFailed:true};
     for(const id of dueFutures)if(Q[id]&&Q[id]===priorFutures.get(id))Q[id]={...Q[id],refreshFailed:true};
     const required=[...new Set([...want,...futures])], finishedAt=Date.now();
-    const valid=id=>usable(id)&&(policy?policy.ageExpired(QT[id],ttl(id),finishedAt)===false:true);
+    const valid=id=>decisions.get(id)!=='defer'&&usable(id)&&(policy?policy.ageExpired(QT[id],ttl(id),finishedAt)===false:true);
     const got=required.filter(valid).length;
-    const degraded=cooling()||got!==required.length;
+    const dated=required.filter(id=>decisions.get(id)==='defer').length;
+    const degraded=cooling()||got+dated!==required.length;
     renderCards();updateTickGauge();generateScenario();
-    st.textContent='갱신 '+hms(new Date())+' · '+(degraded?'일부 미수신 · ':'')+'성공 '+got+'/'+required.length+(hasNH?' · 선물 NH '+nh.ok+'/'+(nh.ok+nh.fail):'')+(fu.ok+fu.fail?' · 다음 '+fu.ok+'/'+(fu.ok+fu.fail):'')+' · 출처 '+srcSummary(required);
+    st.textContent='갱신 '+hms(new Date())+' · '+(degraded?'일부 미수신 · ':'')+'성공 '+got+'/'+required.length+(dated?' · 마지막 저장 시세 '+dated+'건':'')+(hasNH?' · 선물 NH '+nh.ok+'/'+(nh.ok+nh.fail):'')+(fu.ok+fu.fail?' · 다음 '+fu.ok+'/'+(fu.ok+fu.fail):'')+' · 출처 '+srcSummary(required);
     if(degraded)return {dataState:'degraded'};
-    return {dataState:'ready',expiresAt:required.length&&policy?Math.min(...required.map(id=>QT[id]+ttl(id))):finishedAt};
+    const expiring=required.filter(id=>decisions.get(id)!=='defer');
+    return {dataState:'ready',expiresAt:expiring.length&&policy?Math.min(...expiring.map(id=>QT[id]+ttl(id))):finishedAt};
   }catch(e){
     if(st&&current())st.textContent='갱신 실패 '+hms(new Date());
     if(current())return {dataState:'degraded'};

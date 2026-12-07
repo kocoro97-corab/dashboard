@@ -446,3 +446,32 @@ test('NH display fallback is revoked by scope, evidence failure, and auth errors
   assert.equal(ctx.previousNhFutureForDisplay('k4'),null,fail);
  }
 });
+
+test('refreshMarket respects independent KR and US sessions without suppressing FX, futures or rates',async()=>{
+ const f=setup(),quotes=[];
+ let now=Date.parse('2026-12-25T15:00:00Z'),kr='closed'; // NYSE Christmas, real bundled test calendar.
+ const policy=require('../js/data-freshness-policy-v1.js');
+ Object.assign(f.ctx,{Date:class extends Date{static now(){return now}},NHF:{},hms:()=>'',renderCards(){},
+  updateTickGauge(){},generateScenario(){},fillNaver:async()=>{},quote:async id=>{quotes.push(id);return {p:101,prev:100}}});
+ Object.assign(f.ctx.window,{MYInvestDataFreshnessPolicyV1:policy,
+  MYInvestSectorClosedPreviewV1:require('../js/sector-closed-preview-v1.js'),
+  MyInvestKrxSavedClosePanel:{sessionState:()=>kr}});
+ const seed=()=>vm.runInContext("for(const s of ['^GSPC','^KS11','KRW=X','ES=F','^TNX']){Q[s]={p:100};QT[s]=Date.now()-120000}",f.ctx);
+ const poll=opts=>f.ctx.refreshMarket(['^GSPC','^KS11','KRW=X','ES=F','^TNX'],{homeOnly:true,...opts});
+ seed();await poll();assert.deepEqual(quotes.sort(),['ES=F','KRW=X','^TNX']);
+ assert.match(f.ctx.$('mkSt').textContent,/마지막 저장 시세 2건/);
+ now=Date.parse('2026-12-28T15:00:00Z');quotes.length=0;seed();await poll();assert.deepEqual(quotes.sort(),['ES=F','KRW=X','^GSPC','^TNX']);
+ now=Date.parse('2026-11-27T18:20:00Z');kr='regular';quotes.length=0;seed();await poll();
+ assert.deepEqual(quotes.sort(),['ES=F','KRW=X','^KS11','^TNX']); // NYSE early close, KR decision stays independent.
+ quotes.length=0;seed();await poll({force:true});assert.deepEqual(quotes.sort(),['ES=F','KRW=X','^GSPC','^KS11','^TNX']);
+});
+test('closed-session cache reuse neither masks missing values nor disables manual revalidation',async()=>{
+ const f=setup(),quotes=[];
+ Object.assign(f.ctx,{NHF:{},hms:()=>'',renderCards(){},updateTickGauge(){},generateScenario(){},
+  fillNaver:async()=>{},quote:async id=>{quotes.push(id);return {p:100,prev:99}}});
+ Object.assign(f.ctx.window,{MYInvestDataFreshnessPolicyV1:require('../js/data-freshness-policy-v1.js'),
+  MyInvestKrxSavedClosePanel:{sessionState:()=> 'closed'}});
+ const run=opts=>f.ctx.refreshMarket(['^KS11'],{homeOnly:true,...opts});
+ await run();assert.deepEqual(quotes,['^KS11']);await run();assert.equal(quotes.length,1);
+ await run({force:true});assert.equal(quotes.length,2);
+});
