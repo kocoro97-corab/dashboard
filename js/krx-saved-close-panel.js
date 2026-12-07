@@ -53,9 +53,14 @@
   state.setAttribute('aria-live','polite');
   const automatic=el('button','최근 공개일로');automatic.type='button';
   panel.append(summary,label,button,state,automatic);view.append(panel);
-  let alive=true,controller=null,timer=null,initialToken=token(),initialConfig=bind();
+  let alive=true,controller=null,timer=null,measurement=null,initialToken=token(),initialConfig=bind();
   const syncButton=()=>{button.disabled=!startAllowed()||!!controller||!date(input.value)||input.value>input.max;};
+  const finishLookup=(result,cacheHit=false)=>{
+   const id=measurement;measurement=null;
+   root.MYInvestWebPerformance?.finish?.(id,result,{cacheHit});
+  };
   const cancel=()=>{
+   finishLookup('cancelled');
    if(timer!==null){root.clearTimeout(timer);timer=null;}
    const c=controller;controller=null;c?.abort();syncButton();
   };
@@ -101,13 +106,16 @@
    refreshPublication();
    const t=token(),c=bind(),day=input.value;
    if(!date(day)||day>input.max){state.textContent='거래일을 확인하세요.';return;}
-   if(readMemory())return;
+   const route=root.location?.hash;
+   const page=!route||route==='#/home'?'home':route==='#/market'?'market':null;
+   measurement=root.MYInvestWebPerformance?.begin?.(page,'saved_lookup')??null;
+   if(readMemory()){finishLookup(saved.items.every(i=>i.status==='stored')?'ready':'partial',true);return;}
    const run=new AbortController();controller=run;syncButton();
    state.textContent='공식 마감 저장자료 확인 중…';
    const current=()=>alive&&controller===run&&panel.isConnected&&token()===t&&bind()===c&&valid()&&input.value===day;
-   timer=root.setTimeout(()=>{if(controller!==run)return;const report=current();cancel();if(report)state.textContent='저장자료 조회 시간 초과 · 다시 조회하세요.';},25000);
+   timer=root.setTimeout(()=>{if(controller!==run)return;const report=current();if(report)finishLookup('failed');cancel();if(report)state.textContent='저장자료 조회 시간 초과 · 다시 조회하세요.';},25000);
    try{
-    const res=await root.DashboardTransport.post({action:'krxSavedClose',token:t,tradingDay:day,indexIds:['^KS11','^KQ11']},{signal:run.signal,waitForCooldown:false});
+    const res=await root.DashboardTransport.post({action:'krxSavedClose',token:t,tradingDay:day,indexIds:['^KS11','^KQ11']},{signal:run.signal,waitForCooldown:false,savedSampleId:measurement});
     if(!current())return;
     const data=await res.json();
     if(!current())return;
@@ -123,9 +131,9 @@
     if(!scope()||!current())return;
     const count=items.filter(i=>i.status==='stored').length;
     if(count&&!items.some(i=>i.status==='invalid'))saved={day,items,until:Date.now()+(count===2?60000:15000)};
-    draw(items,day);
-   }catch{if(current())state.textContent='공식 마감 저장자료를 조회할 수 없습니다.';}
-   finally{if(controller===run){if(timer!==null)root.clearTimeout(timer);timer=null;controller=null;syncButton();}}
+    draw(items,day);finishLookup(count===2?'ready':items.every(i=>i.status==='missing')?'missing':'partial');
+   }catch{if(current()){state.textContent='공식 마감 저장자료를 조회할 수 없습니다.';finishLookup('failed');}}
+   finally{if(controller===run){finishLookup('cancelled');if(timer!==null)root.clearTimeout(timer);timer=null;controller=null;syncButton();}}
   };
   button.addEventListener('click',read);
   const close=()=>{alive=false;for(const e of authEvents)root.removeEventListener(e,sessionChanged);

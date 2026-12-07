@@ -204,9 +204,9 @@
       .finally(()=>{if(timer!==null)root.clearTimeout(timer)});
     };
     const metricRoute=!route||route==='#/home'?'home':route==='#/market'?'market':null;
-    const metricKind=data.action==='publicFetch'?'public_read':data.action==='nhQuotes'?'nh_quote':null;
+    const metricKind=data.action==='publicFetch'?'public_read':data.action==='nhQuotes'?'nh_quote':data.action==='krxSavedClose'?'krx_saved_close':null;
     const metric=c.devSession===true&&queued&&metricRoute&&metricKind&&!sharedPublic&&!accountRead
-      ?root.MYInvestWebPerformance?.marketRead?.(metricRoute,metricKind):null;
+      ?root.MYInvestWebPerformance?.marketRead?.(metricRoute,metricKind,options.savedSampleId):null;
     return queued?enqueueRead(send,current,options.signal,c.persistentRelay===true?2:1,sharedPublic?options.sharedTag:null,accountRead,investmentAction(data.action)?false:['publicFetch','privateMorningBriefing','krxSavedClose'].includes(data.action)?options.waitForCooldown!==false:true,data.action==='privateMorningBriefing',metric):send();
   }
 

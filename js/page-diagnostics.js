@@ -96,7 +96,7 @@ DashboardPages.register('diagnostics',()=>{
     selected.length?routeTable:node('p','아직 측정된 메뉴가 없습니다. 다른 메뉴로 이동한 후 다시 열어보세요.','dv-muted'),
     node('h3','완료되지 않은 화면 처리'),
     node('p',interruptions.length?interruptions.join(' / '):'관측된 일부 미수신·취소·실패 없음','dv-muted'),
-    node('p','정상 완료 중앙값은 일부 미수신·취소·실패를 포함하지 않습니다. 결과 복사에는 홈·글로벌 시장의 중계 요청별 대기와 응답 완료 시간이 별도로 포함됩니다. 취소 최장 시간은 작업 중단까지의 경과시간이며 전체 API 응답시간은 아닙니다.','dv-muted')
+    node('p','정상 완료 중앙값은 일부 미수신·취소·실패를 포함하지 않습니다. 결과 복사에는 홈·글로벌 시장 요청의 대기·응답 시간과 KRX 저장자료 조회의 표시·메모리 재사용 기록이 별도로 포함됩니다. 취소 최장 시간은 작업 중단까지의 경과시간이며 전체 API 응답시간은 아닙니다.','dv-muted')
   )
  }
  function mount(container){active=true;view=node('section',null,'dv-center');const style=node('style');style.textContent='.dv-center{min-width:0;color:inherit}.dv-center p{font-size:12px;color:#b6c5d9}.dv-center h2{font-size:18px;margin:12px 0}.dv-center h3{font-size:15px;margin:12px 0 8px}.dv-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr));gap:8px}.dv-summary>div{padding:10px;background:#172238;border:1px solid #344158;border-radius:8px}.dv-summary strong{display:block;font-size:22px}.dv-center table{width:100%;min-width:0;table-layout:fixed;border-collapse:collapse;font-size:12px}.dv-center td,.dv-center th{padding:7px;border-bottom:1px solid #344158;text-align:left;white-space:normal;overflow-wrap:anywhere}.dv-center button,.dv-center select{min-height:40px;padding:7px 10px;border:1px solid #52637c;border-radius:7px;background:#172238;color:#fff}.dv-actions{display:flex;flex-wrap:wrap;gap:7px;margin:10px 0}.dv-center a{color:#9bc8ff}.dv-center textarea{width:100%;box-sizing:border-box;min-height:100px}.dv-center details{margin:12px 0}.dv-center summary{cursor:pointer;min-height:35px;font-weight:700}';

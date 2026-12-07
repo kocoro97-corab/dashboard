@@ -4,28 +4,28 @@ const ALLOWED=new Set(['home','market','sectors','stocks','strategy','news','acc
 let now=()=>root.performance?.now?.()??Date.now();
 let serial=0,results=[],pending=new Map(),dataRows=[],marketRows=[],dataEpoch=0;
 function begin(page,phase='navigation'){
- if(!ALLOWED.has(page)||!['navigation','refresh','mount'].includes(phase))return null;
+ if(!ALLOWED.has(page)||!['navigation','refresh','mount','saved_lookup'].includes(phase)||(phase==='saved_lookup'&&!['home','market'].includes(page)))return null;
  const token=++serial;
  pending.set(token,{page,phase,started:now()});
  if(pending.size>12)pending.delete(pending.keys().next().value);
  return token;
 }
-function finish(token,result='ready'){
+function finish(token,result='ready',{cacheHit=false}={}){
  if(!Number.isSafeInteger(token)||!pending.has(token))return false;
  const item=pending.get(token);pending.delete(token);
- if(!['ready','partial','failed','cancelled'].includes(result))result='failed';
+ if(!['ready','partial','failed','cancelled'].includes(result)&&!(item.phase==='saved_lookup'&&result==='missing'))result='failed';
  const ms=now()-item.started;
  if(!Number.isFinite(ms)||ms<0||ms>86400000)return false;
  results.push(Object.freeze({page:item.page,phase:item.phase,result,
-  elapsedMs:Math.round(ms),atMs:Math.round(now()),sampleId:token}));
+  elapsedMs:Math.round(ms),atMs:Math.round(now()),sampleId:token,...(item.phase==='saved_lookup'&&cacheHit===true?{cacheHit:true}:{})}));
  if(results.length>50)results=results.slice(-50);
  return true;
 }
 function snapshot(){
- const items=results.map(({page,phase,result,elapsedMs,sampleId})=>({page,phase,result,elapsedMs,...(phase!=='mount'&&['home','market'].includes(page)?{sampleId}:{})}));
+ const items=results.map(({page,phase,result,elapsedMs,sampleId,cacheHit})=>({page,phase,result,elapsedMs,...(cacheHit===true?{cacheHit:true}:{}),...(phase!=='mount'&&['home','market'].includes(page)?{sampleId}:{})}));
  const summary={},mountSummary={};
  for(const page of ALLOWED){
-  const pageItems=items.filter(x=>x.page===page&&x.phase!=='mount');
+  const pageItems=items.filter(x=>x.page===page&&['navigation','refresh'].includes(x.phase));
   const mountTimes=items.filter(x=>x.page===page&&x.phase==='mount'&&x.result==='ready').map(x=>x.elapsedMs).sort((a,b)=>a-b);
   if(mountTimes.length)mountSummary[page]={count:mountTimes.length,medianMs:mountTimes[Math.floor((mountTimes.length-1)/2)],maxMs:mountTimes.at(-1)};
   if(!pageItems.length)continue;
@@ -84,9 +84,12 @@ function dataStart(view,market,mode,options){
  });
 }
 // Optional diagnostics only: no request URL, source code, headers or payload is accepted.
-function marketRead(page,kind){
- if(!['home','market'].includes(page)||!['public_read','nh_quote'].includes(kind))return null;
- const route=[...pending].reverse().find(([,sample])=>sample.page===page&&sample.phase!=='mount');
+function marketRead(page,kind,savedSampleId){
+ if(!['home','market'].includes(page)||!['public_read','nh_quote','krx_saved_close'].includes(kind))return null;
+ const selected=pending.get(savedSampleId);
+ const route=kind==='krx_saved_close'
+  ?(selected?.page===page&&selected.phase==='saved_lookup'?[savedSampleId,selected]:null)
+  :[...pending].reverse().find(([,sample])=>sample.page===page&&['navigation','refresh'].includes(sample.phase));
  if(!route)return null;
  const routeSampleId=route[0],epoch=dataEpoch,enqueued=now();
  let dispatched=null,done=false;
