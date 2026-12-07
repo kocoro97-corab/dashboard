@@ -155,12 +155,24 @@ function create(){
     if(typeof getTxt!=='function')throw Error('transport');
     const receipts=root.MYInvestPublicOhlcvReceiptsV1,scope=receipts?.supportsIndexChart(url)?receipts.begin():null;
     const saved=scope?receipts.read(url):null;
-    const shared=saved&&Date.now()-saved.at<30000?saved:null;
+    const dayStart=new Date(Date.now());dayStart.setUTCDate(dayStart.getUTCDate()-92);
+    const broadUrl='https://query1.finance.yahoo.com/v8/finance/chart/'+encodeURIComponent(id)+'?interval=1d&range=1y';
+    let broad=null;
+    if(!saved&&period==='일'){
+     const complete=receipts?.readCompleteDaily?.(broadUrl,Date.now(),{requireVolume:true});
+     if(complete){
+      try{const times=JSON.parse(complete.raw)?.chart?.result?.[0]?.timestamp;
+       if(times?.length>=21&&times[0]*1000<=dayStart.getTime())broad=complete;
+      }catch{}
+     }
+    }
+    const shared=saved&&Date.now()-saved.at<30000?saved:broad;
     const raw=shared?.raw??await getTxt(url),at=shared?.at??Date.now();
     if(!raw)throw Error('unavailable');
     const result=JSON.parse(raw)?.chart?.result?.[0],q=result?.indicators?.quote?.[0];if(!result||!q||!Array.isArray(result.timestamp)||result.meta?.symbol!==id)throw Error('empty');
     let previous=0;for(const t of result.timestamp){if(!Number.isSafeInteger(t)||t<=previous||t>Date.now()/1000+300)throw Error('invalid-time');previous=t}
     let bars=result.timestamp.map((t,i)=>({t,o:q.open?.[i],h:q.high?.[i],l:q.low?.[i],c:q.close?.[i],v:q.volume?.[i]})).filter(c=>Number.isSafeInteger(c.t)&&[c.o,c.h,c.l,c.c].every(n=>Number.isFinite(n)&&n>0)&&c.h>=Math.max(c.o,c.c,c.l)&&c.l<=Math.min(c.o,c.c,c.h));
+    if(broad)bars=bars.filter(c=>c.t*1000>=dayStart.getTime());
     if(period==='년'&&typeof qAgg==='function')bars=qAgg(bars.map(c=>({...c,t:c.t*1000})),3).map(c=>({...c,t:c.t/1000}));
     if(epoch!==request||!modal)return;if(bars.length<2)throw Error('few');
     if(scope&&!shared)receipts.remember(url,raw,scope,at);

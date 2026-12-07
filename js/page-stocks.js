@@ -39,8 +39,14 @@ async function publicAnalysis(sym,{signal,force=false}={}){
  const key=data=>({symbol:sym,provider,currency:data.currency,exchange:data.exchange,basis:data.basis,
   session:data.sessionProof.status==='ready'?data.sessionProof.zone+':'+(data.sessionProof.openDates?.length?'forming':'closed'):'unverified'});
  if(saved){
-  tech?.seed?.(saved.data.bars,key(saved.data),saved.data.metrics);
-  if(!force&&saved.fresh){tech?.note?.('restores');return saved.data}
+  if(saved.currentMethod!==false)tech?.seed?.(saved.data.bars,key(saved.data),saved.data.metrics);
+  if(!force&&saved.fresh){tech?.note?.('restores');return {...saved.data,sourceRevision:saved.sourceRevision}}
+  if(!force&&saved.rawFresh&&saved.currentMethod===false&&tech?.VERSION&&typeof tech.detail==='function'){
+   const data={...saved.data,analysisVersion:tech.VERSION,sourceRevision:saved.sourceRevision,
+     metrics:tech.detail(saved.data.bars,key(saved.data))};
+   if(current())void store.rememberStockTechnical(data,current).catch(()=>{});
+   return data;
+  }
  }
  const shared=!force&&scope?receipts.readCompleteDaily?.(url,Date.now(),{requireVolume:true}):null;
  let raw=shared?.raw,j;

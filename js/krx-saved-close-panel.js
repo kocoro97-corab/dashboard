@@ -171,8 +171,9 @@
   if(!scope()||stage()!=='VERIFIED'||!readback)return null;
   return {...readback,items:readback.items.map(i=>({...i}))};
  }
- function sessionState(now){
-  return root.MYInvestKrCompletedSessionCalendarV1?.build?.({now,schedule,requiredFrom:schedule.from,closeDelayMinutes:0})?.calendar?.state??'unknown';
+ function sessionCalendar(now){
+  return root.MYInvestKrCompletedSessionCalendarV1?.build?.({now,schedule,requiredFrom:schedule.from,closeDelayMinutes:0})?.calendar??null;
  }
- root.MyInvestKrxSavedClosePanel=Object.freeze({mount,evidence,sessionState});
+ function sessionState(now){return sessionCalendar(now)?.state??'unknown';}
+ root.MyInvestKrxSavedClosePanel=Object.freeze({mount,evidence,sessionCalendar,sessionState});
 })(globalThis);

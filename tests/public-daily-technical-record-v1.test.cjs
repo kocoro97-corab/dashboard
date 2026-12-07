@@ -37,3 +37,12 @@ test('malformed bars, unsupported adjustment or cross-session boundary never cer
  assert.equal(await codec.encode({...a,basis:'invented'},now),null);
  a.bars.at(-1).h=1;assert.equal(await codec.encode(a,now),null);
 });
+
+test('prior method yields valid raw bars but not a reusable prior calculation',async()=>{
+ const a=await codec.encode(stock(),now),{body}=JSON.parse(a.wire);
+ const previous=JSON.stringify({...JSON.parse(body),analysisVersion:'prior-method'});
+ const checksum=require('node:crypto').createHash('sha256').update(previous).digest('hex');
+ const read=await codec.decode(JSON.stringify({body:previous,checksum}),'AAPL','AAPL',now+100);
+ assert.equal(read.currentMethod,false);assert.equal(read.fresh,false);assert.equal(read.rawFresh,true);
+ assert.equal(read.data.bars.length,85);
+});

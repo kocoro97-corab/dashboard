@@ -42,3 +42,36 @@ test('P3 verified holdings are explicitly management track; unknown accounts are
  const own=api.opportunity(selected,chart,ctx);assert.equal(own.track,'holding');assert.equal(own.status,'holding');assert.match(own.label,/보유종목 관리/);
  const unknown=api.opportunity(selected,chart,{snapshot:()=>null});assert.equal(unknown.track,'candidate_unconfirmed');assert.match(unknown.warnings.join(' '),/미보유로 단정/);
 });
+
+test('day to swing reuses the same daily source; clock and revision changes invalidate it',async()=>{
+ const f=setup();let at=Date.parse('2026-12-07T14:29:00Z'),calls=0;
+ const ctx=vm.createContext({Date:class extends Date{static now(){return at}},Event,Intl,dispatchEvent(){},
+  MYInvestDataFreshnessPolicyV1:require('../js/data-freshness-policy-v1.js')});
+ ctx.window=ctx;
+ vm.runInContext(fs.readFileSync('js/invest-workflow.js','utf8'),ctx);
+ const api=ctx.InvestWorkflow;
+ api.registerAnalyzer(async(s,{sourceRevision})=>{calls++;return data({symbol:s,receivedAt:at,sourceRevision});});
+ const initial=await api.ensure({symbol:'AAPL',mode:'day',sourceRevision:'r1'});
+ const swing=await api.ensure({symbol:'AAPL',mode:'swing',sourceRevision:'r1'});
+ assert.equal(initial,swing);assert.equal(calls,1);
+ at+=120000;await api.ensure({symbol:'AAPL',sourceRevision:'r1'});assert.equal(calls,2);
+ await api.ensure({symbol:'AAPL',sourceRevision:'r2'});assert.equal(calls,3);
+});
+test('only verified final and explicitly current revision bypass TTL',async()=>{
+ let at=Date.parse('2026-12-04T22:00:00Z'),calls=0;
+ const ctx=vm.createContext({Date:class extends Date{static now(){return at}},Intl,Event,dispatchEvent(){},
+  MYInvestDataFreshnessPolicyV1:require('../js/data-freshness-policy-v1.js'),
+  MYInvestSectorClosedPreviewV1:require('../js/sector-closed-preview-v1.js')});
+ ctx.window=ctx;
+ vm.runInContext(fs.readFileSync('js/invest-workflow.js','utf8'),ctx);
+ const api=ctx.InvestWorkflow;
+ api.registerAnalyzer(async(s,{sourceRevision})=>{calls++;return data({symbol:s,receivedAt:at,sourceRevision,
+  sessionProof:{status:'ready',dates:['2026-12-04'],openDates:[]},
+  finalEvidence:{verified:true,market:'US',tradingDay:'2026-12-04',sourceRevision}});});
+ await api.ensure({symbol:'AAPL',sourceRevision:'r1'});
+ at+=7*3600000;
+ const kept=await api.ensure({symbol:'AAPL',sourceRevision:'r1'});
+ assert.equal(kept.analysisContext.final,true);assert.equal(calls,1);
+ await api.ensure({symbol:'AAPL',sourceRevision:'r2'});assert.equal(calls,2);
+ await assert.rejects(api.ensure({symbol:'AAPL',sourceRevision:'!unknown'}),/ANALYSIS_SOURCE_REVISION_INVALID/);
+});
