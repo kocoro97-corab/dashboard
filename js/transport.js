@@ -82,7 +82,7 @@
     // Unlike the public local deferral helper, a relay quota signal must not
     // be clipped to 30 seconds. Navigation clears jobs, not the relay deadline.
     pauseUntil=Math.max(pauseUntil,now+delay);
-    root.dispatchEvent?.(new Event('myinvest:read-cooldown'));
+    root.dispatchEvent?.(Object.assign(new Event('myinvest:read-cooldown'),{http:response.status}));
     pump();
   }
   function pump(){

@@ -494,3 +494,24 @@ test('isolated global market deadline marks partial and preserves the existing q
  assert.deepEqual(notes,['READ_TIMEOUT']);
  const n=requests.length;finish(null);await new Promise(setImmediate);assert.equal(requests.length,n);
 });
+
+test('global cooldown leaves 503 recovery in charge, but defers 429 exactly once',async()=>{
+ for(const http of [503,429]){
+  const f=setup(),events=new EventTarget();let attempts=0,deferred=0,signal;
+  const w=f.ctx.window;
+  w.location={hash:'#/market'};
+  Object.assign(w,{addEventListener:events.addEventListener.bind(events),removeEventListener:events.removeEventListener.bind(events),
+   dispatchEvent:events.dispatchEvent.bind(events),MYINVEST_TRANSPORT_CONFIG:{devSession:true,persistentRelay:true,publicMarket:true}});
+  f.ctx.Event=Event;
+  events.addEventListener('myinvest:public-read-deferred',()=>deferred++);
+  Object.assign(f.ctx,{sess:()=> 'KR',hms:()=>'',renderCards(){},updateTickGauge(){},generateScenario(){},
+   refreshPublicQuoteLanes:async(want,onQuote,options)=>{
+    signal=options.signal;attempts++;
+    events.dispatchEvent(Object.assign(new Event('myinvest:read-cooldown'),{http}));
+    if(http===503){assert.equal(signal.aborted,false);attempts+=2;}
+   }});
+  await f.ctx.refreshMarket(['^KS11'],{force:true});
+  assert.equal(attempts,http===503?3:1);assert.equal(signal.aborted,http===429);
+  assert.equal(deferred,http===429?1:0);
+ }
+});

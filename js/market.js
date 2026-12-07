@@ -339,19 +339,28 @@ async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,homeR
   let budget=null;
   function releaseHomeBudget(){
     if(budget!==null){clearTimeout(budget);budget=null}
-    if(gate){window.removeEventListener?.('myinvest:read-cooldown',stop);window.removeEventListener?.('myinvest:cancel-reads',stop)}
+    if(gate){window.removeEventListener?.('myinvest:read-cooldown',cooldownStop);window.removeEventListener?.('myinvest:cancel-reads',stop)}
   }
   const stopped=Symbol('market-foreground-stopped');
   const stopSignal=gate?new Promise(resolve=>gate.signal.addEventListener('abort',()=>resolve(stopped),{once:true})):null;
   const bounded=promise=>stopSignal?Promise.race([promise,stopSignal]):promise;
   const partial=()=>({dataState:'degraded'});
   function stop(){releaseHomeBudget();gate?.abort()}
+  function cooldownStop(event){
+    if(homeOnly){stop();return;}
+    if(devGlobal&&event?.http===429){
+      // A quota response defers this attempt and requests exactly one later
+      // refresh. A transient 503 must finish the existing bounded retry loop.
+      if(current()&&typeof window.dispatchEvent==='function')window.dispatchEvent(new Event('myinvest:public-read-deferred'));
+      stop();
+    }
+  }
   if(gate){
     budget=setTimeout(()=>{
       if(devGlobal&&current())window.DevelopmentDiagnostics?.note?.({source:'read',code:'READ_TIMEOUT',layer:'browser',scope:'public'});
       stop();
     },devGlobal?DEV_GLOBAL_READ_BUDGET_MS:HOME_MARKET_READ_BUDGET_MS);
-    window.addEventListener?.('myinvest:read-cooldown',stop);
+    window.addEventListener?.('myinvest:read-cooldown',cooldownStop);
     window.addEventListener?.('myinvest:cancel-reads',stop);
   }
   if(btn){btn.disabled=true;btn.textContent='갱신 중...'}

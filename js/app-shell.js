@@ -25,7 +25,8 @@
   const idlePrefetch=root.MYInvestIdlePrefetch?.create({
     state:()=>{
       const config=root.MYINVEST_TRANSPORT_CONFIG;
-      const visibleMarket=instances.get(current?.page)?.getStatus?.()?.market;
+      let visibleMarket;
+      try{visibleMarket=instances.get(current?.page)?.getStatus?.()?.market;}catch{/* Optional page status cannot block shell recovery. */}
       const selection=root.InvestWorkflow?.current?.();
       const hour=Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Seoul',hour:'2-digit',hourCycle:'h23'}).format(Date.now()));
       const preferred=hour>=7&&hour<21?'KR':'US';
@@ -105,7 +106,7 @@
     DashboardPages.setAttr(viewport,'aria-busy',String(phase==='loading'));
     status.classList.toggle('shell-error',phase==='error');
   }
-  function error(){root.DevelopmentDiagnostics?.pageResult(current?.page,'error');setStatus('error','이 페이지 처리 실패 · 다른 메뉴는 계속 사용할 수 있습니다.')}
+  function error(){setStatus('error','이 페이지 처리 실패 · 다른 메뉴는 계속 사용할 수 있습니다.');root.DevelopmentDiagnostics?.pageResult(current?.page,'error')}
   function unmount(name){try{savedPanel?.destroy();savedPanel=null;}catch{}try{instances.get(name)?.unmount()}catch{}}
   function change(route){
     if(!started||!ctx.authenticated())return;
@@ -145,7 +146,11 @@
         root.MYInvestWebPerformance?.finish(navMeasure,'failed');navMeasure=null;
         if(presentation===statusVersion)error();
       }).finally(releaseForeground);
-    }catch{releaseForeground();root.MYInvestWebPerformance?.finish(navMeasure,'failed');navMeasure=null;viewport.replaceChildren(DashboardPages.note('해당 페이지를 열지 못했습니다. 다른 메뉴를 이용할 수 있습니다.'));error()}
+    }catch{
+      root.MYInvestWebPerformance?.finish(navMeasure,'failed');navMeasure=null;
+      viewport.replaceChildren(DashboardPages.note('해당 페이지를 열지 못했습니다. 다른 메뉴를 이용할 수 있습니다.'));
+      try{error();}finally{releaseForeground();}
+    }
   }
   function refreshPage(force=true){
     if(!started||!current)return Promise.resolve();
