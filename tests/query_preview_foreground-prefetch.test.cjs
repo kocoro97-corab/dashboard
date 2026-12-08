@@ -19,7 +19,9 @@ test('no background before the selected page finishes; idle runs the chosen mark
  release();await run();assert.equal(loads.length,1);assert.deepEqual(loads[0].item,{kind:'benchmark',market:'KR'});
  await run();assert.deepEqual(loads[1].item,{kind:'stock',market:'KR',symbol:'005930'});
  await run();assert.equal(loads[2].item.kind,'market-inputs');
- await run();assert.equal(loads.length,3);
+ await run();assert.deepEqual(loads[3].item,{kind:'benchmark',market:'US'});
+ await run();assert.deepEqual(loads[4].item,{kind:'market-inputs',market:'US'});
+ await run();assert.equal(loads.length,5);
 });
 test('transport activity blocks warming; new foreground action cancels and retains no stale job',async()=>{
  let done;
@@ -32,10 +34,10 @@ test('transport activity blocks warming; new foreground action cancels and retai
  done();
 });
 test('private menus are never warmed; route change, detector visibility, logout, and throttle are fail closed',async()=>{
- const {scheduler,state,loads,run,setRelay}=setup();
+ const {scheduler,state,loads,run,setRelay,queue}=setup();
  for(const page of ['accounts','news','settings','diagnostics'])assert.deepEqual(targets({...state,page}),[]);
  scheduler.schedule('home');state.page='accounts';state.revision++;scheduler.cancel();await run();assert.equal(loads.length,0);
- state.page='market';state.visible=false;assert.equal(scheduler.schedule('market'),false);
+ state.page='market';state.visible=false;assert.equal(scheduler.schedule('market'),true);assert.equal(queue.size,0);
  state.visible=true;scheduler.schedule('market');setRelay({backpressureMs:2000});
  await run();await run();scheduler.clear();state.scope=null;await run();assert.equal(loads.length,0);
 });
@@ -44,7 +46,10 @@ test('markets are not mixed and recent results do not trigger repeated backgroun
  state.market='US';assert.equal(targets(state).length,2);
  scheduler.schedule('home');await run();await run();assert.equal(loads.length,2);
  scheduler.cancel();state.page='market';state.revision++;scheduler.schedule('market');await run();
- assert.equal(loads.length,2);
+ assert.deepEqual(loads[2].item,{kind:'benchmark',market:'KR'});
+ await run();await run();
+ assert.equal(loads.length,4);
+ assert.equal(loads.filter(x=>x.item.market==='US').length,2);
 });
 test('aborted speculative chart cannot override or clear a foreground chart cache',async()=>{
  const code=fs.readFileSync('js/invest-workflow.js','utf8');
@@ -61,9 +66,10 @@ test('aborted speculative chart cannot override or clear a foreground chart cach
 });
 test('shell arms bounded warmups after successful or partial market completion without legacy fan-out',()=>{
  const shell=fs.readFileSync('js/app-shell.js','utf8'),init=fs.readFileSync('js/init.js','utf8');
- assert.equal((shell.match(/idlePrefetch\?\.schedule/g)||[]).length,2);
+ assert.equal((shell.match(/idlePrefetch\?\.schedule/g)||[]).length,3);
  assert.match(shell,/refreshing\.then[\s\S]*?if\(!degraded&&!privateReport\(route\.page\)\)\s*idlePrefetch\?\.schedule\(route\.page\)/);
  assert.match(shell,/degraded&&\['home','market'\]\.includes\(route\.page\).*schedule\(route\.page,\{partial:true\}\)/);
+ assert.match(shell,/schedule\(name,\{partial:degraded,preserve:true\}\)/);
  const legacy=init.slice(init.indexOf('async function initDashboard'),init.indexOf('async function loadProtectedHoldings'));
  assert.doesNotMatch(legacy,/loadNHAccounts|loadExternalAssets|fetchTopThemes|loadNews/);
 });

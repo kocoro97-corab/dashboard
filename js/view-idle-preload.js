@@ -11,65 +11,91 @@ function targets({page,market,selection}){
  if(['home','market'].includes(page))result.push({kind:'market-inputs',market});
  return result;
 }
-function create({state,readState,load,loadAccount,later=(fn,ms)=>setTimeout(fn,ms),clearLater=id=>clearTimeout(id),now=Date.now,idleDelayMs=750}){
- let timer=null,run=null,ready=null,retries=0,session=null,accountScope=null,accountJob=null,accountArmed=false;const holds=new Set(),recent=new Map();
- const counters=()=>({scheduled:0,started:0,completed:0,unavailable:0,failed:0,cancelled:0,skipped:0,reused:0,recentSkips:0,partialScheduled:0});
+// Extend only the already connected public loaders; no hidden page mounts.
+function rotationTargets(s,partial){
+ const base=targets(s);if(partial)return base.filter(t=>t.kind==='benchmark');
+ if(!routes.has(s.page)||!['KR','US'].includes(s.market))return [];
+ const other=s.market==='KR'?'US':'KR',all=[...base,{kind:'market-inputs',market:s.market},{kind:'benchmark',market:other},{kind:'market-inputs',market:other}];
+ const keys=new Set();return all.filter(t=>{const k=JSON.stringify(t);if(keys.has(k))return false;keys.add(k);return true});
+}
+const COOLDOWN=Object.freeze({benchmark:600000,stock:600000,'market-inputs':300000});
+function create({state,readState,load,loadAccount,later=(fn,ms)=>setTimeout(fn,ms),clearLater=id=>clearTimeout(id),now=Date.now,idleDelayMs=750,
+ freshnessFor=(item,s,t)=>root.MYInvestDataFreshnessPolicyV1?.observationScope?.(item.market,t)??s.freshness??null,
+ closedFor=(item,t)=>item.market==='KR'?root.MyInvestKrxSavedClosePanel?.sessionState?.(t)==='closed':!!root.MYInvestSectorClosedPreviewV1?.session?.('US',t)}){
+ let timer=null,timerDue=null,run=null,ready=null,session=null,accountScope=null,accountJob=null,accountArmed=false,suspended=false;const holds=new Set(),recent=new Map();
+ const counters=()=>({scheduled:0,started:0,completed:0,unavailable:0,failed:0,cancelled:0,skipped:0,reused:0,recentSkips:0,partialScheduled:0,rateLimited:0,followups:0});
  let observed=counters(),activeMetric=null;
  function outcome(metric,key){if(!metric||metric.ended)return;metric.ended=true;observed[key]++;}
- const valid=s=>s?.enabled===true&&s.authenticated===true&&s.publicConnected===true&&s.visible===true&&!!s.scope;
+ const authorized=s=>s?.enabled===true&&s.authenticated===true&&s.publicConnected===true&&!!s.scope;
+ const valid=s=>authorized(s)&&s.visible===true;
  const same=(s,t)=>valid(s)&&t&&s.scope===t.scope&&s.page===t.page&&s.revision===t.revision;
- function stopWork(){if(timer!==null){clearLater(timer);timer=null}if(run){outcome(activeMetric,'cancelled');activeMetric=null;run.abort();run=null}}
- function cancel(){stopWork();ready=null;holds.clear();accountArmed=false}
- function clear(){cancel();recent.clear();session=null;accountScope=null;accountJob=null;observed=counters()}
+ function stopTimer(){if(timer!==null){clearLater(timer);timer=null;timerDue=null}}
+ // Do not free the logical slot until the actual loader settles, even on abort.
+ function stopWork(){stopTimer();if(run&&!run.signal.aborted){outcome(activeMetric,'cancelled');run.abort()}}
+ function cancel(){stopWork();ready=null;holds.clear();accountArmed=false;suspended=false}
+ function clear(){cancel();recent.clear();session=null;accountScope=null;observed=counters()}
+ const key=item=>JSON.stringify([item.kind,item.market,item.symbol??null]);
+ function candidates(s){
+  const at=now();
+  // Prune expired market windows, never an active window's failure history.
+  for(const [k,r] of recent)if(r.window!==freshnessFor(r.item,s,at))recent.delete(k);
+  return rotationTargets(s,ready.partial).map((item,index)=>{
+   const k=key(item),window=freshnessFor(item,s,at),record=recent.get(k);
+   return {item,k,window,index,due:record?.done&&(ready.partial||closedFor(item,at))?Infinity:
+     record?.due??(recent.size>=64?Infinity:0),failures:record?.failures??0};
+  }).filter(x=>Number.isFinite(x.due)).sort((a,b)=>a.due-b.due||a.index-b.index);
+ }
+ function arm(delay){const due=now()+Math.max(idleDelayMs,delay);if(timer!==null&&timerDue<=due)return;
+  stopTimer();timerDue=due;timer=later(tick,Math.max(idleDelayMs,delay));}
  function queue(){
-  if(timer!==null||run||holds.size||!same(state(),ready))return;
-  timer=later(tick,idleDelayMs);
+  const s=state();if(run||accountJob||holds.size||suspended||!same(s,ready))return;
+  const next=candidates(s)[0];
+  // A cheap local checkpoint detects a new observation scope even if every
+  // candidate is held. It never calls a loader before its due time.
+  arm(next?Math.min(60000,next.due-now()):60000);
  }
  async function tick(){
-  timer=null;const s=state();
-  if(holds.size||!same(s,ready))return;
+  timer=null;timerDue=null;const s=state();
+  if(run||accountJob||holds.size||suspended||!same(s,ready))return;
   const r=readState();
-  if(!r||r.active!==0||r.queued!==0||r.backpressureMs!==0||r.limit===1){
-   if(r?.backpressureMs>0&&++retries<3)timer=later(tick,Math.min(r.backpressureMs+10,30010));
-   return;
+  if(!r||r.active!==0||r.queued!==0||r.limit===1||r.backpressureMs!==0){
+   if(r?.backpressureMs>0)arm(Math.min(r.backpressureMs+10,30010));
+   return; // Existing transport capacity notification resumes busy work.
   }
-  const route=ready;
-  const scopedKey=t=>key(t,s.freshness);
-  const next=targets(s).filter(t=>!route.partial||t.kind==='benchmark').filter(t=>!route.attempted.has(scopedKey(t)));
-  const item=next.find(t=>(recent.get(scopedKey(t))??-Infinity)<=now());
-  for(const cached of next.filter(t=>(recent.get(scopedKey(t))??-Infinity)>now())){
-   route.attempted.add(scopedKey(cached));observed.recentSkips++;observed.skipped++;
+  const route=ready,next=candidates(s)[0];if(!next||next.due>now()){queue();return}
+  const {item,k,window,failures}=next,controller=new AbortController();run=controller;
+  const metric={ended:false};activeMetric=metric;observed.started++;if(failures>0)observed.followups++;
+  const current=()=>{const latest=state();return !controller.signal.aborted&&!suspended&&ready===route&&same(latest,route)&&freshnessFor(item,latest,now())===window&&rotationTargets(latest,route.partial).some(x=>key(x)===k)};
+  const remember=v=>recent.set(k,{...v,item,window});
+  function failed(kind){
+   outcome(metric,kind);
+   const attempts=failures+1;
+   const delay=(kind==='rateLimited'||attempts>1)?120000:60000;
+   remember({failures:attempts,due:attempts>=3?Infinity:now()+delay});
   }
-  if(!item)return;
-  route.attempted.add(scopedKey(item));const controller=new AbortController();run=controller;
-  const metric={ended:false};activeMetric=metric;observed.started++;
   try{
-   let reused=false;
-   const result=await load(item,controller.signal,()=>{reused=true;});
-   const latest=state();
-   if(!controller.signal.aborted&&same(latest,route)&&latest.market===s.market&&latest.freshness===s.freshness){
-    const kind=result==='skipped'?'skipped':result===true?(reused?'reused':'completed'):'unavailable';
-    outcome(metric,kind);
-    // Throttle only a confirmed usable result; this is a policy skip, not cache evidence.
-    if(kind==='completed'||kind==='reused'){
-     recent.set(scopedKey(item),now()+120000);
-     if(recent.size>32)recent.delete(recent.keys().next().value);
-    }
+   let reused=false;const result=await load(item,controller.signal,()=>{reused=true});
+   if(current()){
+    if(result==='skipped'){outcome(metric,'skipped');remember({failures:0,done:true,due:now()+COOLDOWN[item.kind]})}
+    else if(result===true){outcome(metric,reused?'reused':'completed');remember({failures:0,done:true,due:now()+COOLDOWN[item.kind]})}
+    else failed(result==='rate-limited'?'rateLimited':'unavailable');
    }else outcome(metric,'cancelled');
-  }catch{outcome(metric,controller.signal.aborted||!same(state(),route)?'cancelled':'failed')}
-  finally{if(run===controller){run=null;activeMetric=null;queue()}}
+  }catch(error){if(current())failed(error?.status===429||error?.code==='RELAY_RATE_LIMIT'?'rateLimited':'failed');else outcome(metric,'cancelled')}
+  finally{if(run===controller){run=null;activeMetric=null;capacity()}}
  }
- const key=(item,freshness)=>JSON.stringify([item.kind,item.market,item.symbol??null,freshness??null]);
  function schedule(page,{partial=false}={}){
-  const s=state();
-  if(!valid(s)||s.page!==page||!routes.has(page))return false;
+  const s=state();if(!authorized(s)||s.page!==page||!routes.has(page))return false;
   if(session!==s.scope){stopWork();recent.clear();observed=counters();session=s.scope}
+  else if(ready&&(ready.page!==page||ready.revision!==s.revision||ready.partial!==(partial===true)))stopWork();
   observed.scheduled++;if(partial)observed.partialScheduled++;
-  ready={scope:s.scope,revision:s.revision,page,partial:partial===true,attempted:new Set()};retries=0;capacity();return true;
+  // Retain a live run on identical foreground notifications.
+  if(!ready||ready.scope!==s.scope||ready.revision!==s.revision||ready.page!==page||ready.partial!==(partial===true))ready={scope:s.scope,revision:s.revision,page,partial:partial===true};
+  if(s.visible!==true)suspended=true;
+  capacity();return true;
  }
  function accountCapacity(){
   const s=state();
-  if(holds.size||ready?.partial||!accountArmed||!s?.enabled||!s.authenticated||!s.visible||!s.scope||!s.accountAllowed||
+  if(run||suspended||holds.size||ready?.partial||!accountArmed||!s?.enabled||!s.authenticated||!s.visible||!s.scope||!s.accountAllowed||
     s.page==='accounts'||accountScope===s.scope||accountJob||!loadAccount)return;
   const r=readState();
   if(!r||r.queued!==0||r.backpressureMs!==0||r.active>=(r.limit??1))return;
@@ -79,7 +105,7 @@ function create({state,readState,load,loadAccount,later=(fn,ms)=>setTimeout(fn,m
   accountScope=s.scope;
   const scope=s.scope,job=Promise.resolve().then(()=>{
    const current=state(),r=readState();
-   if(holds.size||ready?.partial||!accountArmed||!current?.enabled||current.scope!==scope||current.page!==s.page||current.revision!==s.revision||!current.authenticated||!current.visible||!current.accountAllowed||current.page==='accounts'||!r||r.queued!==0||r.backpressureMs!==0||r.active>=(r.limit??1)){if(accountScope===scope)accountScope=null;return false;}
+   if(run||suspended||holds.size||ready?.partial||!accountArmed||!current?.enabled||current.scope!==scope||current.page!==s.page||current.revision!==s.revision||!current.authenticated||!current.visible||!current.accountAllowed||current.page==='accounts'||!r||r.queued!==0||r.backpressureMs!==0||r.active>=(r.limit??1)){if(accountScope===scope)accountScope=null;return false;}
    return loadAccount();
   });
   accountJob=job;
@@ -89,11 +115,11 @@ function create({state,readState,load,loadAccount,later=(fn,ms)=>setTimeout(fn,m
  function armAccount(){accountArmed=true;Promise.resolve().then(capacity)}
  function hold(){
   const id={};holds.add(id);stopWork();
-  return ()=>{if(holds.delete(id)&&!holds.size){retries=0;capacity()}};
+  return ()=>{if(holds.delete(id)&&!holds.size)capacity()};
  }
- return Object.freeze({schedule,hold,cancel,clear,suspend:stopWork,resume:capacity,armAccount,capacity,publicStats:()=>{const s=state();return s?.authenticated===true&&s.scope===session?{...observed}:null}});
+ return Object.freeze({schedule,hold,cancel,clear,suspend:()=>{suspended=true;stopWork()},resume:()=>{suspended=false;capacity()},armAccount,capacity,publicStats:()=>{const s=state();return s?.authenticated===true&&s.scope===session?{...observed}:null}});
 }
-const api=Object.freeze({create,targets});
+const api=Object.freeze({create,targets,rotationTargets});
 if(typeof module==='object'&&module.exports)module.exports=api;
 else root.MYInvestIdlePrefetch=api;
 })(globalThis);
