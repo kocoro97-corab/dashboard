@@ -6,7 +6,7 @@ function fixture(){
  let epoch=0;
  const base=Date.now();let now=base;const time={now:()=>now};
  const context={
-  Date:time,location:{hash:'#/sectors'},MYINVEST_TRANSPORT_CONFIG:{devSession:true,endpoint:'synthetic-A'},
+  Date:time,AbortController,location:{hash:'#/sectors'},MYINVEST_TRANSPORT_CONFIG:{devSession:true,endpoint:'synthetic-A'},
   DashboardShell:{getStatus:()=>({authenticated:true,publicConnected:true})},
   DashboardTransport:{readState:()=>({generation:epoch})},
   MYInvestDataFreshnessPolicyV1:{ageExpired:(at,ttl,now)=>now<at||now-at>=ttl,observationScope:()=>1}
@@ -101,4 +101,49 @@ test('an old non-macro response cannot overwrite a later-started completed recei
  assert.equal(api.remember(url,correction,latest,at),true);
  assert.equal(api.remember(url,raw,old,tick()),false);
  assert.equal(api.read(url).raw,correction);
+});
+
+test('exact concurrent daily consumers share one loader; aborting one leaves another intact',async()=>{
+ const {api}=fixture(), first=new AbortController(), second=new AbortController();
+ let calls=0,finish,transportSignal;
+ const loader=signal=>{calls++;transportSignal=signal;return new Promise(r=>{finish=r});};
+ const x=api.readDailyCoalesced(url,api.begin(),{signal:first.signal,loader});
+ const y=api.readDailyCoalesced(url,api.begin(),{signal:second.signal,loader});
+ await new Promise(r=>setImmediate(r));
+ assert.equal(calls,1);first.abort();
+ await assert.rejects(x,/READ_CANCELLED/);assert.equal(transportSignal.aborted,false);
+ finish('fixture response');assert.equal(await y,'fixture response');
+});
+test('same pending URL cannot publish to changed session or route; forced and different reads do not join',async()=>{
+ const {api,navigate}=fixture();let calls=0;const finish=[];
+ const loader=()=>{calls++;return new Promise(r=>finish.push(r));};
+ const a=api.readDailyCoalesced(url,api.begin(),{loader});
+ const b=api.readDailyCoalesced(url,api.begin(),{loader,force:true});
+ const c=api.readDailyCoalesced(url.replace('1y','3mo'),api.begin(),{loader});
+ await new Promise(r=>setImmediate(r));assert.equal(calls,3);
+ navigate();finish.forEach(f=>f('fixture'));
+ await assert.rejects(a,/READ_CANCELLED/);await Promise.all([b,c]);
+});
+test('when both consumers cancel, retire the logical loader before issuing another',async()=>{
+ const {api}=fixture(), v=new AbortController();let calls=0,finish,underlying;
+ const loader=s=>{calls++;underlying=s;return new Promise(r=>{finish=r;});};
+ const a=api.readDailyCoalesced(url,api.begin(),{loader,signal:v.signal});
+ await new Promise(r=>setImmediate(r));v.abort();await assert.rejects(a,/READ_CANCELLED/);
+ assert.equal(underlying.aborted,true);
+ const b=api.readDailyCoalesced(url,api.begin(),{loader});assert.equal(calls,1);finish('old');
+ await new Promise(r=>setImmediate(r));assert.equal(calls,2);finish('new');assert.equal(await b,'new');
+});
+test('a cancelled waiter settles before the revoked loader drains; remaining waiter starts once',async()=>{
+ const {api}=fixture(), first=new AbortController(), waiting=new AbortController();
+ let calls=0;const finish=[];
+ const loader=()=>{calls++;return new Promise(r=>finish.push(r));};
+ const old=api.readDailyCoalesced(url,api.begin(),{loader,signal:first.signal});
+ await new Promise(r=>setImmediate(r));first.abort();await assert.rejects(old,/READ_CANCELLED/);
+ const removed=api.readDailyCoalesced(url,api.begin(),{loader,signal:waiting.signal});
+ const survivor=api.readDailyCoalesced(url,api.begin(),{loader});
+ let cancelled=false;const seen=removed.catch(e=>{assert.match(e.message,/READ_CANCELLED/);cancelled=true;});
+ waiting.abort();await new Promise(r=>setImmediate(r));
+ assert.equal(cancelled,true);assert.equal(calls,1);finish[0]('old');
+ await new Promise(r=>setImmediate(r));assert.equal(calls,2);finish[1]('new');
+ await seen;assert.equal(await survivor,'new');
 });

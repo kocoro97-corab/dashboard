@@ -5,7 +5,7 @@ const QR=[['일','1d','1y','최근 120일',120],['주','1wk','2y','최근 104주
 const qKey=(t,i)=>{const d=new Date(t);if(i===3)return d.getFullYear();if(i===2)return d.getFullYear()*100+d.getMonth();const m=new Date(d.getFullYear(),d.getMonth(),d.getDate()-((d.getDay()+6)%7));return m.getTime()};
 function qAgg(rows,i){const out=[];let ck=null;rows.forEach(d=>{const k=qKey(d.t,i),o=d.o==null?d.c:d.o,h=d.h==null?d.c:d.h,l=d.l==null?d.c:d.l;
   if(k!==ck){out.push({t:d.t,o:o,h:h,l:l,c:d.c});ck=k}else{const x=out[out.length-1];x.h=Math.max(x.h,h);x.l=Math.min(x.l,l);x.c=d.c}});return out}
-let QX=null,qrg=0,qmd='c',QD=[],qhi=-1,qseq=0,qPending=false,qInterrupted=false,qRequested=0;
+let QX=null,qrg=0,qmd='c',QD=[],qhi=-1,qseq=0,qPending=false,qInterrupted=false,qRequested=0,qController=null;
 // Public chart data only, scoped to the current development login and target.
 const Q_CACHE=new Map();let Q_CACHE_TOKEN=null,Q_CACHE_ENDPOINT=null,Q_CACHE_SCOPE=0;
 function clearChartCache(){Q_CACHE.clear();Q_CACHE_TOKEN=null;Q_CACHE_ENDPOINT=null;Q_CACHE_SCOPE++}
@@ -39,10 +39,10 @@ function finishQ(i,b0,src){
   $('qi').textContent=QR[i][3]+' · 고가 '+nf(Math.max(...QD.map(d=>d.h!=null?d.h:d.c)))+' · 저가 '+nf(Math.min(...QD.map(d=>d.l!=null?d.l:d.c)))+' · '+src;drawQ();
 }
 
-async function nvChart(y,n,pg){
+async function nvChart(y,n,pg,readOptions){
   const code=y==='^KS11'?'KOSPI':y==='^KQ11'?'KOSDAQ':isKR(y)?y:null;if(!code)return null;
   const kind=isKR(y)?'stock':'index';
-  const rs=await Promise.all(Array.from({length:pg},(_,p)=>getJSON('https://m.stock.naver.com/api/'+kind+'/'+code+'/price?pageSize=60&page='+(p+1))));
+  const rs=await Promise.all(Array.from({length:pg},(_,p)=>getJSON('https://m.stock.naver.com/api/'+kind+'/'+code+'/price?pageSize=60&page='+(p+1),readOptions)));
   const rows=[].concat(...rs.map(r=>Array.isArray(r)?r:[])).map(d=>{const c=nnum(d.closePrice);return{t:Date.parse(d.localTradedAt)||0,o:nnum(d.openPrice)??c,h:nnum(d.highPrice)??c,l:nnum(d.lowPrice)??c,c:c}}).filter(d=>d.c!=null&&d.t).sort((a,b)=>a.t-b.t);return rows
 }
 
@@ -50,12 +50,17 @@ async function loadQ(i,force=false){
   if(!QX||!QR[i])return;
   // Reserve the generation before storage hydration. Of multiple requests
   // waiting for it, only the newest selection/period may start or publish.
-  const my=++qseq,token=LS('invest_session_token');qRequested=i;qPending=true;qInterrupted=false;
-  const current=()=>my===qseq&&LS('invest_session_token')===token;
-  try{await loadChartGeneration(i,force,current)}
-  finally{if(my===qseq)qPending=false}
+  const my=++qseq,token=LS('invest_session_token');
+  qController?.abort();const controller=new AbortController();qController=controller;
+  qRequested=i;qPending=true;qInterrupted=false;
+  const current=()=>my===qseq&&!controller.signal.aborted&&LS('invest_session_token')===token;
+  try{await loadChartGeneration(i,force,current,controller.signal)}
+  catch(e){if(current()&&e?.message!=='READ_CANCELLED')$('qi').textContent='차트 수신 실패'}
+  finally{if(my===qseq){qPending=false;qController=null}}
 }
-async function loadChartGeneration(i,force,current){
+async function loadChartGeneration(i,force,current,signal){
+  // Legacy non-relay transport retains its own per-read timeout.
+  const readOptions=typeof DashboardTransport!=='undefined'&&DashboardTransport.isRelay()?{signal}:undefined;
   const boot=window.MYInvestPublicOhlcvReceiptsV1?.waitUntilReady?.();
   if(boot){await boot;if(!LS('invest_session_token'))return}
   if(!current())return;
@@ -67,7 +72,7 @@ async function loadChartGeneration(i,force,current){
     finishQ(i,null,cached.source+' · 캐시 · '+Math.floor((Date.now()-cached.at)/1000)+'초 전 수신');return;
   }
   document.querySelectorAll('#qr button').forEach((b,k)=>b.classList.toggle('active',k===i));QD=[];qhi=-1;$('qp').textContent='';$('qc').textContent='';$('qi').textContent='로딩중...';drawQ();
-  let rows=null;if(i===0){try{rows=await nvChart(QX.y,0,2)}catch(e){}if(!current())return;
+  let rows=null;if(i===0){try{rows=await nvChart(QX.y,0,2,readOptions)}catch(e){}if(!current())return;
   if(rows&&rows.length>1){QD=rows.slice(-QR[0][4]);finishQ(i,null,'네이버증권');rememberChart(i,'네이버증권',scope);return}}
   const r=QR[i],receipts=window.MYInvestPublicOhlcvReceiptsV1;let res=null,sharedAt=null;
   for(const sy of ysym(QX.y)){
@@ -90,8 +95,10 @@ async function loadChartGeneration(i,force,current){
    const binding=(indexShare||dailyShare)&&!fresh?receipts.begin():null;
    let raw;
    if(fresh){try{j=JSON.parse(receipt.raw)}catch{}}
-   else if(binding&&typeof getTxt==='function'){raw=await getTxt(url);if(!current())return;try{j=JSON.parse(raw)}catch{}}
-   else j=await getJSON(url);
+   else if(binding&&typeof getTxt==='function'){raw=dailyShare&&receipts.readDailyCoalesced?
+     await receipts.readDailyCoalesced(url,binding,{signal,force,loader:signal=>getTxt(url,{signal})}):await getTxt(url,readOptions);
+    if(!current())return;try{j=JSON.parse(raw)}catch{}}
+   else j=await getJSON(url,readOptions);
    if(!current())return;
    const v=j?.chart?.result?.[0];if(v?.timestamp&&v.indicators?.quote?.[0]){res=v;sharedAt=fresh?receipt.at:null;if(raw&&chartCacheScope()===scope){
      if(dailyShare)receipts.rememberCompleteDaily(url,raw,binding,Date.now());
@@ -99,7 +106,7 @@ async function loadChartGeneration(i,force,current){
     }
     if(isKR(QX.y)){KY[QX.y]=sy;$('qy').href='https://finance.yahoo.com/quote/'+sy}break}
   }
-  if(!res&&i>0){let dr=null;try{dr=await nvChart(QX.y,0,12)}catch(e){}if(!current())return;
+  if(!res&&i>0){let dr=null;try{dr=await nvChart(QX.y,0,12,readOptions)}catch(e){}if(!current())return;
   if(dr&&dr.length>1){QD=qAgg(dr,i);if(QR[i][4])QD=QD.slice(-QR[i][4]);finishQ(i,null,'네이버증권(일봉 합산)');rememberChart(i,'네이버증권(일봉 합산)',scope);return}}
   if(!res){$('qi').textContent='차트 수신 실패';return}
   const q=res.indicators.quote[0];QD=res.timestamp.map((t,k)=>({t:t*1000,o:q.open[k],h:q.high[k],l:q.low[k],c:q.close[k]})).filter(d=>d.c!=null);
@@ -127,6 +134,6 @@ if(k===qhi)return;qhi=k;drawQ();const d=QD[k];const dt=new Date(d.t),ds=qrg===3?
 $('qcv').addEventListener('pointerleave',()=>{qhi=-1;drawQ()});
 $('chartsec').addEventListener('dashboard:pageleave',()=>{
   // The legacy chart node is parked and reused, not destroyed.
-  if(qPending){qseq++;qPending=false;qInterrupted=true}
+  if(qPending){qseq++;qController?.abort();qController=null;qPending=false;qInterrupted=true}
 });
 window.addEventListener('resize',drawQ);

@@ -11,7 +11,7 @@ function viewFixture(){
  MYINVEST_TRANSPORT_CONFIG:{mode:'relay',devSession:true,privateBriefings:true},DashboardTransport:{isRelay:()=>true,post:(input,options)=>new Promise((resolve,reject)=>calls.push({input,options,resolve,reject}))},
  MYInvestPrivateBriefingViewer:{render:(_d,text)=>({textContent:text})},setTimeout:(fn,ms)=>{timers.set(++serial,{fn,at:now+ms});return serial},clearTimeout:id=>timers.delete(id)});
  vm.runInContext(original,ctx);const view=ctx.MYInvestPrivateOriginalBriefing.mount(host);
- const find=(className,n=host)=>n.className===className?n:n.children?.map(c=>find(className,c)).find(Boolean);
+ const find=(className,n=host)=>n.className===className||n.tag===className?n:n.children?.map(c=>find(className,c)).find(Boolean);
  const tick=ms=>{now+=ms;for(const [id,t] of [...timers])if(t.at<=now){timers.delete(id);t.fn()}};
  const reply=(call,value)=>call.resolve({ok:true,json:async()=>value});
  return {view,host,calls,ctx,tick,timers,reply,find,setToken:v=>session=v,setWall:v=>wall=Date.parse(v)};
@@ -87,4 +87,60 @@ test('without a VERIFIED default keep stored legacy date selectable and do not r
  assert.equal(f.find('mipr1-reader').hidden,true);
  assert.deepEqual(f.find('mipr1-controls').children[1].children.map(o=>o.value),['',day,day2]);
  assert.equal((await f.view.refreshIfNeeded()).reused,true);assert.equal(f.calls.length,1);
+});
+
+function setupVerified(){const f=viewFixture();const first=f.view.refreshIfNeeded();f.reply(f.calls[0],receipt(day,'VERIFIED OLD ORIGINAL'));return first.then(()=>f)}
+test('latest refresh stays visible while pending, then only digest-verified original replaces the same visual nodes',async()=>{
+ const f=await setupVerified(),oldNode=f.find('mipr1-reader').children[0],pre=f.find('pre'),metadata=f.find('mipr1-meta').textContent;
+ const p=f.view.refresh();
+ assert.equal(pre.textContent,'VERIFIED OLD ORIGINAL');assert.equal(f.find('mipr1-reader').children[0],oldNode);
+ assert.match(f.find('mipr1-status').textContent,/최신 저장본 확인 중 .*기존 검증 원문 유지/);
+ assert.equal(f.find('mipr1-meta').textContent,metadata.split(' · 최근 조회')[0]);assert.equal(f.view.status().latest,false);assert.equal(f.view.status().ready,false);
+ f.reply(f.calls[1],receipt(day,'VERIFIED CORRECTION'));assert.equal((await p).ok,true);
+ assert.notEqual(f.find('mipr1-reader').children[0],oldNode);assert.equal(pre.textContent,'VERIFIED CORRECTION');
+ assert.equal(f.calls.length,2);
+});
+test('known relay congestion retains one same-session display without pretending a successful latest read or retrying',async()=>{
+ const f=await setupVerified(),oldNode=f.find('mipr1-reader').children[0],p=f.view.refresh();
+ f.calls[1].resolve({status:503,ok:false,json:async()=>({success:false,code:'RELAY_BUSY'})});
+ const got=await p;assert.deepEqual([got.ok,got.code,got.retained],[false,'RELAY_BUSY',true]);
+ assert.equal(f.find('mipr1-reader').children[0],oldNode);assert.equal(f.view.status().ready,false);assert.equal(f.view.status().latest,false);
+ assert.match(f.find('mipr1-status').textContent,/최신 조회 지연 또는 실패.*RELAY_BUSY/);
+ assert.doesNotMatch(f.find('mipr1-status').textContent,/오늘 검증 저장본 없음/);
+ assert.equal(f.calls.length,2);assert.equal(f.timers.size,1);
+ f.tick(300000);assert.equal(f.find('pre').textContent,'');assert.equal(f.timers.size,0);
+});
+test('latest 25 second timeout retains verified display and ignores a late newer response',async()=>{
+ const f=await setupVerified(),p=f.view.refresh();
+ f.tick(25000);assert.equal((await p).retained,true);assert.equal(f.calls[1].options.signal.aborted,true);
+ f.reply(f.calls[1],receipt(day,'TOO LATE'));await Promise.resolve();await Promise.resolve();
+ assert.equal(f.find('pre').textContent,'VERIFIED OLD ORIGINAL');assert.equal(f.calls.length,2);
+});
+test('auth status takes precedence over contradictory transient body; integrity and no-record replies erase private display',async()=>{
+ for(const scenario of ['401','403','hash','archive-unavailable','malformed','no-verified']){
+  const f=await setupVerified(),p=f.view.refresh();
+  if(scenario==='401'||scenario==='403')f.calls[1].resolve({status:Number(scenario),ok:false,json:async()=>({code:'RELAY_BUSY'})});
+  else if(scenario==='hash'){const r=receipt(day,'CANNOT AUTHENTICATE');r.report.contentSha256='f'.repeat(64);f.reply(f.calls[1],r)}
+  else if(scenario==='archive-unavailable')f.calls[1].resolve({status:503,ok:false,json:async()=>({code:'PRIVATE_BRIEFING_ARCHIVE_UNAVAILABLE'})});
+  else if(scenario==='malformed')f.calls[1].resolve({status:200,ok:true,json:async()=>{throw new SyntaxError('never expose this')}});
+  else f.reply(f.calls[1],{...receipt(),latestVerifiedDate:null,report:null});
+  const got=await p;assert.equal(got.ok,false,scenario);assert.equal(got.retained,undefined,scenario);
+  assert.equal(f.find('pre').textContent,'',scenario);assert.equal(f.find('mipr1-reader').hidden,true,scenario);
+ }
+});
+test('historical date selection is not a retained latest action, and changed session clears a retained original',async()=>{
+ const f=await setupVerified(),h=f.view.refresh(day2);assert.equal(f.find('pre').textContent,'');
+ f.reply(f.calls[1],receipt(day2,'HISTORICAL'));assert.equal((await h).ok,true);
+ const p=f.view.refresh();assert.equal(f.find('pre').textContent,'');
+ f.setToken('b'.repeat(64));assert.equal(f.view.status().ready,false);
+ assert.equal(f.find('pre').textContent,'');assert.equal(await p,null);
+});
+test('report day, archive time, unknown generation, and local verified observation remain distinct after transient failure',async()=>{
+ const f=await setupVerified();const saved=f.find('mipr1-meta').textContent;
+ assert.match(f.find('mipr1-status').textContent,/브리핑 날짜 2026-11-26/);
+ assert.match(saved,/보관함 기록 시각 .*2026.*11.*26.*KST.*생성 시각 미확인.*시장 관측 시각 미확인.*이번 브라우저 원문 대조 .*2026.*12.*1.*KST/);
+ f.setWall('2026-12-01T00:04:59Z');const p=f.view.refresh();
+ f.calls[1].reject(new TypeError('SECRET'));
+ assert.equal((await p).code,'RELAY_UPSTREAM_NETWORK');
+ assert.ok(f.find('mipr1-meta').textContent.startsWith(saved));assert.doesNotMatch(f.find('mipr1-status').textContent,/SECRET/);
 });
