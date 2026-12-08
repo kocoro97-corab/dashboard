@@ -4,7 +4,7 @@ function setup(enabled=true){
   const config={devSession:enabled,publicMarket:enabled,endpoint:'https://synthetic-chart.trycloudflare.com/api'};
   class Clock extends Date{static now(){return state.now}}
   const node=id=>nodes[id]??={textContent:'',innerHTML:'',style:{},classList:{toggle(){}},addEventListener(type,fn){this[type]=fn},clientWidth:0};
-  const ctx=vm.createContext({Date:Clock,window:{MYINVEST_TRANSPORT_CONFIG:config,addEventListener(){}},document:{querySelectorAll:()=>[]},
+  const ctx=vm.createContext({AbortController,Date:Clock,window:{MYINVEST_TRANSPORT_CONFIG:config,addEventListener(){}},document:{querySelectorAll:()=>[]},
     $:node,LS:()=>state.token,sessionLeftMs:()=>state.remaining,isKR:x=>/^\d{6}$/.test(x),KY:{},CFG:{KR:[],US:[]},nf:x=>String(x),
     nnum:x=>x==null?null:Number(String(x).replace(/,/g,'')),getJSON:async url=>{
       state.calls.push(url);if(state.fail)return null;

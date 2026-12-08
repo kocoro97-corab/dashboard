@@ -1,6 +1,6 @@
 'use strict';
 const {test}=require('node:test');const assert=require('node:assert/strict');
-const {build,publicQuotes}=require('../js/page-diagnostics.js');
+const {build,publicQuotes,publicBackground}=require('../js/page-diagnostics.js');
 const {create}=require('../js/development-diagnostics.js');
 const fs=require('node:fs'),vm=require('node:vm');
 const now=1796600000000;
@@ -21,3 +21,11 @@ test('untrusted strings and raw objects never projected',()=>{const canary='PRIV
 test('browser registration and passive draw/copy path, no fetch',async()=>{let factory,clipboard,network=0;const make=(tag,text)=>({tag,textContent:text,children:[],dataset:{},style:{},append(...xs){this.children.push(...xs)},replaceChildren(...xs){this.children=xs},setAttribute(){},addEventListener(){},removeEventListener(){},remove(){},select(){}});const h=create({token:()=> 'TEST',now:()=>now});h.pageResult('home','ready');const root={document:{currentScript:{src:'https://example.test/js/page-diagnostics.js?v=1&dev=abcdef123456'}},DevelopmentDiagnostics:h,DevelopmentSession:{getStatus:()=>({state:'VERIFIED'})},MYInvestWebPerformance:{snapshot:()=>({samples:[]}),dataSnapshot:()=>[{view:'strategy',status:'ready'}]},DashboardTransport:{readState:()=>({active:0,queued:0})},addEventListener(){},removeEventListener(){},fetch(){network++;throw Error('not allowed')}};const context={window:root,globalThis:root,AppRouter:{routes:['diagnostics']},DashboardPages:{node:make,button:(t,fn)=>({...make('button',t),fn}),register:(n,f)=>{factory=f}},navigator:{clipboard:{writeText:async x=>{clipboard=JSON.parse(x)}}},URL,Date,Q:{k3:{p:5}},QT:{},SRC:{}};vm.runInNewContext(fs.readFileSync(require.resolve('../js/page-diagnostics.js'),'utf8'),context);const page=factory(),host=make('main');page.mount(host);function find(n,t){if(n.textContent===t)return n;for(const c of n.children||[]){const x=find(c,t);if(x)return x}};assert.ok(find(host,'기능군별 종합 진단 · 실제 관측 기반'));await find(host,'전체 결과 복사').fn();assert.equal(clipboard.integrated.version,'abcdef123456');assert.equal(clipboard.performance.data.length,1);assert.equal(clipboard.integrated.groups.length,8);assert.equal(network,0);page.unmount();});
 
 test('latest real meter feeds KRX lookup, request and analysis records without network',()=>{const meter=require('../js/web-performance-metrics.js');meter.clear();const n=meter.begin('home','saved_lookup');const m=meter.marketRead('home','krx_saved_close',n);m.dispatch();m.finish('response');meter.finish(n,'ready',{cacheHit:true});const a=meter.dataStart('strategy','KR','swing',{period:20});a.first();a.complete();a.finalDom();a.end('ready');const r=build(input({routes:meter.snapshot(),data:meter.dataSnapshot()}));assert.equal(r.performance.lanes.find(x=>x.kind==='krx_saved_close').response,1);assert.equal(r.performance.savedLookups.cacheHits,1);assert.equal(group(r,'storage').status,'OBSERVED_PARTIAL');assert.equal(group(r,'strategy').analysisSamples,1);meter.clear();});
+
+test('public background counters classify retry and rate limits without leaking scope or inventing requests',()=>{
+ const x=publicBackground({started:4,reused:1,rateLimited:1,followups:2,credentials:'DO_NOT_COPY',queued:'5',failed:-1},true);
+ assert.equal(x.started,4);assert.equal(x.reused,1);assert.equal(x.rateLimited,1);assert.equal(x.followups,2);
+ assert.equal(x.failed,null);assert.equal(x.completed,null);assert.ok(!JSON.stringify(x).includes('DO_NOT_COPY'));
+ assert.equal(publicBackground(x,false),null);assert.equal(publicBackground(null,true),null);
+ assert.equal(publicBackground({irrelevant:5},true),null);
+});

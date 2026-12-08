@@ -117,5 +117,61 @@ async function readMacroDailyThrough(url,readText,active){
  }
  return raw;
 }
-root.MYInvestPublicOhlcvReceiptsV1=Object.freeze({read,readCompleteDaily,readMacroDailyThrough,completeDailyUrl,rememberCompleteDaily,supportsIndexChart:url=>identify(url)?.index===true,begin,waitUntilReady,current,remember,clear(){generation++;observations.clear();indexObservations.clear()}});
+// Only the same exact configured daily history request may share a raw in-flight
+// response. Each consumer keeps its own validation and cancellation boundary.
+const dailyPending=new Map();
+function readDailyCoalesced(url,request,{signal,force=false,loader}={}){
+ if(typeof loader!=='function')return Promise.reject(Error('READ_UNAVAILABLE'));
+ const abort=()=>Error('READ_CANCELLED');
+ if(signal?.aborted)return Promise.reject(abort());
+ if(force||!request||!completeDailyUrl(url))return Promise.resolve().then(()=>loader(signal));
+ const symbol=decodeURIComponent(identify(url).encoded),market=/\.(KS|KQ)$|^\^K[QS]11$/.test(symbol)?'KR':'US';
+ const valid=b=>current(b)&&b.buckets?.[market]&&b.buckets[market]===root.MYInvestDataFreshnessPolicyV1?.observationScope(market,Date.now());
+ if(!valid(request))return Promise.reject(abort());
+ let e=dailyPending.get(url);
+ if(e&&(!valid(e.request)||e.controller.signal.aborted)){
+  // Do not attach to a revoked flight. Wait for the previous logical loader;
+  // the original transport still owns and bounds its physical slot.
+  return new Promise((resolve,reject)=>{
+   let waiting=true;
+   const detach=()=>{waiting=false;signal?.removeEventListener('abort',cancel);};
+   const cancel=()=>{if(waiting){detach();reject(abort());}};
+   const resume=()=>{
+    if(!waiting)return;
+    if(signal?.aborted){cancel();return;}
+    detach();readDailyCoalesced(url,request,{signal,loader}).then(resolve,reject);
+   };
+   if(signal?.aborted){cancel();return;}
+   signal?.addEventListener('abort',cancel,{once:true});
+   e.job.then(resume,resume);
+  });
+ }
+ if(!e){
+  if(dailyPending.size>=LIMIT)return Promise.reject(Error('READ_UNAVAILABLE'));
+  e={request,controller:new AbortController(),users:0,settled:false,job:null};
+  dailyPending.set(url,e);
+  e.job=Promise.resolve().then(()=>{
+   if(e.controller.signal.aborted||!valid(e.request))throw abort();
+   return loader(e.controller.signal);
+  }).finally(()=>{
+   e.settled=true;
+   if(dailyPending.get(url)===e)dailyPending.delete(url);
+  });
+ }
+ const active=e;e.users++;
+ return new Promise((resolve,reject)=>{
+  let live=true;
+  const finish=(ok,v)=>{
+   if(!live)return;
+   live=false;signal?.removeEventListener('abort',cancel);active.users--;
+   if(!active.users&&!active.settled)active.controller.abort();
+   if(ok&&valid(request)&&!signal?.aborted)resolve(v);
+   else reject(ok?abort():v);
+  };
+  const cancel=()=>finish(false,abort());
+  if(signal?.aborted)cancel();else signal?.addEventListener('abort',cancel,{once:true});
+  active.job.then(v=>finish(true,v),e=>finish(false,e));
+ });
+}
+root.MYInvestPublicOhlcvReceiptsV1=Object.freeze({read,readCompleteDaily,readDailyCoalesced,readMacroDailyThrough,completeDailyUrl,rememberCompleteDaily,supportsIndexChart:url=>identify(url)?.index===true,begin,waitUntilReady,current,remember,clear(){generation++;observations.clear();indexObservations.clear();for(const e of dailyPending.values())e.controller.abort()}});
 })(globalThis);
