@@ -35,7 +35,7 @@
   const reads=new Set(['publicFetch','krxSavedClose','marketSavedV1','nhQuotes','nhExternalQuotes','nhAccounts','externalHoldings','externalHistory','externalAccounts','googleCalendarStatus','googleCalendarList','googleCalendarEvents','privateMorningBriefing','strategyPerformanceV1','personalCoachV1']);
   const waiting=[],running=new Set(),publicPending=new Map();
   const sharedSavedKey=Symbol('shared-saved-indices'),savedTag='saved-indices';
-  let pendingSavedIndices=null;let epoch=0,sharedEpoch=0,accountEpoch=0,completed=0,cancelled=0,pauseUntil=0,pauseTimer=null,throttleUntil=0,sharedPromotions=0,sharedJoins=0,maxQueueWaitMs=0,maxPhysicalReadMs=0;
+  const pendingSaved=new Map();let epoch=0,sharedEpoch=0,accountEpoch=0,completed=0,cancelled=0,pauseUntil=0,pauseTimer=null,throttleUntil=0,sharedPromotions=0,sharedJoins=0,maxQueueWaitMs=0,maxPhysicalReadMs=0;
   const readClock=()=>root.performance?.now?.()??Date.now();
   // Anonymous in-memory latency only: no URLs, tokens, account data, or payloads.
   const elapsed=since=>Number.isFinite(since)?Math.max(0,Math.min(86400000,Math.round(readClock()-since))):0;
@@ -55,7 +55,7 @@
     epoch++;if(!keepShared)sharedEpoch++;if(!keepAccount)accountEpoch++;
     for(const job of [...waiting,...running])
       if(!needed(job)&&!(keepAccount&&job.accountRead))job.cancel(failure('SESSION_CHANGED'));
-    if(destination!==undefined&&(!keepShared||!['home','market'].includes(destination)))pendingSavedIndices=null;
+    if(destination!==undefined&&(!keepShared||!['home','market'].includes(destination)))pendingSaved.clear();
     if(destination!==undefined)for(const [url,read] of publicPending){if(read.shared&&(!keepShared||read.tag!==destination))publicPending.delete(url);}
     root.dispatchEvent?.(new Event('myinvest:cancel-reads'));pump();
   }
@@ -210,7 +210,7 @@
     }
     const queued=reads.has(data.action),primaryEndpoint=c.endpoint,endpoint=requestEndpoint(c,data,options),generation=epoch,sharedGeneration=sharedEpoch,token=payload.token,route=root.location?.hash,access=c.devAccessCode;
     const sharedPublic=queued&&data.action==='publicFetch'&&options.sharedPublic===true&&c.devSession===true&&c.publicMarket===true&&['sectors','news'].includes(options.sharedTag)&&isSharedPublicUrl(data.url,options.sharedTag)&&!options.signal;
-    const sharedSaved=options[sharedSavedKey]===true&&savedRead&&data.dataset==='indices'&&data.market==='KR'&&c.publicMarket===true;
+    const sharedSaved=options[sharedSavedKey]===true&&c.publicMarket===true&&(savedRead&&data.dataset==='indices'&&data.market==='KR'||data.action==='krxSavedClose');
     if(options.sharedPublic===true&&!sharedPublic||options[sharedSavedKey]===true&&!sharedSaved)throw failure('RELAY_CONFIG_INVALID');
     const accountRead=options.sessionAccountRead===true,accountGeneration=accountEpoch,investmentRevision=c.investmentReadRevision;
     const current=()=>(accountRead?accountGeneration===accountEpoch&&accountSession(c):sharedPublic||sharedSaved?sharedGeneration===sharedEpoch:generation===epoch&&route===root.location?.hash)&&c===root.MYINVEST_TRANSPORT_CONFIG&&c.endpoint===primaryEndpoint&&c.mode==='relay'&&c.devAccessCode===access&&(!investmentAction(data.action)||investmentReadAllowed(c)&&c.investmentReadRevision===investmentRevision)&&(!savedRead||savedReadAllowed(c))&&(!sharedSaved||root.document?.hidden!==true)&&!options.signal?.aborted&&(token==null||token===(typeof LS==='function'?LS('invest_session_token'):null));
@@ -240,35 +240,44 @@
     return queued?enqueueRead(send,current,options.signal,c.persistentRelay===true?2:1,sharedSaved?savedTag:sharedPublic?options.sharedTag:null,accountRead,investmentAction(data.action)?false:['publicFetch','privateMorningBriefing','krxSavedClose','marketSavedV1'].includes(data.action)?options.waitForCooldown!==false:true,data.action==='privateMorningBriefing',metric):send();
   }
 
-  // Only the pinned public KR index dataset may survive route navigation.
-  // Each screen subscribes independently and receives a clone, never a shared body reader.
-  function savedIndicesRead(payload,{signal}={}){
-    const c=config(),route=(root.location?.hash||'').replace(/^#\//,'').split('/')[0];
-    if(!savedReadAllowed(c)||!savedPayloadOK(payload)||payload.action!=='marketSavedV1'||payload.dataset!=='indices'||payload.market!=='KR'||
-       c.publicMarket!==true||!['home','market'].includes(route)||root.document?.hidden===true)throw failure('SAVED_READ_UNAVAILABLE');
+  // Reuse a physical read only for compatible Home/Market subscribers.
+  // Public KR snapshots and exact official dates have separate keys.
+  function savedIndicesRead(payload,options){return sharedSavedRead(payload,options,false)}
+  function krxCloseRead(payload,options){return sharedSavedRead(payload,options,true)}
+  function sharedSavedRead(payload,{signal,savedSampleId}={},official){
+    const c=config(),route=(root.location?.hash||'#/home').replace(/^#\//,'').split('/')[0];
+    const compatible=()=>official?c.devSession===true&&c.persistentRelay===true&&c.mode==='relay'&&c.endpoint===investmentPrimary&&
+       root.DevelopmentSession?.getStatus()?.state==='VERIFIED':savedReadAllowed(c);
+    const exact=official?payload?.action==='krxSavedClose'&&Object.keys(payload).sort().join(',')==='action,indexIds,token,tradingDay'&&
+      typeof payload.tradingDay==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(payload.tradingDay)&&Array.isArray(payload.indexIds)&&
+      payload.indexIds.length===2&&payload.indexIds[0]==='^KS11'&&payload.indexIds[1]==='^KQ11'&&typeof payload.token==='string'&&/^[a-fA-F0-9]{64}$/.test(payload.token)&&payload.token===LS('invest_session_token'):
+      savedPayloadOK(payload)&&payload.action==='marketSavedV1'&&payload.dataset==='indices'&&payload.market==='KR';
+    if(!compatible()||!exact||c.publicMarket!==true||!['home','market'].includes(route)||root.document?.hidden===true)throw failure('SAVED_READ_UNAVAILABLE');
     if(signal?.aborted)return Promise.reject(abortError());
     const token=payload.token,t=sharedEpoch,appRoute=root.location?.hash;
-    const scope=()=>t===sharedEpoch&&c===root.MYINVEST_TRANSPORT_CONFIG&&savedReadAllowed(c)&&root.document?.hidden!==true&&
-      token===LS('invest_session_token');
-    let entry=pendingSavedIndices;
+    const scope=()=>t===sharedEpoch&&c===root.MYINVEST_TRANSPORT_CONFIG&&compatible()&&root.document?.hidden!==true&&token===LS('invest_session_token');
+    const key=official?'close:'+payload.tradingDay:'indices';
+    if(official&&[...pendingSaved.keys()].some(k=>k.startsWith('close:')&&k!==key))
+     return post(payload,{signal,waitForCooldown:false,savedSampleId});
+    let entry=pendingSaved.get(key);
     if(!entry?.current()||entry.token!==token||entry.config!==c){
       const controller=new root.AbortController();
-      const timer=root.setTimeout(()=>controller.abort(),10000);
+      const timer=root.setTimeout(()=>controller.abort(),official?25000:10000);
       const stop=event=>{if(event.type==='pagehide'||!scope())controller.abort();};
       const cleanup=()=>{
         root.clearTimeout(timer);
         root.document?.removeEventListener?.('visibilitychange',stop);
         root.removeEventListener?.('pagehide',stop);
         root.removeEventListener?.('myinvest:development-session',stop);
-        if(pendingSavedIndices===entry)pendingSavedIndices=null;
+        if(pendingSaved.get(key)===entry)pendingSaved.delete(key);
       };
       root.document?.addEventListener?.('visibilitychange',stop);
       root.addEventListener?.('pagehide',stop);
       root.addEventListener?.('myinvest:development-session',stop);
       entry={token,config:c,current:()=>scope()&&!controller.signal.aborted,promise:null};
-      try{entry.promise=post(payload,{signal:controller.signal,waitForCooldown:false,[sharedSavedKey]:true}).finally(cleanup);}
+      try{entry.promise=post(payload,{signal:controller.signal,waitForCooldown:false,[sharedSavedKey]:true,savedSampleId}).finally(cleanup);}
       catch(error){cleanup();throw error;}
-      pendingSavedIndices=entry;
+      pendingSaved.set(key,entry);
     }else sharedJoins++;
     return new Promise((resolve,reject)=>{
       const abort=()=>{signal?.removeEventListener('abort',abort);reject(abortError());};
@@ -309,6 +318,6 @@
     }):root.ReadStatus?root.ReadStatus.execute(url,perform,{current,signal:options.signal}):perform();
     const job={promise,current,signal:options.signal,waitForCooldown,shared,tag:options.sharedTag};publicPending.set(url,job);try{return await promise}finally{if(publicPending.get(url)===job)publicPending.delete(url)}
   }
-  root.DashboardTransport=Object.freeze({post,publicRead,savedIndicesRead,isRelay,cancelReads,readState,deferReads,promoteShared});
+  root.DashboardTransport=Object.freeze({post,publicRead,savedIndicesRead,krxCloseRead,isRelay,cancelReads,readState,deferReads,promoteShared});
   if(typeof module==='object'&&module.exports)module.exports=root.DashboardTransport;
 })(typeof globalThis!=='undefined'?globalThis:this);

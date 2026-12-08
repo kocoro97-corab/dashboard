@@ -132,7 +132,10 @@
    const current=()=>alive&&controller===run&&panel.isConnected&&token()===t&&bind()===c&&valid()&&input.value===day;
    timer=root.setTimeout(()=>{if(controller!==run)return;const report=current();if(report){suppressAutomatic('failed');finishLookup('failed');}cancel();if(report)state.textContent='저장자료 조회 시간 초과 · 다시 조회하세요.';},25000);
    try{
-    const res=await root.DashboardTransport.post({action:'krxSavedClose',token:t,tradingDay:day,indexIds:['^KS11','^KQ11']},{signal:run.signal,waitForCooldown:false,savedSampleId:measurement});
+    const d=root.DashboardTransport,payload={action:'krxSavedClose',token:t,tradingDay:day,indexIds:['^KS11','^KQ11']};
+    const opts={signal:run.signal,waitForCooldown:false,savedSampleId:measurement};
+    const relay=root.MYINVEST_TRANSPORT_CONFIG;
+    const res=await (automaticRun&&latest&&stage()==='VERIFIED'&&relay?.persistentRelay===true&&relay?.publicMarket===true&&typeof d.krxCloseRead==='function'?d.krxCloseRead(payload,opts):d.post(payload,opts));
     if(!current())return;
     const data=await res.json();
     if(!current())return;

@@ -183,3 +183,16 @@ test('invalid KRX payload does not create a diagnostics receipt',async()=>{
  f.requests[0].resolve(new Response(JSON.stringify(r)));await flush();
  assert.equal(f.context.MyInvestKrxSavedClosePanel.evidence(),null);h.close();
 });
+
+test('official close of the same day joins on Home to Market, while the old view cancels',async()=>{
+ const {c,wire}=savedFixture();c.MYINVEST_TRANSPORT_CONFIG.publicMarket=true;
+ const q={action:'krxSavedClose',token:c.LS(),tradingDay:'2026-12-07',indexIds:['^KS11','^KQ11']};
+ const ctrl=new AbortController(),old=c.DashboardTransport.krxCloseRead(q,{signal:ctrl.signal}).catch(e=>e.code);
+ await flush();assert.equal(wire.length,1);
+ c.DashboardTransport.cancelReads({keepSharedPublic:true,destinationPage:'market'});
+ c.location.hash='#/market';ctrl.abort();assert.equal(await old,'READ_CANCELLED');
+ const next=c.DashboardTransport.krxCloseRead(q);
+ await flush();assert.equal(wire.length,1);assert.equal(c.DashboardTransport.readState().sharedJoins,1);
+ wire[0].resolve(new Response('{"success":true}'));assert.equal((await (await next).json()).success,true);
+ c.location.hash='#/settings';assert.throws(()=>c.DashboardTransport.krxCloseRead(q),/SAVED_READ_UNAVAILABLE/);
+});
