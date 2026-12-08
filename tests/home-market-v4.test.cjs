@@ -120,3 +120,20 @@ test('sanitized NH futures diagnostics enumerate supported verified failures',()
 test('retained failed refresh is stale and cannot support a current market regime',()=>{
  const p=policy(),s=samples(110,120);s.quotes['^KS11'].refreshFailed=true;const q=p.quote('^KS11',s.quotes,s.sources,s.timestamps,now);assert.equal(q.stale,true);assert.equal(q.timely,false);assert.equal(q.receivedAt,now);assert.equal(p.marketRegime('KR',s.quotes,s.sources,s.timestamps,now).status,'insufficient');
 });
+
+test('home requests the displayed KOSDAQ future only on the existing futures capability',()=>{
+ const p=policy();
+ assert.ok(!p.requestIds('KR').includes('k4'));
+ const kr=p.requestIds('KR',null,{publicFutures:true});
+ assert.equal(kr.filter(x=>x==='k4').length,1);
+ assert.equal(kr.filter(x=>x==='k3').length,1);
+ assert.ok(!p.requestIds('KR',{KR:['k3']},{publicFutures:true}).includes('k4'));
+ assert.ok(!p.requestIds('US',null,{publicFutures:true}).includes('k4'));
+});
+test('home uses the actual Dow futures symbol only if the user selected it',()=>{
+ const p=policy();
+ assert.ok(!p.requestIds('US').includes('YM=F'));
+ const us=p.requestIds('US',{US:['^DJI','YM=F','YM=F','not-approved']});
+ assert.ok(us.includes('^DJI'));assert.equal(us.filter(x=>x==='YM=F').length,1);
+ assert.ok(!us.includes('not-approved'));
+});

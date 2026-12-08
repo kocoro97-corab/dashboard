@@ -142,9 +142,12 @@ DashboardPages.register('home',()=>{
  });
  let savedCloseUnmount;
  function requested(){
-  const region=effective(),cards=[...policy().display(region,preferences),...policy().SECONDARY[region]].map(([id])=>id);
-  const core=region==='KR'?['^KS11','^KQ11']:['^GSPC','^IXIC'];
-  return [...new Set([...cards,...core,'^VIX','^SOX','KRW=X','^TNX'])].filter(id=>id!=='k4');
+  const c=root.MYINVEST_TRANSPORT_CONFIG;
+  // Match the existing NH display boundary: dev capability plus a verified
+  // live session. The Worker still validates scope, symbol and contract.
+  const publicFutures=c?.devSession===true&&c.persistentRelay===true&&c.publicMarket===true&&c.publicFutures===true&&
+    root.DevelopmentSession?.getStatus?.()?.state==='VERIFIED'&&(typeof sessionLeftMs!=='function'||sessionLeftMs()>0);
+  return policy().requestIds(effective(),preferences,{publicFutures});
  }
  function tick(){if(!active)return;const delay=60000-Date.now()%60000+50;timer=setTimeout(()=>{if(active){const region=effective(),changed=scope==='AUTO'&&region!==lastRegion;lastRegion=region;render(viewRef,ctxRef);if(changed)void legacy.refresh(ctxRef,false).catch(()=>{});tick()}},delay)}
  let lanePaint=null;
