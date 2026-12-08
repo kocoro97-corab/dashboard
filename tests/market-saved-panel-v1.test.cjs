@@ -61,3 +61,18 @@ test('KR profile mounted during session verification reads once after the same s
  assert.equal(b.calls.length,0);b.verify();b.verify();await flush();
  assert.equal(b.calls.length,1);b.logout();b.verify();assert.equal(b.calls.length,1);b.panel.destroy();
 });
+
+test('a verified prior index is reused across home and market only as dated display',async()=>{
+ const r=nativeRow();delete r.data.nativeUntil;
+ Object.assign(r.data,{historicalReference:true,fresh:false,tradingDay:'2026-11-26',displayUntil:nativeNow+10000});
+ const b=setup('home',{nativeIndexReuse:nativeConfig,fetcher:q=>q.dataset==='indices'?{...response(q),json:async()=>({...await response(q,{items:[r],partial:true}).json(),referenceReuseUntil:nativeNow+10000})}:response(q)});
+ await flush();
+ assert.equal(b.api.priorIndexForDisplay('^KS11').price,100);
+ assert.equal(b.api.priorIndexForDisplay('^KS11').delta,null);
+ assert.equal(b.api.useNativeQuote('^KS11',()=>{throw Error('DISPLAY ONLY')}),false);
+ b.panel.destroy();b.advance(4000);const m=b.mount('market');
+ await flush();assert.equal(b.calls.filter(x=>x.q.dataset==='indices').length,1);
+ assert.equal(b.api.priorIndexForDisplay('^KS11').tradingDay,'2026-11-26');
+ b.advance(6000);assert.equal(b.api.priorIndexForDisplay('^KS11'),null);
+ b.logout();assert.equal(b.api.priorIndexForDisplay('^KS11'),null);m.panel.destroy();
+});

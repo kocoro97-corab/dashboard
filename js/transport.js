@@ -65,7 +65,7 @@
       sharedDestination(j.sharedTag,destination));
     epoch++;if(!keepShared)sharedEpoch++;if(!keepAccount)accountEpoch++;
     for(const job of [...waiting,...running])
-      if(!needed(job)&&!(keepAccount&&job.accountRead))job.cancel(failure('SESSION_CHANGED'));
+      if(!needed(job)&&!(keepAccount&&job.accountRead))job.cancel(failure('SESSION_CHANGED'),destination===undefined?'scope_invalidated':'route_change');
     if(destination!==undefined&&(!keepShared||!['home','market'].includes(destination)))pendingSaved.clear();
     if(destination!==undefined)for(const [url,read] of publicPending){if(read.shared&&(!keepShared||!sharedDestination(read.tag,destination))){read.invalidate?.();publicPending.delete(url);}}
     root.dispatchEvent?.(new Event('myinvest:cancel-reads'));pump();
@@ -127,16 +127,16 @@
       running.add(job);job.started=true;job.metric?.dispatch();job.startedAt=readClock();maxQueueWaitMs=Math.max(maxQueueWaitMs,elapsed(job.enqueuedAt));
       // Do not abort a physical request on navigation: Worker lease release may
       // lag a browser abort. Keep its slot until the server response settles.
-      Promise.resolve().then(job.run).then(value=>{if(job.current()&&!job.cancelled){job.metric?.finish(value?.ok===true?'response':'http_error');job.resolve(value)}else{job.metric?.finish('cancelled');job.cancel(failure('SESSION_CHANGED'))}},error=>{job.metric?.finish(job.cancelled||!job.current()?'cancelled':'transport_error');job.reject(error)})
+      Promise.resolve().then(job.run).then(value=>{if(job.current()&&!job.cancelled){job.metric?.finish(value?.ok===true?'response':'http_error');job.resolve(value)}else{job.cancel(failure('SESSION_CHANGED'));job.metric?.finish('cancelled',job.cancelReason)}},error=>{const abandoned=job.cancelled||!job.current();job.metric?.finish(abandoned?'cancelled':'transport_error',job.cancelReason??(abandoned?'scope_invalidated':undefined));job.reject(error)})
         .finally(()=>{maxPhysicalReadMs=Math.max(maxPhysicalReadMs,elapsed(job.startedAt));job.detach();running.delete(job);completed++;pump();root.dispatchEvent?.(new Event('myinvest:read-capacity'))});
     }
   }
   function enqueueRead(run,current,signal,limit,sharedTag=null,accountRead=false,waitForCooldown=true,privateRead=false,metric=null){
     if(waiting.length>=128)return Promise.reject(failure('READ_QUEUE_FULL'));
     return new Promise((resolve,reject)=>{
-      const job={run,current,resolve,reject,limit,sharedPublic:sharedTag!==null,sharedTag,accountRead,waitForCooldown,privateRead,metric,cancelled:false,started:false,enqueuedAt:readClock(),startedAt:null,detach(){signal?.removeEventListener('abort',onAbort)},cancel(error){if(this.cancelled)return;this.cancelled=true;if(!this.started)this.metric?.finish('cancelled');cancelled++;this.detach();reject(error)}};
-      const onAbort=()=>{job.cancel(abortError());pump()};
-      if(signal?.aborted){job.cancel(abortError());return}
+      const job={run,current,resolve,reject,limit,sharedPublic:sharedTag!==null,sharedTag,accountRead,waitForCooldown,privateRead,metric,cancelled:false,started:false,enqueuedAt:readClock(),startedAt:null,detach(){signal?.removeEventListener('abort',onAbort)},cancel(error,reason='scope_invalidated'){if(this.cancelled)return;this.cancelled=true;this.cancelReason=reason;if(!this.started)this.metric?.finish(error.code==='READ_COOLDOWN'?'deferred':'cancelled',reason);cancelled++;this.detach();reject(error)}};
+      const onAbort=()=>{job.cancel(abortError(),'consumer_abort');pump()};
+      if(signal?.aborted){job.cancel(abortError(),'consumer_abort');return}
       signal?.addEventListener('abort',onAbort,{once:true});
       if(sharedTag===null&&!accountRead){const position=waiting.findIndex(x=>x.sharedPublic||x.accountRead);if(position>=0)waiting.splice(position,0,job);else waiting.push(job)}
       else waiting.push(job);
@@ -325,7 +325,14 @@
       (mode!=='relay'||started===root.MYINVEST_TRANSPORT_CONFIG)&&mode===config().mode&&access===config().devAccessCode&&endpoint===config().endpoint&&(marketShared||!options.signal?.aborted)&&token===(typeof LS==='function'?LS('invest_session_token'):null);
     const waitForCooldown=options.waitForCooldown!==false;
     if(options.signal?.aborted)throw abortError();
-    if(mode==='relay'&&!waitForCooldown&&readClock()<pauseUntil)throw cooldownError();
+    if(mode==='relay'&&!waitForCooldown&&readClock()<pauseUntil){
+      const error=cooldownError();
+      if(started.devSession===true&&current()){
+        root.ReadStatus?.note?.(error,{key:url,scope:'public'});
+        root.MYInvestWebPerformance?.marketRead?.(marketPage(),'public_read')?.finish('deferred');
+      }
+      throw error;
+    }
     const key=marketShared?marketTag+':'+url:url;
     const consumer=job=>marketShared?new Promise((resolve,reject)=>{
       const signal=options.signal;

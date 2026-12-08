@@ -36,6 +36,10 @@ function cardQuote(id,now){
  const close=(!latest||latest.stale)&&(root.MyInvestKrxSavedClosePanel?.latestDatedCloseForDisplay??root.MyInvestKrxSavedClosePanel?.latestCloseForDisplay)?.(id);
  if(close)return {p:close.price,delta:null,stale:true,staleReason:'실시간 아님',source:'KRX 공식 마감',
   observed:timeLabel(close.closeAt,'관측시각 미확인'),received:'수신시각 미제공',closeReference:close};
+ const saved=(!latest||latest.stale)?root.MYInvestMarketSavedPanelV1?.priorIndexForDisplay?.(id):null;
+ const observed=typeof Q!=='undefined'?Q[id]?.observedAt:null;
+ if(saved&&(!latest||!observed||saved.observedAt>=observed))return {p:saved.price,delta:null,stale:true,staleReason:'실시간 아님',source:saved.source,tradingDay:saved.tradingDay,
+  observed:timeLabel(saved.observedAt,'관측시각 미확인'),received:timeLabel(saved.receivedAt,'수신시각 미확인')};
  if(latest||(id!=='k3'&&id!=='k4')||typeof previousNhFutureForDisplay!=='function')return latest;
  const p=previousNhFutureForDisplay(id,now);
  return p?{p:p.price,delta:null,stale:true,staleReason:'NH 최근 갱신 실패',source:'NH · 마지막 정상값',
@@ -91,7 +95,7 @@ function create(){
   const full=q?q.source+(q.stale?' · 이전 자료 · '+q.staleReason:'')+' · 관측 '+q.observed+' · 수신 '+q.received:'시세 미연결 · 상세 화면에서 연결 상태 확인';
   setAttr(c.node,'title',name+' · '+full);setAttr(c.node,'aria-label',name+' · '+(q?format(q.p):'미연결'));
   const time=q?.received.match(/\d{2}:\d{2}:\d{2}/)?.[0];
-  setText(c.provenance,q?.closeReference?'KRX 공식 마감 · '+q.closeReference.tradingDay+' · 실시간 아님':q?(q.stale?'이전 자료':q.source)+(time?' · '+time:''):'수신 없음');
+  setText(c.provenance,q?.closeReference?'KRX 공식 마감 · '+q.closeReference.tradingDay+' · 실시간 아님':q?.tradingDay?q.source+' · '+q.tradingDay+' · 실시간 아님':q?(q.stale?'이전 자료':q.source)+(time?' · '+time:''):'수신 없음');
  }
  function draw(){
   savedCloseUnmount?.refresh?.();

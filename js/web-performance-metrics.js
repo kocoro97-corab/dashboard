@@ -96,12 +96,13 @@ function marketRead(page,kind,savedSampleId){
  const ms=(end,start)=>Math.max(0,Math.min(86400000,Math.round(end-start)));
  return Object.freeze({
   dispatch(){if(!done&&epoch===dataEpoch&&dispatched===null)dispatched=now()},
-  finish(outcome){
+  finish(outcome,reason){
    if(done||epoch!==dataEpoch)return;
    done=true;
-   if(!['response','http_error','transport_error','cancelled'].includes(outcome))return;
+   if(!['response','http_error','transport_error','cancelled','deferred'].includes(outcome))return;
    const end=now();
-   marketRows.push({routeSampleId,page,kind,outcome,queueMs:ms(dispatched??end,enqueued),physicalMs:dispatched===null?null:ms(end,dispatched)});
+   marketRows.push({routeSampleId,page,kind,outcome,queueMs:ms(dispatched??end,enqueued),physicalMs:dispatched===null?null:ms(end,dispatched),
+     ...(outcome==='cancelled'?{cancelReason:['consumer_abort','route_change','scope_invalidated'].includes(reason)?reason:'unclassified'}:{})});
    if(marketRows.length>50)marketRows.shift();
   }
  });
