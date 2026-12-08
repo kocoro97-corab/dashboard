@@ -13,3 +13,64 @@ test('pending read is discarded when page is hidden',async()=>{const f=fixture()
 test('scope and login change suppress old results and unmount removes listeners',async()=>{const f=fixture();const p=f.page.refresh();f.setScope('scope-2');f.finish();assert.equal((await p).dataState,'unavailable');f.root.emit('storage',{key:'invest_session_token'});assert.ok(f.invalidations()>0);f.setAuth(false);assert.equal(f.page.refresh().dataState,'unavailable');assert.equal(f.reads(),1);f.page.unmount();assert.equal(f.root.count(),0);assert.equal(f.document.count(),0);assert.equal(f.unmounts(),1)});
 
 test('pending review refresh settles unavailable after unmount, without dereferencing a removed panel',async()=>{const f=fixture();const pending=f.page.refresh();f.page.unmount();f.finish();assert.equal((await pending).dataState,'unavailable');assert.equal(f.reads(),1);});
+
+function lazyFixture(){
+ let factory,reads=0,mounts=0,authenticated=true,id=0;
+ const timers=new Map();
+ const appended=[];
+ const document=eventTarget({hidden:false,currentScript:{src:'https://dev.test/dashboard/js/page-invest-coach-v1.js?v=1&dev=123456789abc',dataset:{reviewIntegrity:'sha256-'+ 'A'.repeat(43)+'='}},
+  head:{appendChild(node){appended.push(node)}},createElement:()=>({remove(){this.removed=true}})});
+ const view={ownerDocument:document,replaceChildren(firstChild){this.firstChild=firstChild}};
+ const root=eventTarget({URL,document,setTimeout(fn,ms){timers.set(++id,{fn,ms});return id},clearTimeout(id){timers.delete(id)},location:{origin:'https://dev.test'},DashboardPages:{register(n,f){factory=f}},
+  MYInvestReviewHostV1:{enabled:true,currentScope:()=>'one',readSaved:async()=>{reads++;return null},subscribeInvalidation:()=>()=>{}}});
+ vm.runInContext(src,vm.createContext(root));
+ return {appended,view,root,document,timers,reads:()=>reads,mounts:()=>mounts,setAuth(v){authenticated=v},
+  open(){const page=factory();page.mount(view,{authenticated:()=>authenticated});return page},
+  loaded(){root.MYInvestReviewPanelV1={mount(el,o){mounts++;return {invalidate(){},unmount(){},isReady(){return false},refreshIfNeeded(){return o.readSaved({})}}}};appended.at(-1).onload()}};
+}
+test('optional review asset is same-origin, integrity-pinned and joins simultaneous first reads',async()=>{
+ const f=lazyFixture();assert.equal(f.appended.length,0);const page=f.open();assert.equal(f.appended.length,0);
+ const a=page.refresh(),b=page.refresh();assert.equal(a,b);assert.equal(f.appended.length,1);
+ assert.equal(f.appended[0].src,'https://dev.test/dashboard/js/investment-review-panel-v1.js?v=2-holding&dev=123456789abc');
+ assert.match(f.appended[0].integrity,/^sha256-[A-Za-z0-9+/]{43}=$/);f.loaded();await a;
+ assert.equal(f.mounts(),1);assert.equal(f.reads(),1);
+});
+test('script error is retryable and an unmounted/unauthenticated route cannot mount after retry',async()=>{
+ const f=lazyFixture(),page=f.open(),bad=page.refresh();f.appended[0].onerror();
+ assert.equal((await bad).dataState,'unavailable');assert.equal(f.reads(),0);assert.equal(f.mounts(),0);
+ const retry=page.refresh();assert.equal(f.appended.length,2);f.setAuth(false);page.unmount();f.loaded();
+ assert.equal((await retry).dataState,'unavailable');assert.equal(f.reads(),0);assert.equal(f.mounts(),0);
+});
+
+test('unresponsive pinned script stops after the watchdog and manual retry can recover',async()=>{
+ const f=lazyFixture(),page=f.open();
+ const pending=page.refresh(),node=f.appended[0],oldLoad=node.onload;
+ const [{fn,ms}]=f.timers.values();assert.equal(ms,8000);
+ assert.equal(f.reads(),0);fn();
+ assert.equal((await pending).dataState,'unavailable');
+ assert.equal(f.timers.size,0);assert.equal(node.removed,true);
+ oldLoad();assert.equal(f.reads(),0);assert.equal(f.mounts(),0);
+ const retry=page.refresh();assert.equal(f.appended.length,2);f.loaded();await retry;
+ assert.equal(f.reads(),1);assert.equal(f.mounts(),1);
+});
+
+test('leaving or changing session settles the consumer without waiting for the shared asset',async()=>{
+ for(const event of ['leave','hide','session','development-session']){
+  const f=lazyFixture(),page=f.open(),p=page.refresh();
+  if(event==='leave')page.unmount();
+  if(event==='hide')f.root.emit('pagehide');
+  if(event==='session'){f.setAuth(false);f.root.emit('storage',{key:'invest_session_token'});}
+  if(event==='development-session'){f.setAuth(false);f.root.emit('myinvest:development-session');}
+  assert.equal((await p).dataState,'unavailable');
+  assert.equal(f.timers.size,1);assert.equal(f.reads(),0);
+  f.loaded();await new Promise(r=>setImmediate(r));
+  assert.equal(f.timers.size,0);assert.equal(f.mounts(),0);
+ }
+});
+
+test('an abandoned route cannot prevent an authorized reentry from reusing the pending asset',async()=>{
+ const f=lazyFixture(),old=f.open(),p=old.refresh();old.unmount();
+ assert.equal((await p).dataState,'unavailable');
+ const next=f.open(),q=next.refresh();assert.equal(f.appended.length,1);
+ f.loaded();await q;assert.equal(f.mounts(),1);assert.equal(f.reads(),1);
+});

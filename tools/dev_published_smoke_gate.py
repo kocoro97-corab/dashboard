@@ -1,5 +1,6 @@
 """Offline development Pages HTML gate; approval pins must come from outside the artifact."""
 import argparse
+import base64
 import hashlib
 from html.parser import HTMLParser
 import json
@@ -11,6 +12,9 @@ _SOURCE_SHA = re.compile(r'[0-9a-f]{40}')
 _DIGEST = re.compile(r'[0-9a-f]{64}')
 _SCRIPT_PATH = re.compile(r'js/[A-Za-z0-9_-]+\.js')
 _SCRIPT_SRC = re.compile(r'(js/[A-Za-z0-9_-]+\.js)\?v=[A-Za-z0-9_-]+&dev=([0-9a-f]{12})')
+_COACH_LOADER = 'js/page-invest-coach-v1.js'
+_COACH_LAZY_ASSET = 'js/investment-review-panel-v1.js'
+_COACH_INTEGRITY = re.compile(r'sha256-[A-Za-z0-9+/]{43}=')
 _ANALYTICS_SCRIPTS = (
     'exchange-session-proof', 'sector-rotation-adapter', 'sector-rotation-engine',
     'sector-cache-rotation-bridge', 'page-sectors', 'page-stocks', 'market-regime-engine',
@@ -45,6 +49,7 @@ class _HTMLScripts(HTMLParser):
         super().__init__()
         self.short_sha = short_sha
         self.scripts = {}
+        self.coach_integrity = None
 
     def handle_starttag(self, tag, attributes):
         if tag == 'base':
@@ -58,9 +63,16 @@ class _HTMLScripts(HTMLParser):
             # Inline boot settings are covered by the externally pinned HTML digest.
             return
         match = _SCRIPT_SRC.fullmatch(attrs.get('src') or '')
-        if not match or set(attrs) != {'src', 'defer'}:
+        if not match:
             raise ValueError('DEV_SMOKE_SCRIPT_FORMAT')
         path, version = match.groups()
+        if set(attrs) == {'src', 'defer', 'data-review-integrity'} and path == _COACH_LOADER:
+            integrity = attrs.get('data-review-integrity') or ''
+            if not _COACH_INTEGRITY.fullmatch(integrity):
+                raise ValueError('DEV_SMOKE_COACH_INTEGRITY_FORMAT')
+            self.coach_integrity = integrity
+        elif set(attrs) != {'src', 'defer'}:
+            raise ValueError('DEV_SMOKE_SCRIPT_FORMAT')
         if version != self.short_sha:
             raise ValueError('DEV_SMOKE_SCRIPT_REVISION')
         if path in self.scripts:
@@ -106,7 +118,19 @@ def validate_published_smoke(artifact_path, *, approved_source_sha, approved_man
     parser.close()
     scripts = parser.scripts
     manifest_scripts = {name for name in manifest if _SCRIPT_PATH.fullmatch(name)}
-    if set(scripts) != manifest_scripts:
+    accounted = set(scripts)
+    if parser.coach_integrity is not None:
+        if _COACH_LAZY_ASSET in scripts:
+            raise ValueError('DEV_SMOKE_COACH_LAZY_EAGER_CONFLICT')
+        # The single optional asset must satisfy both the external manifest pin
+        # and the explicit integrity annotation on the known same-origin loader.
+        integrity = 'sha256-' + base64.b64encode(
+            hashlib.sha256(verified(_COACH_LAZY_ASSET)).digest()
+        ).decode('ascii')
+        if parser.coach_integrity != integrity:
+            raise ValueError('DEV_SMOKE_COACH_INTEGRITY_MISMATCH')
+        accounted.add(_COACH_LAZY_ASSET)
+    if accounted != manifest_scripts:
         raise ValueError('DEV_SMOKE_SCRIPT_MANIFEST_MISMATCH')
 
     expected_positions = [scripts.get(f'js/{name}.js', -1) for name in _ANALYTICS_SCRIPTS]
