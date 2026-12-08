@@ -51,3 +51,19 @@ test('return from hidden tab should restore valid official display',async()=>{
 test('return to latest after manually selecting historical date should restore display',async()=>{
  const f=setup();f.verify();const v=f.mount();await tick();v.input.value='2026-12-03';v.input.emit('change');v.panel.children[4].emit('click');await tick();try{assert.match(v.output.children[0]?.textContent||'',/5,241.55/)}finally{v.close()}
 });
+
+test('official index card keeps its dated close after the recheck lease, not after trading day rollover',async()=>{
+ const f=setup();f.verify();let v=f.mount();await tick();v.close();
+ const price=()=>f.scope.MyInvestKrxSavedClosePanel.latestDatedCloseForDisplay('^KS11');
+ f.setTime('2026-12-07T21:32:00+09:00');assert.equal(price().tradingDay,'2026-12-04');assert.equal(f.calls.length,1);
+ f.setTime('2026-12-08T08:00:00+09:00');assert.equal(price(),null);
+ v=f.mount();await tick();assert.equal(f.calls.length,2);assert.equal(price().tradingDay,'2026-12-07');
+ f.logout();assert.equal(price(),null);v.close();
+});
+test('official index card is cleared on tab concealment and waits for authenticated read',async()=>{
+ const f=setup();f.verify();const v=f.mount();await tick();
+ const price=()=>f.scope.MyInvestKrxSavedClosePanel.latestDatedCloseForDisplay('^KS11');
+ assert.ok(price());f.scope.document.hidden=true;f.scope.document.emit('visibilitychange');assert.equal(price(),null);
+ f.scope.document.hidden=false;f.scope.document.emit('visibilitychange');assert.equal(price(),null);
+ await tick();assert.equal(price().tradingDay,'2026-12-04');v.close();
+});

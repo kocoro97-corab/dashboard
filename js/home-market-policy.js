@@ -28,6 +28,12 @@ function selections(saved){
  return {KR:list('KR'),US:list('US')};
 }
 function display(region,saved){return selections(saved)[region].map(id=>[id,LABELS[id]])}
+function requestIds(region,saved,{publicFutures=false}={}){
+ if(!Object.hasOwn(MAIN,region))return [];
+ const cards=[...display(region,saved),...SECONDARY[region]].map(([id])=>id);
+ const core=region==='KR'?['^KS11','^KQ11']:['^GSPC','^IXIC'];
+ return [...new Set([...cards,...core,'^VIX','^SOX','KRW=X','^TNX'])].filter(id=>id!=='k4'||publicFutures===true);
+}
 function editSelection(saved,region,action,id){
  const result=selections(saved),items=result[region];if(!items||!Object.prototype.hasOwnProperty.call(LABELS,id))return result;
  const at=items.indexOf(id);
@@ -88,5 +94,5 @@ function marketRegime(region,quotes,sources,received,now=Date.now()){
  if(bond.valid&&bond.timely)notes.push('미국 10년물 '+bond.price.toFixed(2)+'% · 공급자 수익률 표기');
  return {status:historical?'last-close':'observed',title,basis:found.map(x=>x.name+' '+(x.delta>0?'+':'')+x.delta.toFixed(2)+'%').join(' · '),notes};
 }
-root.HomeMarketPolicy=Object.freeze({MAIN,SECONDARY,CATALOG,STORAGE_KEY,selections,display,editSelection,regionAt,kstHour,quote,marketRegime});
+root.HomeMarketPolicy=Object.freeze({MAIN,SECONDARY,CATALOG,STORAGE_KEY,selections,display,requestIds,editSelection,regionAt,kstHour,quote,marketRegime});
 })(window);

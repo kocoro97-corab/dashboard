@@ -223,3 +223,38 @@ test('navigation cancels an unneeded queued shared job, but not a needed read or
  assert.equal(f.api.readState().active,1);
  f.releases[0]();await f.tick();assert.equal(f.api.readState().active,0);
 });
+
+const krCore='https://polling.finance.naver.com/api/realtime/domestic/index/KOSPI';
+test('home to market joins one in-flight core request after old consumer cancels',async()=>{
+ const f=fixture(),first=new AbortController(),next=new AbortController();
+ const home=f.api.marketPublicRead(krCore,{signal:first.signal,waitForCooldown:false});
+ const cancelled=assert.rejects(home,e=>e.code==='READ_CANCELLED');
+ await f.tick();assert.equal(f.calls.length,1);
+ f.api.cancelReads({keepSharedPublic:true,destinationPage:'market'});first.abort();
+ f.location.hash='#/market';
+ const market=f.api.marketPublicRead(krCore,{signal:next.signal,waitForCooldown:false});
+ await cancelled;await f.tick();assert.equal(f.calls.length,1);assert.equal(f.api.readState().sharedJoins,1);
+ f.releases[0]();assert.equal(await (await market).text(),'{"groups":[]}');
+});
+test('core request cannot bridge unrelated routes, and keeps its physical slot while draining',async()=>{
+ const f=fixture(),c=new AbortController();
+ const old=f.api.marketPublicRead(krCore,{signal:c.signal});
+ const failed=assert.rejects(old,e=>e.code==='SESSION_CHANGED'||e.code==='READ_CANCELLED');
+ await f.tick();
+ f.api.cancelReads({keepSharedPublic:true,destinationPage:'stocks'});c.abort();f.location.hash='#/stocks';
+ await failed;assert.equal(f.api.readState().active,1);
+ f.location.hash='#/market';
+ const next=f.api.marketPublicRead(krCore,{signal:new AbortController().signal});
+ await f.tick();assert.equal(f.calls.length,2);assert.equal(f.api.readState().sharedJoins,0);
+ f.releases[0]();f.releases[1]();await next;
+});
+test('different session or a non-allowlisted quote does not join the retained core request',async()=>{
+ const f=fixture();const left=new AbortController();
+ const p=f.api.marketPublicRead(krCore,{signal:left.signal});const fail=assert.rejects(p,/SESSION_CHANGED|READ_CANCELLED/);
+ await f.tick();f.setToken('b'.repeat(64));f.api.cancelReads();left.abort();
+ const q=f.api.marketPublicRead(krCore,{signal:new AbortController().signal});await f.tick();assert.equal(f.calls.length,2);
+ f.releases[0]();f.releases[1]();await Promise.all([fail,q]);
+ const altered=krCore+'?extra=1';
+ const notShared=f.api.marketPublicRead(altered,{signal:new AbortController().signal});await f.tick();
+ assert.equal(f.api.readState().sharedActive,0);f.releases[2]();await notShared;
+});

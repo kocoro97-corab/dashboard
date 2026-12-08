@@ -171,7 +171,8 @@ async function getTxt(targetUrl,options={}){
     const c=relay||options.signal?null:new AbortController();t=c?setTimeout(()=>c.abort(),9000):null;
     const signal=options.signal||c?.signal;
     const requestOptions={...(signal?{signal}:options.sharedPublic===true?{sharedPublic:true,sharedTag:options.sharedTag}:{}),waitForCooldown:false};
-    const r=await (typeof DashboardTransport!=='undefined'?DashboardTransport.publicRead(targetUrl,requestOptions):fetch(fullUrl,{signal}));
+    const read=typeof DashboardTransport!=='undefined'?(options.marketCore?DashboardTransport.marketPublicRead??DashboardTransport.publicRead:DashboardTransport.publicRead):null;
+    const r=await (read?read(targetUrl,requestOptions):fetch(fullUrl,{signal}));
     if(r.ok){const x=await r.text();if(typeof x==='string'&&x.trim()){NET.ok++;return x}}
     NET.fail++;
   }catch(e){
@@ -238,7 +239,7 @@ async function fillNaver(want,fr,onQuote=null,{includeFlow=true,forceFlow=false,
   const scope=publicReadScope(isCurrent),current=()=>scope()&&!signal?.aborted,W=new Set(want),T=[];let n=0;
   // A display lease can outlive this refresh owner but not its route or login.
   const displayCurrent=publicReadScope();
-  const read=url=>signal?getJSON(url,{signal}):getJSON(url);
+  const read=url=>signal?getJSON(url,{signal,marketCore:true}):getJSON(url);
   // Only an explicitly enabled, already running saved read may get a short
   // head start. Missing, disabled or incompatible data keeps the legacy route.
   if(includeFlow)T.push(readMarketFlow(read,current,forceFlow));

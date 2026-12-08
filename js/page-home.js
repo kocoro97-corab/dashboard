@@ -88,7 +88,7 @@ DashboardPages.register('home',()=>{
   const model=([id,name])=>{
    const fresh=marketPolicy.quote(id,Q,SRC,QT,now);
    const previous=!fresh.valid&&(id==='k3'||id==='k4')&&typeof previousNhFutureForDisplay==='function'?previousNhFutureForDisplay(id,now):null;
-   const close=(!fresh.valid||fresh.stale)&&['^KS11','^KQ11'].includes(id)?root.MyInvestKrxSavedClosePanel?.latestCloseForDisplay?.(id):null;
+   const close=(!fresh.valid||fresh.stale)&&['^KS11','^KQ11'].includes(id)?(root.MyInvestKrxSavedClosePanel?.latestDatedCloseForDisplay??root.MyInvestKrxSavedClosePanel?.latestCloseForDisplay)?.(id):null;
    const observation=close?{valid:true,price:close.price,delta:null,closeReference:close}:previous?{...previous,valid:true,delta:null,source:'NH · 마지막 정상값',stale:true}:fresh;
    return {id,name,observation,expired:root.MYInvestDataFreshnessPolicyV1?.ageExpired(observation.receivedAt,60000,now)};
   };
@@ -142,9 +142,12 @@ DashboardPages.register('home',()=>{
  });
  let savedCloseUnmount;
  function requested(){
-  const region=effective(),cards=[...policy().display(region,preferences),...policy().SECONDARY[region]].map(([id])=>id);
-  const core=region==='KR'?['^KS11','^KQ11']:['^GSPC','^IXIC'];
-  return [...new Set([...cards,...core,'^VIX','^SOX','KRW=X','^TNX'])].filter(id=>id!=='k4');
+  const c=root.MYINVEST_TRANSPORT_CONFIG;
+  // Match the existing NH display boundary: dev capability plus a verified
+  // live session. The Worker still validates scope, symbol and contract.
+  const publicFutures=c?.devSession===true&&c.persistentRelay===true&&c.publicMarket===true&&c.publicFutures===true&&
+    root.DevelopmentSession?.getStatus?.()?.state==='VERIFIED'&&(typeof sessionLeftMs!=='function'||sessionLeftMs()>0);
+  return policy().requestIds(effective(),preferences,{publicFutures});
  }
  function tick(){if(!active)return;const delay=60000-Date.now()%60000+50;timer=setTimeout(()=>{if(active){const region=effective(),changed=scope==='AUTO'&&region!==lastRegion;lastRegion=region;render(viewRef,ctxRef);if(changed)void legacy.refresh(ctxRef,false).catch(()=>{});tick()}},delay)}
  let lanePaint=null;
