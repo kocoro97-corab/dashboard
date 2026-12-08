@@ -88,7 +88,7 @@ DashboardPages.register('home',()=>{
   const model=([id,name])=>{
    const fresh=marketPolicy.quote(id,Q,SRC,QT,now);
    const previous=!fresh.valid&&(id==='k3'||id==='k4')&&typeof previousNhFutureForDisplay==='function'?previousNhFutureForDisplay(id,now):null;
-   const close=(!fresh.valid||fresh.stale)&&['^KS11','^KQ11'].includes(id)?root.MyInvestKrxSavedClosePanel?.latestCloseForDisplay?.(id):null;
+   const close=(!fresh.valid||fresh.stale)&&['^KS11','^KQ11'].includes(id)?(root.MyInvestKrxSavedClosePanel?.latestDatedCloseForDisplay??root.MyInvestKrxSavedClosePanel?.latestCloseForDisplay)?.(id):null;
    const observation=close?{valid:true,price:close.price,delta:null,closeReference:close}:previous?{...previous,valid:true,delta:null,source:'NH · 마지막 정상값',stale:true}:fresh;
    return {id,name,observation,expired:root.MYInvestDataFreshnessPolicyV1?.ageExpired(observation.receivedAt,60000,now)};
   };

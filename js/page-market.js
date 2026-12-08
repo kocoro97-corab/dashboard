@@ -33,7 +33,7 @@ function quote(id){
 }
 function cardQuote(id,now){
  const latest=quote(id);
- const close=(!latest||latest.stale)&&root.MyInvestKrxSavedClosePanel?.latestCloseForDisplay?.(id);
+ const close=(!latest||latest.stale)&&(root.MyInvestKrxSavedClosePanel?.latestDatedCloseForDisplay??root.MyInvestKrxSavedClosePanel?.latestCloseForDisplay)?.(id);
  if(close)return {p:close.price,delta:null,stale:true,staleReason:'실시간 아님',source:'KRX 공식 마감',
   observed:timeLabel(close.closeAt,'관측시각 미확인'),received:'수신시각 미제공',closeReference:close};
  if(latest||(id!=='k3'&&id!=='k4')||typeof previousNhFutureForDisplay!=='function')return latest;

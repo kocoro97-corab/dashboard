@@ -20,7 +20,7 @@
  const valid=()=>visible()&&validSession();
  const startAllowed=()=>valid()&&stage()==='VERIFIED';
  // Only completed responses. No second request scheduler, persistence, or cross-session fallback.
- let saved=null,manualDay=null,owner=null,config=null,readback=null,negativeRead=null;
+ let saved=null,displayClose=null,manualDay=null,owner=null,config=null,readback=null,negativeRead=null;
  const MAX_AUTOMATIC_UNSUCCESSFUL=3, RETRY_MISSING_MS=60000, RETRY_FAILED_MS=120000;
  const autoBlocked=(day,now=Date.now())=>negativeRead?.day===day&&
    (negativeRead.automaticFailures>=MAX_AUTOMATIC_UNSUCCESSFUL||now<negativeRead.retryAt);
@@ -28,20 +28,22 @@
  const publishedAt=now=>{const minute=Math.floor(now/60000);if(publicationMinute!==minute){publicationMinute=minute;publication=root.MYInvestKrCompletedSessionCalendarV1?.lastOfficialPublication?.({now,schedule,requiredFrom:schedule.from})??null;}return publication;};
  const announce=()=>{if(typeof root.Event==='function')root.dispatchEvent?.(new root.Event('myinvest:krx-close-reference'));};
  const dropSaved=()=>{if(saved){saved=null;Promise.resolve().then(announce);}};
- const clear=()=>{dropSaved();readback=null;manualDay=null;owner=null;config=null;negativeRead=null;};
+ const dropDisplayClose=()=>{if(displayClose){displayClose=null;Promise.resolve().then(announce);}};
+ const clear=()=>{dropSaved();dropDisplayClose();readback=null;manualDay=null;owner=null;config=null;negativeRead=null;};
  function scope(){
   if(!validSession()){clear();return false;}
-  if(!visible()){dropSaved();readback=null;return false;}
+  if(!visible()){dropSaved();dropDisplayClose();readback=null;return false;}
   const t=token(),c=bind();
   if(t!==owner||c!==config){clear();owner=t;config=c;}
   const now=Date.now();
   if(saved&&now>=saved.until)dropSaved();
+  if(displayClose&&displayClose.day!==publishedAt(now)?.tradingDay)dropDisplayClose();
   if(readback&&(now<readback.observedAt||now-readback.observedAt>=300000))readback=null;
   return true;
  }
  const authEvents=['myinvest:development-session','focus','pageshow','storage'];
  for(const e of authEvents)root.addEventListener?.(e,scope);
- root.addEventListener?.('pagehide',()=>{dropSaved();readback=null;});
+ root.addEventListener?.('pagehide',()=>{dropSaved();dropDisplayClose();readback=null;});
  root.document?.addEventListener?.('visibilitychange',scope);
  function mount(view){
   if(!view||!eligible()||typeof root.DashboardTransport?.post!=='function')return ()=>{};
@@ -157,6 +159,10 @@
     const invalid=items.some(i=>i.status==='invalid');
     if(count&&!invalid){saved={day,items,until:Date.now()+(count===2?60000:15000)};announce();}
     else if(saved?.day===day)dropSaved();
+    if(day===publishedAt(Date.now())?.tradingDay){
+     if(count&&!invalid){displayClose={day,items};announce();}
+     else dropDisplayClose();
+    }
     if(count===2){if(negativeRead?.day===day)negativeRead=null;}
     else suppressAutomatic(invalid?'invalid':count?'partial':'missing');
     draw(items,day);finishLookup(count===2?'ready':items.every(i=>i.status==='missing')?'missing':'partial');
@@ -181,11 +187,17 @@
   close.refresh=()=>refreshPublication();
   return close;
  }
- // Presentation-only: no additional request or extension of the receipt lease.
+ // Presentation-only: the official value remains dated by trading day. The
+ // existing short receipt lease still controls rechecking; no extra request.
  function latestCloseForDisplay(indexId){
   if(!Object.hasOwn(names,indexId)||!scope()||stage()!=='VERIFIED'||!saved||saved.day!==publishedAt(Date.now())?.tradingDay)return null;
   const row=saved.items.find(item=>item.indexId===indexId&&item.status==='stored');
   return row?{price:Number(row.closeValue),tradingDay:saved.day,closeAt:row.closeAt,revision:row.revision,source:'KRX 공식 마감값'}:null;
+ }
+ function latestDatedCloseForDisplay(indexId){
+  if(!Object.hasOwn(names,indexId)||!scope()||stage()!=='VERIFIED'||!displayClose)return null;
+  const row=displayClose.items.find(item=>item.indexId===indexId&&item.status==='stored');
+  return row?{price:Number(row.closeValue),tradingDay:displayClose.day,closeAt:row.closeAt,revision:row.revision,source:'KRX 공식 마감값'}:null;
  }
  function evidence(){
   if(!scope()||stage()!=='VERIFIED'||!readback)return null;
@@ -195,5 +207,5 @@
   return root.MYInvestKrCompletedSessionCalendarV1?.build?.({now,schedule,requiredFrom:schedule.from,closeDelayMinutes:0})?.calendar??null;
  }
  function sessionState(now){return sessionCalendar(now)?.state??'unknown';}
- root.MyInvestKrxSavedClosePanel=Object.freeze({mount,evidence,sessionCalendar,sessionState,latestCloseForDisplay});
+ root.MyInvestKrxSavedClosePanel=Object.freeze({mount,evidence,sessionCalendar,sessionState,latestCloseForDisplay,latestDatedCloseForDisplay});
 })(globalThis);
