@@ -328,16 +328,80 @@ function create(){
 }
 const api=Object.freeze({create,snapshot});
 if(typeof module==='object'&&module.exports)module.exports=api;
-else root.DashboardPages.register('coach',()=>{const legacy=create();let panel=null,ctx=null,host=null,scope=null,active=false,dormant=false,reviewTiming=null;
+else {
+ const entry=root.document.currentScript;
+ const integrity=entry?.dataset?.reviewIntegrity;
+ let reviewUrl=null,reviewAsset=null;
+ const REVIEW_ASSET_TIMEOUT_MS=8000;
+ if(/^sha256-[A-Za-z0-9+/]{43}=$/.test(integrity||'')){
+  const source=new URL(entry.src);
+  const revision=source.searchParams.get('dev');
+  if(source.origin===root.location.origin&&/^[0-9a-f]{12}$/.test(revision||'')){
+   reviewUrl=new URL('investment-review-panel-v1.js?v=2-holding&dev='+revision,source).href;
+  }
+ }
+ function loadReview(){
+  if(root.MYInvestReviewPanelV1)return Promise.resolve(true);
+  if(!reviewUrl)return Promise.resolve(false);
+  if(reviewAsset)return reviewAsset;
+  reviewAsset=new Promise(resolve=>{
+   const script=root.document.createElement('script');
+   script.src=reviewUrl;script.integrity=integrity;script.crossOrigin='anonymous';
+   let done=false;
+   const timer=root.setTimeout(()=>finish(false),REVIEW_ASSET_TIMEOUT_MS);
+   const finish=ok=>{
+    if(done)return;
+    done=true;root.clearTimeout(timer);
+    script.onload=null;script.onerror=null;script.remove();
+    resolve(ok&&typeof root.MYInvestReviewPanelV1?.mount==='function');
+   };
+   script.onload=()=>finish(true);script.onerror=()=>finish(false);
+   try{root.document.head.appendChild(script);}catch{finish(false);}
+  }).catch(()=>false).then(ok=>{if(!ok)reviewAsset=null;return ok;});
+  return reviewAsset;
+ }
+ root.DashboardPages.register('coach',()=>{const legacy=create();let panel=null,ctx=null,host=null,scope=null,active=false,dormant=false,reviewTiming=null,reviewTarget=null,loadEpoch=0,pendingAttach=null;
  const current=()=>{try{return active&&!dormant&&root.document.hidden!==true&&ctx?.authenticated?.()===true&&root.MYInvestReviewHostV1===host&&host?.enabled===true&&host.currentScope()===scope}catch{return false}};
- const hide=()=>{dormant=true;reviewTiming?.end('cancelled');reviewTiming=null;panel?.invalidate();};const wake=()=>{if(root.document.hidden!==true)dormant=false;};
+ const cancelAttach=()=>{loadEpoch++;pendingAttach?.cancel();};
+ const hide=()=>{dormant=true;cancelAttach();reviewTiming?.end('cancelled');reviewTiming=null;panel?.invalidate();};const wake=()=>{if(root.document.hidden!==true)dormant=false;};
  const visibility=()=>{if(root.document.hidden===true)hide();else wake();};
- const storage=event=>{if(event.key===null||event.key==='invest_session_token'||event.key==='myinvest_v2_dev:invest_session_token')panel?.invalidate();};
- const lifecycle=add=>{const method=add?'addEventListener':'removeEventListener';root[method]?.('pagehide',hide);root[method]?.('pageshow',wake);root[method]?.('storage',storage);root.document[method]?.('visibilitychange',visibility);};
+ const storage=event=>{if(event.key===null||event.key==='invest_session_token'||event.key==='myinvest_v2_dev:invest_session_token'){cancelAttach();panel?.invalidate();}};
+ const developmentSession=()=>{if(!current()){cancelAttach();panel?.invalidate();}};
+ const lifecycle=add=>{const method=add?'addEventListener':'removeEventListener';root[method]?.('pagehide',hide);root[method]?.('pageshow',wake);root[method]?.('storage',storage);root[method]?.('myinvest:development-session',developmentSession);root.document[method]?.('visibilitychange',visibility);};
+ function attachReview(){
+  if(!reviewTarget||!current()||!root.MYInvestReviewPanelV1)return false;
+  if(panel)return true;
+  const node=reviewTarget.ownerDocument.createElement('div');
+  panel=root.MYInvestReviewPanelV1.mount(node,{isCurrent:current,readSaved:async options=>{if(!current())return null;const v=await host.readSaved(options);if(current()&&v)reviewTiming?.mark('savedSnapshotMs');return current()?v:null;},subscribeInvalidation:fn=>host.subscribeInvalidation(fn)});
+  reviewTarget.replaceChildren(node);
+  return true;
+ }
  return {mount(container,context){ctx=context;host=root.MYInvestReviewHostV1;active=true;
-  try{if(ctx.authenticated()===true&&host?.enabled===true&&typeof host.currentScope==='function'&&typeof host.readSaved==='function'&&typeof host.subscribeInvalidation==='function'&&root.MYInvestReviewPanelV1){dormant=root.document.hidden===true;scope=host.currentScope();if(typeof scope==='string'&&scope.length>0&&scope.length<=256){const mountPoint=container.ownerDocument.createElement('div');container.replaceChildren(mountPoint);panel=root.MYInvestReviewPanelV1.mount(mountPoint,{isCurrent:current,readSaved:async options=>{if(!current())return null;const v=await host.readSaved(options);if(current()&&v)reviewTiming?.mark('savedSnapshotMs');return current()?v:null;},subscribeInvalidation:fn=>host.subscribeInvalidation(fn)});lifecycle(true);return;}}}catch{panel?.unmount();panel=null;}
+  try{if(ctx.authenticated()===true&&host?.enabled===true&&typeof host.currentScope==='function'&&typeof host.readSaved==='function'&&typeof host.subscribeInvalidation==='function'&&(reviewUrl||root.MYInvestReviewPanelV1)){
+    dormant=root.document.hidden===true;scope=host.currentScope();
+    if(typeof scope==='string'&&scope.length>0&&scope.length<=256){
+     reviewTarget=container;const message=container.ownerDocument.createElement('p');message.setAttribute?.('role','status');message.textContent='투자코치 저장 화면 준비 중';container.replaceChildren(message);
+     attachReview();lifecycle(true);return;
+    }
+   }}catch{panel?.unmount();panel=null;reviewTarget=null;}
   legacy.mount(container,context);
- },refresh(context,force=false){if(!panel)return legacy.refresh();if(!current()){panel.invalidate();return {dataState:'unavailable'}}const requestedPanel=panel;reviewTiming?.end('cancelled');
+ },refresh(context,force=false){
+ if(!panel){
+  if(!reviewTarget)return legacy.refresh();
+  if(!current())return {dataState:'unavailable'};
+  const epoch=loadEpoch;
+  if(pendingAttach?.epoch===epoch)return pendingAttach.promise;
+  let cancel;const cancelled=new Promise(resolve=>{cancel=()=>resolve(false);});
+  const request={epoch,promise:null,cancel};pendingAttach=request;
+  request.promise=Promise.race([loadReview(),cancelled]).then(ok=>{
+   if(epoch!==loadEpoch||!current())return {dataState:'unavailable'};
+   try{if(ok&&attachReview())return this.refresh(context,force);}catch{/* Keep the private view closed. */}
+   if(reviewTarget?.firstChild)reviewTarget.firstChild.textContent='투자코치 저장 화면을 불러오지 못했습니다. 다시 조회해 주세요.';
+   return {dataState:'unavailable'};
+  }).finally(()=>{if(pendingAttach===request)pendingAttach=null;});
+  return request.promise;
+ }
+if(!current()){panel.invalidate();return {dataState:'unavailable'}}const requestedPanel=panel;reviewTiming?.end('cancelled');
  const metric=root.MYInvestWebPerformance?.reportStart?.('coach','saved-review');reviewTiming=metric;
  if(requestedPanel.isReady())metric?.mark('firstDisplayMs');
  let pending;try{pending=force?requestedPanel.refresh():requestedPanel.refreshIfNeeded();}
@@ -347,7 +411,8 @@ else root.DashboardPages.register('coach',()=>{const legacy=create();let panel=n
   const ready=requestedPanel.isReady();if(ready)metric?.mark('firstDisplayMs');
   metric?.mark('finalDomMs');metric?.end(ready?'ready':'unavailable');
   return {dataState:ready?'ready':'unavailable'};
- }).catch(error=>{metric?.end(current()?'failed':'cancelled');throw error;}).finally(()=>{if(reviewTiming===metric)reviewTiming=null});},resume(){if(!panel)return legacy.resume();if(!current()){panel.invalidate();return {dataState:'unavailable'}}// Resume checks cached validity only; never forces an extra read.
- return {dataState:panel.isReady()?'ready':'unavailable'};},unmount(){active=false;reviewTiming?.end('cancelled');reviewTiming=null;if(panel){lifecycle(false);panel.unmount();panel=null;}else legacy.unmount();ctx=host=scope=null;},getStatus(){return panel?{status:panel.isReady()?'ready':'unavailable'}:legacy.getStatus()}};
+ }).catch(error=>{metric?.end(current()?'failed':'cancelled');throw error;}).finally(()=>{if(reviewTiming===metric)reviewTiming=null});},resume(){if(!panel)return reviewTarget?{dataState:'unavailable'}:legacy.resume();if(!current()){panel.invalidate();return {dataState:'unavailable'}}// Resume checks cached validity only; never forces an extra read.
+ return {dataState:panel.isReady()?'ready':'unavailable'};},unmount(){active=false;cancelAttach();reviewTiming?.end('cancelled');reviewTiming=null;if(reviewTarget){lifecycle(false);panel?.unmount();panel=null;reviewTarget.replaceChildren();reviewTarget=null;}else legacy.unmount();ctx=host=scope=null;},getStatus(){return panel?{status:panel.isReady()?'ready':'unavailable'}:reviewTarget?{status:'unavailable'}:legacy.getStatus()}};
 });
+}
 })(globalThis);

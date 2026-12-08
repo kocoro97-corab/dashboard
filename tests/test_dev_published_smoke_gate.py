@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import json
 from pathlib import Path
@@ -47,6 +48,44 @@ class DevPublishedSmokeGate(unittest.TestCase):
         self.assertEqual(self.gate(pin), {
             'sourceCommit': self.sha, 'manifestSha256': pin, 'scriptCount': len(self.tags),
         })
+
+    def coach_fixture(self):
+        loader = 'js/page-invest-coach-v1.js'
+        optional = 'js/investment-review-panel-v1.js'
+        for path in (loader, optional):
+            (self.root / path).write_text('/* different synthetic asset: ' + path + ' */')
+        sri = 'sha256-' + base64.b64encode(hashlib.sha256(
+            (self.root / optional).read_bytes()).digest()).decode('ascii')
+        tag = (f'<script defer data-review-integrity="{sri}" '
+               f'src="{loader}?v=10-asset-timeout&dev={self.sha[:12]}"></script>')
+        return ''.join(self.tags), tag, sri, optional
+
+    def test_only_pinned_optional_coach_asset_is_admitted(self):
+        html, tag, sri, optional = self.coach_fixture()
+        pin = self.fixture(html + tag)
+        self.assertEqual(self.gate(pin)['scriptCount'], len(self.tags) + 1)
+        with self.assertRaisesRegex(ValueError, 'COACH_INTEGRITY_MISMATCH'):
+            self.gate(self.fixture(html + tag.replace(sri, 'sha256-' + 'A' * 43 + '=')))
+        pin = self.fixture(html + tag)
+        (self.root / optional).write_text('changed after pin')
+        with self.assertRaisesRegex(ValueError, 'FILE_DIGEST_MISMATCH'):
+            self.gate(pin)
+
+    def test_coach_attribute_does_not_admit_other_scripts_or_unpinned_asset(self):
+        html, tag, sri, optional = self.coach_fixture()
+        with self.assertRaisesRegex(ValueError, 'SCRIPT_FORMAT'):
+            self.gate(self.fixture(html + tag.replace('page-invest-coach-v1', 'page-stocks')))
+        with self.assertRaisesRegex(ValueError, 'COACH_INTEGRITY_FORMAT'):
+            self.gate(self.fixture(html + tag.replace(sri, 'sha384-invalid')))
+        naked = tag.replace(f' data-review-integrity="{sri}"', '')
+        with self.assertRaisesRegex(ValueError, 'SCRIPT_MANIFEST_MISMATCH'):
+            self.gate(self.fixture(html + naked + '<script>/* inline remains pinned */</script>'))
+        eager = f'<script defer src="{optional}?v=2-holding&dev={self.sha[:12]}"></script>'
+        with self.assertRaisesRegex(ValueError, 'COACH_LAZY_EAGER_CONFLICT'):
+            self.gate(self.fixture(html + tag + eager))
+        (self.root / optional).unlink()
+        with self.assertRaisesRegex(ValueError, 'FILE_NOT_PINNED'):
+            self.gate(self.fixture(html + tag))
 
     def test_pins_required_and_separate_from_artifact(self):
         pin = self.fixture()

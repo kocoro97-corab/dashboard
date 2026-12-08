@@ -2,6 +2,7 @@
 Never copy GAS, credentials, private configurations, source backups or CI files.
 """
 import argparse
+import base64
 import hashlib
 import json
 from pathlib import Path
@@ -131,10 +132,24 @@ def build(output, root=ROOT, relay_endpoint=None, *, use_public_config=True, pub
     if text.count(auth_anchor) != 1:
         raise ValueError('DEV_AUTH_ANCHOR_CHANGED')
     text = text.replace(auth_anchor, auth_anchor + '\n<script defer src="js/dev_session.js?v=1"></script>')
+    # The optional private view remains a public JS asset, but is fetched only
+    # after an eligible coach route opens. The production HTML is untouched.
+    review_file = 'investment-review-panel-v1.js'
+    eager_review = '<script defer src="js/' + review_file + '?v=2-holding"></script>'
+    coach_tag = re.compile(r'<script defer src="js/page-invest-coach-v1\.js\?[^" ]+"></script>')
+    if text.count(eager_review) != 1 or len(coach_tag.findall(text)) != 1:
+        raise ValueError('DEV_COACH_ASSET_MARKER_CHANGED')
+    review_path = root / 'js' / review_file
+    if review_path.is_symlink():
+        raise ValueError('DEV_ASSET_SYMLINK')
+    review_sri = base64.b64encode(hashlib.sha256(review_path.read_bytes()).digest()).decode('ascii')
+    text = coach_tag.sub(lambda m: m[0].replace('<script defer ', '<script defer data-review-integrity="sha256-'+review_sri+'" ', 1),
+                         text.replace(eager_review+'\n', ''))
     text = re.sub(r'(src="js/[^"?]+\?[^" ]+)(")', lambda m: m[1] + '&dev=' + revision[:12] + m[2], text)
     (output / 'index.html').write_text(text)
     assets = {'js': set(re.findall(r'src="js/([A-Za-z0-9_-]+\.js)', text)),
               'css': set(re.findall(r'href="css/([A-Za-z0-9_-]+\.css)', text))}
+    assets['js'].add(review_file)
     for folder, names in assets.items():
         target = output / folder
         target.mkdir()
