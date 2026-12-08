@@ -172,6 +172,10 @@
       if(unavailable)setStatus('unavailable',reportStatus(name));
       else setStatus(degraded?'degraded':'ready',degraded?'화면 표시됨 · 일부 최신 자료 미수신 · 이전 자료는 수신 시각 확인':'갱신 요청 완료 · 각 영역의 수신 상태 확인');
       if(!degraded&&!unavailable)root.DevelopmentDiagnostics?.pageResult(name,'ready');
+      // The foreground hold is still active. Reuse the same cycle so a manual
+      // refresh or cooldown recovery cannot reset the background retry budget.
+      if(!privateReport(name)&&(!degraded||['home','market'].includes(name)))
+        idlePrefetch?.schedule(name,{partial:degraded,preserve:true});
     }).catch(()=>{
       const owns=ownsStatus();
       root.MYInvestWebPerformance?.finish(measure,owns?'failed':'cancelled');
