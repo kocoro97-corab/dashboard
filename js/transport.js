@@ -214,11 +214,16 @@
     if(options.sharedPublic===true&&!sharedPublic||options[sharedSavedKey]===true&&!sharedSaved)throw failure('RELAY_CONFIG_INVALID');
     const accountRead=options.sessionAccountRead===true,accountGeneration=accountEpoch,investmentRevision=c.investmentReadRevision;
     const current=()=>(accountRead?accountGeneration===accountEpoch&&accountSession(c):sharedPublic||sharedSaved?sharedGeneration===sharedEpoch:generation===epoch&&route===root.location?.hash)&&c===root.MYINVEST_TRANSPORT_CONFIG&&c.endpoint===primaryEndpoint&&c.mode==='relay'&&c.devAccessCode===access&&(!investmentAction(data.action)||investmentReadAllowed(c)&&c.investmentReadRevision===investmentRevision)&&(!savedRead||savedReadAllowed(c))&&(!sharedSaved||root.document?.hidden!==true)&&!options.signal?.aborted&&(token==null||token===(typeof LS==='function'?LS('invest_session_token'):null));
+    const diagnosticFamily=({publicFetch:'public',nhQuotes:'nh',krxSavedClose:'krx',privateMorningBriefing:'briefing'})[data.action];
     const send=()=>{
+      let observedHttp=null, readingBody=false;
       const controller=queued&&typeof root.AbortController==='function'?new root.AbortController():null;
       const timer=controller&&root.setTimeout?root.setTimeout(()=>controller.abort(),35000):null;
       return root.fetch(endpoint,{method:'POST',headers,body:JSON.stringify(data),credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:savedRead?'no-referrer':'strict-origin-when-cross-origin',signal:queued?controller?.signal:options.signal}).then(async response=>{
-      if(queued&&typeof response.arrayBuffer==='function'&&typeof response.clone==='function')await response.clone().arrayBuffer();
+      observedHttp=response.status;
+      if(queued&&typeof response.arrayBuffer==='function'&&typeof response.clone==='function'){
+        readingBody=true;await response.clone().arrayBuffer();readingBody=false;
+      }
       if(queued&&[429,503].includes(response.status)&&typeof response.clone==='function'){
         try{noteBusyResponse(response,await response.clone().json())}catch{}
       }
@@ -227,6 +232,13 @@
       if(c.persistentRelay===true&&['saveExternalHoldings','restoreExternalHoldings','saveExternalAccounts'].includes(data.action)){let result;try{result=await response.clone().json()}catch{throw failure('RELAY_WRITE_OUTCOME_UNKNOWN')}if(!result||typeof result.success!=='boolean')throw failure('RELAY_WRITE_OUTCOME_UNKNOWN')}
       return response;
     }).catch(error=>{
+      // Observe the browser's boundary only; no inference about the upstream.
+      if(c.devSession===true&&queued&&diagnosticFamily&&current()&&
+         (observedHttp===null||readingBody)&&!['SESSION_CHANGED','READ_CANCELLED'].includes(error?.code)){
+        try{root.DevelopmentDiagnostics?.note?.({source:'transport',layer:'browser',
+          code:error?.name==='AbortError'?'READ_TIMEOUT':'FRONTEND_NETWORK',http:observedHttp,
+          context:diagnosticFamily+(observedHttp===null?'/relay-no-response':'/relay-body-interrupted')});}catch{}
+      }
       if(root.ReadStatus&&(!queued||current())&&payload.token===(typeof LS==='function'?LS('invest_session_token'):null)&&['nhAccounts','nhQuotes','nhExternalQuotes','externalHoldings','externalHistory','externalAccounts'].includes(data.action))root.ReadStatus.note(error,{scope:data.action==='nhQuotes'?'public':'account',key:'account:'+data.action});
       if(['register','changePassword','approveUser','saveExternalHoldings','restoreExternalHoldings','saveExternalAccounts'].includes(data.action))throw failure('RELAY_WRITE_OUTCOME_UNKNOWN');
       throw error;

@@ -51,3 +51,19 @@ test('private capability probe cannot replay credentials or use a caller-selecte
  assert.throws(()=>f.api.post({action:'appVersion'},{privateBriefingProbe:true}),e=>e.code==='RELAY_CONFIG_INVALID');
  assert.equal(f.calls.length,1);
 });
+
+test('development transport separates pre-response rejection and interrupted body without raw data',async()=>{
+ const endpoint='https://myinvest-v2-dev-relay.kocoro97.workers.dev/api';
+ const f=setup({mode:'relay',endpoint,devSession:true,persistentRelay:true,publicMarket:true}),rows=[];
+ f.ctx.location=new URL('https://kocoro97-corab.github.io/dashboard-v2-dev/#/home');
+ f.ctx.AppRouter={validHash:hash=>hash==='#/home'};
+ f.ctx.MYINVEST_PERSISTENT_RELAY={endpoint};f.ctx.DevelopmentDiagnostics={note:x=>rows.push(x)};
+ const input={action:'publicFetch',url:'https://polling.finance.naver.com/api/realtime/domestic/index/KOSPI',token:'a'.repeat(64)};
+ f.ctx.fetch=async()=>{throw new TypeError('private-canary')};
+ await assert.rejects(f.api.post(input),/private-canary/);
+ f.ctx.fetch=async()=>({status:200,arrayBuffer:async()=>{},clone:()=>({arrayBuffer:async()=>{throw new TypeError('private-body')}})});
+ await assert.rejects(f.api.post(input),/private-body/);
+ assert.deepEqual(JSON.parse(JSON.stringify(rows)),[
+ {source:'transport',layer:'browser',code:'FRONTEND_NETWORK',http:null,context:'public/relay-no-response'},
+ {source:'transport',layer:'browser',code:'FRONTEND_NETWORK',http:200,context:'public/relay-body-interrupted'}]);
+});

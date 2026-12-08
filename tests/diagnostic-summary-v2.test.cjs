@@ -29,3 +29,12 @@ test('public background counters classify retry and rate limits without leaking 
  assert.equal(publicBackground(x,false),null);assert.equal(publicBackground(null,true),null);
  assert.equal(publicBackground({irrelevant:5},true),null);
 });
+
+test('transport stage is allowlisted and clears on session change',()=>{
+ let token='one';const h=create({token:()=>token,now:()=>now});
+ h.note({source:'transport',layer:'browser',context:'public/relay-body-interrupted',http:200,code:'FRONTEND_NETWORK',raw:'PRIVATE_CANARY'});
+ h.note({source:'transport',layer:'browser',context:'PRIVATE_CANARY',code:'FRONTEND_NETWORK'});
+ let d=h.snapshot();assert.equal(d.issues[0].context,'public/relay-body-interrupted');assert.equal(d.issues[1].context,null);
+ assert.ok(!JSON.stringify(d).includes('PRIVATE_CANARY'));
+ token='two';assert.equal(h.snapshot().issues.length,0);
+});
