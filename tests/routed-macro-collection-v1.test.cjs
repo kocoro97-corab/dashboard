@@ -35,3 +35,22 @@ test('unverified or wrong comparison remains reference only, not a native lease'
 test('FX and continuous futures independently verified comparisons survive storage and scoped gateway',async t=>{const adapter={read:async r=>({...r,price:100,observedAt:1000000,observationVerified:true,previousClose:98,previousCloseVerified:true})};const f=fixture(t,{a:adapter,b:adapter});f.input.group='fxFutures';f.input.targets=[{...f.target,kind:'fx',venue:'FX',listing:'USD-KRW',basis:'FX:spot:USD:KRW',previousCloseAt:800000},{...f.target,kind:'future',listing:'KOSPI200',basis:'FUTURE:continuous:verifiedRoll',previousCloseAt:800000}];assert.ok((await f.run()).results.every(r=>r.status==='published'));const {gateway,request}=require('./saved-gateway-helpers.cjs');const h=gateway(f.s,f.now,f.input,{resolveScope:async()=>({input:f.input,validUntil:f.now()+12000})});const rows=(await (await h(request('fxFutures'))).json()).data.items;assert.equal(rows.length,2);for(const row of rows){assert.equal(row.data.previousClose,98);assert.equal(row.data.nativeUntil,1012000);}f.input.targets[0].previousCloseAt=700000;const next=(await (await h(request('fxFutures'))).json()).data.items;assert.equal(next[0].data.nativeUntil,undefined);assert.equal(next[1].data.nativeUntil,1012000);assert.equal(await f.used(),2);});
 test('AB42 server session lease is opt-in, bounded by scope and observation; stale/denied/incomplete are not leased',async t=>{const f=fixture(t,{a:{read:async r=>({...r,price:100,observedAt:1000000,observationVerified:true,previousClose:98,previousCloseVerified:true})}});f.target.previousCloseAt=800000;await f.run();const {gateway,request}=require('./saved-gateway-helpers.cjs');const get=async(over={})=>(await (await gateway(f.s,f.now,f.input,over)(request('indices'))).json());assert.equal((await get()).reuseUntil,undefined);assert.equal((await get({allowSessionReuse:true})).reuseUntil,1030000);assert.equal((await get({allowSessionReuse:true,resolveScope:async()=>({input:f.input,validUntil:f.now()+7000})})).reuseUntil,1007000);assert.equal((await get({allowSessionReuse:true,authorizeView:async()=>false})).reuseUntil,undefined);f.advance(55000);assert.equal((await get({allowSessionReuse:true})).reuseUntil,1060000);f.advance(5000);assert.equal((await get({allowSessionReuse:true})).reuseUntil,undefined);assert.equal(await f.used(),1);});
 test('AB57 KR closed while US open: independent calls and session boundaries; no re-fetch of KR saved values',async t=>{const f=fixture(t);assert.equal(status(await f.run()),'published');const us={...f.target,market:'US',venue:'NYSE',currency:'USD',listing:'SPX',sessionId:'us-day1',start:1000000,end:9000000};f.advance(1);f.target.end=f.now();const kr=await f.run();assert.equal(status(kr),'session-hold');assert.equal(kr.results[0].display.fresh,false);const usInput={market:'US',group:'index',targets:[us]};assert.equal(status(await f.runtime.macroTick(usInput)),'published');assert.equal(status(await f.runtime.macroTick(usInput)),'reuse');assert.equal(await f.used(),2);assert.equal(f.calls.length,2);});
+
+test('scheduled index publisher writes the two exact lower-case regular-session readback keys',async t=>{
+ const {snapshotKey}=require('../server/routed-macro-collection-v1.cjs');
+ const f=fixture(t);const targets=['KOSPI','KOSDAQ'].map(x=>({...f.target,session:'regular',listing:'KRX:'+x}));
+ const keys=[
+  'routed-macro-v1:e461e4f526f5c1c3e1830217b3038a62ca71e3a373e78b85e01e78d1e2eda04e',
+  'routed-macro-v1:c1daf75eb1935046aa1e5c560815d01995eb23e1a1244fdbc4779e8e33565f4c'];
+ const input={...f.input,targets};const first=await f.runtime.macroTick(input);
+ assert.deepEqual(first.results.map(r=>r.status),['published','published']);
+ assert.deepEqual(targets.map(snapshotKey),keys);
+ for(const [i,target] of targets.entries()){
+  const saved=await f.s.transaction(tx=>tx.get(keys[i]));
+  assert.equal(saved.listing,target.listing);assert.equal(saved.session,'regular');
+  assert.equal(saved.storedAt,f.now());assert.equal(saved.verified,true);
+ }
+ const second=await f.runtime.macroTick(input);
+ assert.deepEqual(second.results.map(r=>r.status),['reuse','reuse']);
+ assert.equal(await f.used(),2);
+});

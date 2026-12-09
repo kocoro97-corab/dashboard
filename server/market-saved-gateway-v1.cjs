@@ -18,7 +18,7 @@ const list=(x,max)=>Array.isArray(x)&&x.length<=max;
 const validTime=x=>Number.isSafeInteger(x)&&x>=0;
 const token=x=>typeof x==='string'&&x.length>0&&x.length<=2048&&!/[\x00-\x20\x7f]/.test(x);
 const pick=(x,keys)=>Object.fromEntries(keys.filter(k=>Object.hasOwn(x,k)).map(k=>[k,x[k]]));
-async function readBody(req){const len=req.headers.get('Content-Length');if(len!==null&&(!/^\d+$/.test(len)||Number(len)>MAX_BODY))throw Error();if(!req.body)throw Error();const rd=req.body.getReader(),parts=[];let n=0;try{while(true){const {done,value}=await rd.read();if(done)break;n+=value.byteLength;if(n>MAX_BODY){void rd.cancel().catch(()=>{});throw Error();}parts.push(Buffer.from(value));}return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(parts)));}finally{rd.releaseLock();}}
+async function readBody(req){const len=req.headers.get('Content-Length');if(len!==null&&(!/^\d+$/.test(len)||Number(len)>MAX_BODY))throw Error();if(!req.body)throw Error();const rd=req.body.getReader(),parts=[];let n=0;try{while(true){const {done,value}=await rd.read();if(done)break;n+=value.byteLength;if(n>MAX_BODY){void rd.cancel().catch(()=>{});throw Error();}parts.push(value);}const bytes=new Uint8Array(n);let at=0;for(const part of parts){bytes.set(part,at);at+=part.byteLength;}return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}finally{rd.releaseLock();}}
 function valid(p){return exact(p,periodic.includes(p?.dataset)?['action','token','dataset','market','period']:['action','token','dataset','market'])&&p.action==='marketSavedV1'&&token(p.token)&&datasets.includes(p.dataset)&&['KR','US'].includes(p.market)&&(!periodic.includes(p.dataset)||[1,5,20,60].includes(p.period));}
 function createSavedGateway({storage,endpoint,origin,authenticate,resolveScope,authorizeView,strategy,allowSessionReuse=false,now=Date.now}={}){
  const ep=new URL(endpoint),org=new URL(origin);if(ep.protocol!=='https:'||ep.username||ep.password||ep.search||ep.hash||ep.pathname!=='/api/market-saved-v1'||org.protocol!=='https:'||org.origin!==origin||typeof storage?.transaction!=='function'||![authenticate,resolveScope,authorizeView,now].every(f=>typeof f==='function'))throw Error('SAVED_GATEWAY_CONFIG');
@@ -45,7 +45,11 @@ function createSavedGateway({storage,endpoint,origin,authenticate,resolveScope,a
    }
    case 'indices':case 'fxFutures':{
     ok(list(input?.targets,100)&&input.targets.every(t=>t.market===q.market&&(q.dataset==='indices'?t.kind==='index':['fx','future'].includes(t.kind))));
-    const seen=new Set();const items=[];for(const t of input.targets){if(signal.aborted)return null;const id=JSON.stringify([t.kind,t.market,t.venue,t.listing,t.currency,t.session,t.basis]);ok(!seen.has(id));seen.add(id);const d=await readMacro(ro,t,{now,foreground:true});items.push({target:pick(t,['kind','market','venue','listing','currency','session','basis','sessionId','previousCloseAt']),data:d?{...pick(d,['price','observedAt','receivedAt','provider','fresh','previousClose','previousCloseAt','previousCloseVerified']),...(d.fresh===true&&d.previousCloseVerified===true?{nativeUntil:Math.min(d.observedAt+60000,t.end,t.validUntil)}:{})}:null});}return {items,partial:items.length===0||items.some(r=>!r.data?.fresh)};
+    const seen=new Set();const items=[];for(const t of input.targets){if(signal.aborted)return null;const id=JSON.stringify([t.kind,t.market,t.venue,t.listing,t.currency,t.session,t.basis]);ok(!seen.has(id));seen.add(id);const d=await readMacro(ro,t,{now,foreground:true,allowPriorDisplay:true});
+     const target=pick(t,['kind','market','venue','listing','currency','session','basis','sessionId','previousCloseAt']);
+     if(target.kind==='index'&&target.session==='regular')target.session='REGULAR';
+     if(d?.historicalReference===true){target.sessionId=d.sessionId;delete target.previousCloseAt;}
+     items.push({target,data:d?{...pick(d,['price','observedAt','receivedAt','storedAt','tradingDay','provider','fresh','previousClose','previousCloseAt','previousCloseVerified','historicalReference']),...(d.historicalReference===true?{displayUntil:Math.min(now()+30000,t.validUntil)}:{}),...(d.fresh===true&&d.previousCloseVerified===true?{nativeUntil:Math.min(d.observedAt+60000,t.end,t.validUntil)}:{})}:null});}return {items,partial:items.length===0||items.some(r=>!r.data?.fresh)};
    }
    case 'news': {
     ok(list(input?.targets,20)&&input.targets.every(t=>t.market===q.market||t.market==='GLOBAL'));
@@ -82,14 +86,16 @@ function createSavedGateway({storage,endpoint,origin,authenticate,resolveScope,a
    // dependencies in trusted host after the read; no token or scope keys returned.
    if(scope.validUntil<=now()||await authorizeView(subject,q,{input:structuredClone(scope.input),data:structuredClone(d),signal:req.signal})!==true||scope.validUntil<=now()||d?.expiresAt!==undefined&&d.expiresAt<=now())return error(403,'SCOPE_DENIED');
    if(req.signal.aborted)return error(400,'REQUEST_CANCELLED');
-   if(['indices','fxFutures','quotes'].includes(q.dataset)&&d)for(const row of d.items){if(row.data?.nativeUntil!==undefined)row.data.nativeUntil=Math.min(row.data.nativeUntil,scope.validUntil);}
+   if(['indices','fxFutures','quotes'].includes(q.dataset)&&d)for(const row of d.items){if(row.data?.nativeUntil!==undefined)row.data.nativeUntil=Math.min(row.data.nativeUntil,scope.validUntil);if(row.data?.displayUntil!==undefined)row.data.displayUntil=Math.min(row.data.displayUntil,scope.validUntil);}
    // Explicit host opt-in only after authorization; short, absolute lease, never
    // extended on a browser cache hit. Incomplete or unverifiable data is not leased.
    const leaseNow=now();let reuseUntil=null;
    if(allowSessionReuse===true&&['indices','fxFutures','quotes'].includes(q.dataset)&&d?.partial===false&&d.items.length&&d.items.every(r=>r.data?.fresh===true&&r.data.previousCloseVerified===true&&typeof r.data.provider==='string'&&!/^nh(?:$|[-_])/i.test(r.data.provider)&&validTime(r.data.nativeUntil)&&r.data.nativeUntil>leaseNow)){
     const until=Math.min(scope.validUntil,leaseNow+30000,...d.items.map(r=>r.data.nativeUntil));if(until>leaseNow)reuseUntil=until;
    }
-   const result={...(reuseUntil===null?{}:{reuseUntil}),success:true,status:d===null?'not-ready':'saved-reference',canonical:false,...q,data:d};const wire=JSON.stringify(result);if(Buffer.byteLength(wire)>MAX_REPLY)return error(503,'SAVED_RESPONSE_LIMIT');return new Response(wire,{status:200,headers});
+   const refs=q.dataset==='indices'&&d?.items?.length&&d.items.every(r=>r.data?.historicalReference===true&&r.data.fresh===false&&r.data.displayUntil>leaseNow);
+   const referenceReuseUntil=allowSessionReuse===true&&refs?Math.min(scope.validUntil,...d.items.map(r=>r.data.displayUntil)):null;
+   const result={...(referenceReuseUntil===null?{}:{referenceReuseUntil}),...(reuseUntil===null?{}:{reuseUntil}),success:true,status:d===null?'not-ready':'saved-reference',canonical:false,...q,data:d};const wire=JSON.stringify(result);if(new TextEncoder().encode(wire).byteLength>MAX_REPLY)return error(503,'SAVED_RESPONSE_LIMIT');return new Response(wire,{status:200,headers});
   }catch{return error(503,'SAVED_DATA_UNAVAILABLE');}
  };
 }

@@ -13,8 +13,7 @@ class Element extends EventTarget {
  click(){this.dispatchEvent(new Event('click'))}
 }
 const text=e=>e.textContent+e.children.map(text).join(' ');
-function fixture(){
- const wall=Date.parse('2026-12-07T08:39:00+09:00');
+function fixture(wall=Date.parse('2026-12-07T08:39:00+09:00')){
  let elapsed=0,token='a'.repeat(64),verified=true,count=0,timerId=0;
  const requests=[],events=new EventTarget(),doc=new EventTarget(),timers=new Map();
  Object.assign(doc,{hidden:false,visibilityState:'visible',createElement:t=>new Element(t)});
@@ -195,4 +194,62 @@ test('official close of the same day joins on Home to Market, while the old view
  await flush();assert.equal(wire.length,1);assert.equal(c.DashboardTransport.readState().sharedJoins,1);
  wire[0].resolve(new Response('{"success":true}'));assert.equal((await (await next).json()).success,true);
  c.location.hash='#/settings';assert.throws(()=>c.DashboardTransport.krxCloseRead(q),/SAVED_READ_UNAVAILABLE/);
+});
+
+test('Worker + local SQL saved KR indices reach both screens without an extra read or live-price overwrite',async()=>{
+ const {DatabaseSync}=require('node:sqlite');
+ const {createHash}=require('node:crypto');
+ const {createHandler}=await import('../relay/worker/worker.mjs');
+ const {snapshotKey}=require('../server/routed-macro-collection-v1.cjs');
+ const n=Date.now(),f=fixture(n),c=f.context,db=new DatabaseSync(':memory:');
+ const previous={verified:true,sessionId:'previous',tradingDay:'2026-12-04',start:n-180000,end:n-120000};
+ const targets=['KOSPI','KOSDAQ'].map(name=>({market:'KR',kind:'index',venue:'KRX',listing:'KRX:'+name,currency:'KRW',basis:'INDEX:price',session:'regular',
+  sessionId:'current',tradingDay:'2026-12-07',verified:true,start:n+60000,end:n+180000,validUntil:n+240000,scheduleObservedAt:n-1000,priorSession:previous}));
+ const provider='source-fixture',observedAt=previous.end-1000;
+ db.exec('CREATE TABLE public_market_index_observations_v1(snapshot_key TEXT PRIMARY KEY,payload TEXT,sha256 TEXT)');
+ for(const [i,t] of targets.entries()){
+  const raw=JSON.stringify({...t,sessionId:previous.sessionId,tradingDay:previous.tradingDay,provider,price:2000+i,
+   observedAt,receivedAt:observedAt+1,storedAt:observedAt+2});
+  db.prepare('INSERT INTO public_market_index_observations_v1 VALUES(?,?,?)').run(snapshotKey(t),raw,createHash('sha256').update(raw).digest('hex'));
+ }
+ const keys=[],calls=[],auth=[],leases=[];
+ const metadata={freshTestEnvironment:true,testEnvironment:'nh-staging',scriptHash:'a'.repeat(64),sheetHash:'b'.repeat(64),sourceDigest:'c'.repeat(64),gatewayVersion:2,storeEngine:'account-store-v2'};
+ const env={MYINVEST_ENABLED:'true',MYINVEST_GAS_URL:'https://script.google.com/macros/s/SYNTHETIC_ISOLATED/exec',
+  MYINVEST_PUBLIC_HOST:new URL(savedEp).hostname,MYINVEST_EXPECTED_METADATA:JSON.stringify(metadata),
+  MYINVEST_PUBLIC_MARKET:'true',MYINVEST_ACCOUNT_READS:'false',MYINVEST_EXTERNAL_STORE:'false',MYINVEST_SAVED_INDEX_READ:'true',
+  MYINVEST_SAVED_INDEX_SCOPE:JSON.stringify({targets,validUntil:n+240000,displayGrants:targets.map(t=>({listing:t.listing,market:'KR',provider,validUntil:n+25000,rightsRef:'fixture',displayAllowed:true}))}),
+  MARKET_D1:{prepare(sql){assert.match(sql,/^SELECT /);return {bind(k){return {async first(){keys.push(k);return db.prepare(sql.replace('?1','?')).get(k)??null;}}}}}},
+  GATE:{idFromName:k=>k,get:()=>({async fetch(url){const action=new URL(url).pathname;leases.push(action);return Response.json(action==='/acquire'?{lease:'fixture'}:{})}})}};
+ const handler=createHandler({fetcher:async()=>assert.fail('unexpected network provider request'),
+  gatewayFactory:()=>({verify:async()=>({...metadata,success:true}),post:async p=>{auth.push(p.action);assert.equal(p.token,c.LS());return {success:true,mustChangePassword:false};}})});
+ c.MYINVEST_TRANSPORT_CONFIG.publicMarket=true;
+ c.MYINVEST_MARKET_SAVED_CONFIG={enabled:true,profile:'krx-saved-index-only',endpoint:savedEp,
+  nativeIndexReuse:{enabled:true,providers:{[provider]:'N'},targets:Object.fromEntries(['^KS11','^KQ11'].map((symbol,i)=>[symbol,targets[i]]))}};
+ c.window=c;vm.runInContext(code('market-saved-panel-v1'),c);
+ let inFlight;
+ c.fetch=(url,options)=>{
+  assert.equal(url,savedEp);calls.push(JSON.parse(options.body).action);
+  return inFlight=handler(new Request(url,{...options,headers:{...options.headers,Origin:'https://kocoro97-corab.github.io','CF-Connecting-IP':'192.0.2.5'}}),env);
+ };
+ const api=c.MYInvestMarketSavedPanelV1,homeHost=new Element('section');
+ const h=api.mount(homeHost,'home');
+ await flush();assert.ok(inFlight);assert.equal((await inFlight).status,200);await flush();
+ assert.match(text(homeHost),/2000.*직전 저장 참고값/);assert.match(text(homeHost),/2001.*직전 저장 참고값/);
+ assert.equal(api.priorIndexForDisplay('^KS11')?.price,2000);
+ assert.equal(api.priorIndexForDisplay('^KQ11')?.price,2001);
+ assert.equal(api.useNativeIndex('^KS11',()=>assert.fail('previous close is not a live price')),false);
+ assert.equal(c.Q['^KS11'].p,1111);
+ h.destroy();
+ c.location.hash='#/market';
+ const marketHost=new Element('section'),m=api.mount(marketHost,'market');await flush();
+ assert.match(text(marketHost),/2000.*직전 저장 참고값/);
+ assert.equal(api.priorIndexForDisplay('^KQ11')?.price,2001);
+ assert.deepEqual(calls,['marketSavedV1']);
+ assert.deepEqual(keys.toSorted(),targets.map(snapshotKey).toSorted());
+ assert.deepEqual(auth,['sessionInfo','sessionInfo']);
+ assert.deepEqual(leases,['/acquire','/release']);
+ f.logout();
+ assert.equal(api.priorIndexForDisplay('^KQ11'),null);
+ assert.doesNotMatch(text(marketHost),/2000|2001/);
+ m.destroy();db.close();
 });

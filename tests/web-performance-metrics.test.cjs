@@ -114,3 +114,17 @@ console.log('Anonymous resource-count and browser-load diagnostics PASS');
  const abandoned=m.reportStart('coach','saved-review');
  m.clear();abandoned.mark('finalDomMs');abandoned.end('ready');assert.deepEqual(m.dataSnapshot(),[]);
 }
+
+// Deferral has no physical request, and arbitrary cancellation details are dropped.
+{
+ const m=require('../js/web-performance-metrics.js');m.clear();
+ m.begin('home','navigation');
+ m.marketRead('home','public_read').finish('deferred','SYNTHETIC_SECRET');
+ const active=m.marketRead('home','public_read');active.dispatch();active.finish('cancelled','route_change');
+ m.marketRead('home','public_read').finish('cancelled','SYNTHETIC_SECRET');
+ const [deferred,cancelled,unknown]=m.snapshot().marketReads;
+ assert.equal(deferred.physicalMs,null);assert.equal(deferred.outcome,'deferred');
+ assert.equal(cancelled.cancelReason,'route_change');
+ assert.equal(unknown.cancelReason,'unclassified');
+ assert.doesNotMatch(JSON.stringify(m.snapshot()),/SYNTHETIC_SECRET/);
+}
