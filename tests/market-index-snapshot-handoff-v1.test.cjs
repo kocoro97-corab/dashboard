@@ -1,0 +1,51 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict');
+const {createHash}=require('node:crypto');
+const {DatabaseSync}=require('node:sqlite');
+const {tick,snapshotKey}=require('../server/routed-macro-collection-v1.cjs');
+const {handoffIndexSnapshot}=require('../server/market-index-snapshot-handoff-v1.cjs');
+const {createMarketSavedD1Bridge,ROUTE,ORIGIN}=require('../relay/worker/market-saved-d1-bridge.cjs');
+const at=Date.parse('2026-12-09T10:00:00+09:00'), grant={storageAllowed:true,displayAllowed:true,validUntil:at+10000};
+function setup(t){
+ let n=at,reads=0,writes=0,calls=0;
+ const m=new Map(),db=new DatabaseSync(':memory:');
+ t.after(()=>db.close());
+ db.exec('CREATE TABLE public_market_index_observations_v1(snapshot_key TEXT PRIMARY KEY,payload TEXT,sha256 TEXT)');
+ const select=db.prepare('SELECT payload, sha256 FROM public_market_index_observations_v1 WHERE snapshot_key=?1');
+ const upsert=db.prepare('INSERT OR REPLACE INTO public_market_index_observations_v1 VALUES (?1,?2,?3)');
+ const put=(k,r)=>{writes++;upsert.run({1:k,2:r.payload,3:r.sha256});};
+ const storage={transaction:fn=>fn({get:k=>m.get(k),put:(k,v)=>m.set(k,v)})};
+ const project={transaction:async fn=>{db.exec('BEGIN IMMEDIATE');try{const res=await fn({get:k=>select.get({1:k}),put});db.exec('COMMIT');return res;}catch(e){db.exec('ROLLBACK');throw e;}}};
+ const target={kind:'index',market:'KR',listing:'KRX:KOSPI',venue:'KRX',currency:'KRW',basis:'INDEX:price',session:'regular',
+  sessionId:'fixture-day',verified:true,tradingDay:'2026-12-09',start:at-60000,end:at+10000000,validUntil:at+10000000,scheduleObservedAt:at-65000};
+ const now=()=>n,key=snapshotKey(target), run=opts=>handoffIndexSnapshot(target,{storage,project,now,authorize:async()=>grant,...opts});
+ const collect=()=>tick({market:'KR',group:'index',targets:[target]},{storage,now,router:{readMany:async rs=>{calls+=rs.length;return rs.map(request=>({request,status:'observation',provider:'fixture',value:{price:123,observedAt:n-5}}));}}});
+ const reader=createMarketSavedD1Bridge({env:{MYINVEST_SAVED_INDEX_READ:'true',MARKET_D1:{prepare(sql){
+  assert.match(sql,/^SELECT /);return{bind:k=>({first:()=>{reads++;return select.get({1:k});}})};}}},now,
+  authenticate:async()=> 'owner',resolveScope:async()=>({input:{targets:[target]},validUntil:n+20000}),authorizeView:async()=>true,authorizeRecord:async()=>true});
+ const req=()=>new Request(ROUTE,{method:'POST',headers:{Origin:ORIGIN,'Content-Type':'application/json'},body:JSON.stringify({market:'KR',dataset:'indices',action:'marketSavedV1',token:'a'.repeat(64)})});
+ return {target,key,collect,run,reader,req,put,m,advance:ms=>{n+=ms;},usage:()=>({reads,calls,writes})};
+}
+test('one existing collector receipt reaches exact D1 shape and authenticated gateway without a second provider call',async t=>{
+ const f=setup(t);assert.equal((await f.collect()).results[0].status,'published');
+ const staged=await f.run();assert.equal(staged.status,'published');assert.equal(staged.key,f.key);
+ const out=await (await f.reader(f.req())).json();assert.equal(out.data.items[0].data.price,123);
+ assert.equal(out.data.items[0].data.storedAt,at);assert.equal((await f.run()).status,'unchanged');
+ assert.deepEqual(f.usage(),{reads:1,calls:1,writes:1});
+});
+test('missing commit, expired or revoked rights and cancellation never publish',async t=>{
+ const f=setup(t);assert.equal((await f.run()).status,'source-not-verified');await f.collect();
+ assert.equal((await f.run({authorize:async()=>({...grant,storageAllowed:false})})).status,'rights-hold');
+ let checks=0;
+ assert.equal((await f.run({authorize:async()=>++checks===1?grant:null})).status,'rights-hold');
+ const c=new AbortController();c.abort();assert.equal((await f.run({signal:c.signal})).status,'cancelled');
+ assert.equal(f.usage().writes,0);
+});
+test('bad existing hash, older observations and unversioned corrections never overwrite',async t=>{
+ const f=setup(t);await f.collect();const committed=f.m.get(f.key);
+ f.put(f.key,{payload:'{}',sha256:'invalid'});assert.equal((await f.run()).status,'integrity-hold');
+ const put=(r)=>{const payload=JSON.stringify(r);f.put(f.key,{payload,sha256:createHash('sha256').update(payload).digest('hex')});};
+ put({...committed,observedAt:at});assert.equal((await f.run()).status,'older-observation');
+ put({...committed,price:1});assert.equal((await f.run()).status,'revision-hold');
+ assert.equal(f.usage().writes,3);
+});
