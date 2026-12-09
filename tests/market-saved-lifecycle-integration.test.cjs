@@ -203,6 +203,7 @@ test('Ordinary candidate: local writer, authenticated read and screen reuse; rep
  const {createIndexOrdinaryPlan}=require('../relay/worker/market-index-ordinary-plan.cjs');
  const {createHandler}=await import('../relay/worker/market-saved-review-worker.mjs');
  const {snapshotKey}=require('../server/routed-macro-collection-v1.cjs');
+ const {correlateIndexReadback}=require('../server/market-index-readback-evidence-v1.cjs');
  const n=Date.now(),f=fixture(n),c=f.context,db=new DatabaseSync(':memory:');
  const previous={verified:true,sessionId:'previous',tradingDay:'2026-12-04',start:n-180000,end:n-120000};
  const targets=['KOSPI','KOSDAQ'].map(name=>({market:'KR',kind:'index',venue:'KRX',listing:'KRX:'+name,currency:'KRW',basis:'INDEX:price',session:'regular',
@@ -210,7 +211,7 @@ test('Ordinary candidate: local writer, authenticated read and screen reuse; rep
  const provider='source-fixture',observedAt=previous.end-1000;
  db.exec('CREATE TABLE public_market_index_observations_v1(snapshot_key TEXT PRIMARY KEY,payload TEXT,sha256 TEXT)');
  t.after(()=>db.close());
- const keys=[],calls=[],auth=[],leases=[],writeKeys=[],expectedRows=new Map();
+ const keys=[],calls=[],auth=[],leases=[],writeKeys=[],expectedRows=new Map(),writerByKey=new Map(),rowsRead=new Map();
  const writeAt=previous.end-50;
  const writeDb={prepare(sql){return {bind(...args){return {
   async first(){return db.prepare(sql.replace('?1','?')).get(...args)??null;},
@@ -267,6 +268,7 @@ test('Ordinary candidate: local writer, authenticated read and screen reuse; rep
   assert.equal(createHash('sha256').update(row.payload).digest('hex'),receipt.items[0].sha256);
   assert.equal(JSON.parse(row.payload).price,committed.price);
   expectedRows.set(key,committed.price);
+  writerByKey.set(key,{writer:state,target});
  }
  assert.deepEqual(writeKeys,targets.map(snapshotKey));
  const metadata={freshTestEnvironment:true,testEnvironment:'nh-staging',scriptHash:'a'.repeat(64),sheetHash:'b'.repeat(64),sourceDigest:'c'.repeat(64),gatewayVersion:2,storeEngine:'account-store-v2'};
@@ -274,7 +276,7 @@ test('Ordinary candidate: local writer, authenticated read and screen reuse; rep
   MYINVEST_PUBLIC_HOST:new URL(savedEp).hostname,MYINVEST_EXPECTED_METADATA:JSON.stringify(metadata),
   MYINVEST_PUBLIC_MARKET:'true',MYINVEST_ACCOUNT_READS:'false',MYINVEST_EXTERNAL_STORE:'false',MYINVEST_SAVED_INDEX_READ:'true',
   MYINVEST_SAVED_INDEX_SCOPE:JSON.stringify({targets,validUntil:n+240000,displayGrants:targets.map(t=>({listing:t.listing,market:'KR',provider,validUntil:n+25000,rightsRef:'fixture',displayAllowed:true}))}),
-  MARKET_D1:{prepare(sql){assert.match(sql,/^SELECT /);return {bind(k){return {async first(){keys.push(k);return db.prepare(sql.replace('?1','?')).get(k)??null;}}}}}},
+  MARKET_D1:{prepare(sql){assert.match(sql,/^SELECT /);return {bind(k){return {async first(){keys.push(k);const row=db.prepare(sql.replace('?1','?')).get(k)??null;if(row)rowsRead.set(k,{key:k,...row});return row;}}}}}},
   GATE:{idFromName:k=>k,get:()=>({async fetch(url){const action=new URL(url).pathname;leases.push(action);return Response.json(action==='/acquire'?{lease:'fixture'}:{})}})}};
  const handler=createHandler({fetcher:async()=>assert.fail('unexpected network provider request'),
   gatewayFactory:()=>({verify:async()=>({...metadata,success:true}),post:async p=>{auth.push(p.action);assert.equal(p.token,c.LS());return {success:true,mustChangePassword:false};}})});
@@ -289,7 +291,23 @@ test('Ordinary candidate: local writer, authenticated read and screen reuse; rep
  };
  const api=c.MYInvestMarketSavedPanelV1,homeHost=new Element('section');
  const h=api.mount(homeHost,'home');
- await flush();assert.ok(inFlight);assert.equal((await inFlight).status,200);await flush();
+ await flush();assert.ok(inFlight);const firstResponse=await inFlight;assert.equal(firstResponse.status,200);
+ const firstView=await firstResponse.clone().json();await flush();
+ for(const [key,{writer,target}] of writerByKey){
+  const base={writer,target,httpStatus:firstResponse.status,view:firstView,snapshot:rowsRead.get(key),at:n};
+  const check=(change={})=>correlateIndexReadback({...base,...change});
+  assert.deepEqual(check(),{status:receiptOk?'MATCHED':'WRITER_RECEIPT_UNVERIFIED'});
+  assert.deepEqual(check({httpStatus:403}),{status:'AUTH_DENIED'});
+  if(!receiptOk)continue;
+  assert.deepEqual(check({target:{...target,tradingDay:'2026-12-03'}}),{status:'SCOPE_UNVERIFIED'});
+  assert.deepEqual(check({snapshot:{...base.snapshot,sha256:'0'.repeat(64)}}),{status:'INTEGRITY_UNVERIFIED'});
+  const row=JSON.parse(base.snapshot.payload);row.price++;
+  const payload=JSON.stringify(row),sha256=createHash('sha256').update(payload).digest('hex');
+  const replacement={...firstView,data:{...firstView.data,items:firstView.data.items.map(item=>
+   item.target.listing===target.listing?{...item,data:{...item.data,price:row.price}}:item)}};
+  assert.deepEqual(check({snapshot:{key,payload,sha256},view:replacement}),{status:'DIFFERENT_REVISION'});
+  assert.deepEqual(check({view:replacement}),{status:'DISPLAY_UNVERIFIED'});
+ }
  assert.match(text(homeHost),/2000.*직전 저장 참고값/);assert.match(text(homeHost),/2001.*직전 저장 참고값/);
  assert.equal(api.priorIndexForDisplay('^KS11')?.price,2000);
  assert.equal(api.priorIndexForDisplay('^KQ11')?.price,2001);
