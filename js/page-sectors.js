@@ -138,7 +138,7 @@ async function readSeries(ctx,symbol,signal,force=false){
  const url='https://query1.finance.yahoo.com/v8/finance/chart/'+encodeURIComponent(symbol)+'?interval=1d&range=1y';
  const receipts=root.MYInvestPublicOhlcvReceiptsV1,scope=receipts?.begin();
  const shared=!force&&scope?receipts.read(url):null;
- const raw=shared?.raw??await (ctx.seriesRead?ctx.seriesRead(url,{signal}):ctx.data.publicRead(url,{signal}));if(signal.aborted)throw readCancelled();if(!raw)throw Error('PUBLIC_DATA_UNAVAILABLE');
+ const raw=shared?.raw??await (ctx.seriesRead?ctx.seriesRead(url,{signal,dailyForce:force}):ctx.data.publicRead(url,{signal,dailyForce:force}));if(signal.aborted)throw readCancelled();if(!raw)throw Error('PUBLIC_DATA_UNAVAILABLE');
  const result=JSON.parse(raw)?.chart?.result?.[0],q=result?.indicators?.quote?.[0],times=result?.timestamp;
  if(!result||!q||!Array.isArray(times)||result.meta?.symbol!==symbol)throw Error('INVALID_CHART_IDENTITY');
  const domestic=['^KS11','^KQ11'].includes(symbol)||/\.(KS|KQ)$/.test(symbol),currency=result.meta?.currency,exchange=String(result.meta?.exchangeName||'');
@@ -411,7 +411,7 @@ function create(){
   const existing=analytics.get(key),hasRows=x=>Boolean(x?.rows?.length||x?.themes?.length);
   const timing=root.MYInvestWebPerformance?.dataStart(category==='industry'?'sectors':'themes',market,mode,
    {period:PERIODS[period],existingValid:hasRows(existing),requestedAt});
-  let outcome='failed',hasNewOutput=false,scheduledDeferral=false;
+  let outcome='failed',hasNewOutput=false,scheduledDeferral=false,stage='setup',reason=null;
   const visible=()=>current()&&keyFor()===viewKey;
   const panelMeter=()=>visible()&&detailSelection===null&&(viewKey===key||market==='US');
   const stamp=stage=>{if(panelMeter()&&timing?.analysisId!=null){
@@ -437,7 +437,7 @@ function create(){
    // subscribers or actual upstream invocations (recorded by the relay).
    const reason=reasonBySymbol.get(symbol)||'cold-or-unavailable';
    fallbackReads[reason]=(fallbackReads[reason]||0)+1;
-   return scope.data.publicRead(url,options);
+   return scope.data.publicRead(url,{...options,throwReadError:true});
   };
   context.data={...scope.data,publicRead:url=>scope.data.publicRead(url,{signal:controller.signal})};
   // Themes overlap. Force at most one physical read per exact symbol in
@@ -485,6 +485,13 @@ function create(){
   };
   try{
    draw();
+   if(market==='KR'&&category==='theme'&&!ranking().length){
+    stage='membership';
+    await reload({resume:false});
+    if(!current())return;
+    if(!ranking().length)throw Error('MEMBERSHIP_UNAVAILABLE');
+   }
+   stage='benchmark';
    if(closed){
     const displayed=await previewStore.readPreview(previewCriteria,{closedDisplay:true}).catch(()=>null);
     if(!current())return;
@@ -534,6 +541,7 @@ function create(){
    const base=ret(benchmark.bars,n);
    if(base===null)throw Error('BENCHMARK_HISTORY_MISSING');
    if(!current())return;
+   stage='constituents';
    const rows=[],failures=[],themes=[];
    // Publish each independently validated sample as it completes. A partial
    // panel is explicitly non-final and is never exported to strategy rankings.
@@ -606,6 +614,7 @@ function create(){
    }
    if(!current())return;
    outcome=rows.length||themes.length?failures.length?'partial':'ready':'failed';
+   if(outcome==='failed')reason='NO_VERIFIED_SAMPLE';
    if(outcome==='ready'&&restoredCount===0){
    if(category==='industry')root.InvestWorkflow?.registerThemes(rows.map((r,i)=>({kind:'industry',proxy:market==='US'?'ETF':null,market,name:r.name,rank:i+1,themeReturn:r.change,relativeStrength:r.relative,themeReceivedAt:Date.now(),observedAt:r.asof,benchmark:benchmarkSymbol,dataScope:market==='US'?'us_sector_etf':'kr_industry_sample',coveragePct:r.quality?.coverage==null?null:r.quality.coverage*100,stocks:r.v?[{symbol:r.symbol,name:r.name,market,stockReturn:r.change,stockRelativeStrength:r.relative}]:(r.sample||[]).map(x=>({symbol:x.symbol,name:x.name,market,stockReturn:x.change,stockRelativeStrength:x.relative}))})));else root.InvestWorkflow?.registerThemes(market==='US'?themes.sort((a,b)=>b.relative-a.relative).map((t,i)=>({name:t.name,market:'US',rank:i+1,strength:null,themeReturn:t.change,relativeStrength:t.relative,themeReceivedAt:Date.now(),observedAt:t.asof,benchmark:'SPY',dataScope:'us_theme_sample',coveragePct:t.quality?.coverage==null?null:t.quality.coverage*100,stocks:t.sample.map(r=>({symbol:r.symbol,name:r.name,market:'US',stockReturn:r.change,stockRelativeStrength:r.relative}))})):ranking().map((t,i)=>({name:t.name,market:'KR',rank:i+1,strength:t.sc,themeReturn:t.rate,themeReceivedAt:typeof THM_AT!=='undefined'?THM_AT:null,benchmark:'^KS11',dataScope:'kr_theme_daily',stocks:themeRows(t).map(r=>({symbol:r.code,name:r.name,market:'KR',stockReturn:safeNumber(r.rate)}))})));
    }
@@ -713,6 +722,7 @@ function create(){
     analytics.set(key,{...existing,terminalStatus:'stale'});fail('새 분석 결과 없음 · 기존 검증 결과를 표시합니다.');
    }
   }catch(e){if(current()){
+   outcome='failed';reason=e?.code||e?.message;
    if(hasRows(existing))analytics.set(key,{...existing,terminalStatus:'stale'});
    fail('시계열 수신 또는 검증 실패 · 일부 결과가 보이면 최종 순위가 아닙니다.');
   }}
@@ -720,7 +730,7 @@ function create(){
    const valid=current(),canStamp=panelMeter();
    if(marketJobs.get(market)===job){marketJobs.delete(market);analysisBusy=marketJobs.size>0}
    if(valid){
-    timing?.complete();draw();
+    if(outcome==='ready'||outcome==='partial')timing?.complete();draw();
     if(canStamp){
      view.dataset.restoredSeries=String(restoredCount);
      view.dataset.reusedPairs=String(mathematicsReused);
@@ -731,7 +741,7 @@ function create(){
     }
    }
    if(valid&&!scheduledDeferral&&outcome!=='ready')root.MYInvestPublicSectorEvidenceV1?.fail(previewCriteria);
-   timing?.end(!valid?'cancelled':outcome);
+   timing?.end(!valid?'cancelled':outcome,{stage,reason});
    release();
   }
  }

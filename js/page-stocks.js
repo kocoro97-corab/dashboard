@@ -53,8 +53,8 @@ async function publicAnalysis(sym,{signal,force=false}={}){
  if(shared)tech?.note?.('memoryRawHits');
  if(typeof getTxt==='function'){
   if(!raw)raw=scope&&receipts?.readDailyCoalesced?
-   await receipts.readDailyCoalesced(url,scope,{signal,force,loader:requestSignal=>getTxt(url,{signal:requestSignal})}):
-   await getTxt(url,{signal});
+   await receipts.readDailyCoalesced(url,scope,{signal,force,loader:requestSignal=>getTxt(url,{signal:requestSignal,dailyForce:force})}):
+   await getTxt(url,{signal,dailyForce:force});
   try{j=JSON.parse(raw)}catch{}
  }else j=await getJSON(url,{signal});
  const r=j?.chart?.result?.[0],q=r?.indicators?.quote?.[0],meta=r?.meta||{};

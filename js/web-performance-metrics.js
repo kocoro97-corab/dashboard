@@ -74,11 +74,16 @@ function dataStart(view,market,mode,options){
   first(){if(current()&&first===null)first=elapsed()},
   complete(){if(current()&&detailed&&complete===null)complete=elapsed()},
   finalDom(){if(current()&&detailed&&complete!==null&&dom===null)dom=elapsed()},
-  end(status){if(!current())return;ended=true;
+  end(status,detail){if(!current())return;ended=true;
+   const stage=['setup','membership','benchmark','constituents'].includes(detail?.stage)?detail.stage:null;
+   const reasons=['MEMBERSHIP_UNAVAILABLE','INDUSTRY_UNAVAILABLE','BENCHMARK_HISTORY_MISSING','NO_VERIFIED_SAMPLE',
+    'PUBLIC_DATA_UNAVAILABLE','INVALID_CHART_IDENTITY','CHART_CURRENCY_MISMATCH','CHART_OBSERVATION_REGRESSION',
+    'READ_COOLDOWN','READ_QUEUE_FULL','RELAY_BUSY','RELAY_RATE_LIMIT','RELAY_PUBLIC_FAILED','RELAY_PUBLIC_URL_DENIED','RELAY_UPSTREAM_NETWORK','AUTH_REQUIRED'];
+   const reason=status==='failed'&&stage?(reasons.includes(detail?.reason)?detail.reason:'UNCLASSIFIED_FAILURE'):null;
    dataRows.push({view,market,mode,firstMs:first,totalMs:elapsed(),status:['ready','partial','failed','stale','cancelled'].includes(status)?status:'failed',
     ...(detailed?{analysisId,period:options.period,existingValid:options.existingValid===true,
      refreshRequestedAtMs:Math.round(requestedAt),analysisStartedAtMs:Math.round(start),
-     firstNewValidMs:first,analysisCompleteMs:complete,finalDomMs:dom}:{})});
+     firstNewValidMs:first,analysisCompleteMs:complete,finalDomMs:dom,...(stage?{terminalStage:stage}:{}),...(reason?{failureReason:reason}:{})}:{})});
    if(dataRows.length>50)dataRows.shift();
   }
  });

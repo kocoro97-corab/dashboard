@@ -128,3 +128,15 @@ console.log('Anonymous resource-count and browser-load diagnostics PASS');
  assert.equal(unknown.cancelReason,'unclassified');
  assert.doesNotMatch(JSON.stringify(m.snapshot()),/SYNTHETIC_SECRET/);
 }
+
+P.clear();
+const failedStage=P.dataStart('themes','KR','swing',{period:5});
+failedStage.end('failed',{stage:'benchmark',reason:'READ_COOLDOWN'});
+const failedPrivate=P.dataStart('themes','KR','swing',{period:5});
+failedPrivate.end('failed',{stage:'constituents',reason:'SECRET-DETAIL-NEVER-EXPORTED'});
+const [firstFailure,secondFailure]=P.dataSnapshot();
+assert.equal(firstFailure.terminalStage,'benchmark');
+assert.equal(firstFailure.failureReason,'READ_COOLDOWN');
+assert.equal(firstFailure.analysisCompleteMs,null);
+assert.equal(secondFailure.failureReason,'UNCLASSIFIED_FAILURE');
+assert.ok(!JSON.stringify(P.dataSnapshot()).includes('SECRET-DETAIL'));
