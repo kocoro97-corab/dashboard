@@ -65,11 +65,15 @@ function build({snapshot,session,routes,data,relay,publicRows=[],now=Date.now(),
  const saved=samples.filter(r=>r.phase==='saved_lookup');
  return {schemaVersion:2,scope:'PASSIVE_CURRENT_SESSION_AND_PUBLIC_MEMORY',authenticated:auth,version:typeof version==='string'&&/^[a-f0-9]{12}$/.test(version)?version:null,generatedAt:time(now,now),groups,issueBuckets:[...buckets.values()],publicQuotes:quoteRows,performance:{lanes,savedLookups:{count:saved.length,cacheHits:saved.filter(r=>r.cacheHit===true).length,failed:saved.filter(r=>r.result==='failed').length,missing:saved.filter(r=>r.result==='missing').length,cancelled:saved.filter(r=>r.result==='cancelled').length},analysisSamples:timings.length,relayActive:auth?count(relay?.active):null,relayQueued:auth?count(relay?.queued):null},limitations:['NO_NEW_NETWORK_CALLS','NO_INDEPENDENT_DATA_ACCURACY_ATTESTATION','NO_SERVER_STORAGE_OR_CRON_ATTESTATION','NO_END_TO_END_PASS_FROM_ROUTE_READY','NO_ROOT_CAUSE_FROM_LAYER_BUCKET','FIXED_PUBLIC_SYMBOLS_ONLY'],networkCalls:0,credentialsIncluded:false,accountDataIncluded:false};
 }
-const WARM_FIELDS=['scheduled','started','completed','unavailable','failed','cancelled','skipped','reused','recentSkips','partialScheduled','rateLimited','followups'];
+const WARM_FIELDS=['scheduled','started','completed','partial','unavailable','failed','cancelled','skipped','reused','recentSkips','partialScheduled','rateLimited','followups'];
 function publicBackground(value,authenticated){
  if(authenticated!==true||!value||typeof value!=='object')return null;
  const view=Object.fromEntries(WARM_FIELDS.map(k=>[k,Object.hasOwn(value,k)?count(value[k]):null]));
- return Object.values(view).some(v=>v!==null)?view:null;
+ const terminal=Array.isArray(value.terminal)?value.terminal.slice(-16).filter(r=>
+  ['benchmark','stock','market-inputs'].includes(r?.kind)&&['KR','US'].includes(r.market)&&
+  ['completed','partial','unavailable','failed','cancelled','skipped','reused','rateLimited'].includes(r.outcome)&&count(r.elapsedMs)!==null
+ ).map(({kind,market,outcome,elapsedMs})=>({kind,market,outcome,elapsedMs,storage:'not_verified'})):[];
+ return Object.values(view).some(v=>v!==null)?{...view,...(terminal.length?{terminal}:{})}:null;
 }
 const api=Object.freeze({build,publicQuotes,publicBackground});
 if(typeof module==='object'&&module.exports)module.exports=api;else root.MYInvestDiagnosticSummaryV2=api;

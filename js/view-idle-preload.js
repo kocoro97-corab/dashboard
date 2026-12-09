@@ -23,9 +23,15 @@ function create({state,readState,load,loadAccount,later=(fn,ms)=>setTimeout(fn,m
  freshnessFor=(item,s,t)=>root.MYInvestDataFreshnessPolicyV1?.observationScope?.(item.market,t)??s.freshness??null,
  closedFor=(item,t)=>item.market==='KR'?root.MyInvestKrxSavedClosePanel?.sessionState?.(t)==='closed':!!root.MYInvestSectorClosedPreviewV1?.session?.('US',t)}){
  let timer=null,timerDue=null,run=null,ready=null,session=null,accountScope=null,accountJob=null,accountArmed=false,suspended=false;const holds=new Set(),recent=new Map();
- const counters=()=>({scheduled:0,started:0,completed:0,unavailable:0,failed:0,cancelled:0,skipped:0,reused:0,recentSkips:0,partialScheduled:0,rateLimited:0,followups:0});
- let observed=counters(),activeMetric=null;
- function outcome(metric,key){if(!metric||metric.ended)return;metric.ended=true;observed[key]++;}
+ const counters=()=>({scheduled:0,started:0,completed:0,partial:0,unavailable:0,failed:0,cancelled:0,skipped:0,reused:0,recentSkips:0,partialScheduled:0,rateLimited:0,followups:0});
+ let observed=counters(),activeMetric=null,terminal=[];
+ function outcome(metric,key){
+  if(!metric||metric.ended)return;
+  metric.ended=true;observed[key]++;
+  const elapsedMs=Math.max(0,Math.min(86400000,Math.round(now()-metric.started)));
+  terminal.push({kind:metric.kind,market:metric.market,outcome:key,elapsedMs,storage:'not_verified'});
+  if(terminal.length>16)terminal.shift();
+ }
  const authorized=s=>s?.enabled===true&&s.authenticated===true&&s.publicConnected===true&&!!s.scope;
  const valid=s=>authorized(s)&&s.visible===true;
  const same=(s,t)=>valid(s)&&t&&s.scope===t.scope&&s.page===t.page&&s.revision===t.revision;
@@ -33,7 +39,7 @@ function create({state,readState,load,loadAccount,later=(fn,ms)=>setTimeout(fn,m
  // Do not free the logical slot until the actual loader settles, even on abort.
  function stopWork(){stopTimer();if(run&&!run.signal.aborted){outcome(activeMetric,'cancelled');run.abort()}}
  function cancel(){stopWork();ready=null;holds.clear();accountArmed=false;suspended=false}
- function clear(){cancel();recent.clear();session=null;accountScope=null;observed=counters()}
+ function clear(){cancel();recent.clear();session=null;accountScope=null;observed=counters();terminal=[]}
  const key=item=>JSON.stringify([item.kind,item.market,item.symbol??null]);
  function candidates(s){
   const at=now();
@@ -64,7 +70,7 @@ function create({state,readState,load,loadAccount,later=(fn,ms)=>setTimeout(fn,m
   }
   const route=ready,next=candidates(s)[0];if(!next||next.due>now()){queue();return}
   const {item,k,window,failures}=next,controller=new AbortController();run=controller;
-  const metric={ended:false};activeMetric=metric;observed.started++;if(failures>0)observed.followups++;
+  const metric={ended:false,kind:item.kind,market:item.market,started:now()};activeMetric=metric;observed.started++;if(failures>0)observed.followups++;
   const current=()=>{const latest=state();return !controller.signal.aborted&&!suspended&&ready===route&&same(latest,route)&&freshnessFor(item,latest,now())===window&&rotationTargets(latest,route.partial).some(x=>key(x)===k)};
   const remember=v=>recent.set(k,{...v,item,window});
   function failed(kind){
@@ -78,14 +84,14 @@ function create({state,readState,load,loadAccount,later=(fn,ms)=>setTimeout(fn,m
    if(current()){
     if(result==='skipped'){outcome(metric,'skipped');remember({failures:0,done:true,due:now()+COOLDOWN[item.kind]})}
     else if(result===true){outcome(metric,reused?'reused':'completed');remember({failures:0,done:true,due:now()+COOLDOWN[item.kind]})}
-    else failed(result==='rate-limited'?'rateLimited':'unavailable');
+    else failed(result==='partial'?'partial':result==='rate-limited'?'rateLimited':'unavailable');
    }else outcome(metric,'cancelled');
   }catch(error){if(current())failed(error?.status===429||error?.code==='RELAY_RATE_LIMIT'?'rateLimited':'failed');else outcome(metric,'cancelled')}
   finally{if(run===controller){run=null;activeMetric=null;capacity()}}
  }
  function schedule(page,{partial=false}={}){
   const s=state();if(!authorized(s)||s.page!==page||!routes.has(page))return false;
-  if(session!==s.scope){stopWork();recent.clear();observed=counters();session=s.scope}
+  if(session!==s.scope){stopWork();recent.clear();observed=counters();terminal=[];session=s.scope}
   else if(ready&&(ready.page!==page||ready.revision!==s.revision||ready.partial!==(partial===true)))stopWork();
   observed.scheduled++;if(partial)observed.partialScheduled++;
   // Retain a live run on identical foreground notifications.
@@ -117,7 +123,7 @@ function create({state,readState,load,loadAccount,later=(fn,ms)=>setTimeout(fn,m
   const id={};holds.add(id);stopWork();
   return ()=>{if(holds.delete(id)&&!holds.size)capacity()};
  }
- return Object.freeze({schedule,hold,cancel,clear,suspend:()=>{suspended=true;stopWork()},resume:()=>{suspended=false;capacity()},armAccount,capacity,publicStats:()=>{const s=state();return s?.authenticated===true&&s.scope===session?{...observed}:null}});
+ return Object.freeze({schedule,hold,cancel,clear,suspend:()=>{suspended=true;stopWork()},resume:()=>{suspended=false;capacity()},armAccount,capacity,publicStats:()=>{const s=state();return s?.authenticated===true&&s.scope===session?{...observed,terminal:terminal.map(x=>({...x}))}:null}});
 }
 const api=Object.freeze({create,targets,rotationTargets});
 if(typeof module==='object'&&module.exports)module.exports=api;

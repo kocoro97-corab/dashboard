@@ -116,3 +116,21 @@ test('a successful saved-store response with no record is not a navigation or tr
  assert.equal(s.summary.home.failedCount,1);
  assert.equal(s.summary.market,undefined);
 });
+
+test('NH futures report fixed targets and distinguish queued cancellation from a relay header after consumer cancellation',async()=>{
+ const f=setup(),first=new AbortController(),second=new AbortController();
+ f.m.begin('market');
+ const data={action:'nhQuotes',token,items:[{k:'k3',t:'fut',c:'A01'},{k:'k4',t:'fut',c:'A06'}]};
+ const a=assert.rejects(f.t.post(data,{signal:first.signal}),{code:'READ_CANCELLED'});
+ const b=assert.rejects(f.t.post(data,{signal:second.signal}),{code:'READ_CANCELLED'});
+ await tick();assert.equal(f.requests.length,1);
+ f.time(5);second.abort();await b;
+ f.time(9);first.abort();await a;
+ assert.equal(f.t.readState().active,1);
+ f.time(16);f.requests[0].resolve(response(200));await tick();
+ const [queued,active]=plain(f.m.snapshot().marketReads);
+ assert.deepEqual(queued.futuresTargets,['k3','k4']);
+ assert.deepEqual([queued.physicalMs,queued.relayHttp,queued.consumerCancelMs],[null,null,5]);
+ assert.deepEqual([active.physicalMs,active.relayHeadersMs,active.relayHttp,active.consumerCancelMs],[16,16,200,9]);
+ assert.doesNotMatch(JSON.stringify([queued,active]),/https?:\/\/|a{64}/);
+});

@@ -1,8 +1,9 @@
 (function(root){'use strict';
 /* In-memory, anonymous UI latency measurement. Never sends or stores data. */
+const FUTURE_TARGETS=Object.freeze({nh:['k3','k4'],daum:['k3'],yahoo:['ES=F','NQ=F','YM=F','GC=F','CL=F','BZ=F']});
 const ALLOWED=new Set(['home','market','sectors','stocks','strategy','news','accounts','settings','diagnostics','coach','performance']);
 let now=()=>root.performance?.now?.()??Date.now();
-let serial=0,results=[],pending=new Map(),dataRows=[],marketRows=[],dataEpoch=0;
+let serial=0,results=[],pending=new Map(),dataRows=[],marketRows=[],futureRows=[],dataEpoch=0;
 function begin(page,phase='navigation'){
  if(!ALLOWED.has(page)||!['navigation','refresh','mount','saved_lookup'].includes(phase)||(phase==='saved_lookup'&&!['home','market'].includes(page)))return null;
  const token=++serial;
@@ -39,8 +40,8 @@ function snapshot(){
    cancelledCount:cancelled.length,cancelledMaxMs:cancelled.length?Math.max(...cancelled):null,
    failedCount:failed.length,...(['coach','performance'].includes(page)?{unavailableCount:pageItems.filter(x=>x.result==='unavailable').length}:{}),partialCount:partial.length,partialMaxMs:partial.length?Math.max(...partial.map(x=>x.elapsedMs)):null};
  }
- return {schemaVersion:1,scope:'UI route and DOM mount elapsed time, not API breakdown',samples:items,summary,mountSummary,marketReads:marketRows.map(row=>({...row})),
-  memoryOnly:true,networkCalls:0,containsPrivateFields:false};
+ return {schemaVersion:1,scope:'UI route and DOM mount elapsed time, not API breakdown',samples:items,summary,mountSummary,marketReads:marketRows.map(row=>({...row,...(row.futuresTargets?{futuresTargets:[...row.futuresTargets]}:{})})),
+  ...(futureRows.length?{futuresValidation:futureRows.map(row=>({...row}))}:{}),memoryOnly:true,networkCalls:0,containsPrivateFields:false};
 }
 // Navigation/Resource Timing provides local-browser evidence without exposing
 // resource URLs, query parameters, account state or any request payload.
@@ -89,7 +90,7 @@ function dataStart(view,market,mode,options){
  });
 }
 // Optional diagnostics only: no request URL, source code, headers or payload is accepted.
-function marketRead(page,kind,savedSampleId){
+function marketRead(page,kind,savedSampleId,meta){
  if(!['home','market'].includes(page)||!['public_read','nh_quote','krx_saved_close'].includes(kind))return null;
  const selected=pending.get(savedSampleId);
  const route=kind==='krx_saved_close'
@@ -97,20 +98,34 @@ function marketRead(page,kind,savedSampleId){
   :[...pending].reverse().find(([,sample])=>sample.page===page&&['navigation','refresh'].includes(sample.phase));
  if(!route)return null;
  const routeSampleId=route[0],epoch=dataEpoch,enqueued=now();
+ const allowed=Object.hasOwn(FUTURE_TARGETS,meta?.source)?FUTURE_TARGETS[meta.source]:null;
+ const scoped=allowed&&Array.isArray(meta.targets)&&meta.targets.length>0&&meta.targets.length<=allowed.length&&new Set(meta.targets).size===meta.targets.length&&meta.targets.every(id=>allowed.includes(id))&&
+  ((meta.source==='nh')===(kind==='nh_quote'))&&kind!=='krx_saved_close';
+ const future=scoped?{futuresSource:meta.source,futuresTargets:[...meta.targets],relayHeadersMs:null,relayHttp:null,consumerCancelMs:null}:null;
  let dispatched=null,done=false;
  const ms=(end,start)=>Math.max(0,Math.min(86400000,Math.round(end-start)));
  return Object.freeze({
   dispatch(){if(!done&&epoch===dataEpoch&&dispatched===null)dispatched=now()},
+  headers(status){if(future&&!done&&epoch===dataEpoch&&dispatched!==null&&future.relayHttp===null&&Number.isInteger(status)&&status>=100&&status<=599){future.relayHttp=status;future.relayHeadersMs=ms(now(),dispatched)}},
+  consumeCancel(){if(future&&!done&&epoch===dataEpoch&&future.consumerCancelMs===null)future.consumerCancelMs=ms(now(),enqueued)},
   finish(outcome,reason){
    if(done||epoch!==dataEpoch)return;
    done=true;
    if(!['response','http_error','transport_error','cancelled','deferred'].includes(outcome))return;
    const end=now();
-   marketRows.push({routeSampleId,page,kind,outcome,queueMs:ms(dispatched??end,enqueued),physicalMs:dispatched===null?null:ms(end,dispatched),
+   marketRows.push({routeSampleId,page,kind,outcome,queueMs:ms(dispatched??end,enqueued),physicalMs:dispatched===null?null:ms(end,dispatched),...(future??{}),
      ...(outcome==='cancelled'?{cancelReason:['consumer_abort','route_change','scope_invalidated'].includes(reason)?reason:'unclassified'}:{})});
    if(marketRows.length>50)marketRows.shift();
   }
  });
+}
+function futureValidation(page,source,target,outcome){
+ if(!['home','market'].includes(page)||!Object.hasOwn(FUTURE_TARGETS,source)||!FUTURE_TARGETS[source].includes(target)||
+    !['unverified_response','missing_payload','identity_mismatch','invalid_quote','invalid_contract','invalid_observation','validated','applied_memory','older_observation','display_only'].includes(outcome))return;
+ const route=[...pending].reverse().find(([,r])=>r.page===page&&['navigation','refresh'].includes(r.phase));
+ if(!route)return;
+ futureRows.push({routeSampleId:route[0],page,source,target,outcome});
+ if(futureRows.length>32)futureRows.shift();
 }
 function reportStart(view,kind){
  if(!['coach','performance'].includes(view)||!['local-snapshot','saved-review'].includes(kind))return null;
@@ -128,7 +143,7 @@ function reportStart(view,kind){
  }});
 }
 function dataSnapshot(){return dataRows.map(row=>({...row}))}
-function clear(){pending.clear();results=[];dataRows=[];marketRows=[];dataEpoch++}
-const api=Object.freeze({begin,finish,snapshot,browserSnapshot,dataStart,dataSnapshot,reportStart,marketRead,clear});
+function clear(){pending.clear();results=[];dataRows=[];marketRows=[];futureRows=[];dataEpoch++}
+const api=Object.freeze({begin,finish,snapshot,browserSnapshot,dataStart,dataSnapshot,reportStart,marketRead,futureValidation,clear});
 if(typeof module==='object'&&module.exports)module.exports=api;else root.MYInvestWebPerformance=api;
 })(globalThis);

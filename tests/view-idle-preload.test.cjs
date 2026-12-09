@@ -233,3 +233,13 @@ test('both markets use independent windows and closed markets do not recheck com
  assert.equal(calls.filter(x=>x.startsWith('KR:')).length,4);
  assert.equal(calls.filter(x=>x.startsWith('US:')).length,5);
 });
+
+test('background receipt distinguishes partial from completion and never claims storage',async()=>{
+ let callback,t=100;const s={page:'home',revision:1,scope:'fixture-secret',authenticated:true,publicConnected:true,visible:true,enabled:true,market:'KR',selection:{market:'KR',symbol:'005930'}};
+ const i=Idle.create({state:()=>s,readState:()=>({active:0,queued:0,backpressureMs:0}),load:async()=>{t+=12;return 'partial'},now:()=>t,later:fn=>{callback=fn;return 1},clearLater:()=>{}});
+ i.schedule('home');await callback();
+ const v=i.publicStats();assert.equal(v.completed,0);assert.equal(v.partial,1);
+ assert.deepEqual(v.terminal,[{kind:'benchmark',market:'KR',outcome:'partial',elapsedMs:12,storage:'not_verified'}]);
+ assert.doesNotMatch(JSON.stringify(v),/fixture-secret|005930/);
+ i.clear();assert.equal(i.publicStats(),null);
+});

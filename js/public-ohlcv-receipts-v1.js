@@ -128,6 +128,17 @@ function readDailyCoalesced(url,request,{signal,force=false,loader}={}){
  const symbol=decodeURIComponent(identify(url).encoded),market=/\.(KS|KQ)$|^\^K[QS]11$/.test(symbol)?'KR':'US';
  const valid=b=>current(b)&&b.buckets?.[market]&&b.buckets[market]===root.MYInvestDataFreshnessPolicyV1?.observationScope(market,Date.now());
  if(!valid(request))return Promise.reject(abort());
+ // The isolated relay already shares the physical flight. Give it each actual
+ // route consumer rather than serializing route handover behind an obsolete
+ // logical loader. The old route must still never publish or render.
+ if(root.DashboardTransport?.managesDailyPublicRead?.(url)===true)
+  return Promise.resolve().then(()=>{
+   if(signal?.aborted||!valid(request))throw abort();
+   return loader(signal);
+  }).then(raw=>{
+   if(signal?.aborted||!valid(request))throw abort();
+   return raw;
+  });
  let e=dailyPending.get(url);
  if(e&&(!valid(e.request)||e.controller.signal.aborted)){
   // Do not attach to a revoked flight. Wait for the previous logical loader;
