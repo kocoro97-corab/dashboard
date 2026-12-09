@@ -4,11 +4,12 @@
 import policy from './policy.json' with {type:'json'};
 import {createDedicatedDriveArchiveReader,createServiceAccountToken,validDedicatedAccount,safeArchiveDiagnostic} from './drive-archive.mjs';
 import {sheetsEnabled,createConfiguredArchiveReader} from './configured-archive-reader.mjs';
+import {multiEnabled,multiRequest,readMulti} from './worker-multi-binding.mjs';
 const ORIGIN='https://kocoro97-corab.github.io',TOKEN=/^[a-fA-F0-9]{64}$/,MAX_RESPONSE=2*1024*1024;
 const failure=(code,status=502)=>Object.assign(new Error(code),{code,status});
 const auth=new Set(policy.auth),reads=new Set(policy.reads),writes=new Set(policy.writes),privateReads=new Set(policy.privateReads||[]);
 const safeMessages=new Set(['로그인 정보 또는 계정 승인 상태를 확인하세요.','소유자 NH 계좌 잔고는 관리자만 조회할 수 있습니다.','12자 이상 비밀번호로 변경한 후 이용하세요.','로그인 시도가 많습니다. 15분 후 다시 시도하세요.','계정 정보가 변경됐습니다. 다시 로그인하세요.','다시 로그인하세요.']);
-const safeCode=new Set(['PRIVATE_BRIEFING_BAD_REQUEST','PRIVATE_BRIEFING_FORBIDDEN','PRIVATE_BRIEFING_NOT_CONFIGURED','PRIVATE_BRIEFING_NOT_FOUND','PRIVATE_BRIEFING_DUPLICATE_DATE','PRIVATE_BRIEFING_ARCHIVE_LIMIT','PRIVATE_BRIEFING_ARCHIVE_UNAVAILABLE','PRIVATE_BRIEFING_TOO_LARGE','PRIVATE_BRIEFING_READ_FAILED','AUTH_REQUIRED','STORE_CONFLICT','STORE_CONFIRM','STORE_INVALID','STORE_DUPLICATE','STORE_NOT_FOUND','STORE_SCHEMA','STORE_WRITE_FAILED','STORE_RECOVERY_REQUIRED','STORE_ACCOUNT_IN_USE','STORE_CATALOG_LIMIT','STORE_CLIENT_UPGRADE_REQUIRED']);
+const safeCode=new Set(['PRIVATE_BRIEFING_DUPLICATE_ID','PRIVATE_BRIEFING_INTEGRITY_FAILED','PRIVATE_BRIEFING_ARCHIVE_CHANGED','PRIVATE_BRIEFING_SESSION_CHANGED','PRIVATE_BRIEFING_AUTH_REQUIRED','PRIVATE_BRIEFING_TIMEOUT','PRIVATE_BRIEFING_BAD_REQUEST','PRIVATE_BRIEFING_FORBIDDEN','PRIVATE_BRIEFING_NOT_CONFIGURED','PRIVATE_BRIEFING_NOT_FOUND','PRIVATE_BRIEFING_DUPLICATE_DATE','PRIVATE_BRIEFING_ARCHIVE_LIMIT','PRIVATE_BRIEFING_ARCHIVE_UNAVAILABLE','PRIVATE_BRIEFING_TOO_LARGE','PRIVATE_BRIEFING_READ_FAILED','AUTH_REQUIRED','STORE_CONFLICT','STORE_CONFIRM','STORE_INVALID','STORE_DUPLICATE','STORE_NOT_FOUND','STORE_SCHEMA','STORE_WRITE_FAILED','STORE_RECOVERY_REQUIRED','STORE_ACCOUNT_IN_USE','STORE_CATALOG_LIMIT','STORE_CLIENT_UPGRADE_REQUIRED']);
 const publicCodes=new Set(["AUTH_REQUIRED", "DEV_PAGE_REQUIRED", "INVALID_CODES", "RELAY_ACCESS_CLOSED", "RELAY_BAD_REQUEST", "RELAY_BAD_RESPONSE", "RELAY_BUSY", "RELAY_CONFIG_INVALID", "RELAY_CONTENT_TYPE", "RELAY_GAS_ACCESS_REQUIRED", "RELAY_HTTPS_REQUIRED", "RELAY_ISOLATION_REQUIRED", "RELAY_METHOD_DENIED", "RELAY_NON_JSON", "RELAY_ORIGIN_DENIED", "RELAY_PATH_DENIED", "RELAY_PREFLIGHT_DENIED", "RELAY_PUBLIC_FAILED", "RELAY_PUBLIC_URL_DENIED", "RELAY_RATE_LIMIT", "RELAY_REDIRECT_DENIED", "RELAY_REQUEST_SIZE", "RELAY_RESPONSE_INVALID", "RELAY_RESPONSE_TOO_LARGE", "RELAY_SCOPE_BLOCKED", "RELAY_TARGET_MISMATCH", "RELAY_UPSTREAM_HTTP", "RELAY_UPSTREAM_NETWORK", "RELAY_WRITE_OUTCOME_UNKNOWN", "STORE_CONFIRM"]);
 function equalKeys(value,keys){return Object.keys(value).sort().join('|')===[...keys].sort().join('|')}
 export function configuration(env){
@@ -25,9 +26,9 @@ export function configuration(env){
  if(loginOwner&&(!dedicated||typeof env.MYINVEST_NEWS_OWNER_USER!=='string'||!/^[가-힣A-Za-z0-9][가-힣A-Za-z0-9_.@-]{1,63}$/.test(env.MYINVEST_NEWS_OWNER_USER)||env.MYINVEST_PUBLIC_MARKET!=='false'||env.MYINVEST_ACCOUNT_READS!=='false'||env.MYINVEST_EXTERNAL_STORE!=='false'))throw failure('RELAY_CONFIG_INVALID',503);
  if(env.MYINVEST_PRIVATE_BRIEFING_PROVIDER!==undefined&&!dedicated)throw failure('RELAY_CONFIG_INVALID',503);
  if(dedicated&&(env.MYINVEST_PRIVATE_BRIEFINGS!=='true'||!validDedicatedAccount(env.MYINVEST_NEWS_READER_EMAIL,env.MYINVEST_NEWS_READER_PEM,env.MYINVEST_NEWS_FOLDER_ID)))throw failure('RELAY_CONFIG_INVALID',503);
- try{sheetsEnabled(env,{dedicated,loginOwner})}catch{throw failure('RELAY_CONFIG_INVALID',503)}
+ let multiBriefings;try{const sheetOn=sheetsEnabled(env,{dedicated,loginOwner});multiBriefings=multiEnabled(env,{dedicated,loginOwner,privateBriefings:env.MYINVEST_PRIVATE_BRIEFINGS==='true'},sheetOn)}catch{throw failure('RELAY_CONFIG_INVALID',503)}
  if(env.MYINVEST_EXTERNAL_STORE==='true'&&env.MYINVEST_ACCOUNT_READS!=='true'||!env.GATE)throw failure('RELAY_CONFIG_INVALID',503);
- return {upstream:env.MYINVEST_GAS_URL,host:env.MYINVEST_PUBLIC_HOST,expected,market:env.MYINVEST_PUBLIC_MARKET==='true',futures:env.MYINVEST_PUBLIC_MARKET==='true'&&env.MYINVEST_PUBLIC_FUTURES==='true',accounts:env.MYINVEST_ACCOUNT_READS==='true',store:env.MYINVEST_EXTERNAL_STORE==='true',privateBriefings:env.MYINVEST_PRIVATE_BRIEFINGS==='true',dedicated,loginOwner};
+ return {upstream:env.MYINVEST_GAS_URL,host:env.MYINVEST_PUBLIC_HOST,expected,market:env.MYINVEST_PUBLIC_MARKET==='true',futures:env.MYINVEST_PUBLIC_MARKET==='true'&&env.MYINVEST_PUBLIC_FUTURES==='true',accounts:env.MYINVEST_ACCOUNT_READS==='true',store:env.MYINVEST_EXTERNAL_STORE==='true',privateBriefings:env.MYINVEST_PRIVATE_BRIEFINGS==='true',dedicated,loginOwner,multiBriefings};
 }
 export function allowedMarketUrl(value){
  if(typeof value!=='string'||value.length>2048||!/^https:\/\/[^/?#]+\//i.test(value)||/[\x00-\x20\\]/.test(value)||/%(?![a-fA-F0-9]{2})/.test(value))return false;
@@ -84,7 +85,8 @@ export function createGateway(config,fetcher=fetch,proof={},readSignal=null){
   if(r.status>=300&&r.status<400)throw failure('RELAY_REDIRECT_DENIED');if(r.status!==200)throw failure('RELAY_PUBLIC_FAILED');return bounded(r);
  }};
 }
-function validatePayload(body){
+function validatePayload(body,config){
+ if(privateReads.has(body.action)&&body.schemaVersion!==undefined){if(!multiRequest(body,config.multiBriefings))throw failure('RELAY_BAD_REQUEST',400);return;}
  const action=body.action,keys=['action'];if(action==='login'){keys.push('user','pass');if(typeof body.user!=='string'||body.user.length>64||typeof body.pass!=='string'||body.pass.length>256)throw failure('RELAY_BAD_REQUEST',400)}
  else if(!['appVersion'].includes(action))keys.push('token');
  if(action==='publicFetch'){keys.push('url');if(!allowedMarketUrl(body.url))throw failure('RELAY_PUBLIC_URL_DENIED',403)}
@@ -121,7 +123,7 @@ async function ownerBinding(gate,operation,token){
  if(!result.ok)throw failure('RELAY_BAD_RESPONSE',503);
  return (await result.json()).bound===true;
 }
-export function createHandler({fetcher=fetch,gatewayFactory=createGateway,readDeadline=()=>AbortSignal.timeout(25000),privateArchiveFactory=createDedicatedDriveArchiveReader}={}){const proof={},readers=new WeakMap();return async function(request,env){
+export function createHandler({fetcher=fetch,gatewayFactory=createGateway,readDeadline=()=>AbortSignal.timeout(25000),privateArchiveFactory=createDedicatedDriveArchiveReader}={}){const proof={},readers=new WeakMap(),multiTokens=new WeakMap();return async function(request,env){
  let lease=null,gate=null,attemptedWrite=false;const origin=request.headers.get('Origin')===ORIGIN;
  const headers={'Content-Type':'application/json;charset=utf-8','Cache-Control':'no-store','Pragma':'no-cache','Vary':'Origin','X-Content-Type-Options':'nosniff','Strict-Transport-Security':'max-age=31536000'};
  if(origin){headers['Access-Control-Allow-Origin']=ORIGIN;headers['Access-Control-Expose-Headers']='Retry-After'}
@@ -145,7 +147,7 @@ export function createHandler({fetcher=fetch,gatewayFactory=createGateway,readDe
   if(!allowed)throw failure('RELAY_SCOPE_BLOCKED',403);
   if(config.loginOwner&&!['appVersion','login','logout','sessionInfo','privateMorningBriefing'].includes(action))throw failure('RELAY_SCOPE_BLOCKED',403);
   const bearer=request.headers.get('Authorization');if(['appVersion','login'].includes(action)){if(bearer)throw failure('RELAY_BAD_REQUEST',400)}else{if(!/^Bearer [a-fA-F0-9]{64}$/.test(bearer||''))throw failure('AUTH_REQUIRED',401);body.token=bearer.slice(7)}
-  validatePayload(body);
+  validatePayload(body,config);
   gate=env.GATE.get(env.GATE.idFromName('isolated-relay-gate-v1'));
   const ip=request.headers.get('CF-Connecting-IP');if(!ip)throw failure('RELAY_CONFIG_INVALID',503);
   const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(config.expected.scriptHash+'|'+ip));const ipHash=Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join('');
@@ -154,7 +156,7 @@ export function createHandler({fetcher=fetch,gatewayFactory=createGateway,readDe
   lease=(await quota.json()).lease;if(typeof lease!=='string')throw failure('RELAY_CONFIG_INVALID',503);
   const readSignal=action==='publicFetch'?readDeadline():null,gateway=gatewayFactory(config,fetcher,proof,readSignal),metadata=await readWithin(()=>gateway.verify(),readSignal);let result;
   if(privateReads.has(action)&&!config.loginOwner&&!metadata.features?.includes('privateMorningBriefing'))throw failure('RELAY_TARGET_MISMATCH',503);
-   if(action==='appVersion')result={...metadata,relayProfile:'persistent',developmentPublicMarket:config.market,developmentPublicFutures:config.futures,developmentIndustryMarket:config.market,developmentFuturesReadVersion:2,developmentReadResilienceVersion:1,developmentAccountReads:config.accounts,developmentPrivateBriefings:config.privateBriefings,...(sheetsEnabled(env,config)?{developmentPrivateSheetsBriefings:true}:{}),developmentExternalStore:config.store,developmentExternalTestStore:false,...(config.loginOwner?{developmentPrivateBriefingAuthority:'gas-login-owner-v1',developmentPrivateBriefingRevision:/^[a-f0-9]{32}$/.test(env.MYINVEST_NEWS_DEPLOYMENT_MARKER||'')?env.MYINVEST_NEWS_DEPLOYMENT_MARKER:undefined,privateBriefingRelayFeatures:['privateMorningBriefing']}: {})};
+   if(action==='appVersion')result={...metadata,relayProfile:'persistent',developmentPublicMarket:config.market,developmentPublicFutures:config.futures,developmentIndustryMarket:config.market,developmentFuturesReadVersion:2,developmentReadResilienceVersion:1,developmentAccountReads:config.accounts,developmentPrivateBriefings:config.privateBriefings,...(sheetsEnabled(env,config)?{developmentPrivateSheetsBriefings:true}:{}),developmentExternalStore:config.store,developmentExternalTestStore:false,...(config.loginOwner?{developmentPrivateBriefingAuthority:'gas-login-owner-v1',developmentPrivateBriefingRevision:/^[a-f0-9]{32}$/.test(env.MYINVEST_NEWS_DEPLOYMENT_MARKER||'')?env.MYINVEST_NEWS_DEPLOYMENT_MARKER:undefined,privateBriefingRelayFeatures:['privateMorningBriefing',...(config.multiBriefings?['privateMorningBriefingV2']:[])]}: {})};
   else if(config.loginOwner&&action==='login'){
    result=await gateway.post(body);
    if(result.success===true&&result.isAdmin===true&&result.mustChangePassword===false&&body.user===env.MYINVEST_NEWS_OWNER_USER){
@@ -164,6 +166,10 @@ export function createHandler({fetcher=fetch,gatewayFactory=createGateway,readDe
   }
   else if(config.loginOwner&&action==='logout'){
    result=await gateway.post(body);await ownerBinding(gate,'forget',body.token).catch(()=>{});
+  }
+  else if(config.dedicated&&privateReads.has(action)&&body.schemaVersion===2){
+   let getToken=multiTokens.get(env);if(!getToken){getToken=createServiceAccountToken({email:env.MYINVEST_NEWS_READER_EMAIL,pem:env.MYINVEST_NEWS_READER_PEM,fetcher});multiTokens.set(env,getToken)}
+   result=await readMulti({env,config,body,gateway,gate,ownerBinding,getToken,fetcher});
   }
   else if(config.dedicated&&privateReads.has(action)){
    const owner=await gateway.post({action:'sessionInfo',token:body.token});

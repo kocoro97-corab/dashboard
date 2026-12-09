@@ -30,6 +30,7 @@ class PrivateBriefingBuildIntegrationTests(unittest.TestCase):
             positions = [text.index('src="' + name) for name in names]
             self.assertEqual(positions, sorted(positions))
             self.assertTrue(set(names).issubset(manifest))
+            self.assertFalse({'js/briefing-browser-v2.js','js/briefing-host-v2.js'} & set(manifest))
             self.assertFalse(any(p.startswith(('gas/', 'relay/', 'tools/', 'tests/', 'server/')) for p in manifest))
             self.assertFalse(any(p.endswith(('.sqlite', '.db', '.pem')) for p in manifest))
             licenses = {'robots.txt', 'vendor/ocr/tesseract.min.js.LICENSE.txt', 'vendor/ocr/worker.min.js.LICENSE.txt',
@@ -40,12 +41,16 @@ class PrivateBriefingBuildIntegrationTests(unittest.TestCase):
     def test_explicit_pinned_reader_adds_only_its_origin_and_preserves_source_revision(self):
         with tempfile.TemporaryDirectory() as root:
             out = Path(root) / 'artifact'
-            build(out, relay_endpoint=PRIMARY, source_branch=BRANCH,
+            manifest = build(out, relay_endpoint=PRIMARY, source_branch=BRANCH,
                   private_briefing_endpoint=READER, source_revision=SHA)
             text = (out / 'index.html').read_text()
             self.assertIn('window.MYINVEST_PRIVATE_BRIEFING_RELAY=Object.freeze(', text)
             self.assertIn('https://myinvest-v2-private-original-preview.kocoro97.workers.dev', text)
             self.assertNotIn('privateBriefings:true', text)
+            added = ['js/briefing-browser-v2.js','js/briefing-host-v2.js']
+            self.assertTrue(set(added).issubset(manifest))
+            pos = [text.index('src="'+name) for name in ['js/private-original-briefing.js',*added,'js/page-news.js']]
+            self.assertEqual(pos, sorted(pos))
             marker = json.loads((out / 'development-only.json').read_text())
             self.assertEqual(marker['sourceCommit'], SHA)
             self.assertEqual(marker['sourceBranch'], BRANCH)

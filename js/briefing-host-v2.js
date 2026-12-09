@@ -1,0 +1,20 @@
+(function(root){'use strict';
+const api=()=>root.MYInvestPrivateBriefingV2,legacy=()=>root.MYInvestPrivateOriginalBriefing;
+let bound=null,epoch=0,cache=null;const views=new Set();
+const token=()=>typeof LS==='function'?LS('invest_session_token'):null;
+function available(){return legacy()?.available()===true&&root.MYINVEST_TRANSPORT_CONFIG?.privateBriefingsV2===true&&!!api();}
+function scope(){const cfg=root.MYINVEST_TRANSPORT_CONFIG,t=token(),endpoint=root.MYINVEST_PRIVATE_BRIEFING_RELAY?.endpoint; if(!available()||typeof t!=='string'||! /^[a-f0-9]{64}$/i.test(t)||typeof root.sessionLeftMs==='function'&&root.sessionLeftMs()<=0)return null; if(!bound||bound.t!==t||bound.cfg!==cfg||bound.transport!==root.DashboardTransport||bound.endpoint!==endpoint||bound.primary!==cfg.endpoint||bound.revision!==cfg.privateBriefingRevision){cache?.clear();bound={t,cfg,transport:root.DashboardTransport,endpoint,primary:cfg.endpoint,revision:cfg.privateBriefingRevision,id:String(++epoch)};}return bound.id;}
+function clear(){bound=null;cache?.clear();for(const f of views)f();}
+root.addEventListener('pagehide',clear);root.addEventListener('storage',e=>{if([null,'invest_session_token','myinvest_v2_dev:invest_session_token'].includes(e.key))clear();});root.addEventListener('myinvest:development-session',()=>{const state=root.DevelopmentSession?.getStatus?.().state;if(['SIGNED_OUT','ENDED','PASSWORD_CHANGE_REQUIRED'].includes(state)){clear();return;}const previous=bound?.id;if(previous&&scope()!==previous)clear();});
+const safe=new Set(['PRIVATE_BRIEFING_BAD_REQUEST','PRIVATE_BRIEFING_FORBIDDEN','PRIVATE_BRIEFING_NOT_FOUND','PRIVATE_BRIEFING_ARCHIVE_UNAVAILABLE','PRIVATE_BRIEFING_READ_FAILED','PRIVATE_BRIEFING_DUPLICATE_ID','PRIVATE_BRIEFING_INTEGRITY_FAILED','PRIVATE_BRIEFING_ARCHIVE_CHANGED','PRIVATE_BRIEFING_SESSION_CHANGED','PRIVATE_BRIEFING_AUTH_REQUIRED','PRIVATE_BRIEFING_TIMEOUT','PRIVATE_BRIEFING_TOO_LARGE']);
+function mount(host){let current=null,old=null,kind=null,closed=false;const d=host.ownerDocument;
+ function invalidate(){current?.invalidate?.();legacy()?.clearSessionCache?.();}
+ views.add(invalidate);
+ function ensure(){if(closed)return null;const next=available()?'v2':'v1';if(current&&kind===next)return current;current?.destroy?.();old?.destroy?.();old=null;host.replaceChildren();kind=next;
+ if(next==='v1'){current=legacy()?.mount(host)||null;return current;}
+ const main=d.createElement('div'),details=d.createElement('details'),summary=d.createElement('summary'),history=d.createElement('div');summary.textContent='기존 날짜별 원문 보관함 (TXT 포함)';details.append(summary,history);host.append(main,details);details.addEventListener('toggle',()=>{if(details.open&&!old&&!closed){old=legacy()?.mount(history);void old?.refreshIfNeeded();}});
+ cache??=api().createSessionCache();current=api().mount(main,{scope,cache,crypto:root.crypto,TextEncoder:root.TextEncoder,request:async(input,{signal})=>{const s=scope();if(!s)throw Object.assign(Error('AUTH_REQUIRED'),{code:'AUTH_REQUIRED'});const response=await root.DashboardTransport.post({action:'privateMorningBriefing',token:token(),...input},{signal,waitForCooldown:false});if(scope()!==s||signal.aborted)throw Object.assign(Error('SESSION_CHANGED'),{code:'SESSION_CHANGED'});if(response.status===401||response.status===403)throw Object.assign(Error('AUTH_REQUIRED'),{code:'AUTH_REQUIRED'});const v=await response.json();if(!response.ok||v?.success!==true)throw Object.assign(Error('READ_FAILED'),{code:safe.has(v?.code)?v.code:'READ_FAILED'});return v;}},{renderOriginal:(doc,body)=>root.MYInvestPrivateBriefingViewer.render(doc,body)});return current;}
+ return {refresh:()=>ensure()?.refresh(),refreshIfNeeded:()=>ensure()?.refreshIfNeeded(),destroy(){closed=true;views.delete(invalidate);current?.destroy?.();old?.destroy?.();host.replaceChildren();}};
+}
+root.MYInvestPrivateBriefingHost=Object.freeze({mount,available,clearSessionCache:clear});
+})(globalThis);
