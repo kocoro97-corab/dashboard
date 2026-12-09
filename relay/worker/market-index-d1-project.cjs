@@ -45,7 +45,15 @@ function createIndexD1Project({db,consumeWriteBudget,authorizeCommit,now=Date.no
    r=before===null?await db.prepare(insert).bind(key,payload,sha256).run()
     :await db.prepare(update).bind(key,payload,sha256,before.sha256,before.payload).run();
   }catch{} // The server may have committed even though its response was lost.
-  if(r?.success===true&&r.meta?.changes===1)return {...result,writeAttempts:1,confirmedWrites:1};
+  if(r?.success===true&&r.meta?.changes===1){
+   const storedAt=now(),{receivedAt,storedAt:originalStoredAt,...source}=JSON.parse(payload);
+   const sourceContentHash=digest(JSON.stringify(source));
+   // A content-addressed revision identifies this exact normalized row. It
+   // is not an official exchange revision or the upstream original-byte hash.
+   const evidence=Number.isSafeInteger(storedAt)&&Number.isSafeInteger(receivedAt)&&storedAt>=receivedAt?
+    {kind:'index-conditional-write',sha256,sourceContentHash,revision:sha256,receivedAt,storedAt}:null;
+   return {...result,writeAttempts:1,confirmedWrites:1,...(evidence?{writeEvidence:Object.freeze(evidence)}:{})};
+  }
   const conflicted=r?.success===true&&r.meta?.changes===0;
   let readback='NOT_RUN';
   if(!signal?.aborted)try{

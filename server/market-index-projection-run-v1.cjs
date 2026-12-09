@@ -20,7 +20,8 @@ function createIndexProjection({storage,createProject,authorize,now=Date.now}={}
    }
    items.push({listing:t.listing,tradingDay:t.tradingDay,collectionState:reconcileOnly?'not-invoked':sourceResult.results[i].status,
      storeState:result.status,storageReadback:result.readback??'NOT_RUN',sha256:result.sha256??null,writeAttempts:result.writeAttempts===null?null:result.writeAttempts??0,
-     confirmedWrites:result.confirmedWrites===null?null:result.confirmedWrites??0});
+     confirmedWrites:result.confirmedWrites===null?null:result.confirmedWrites??0,
+     ...(result.writeEvidence?{writeEvidence:result.writeEvidence}:{})});
   }
   return {runId,market:input.market,startedAt,finishedAt:now(),mode:reconcileOnly?'storage-only':'after-collection',
    physicalProviderCalls:reconcileOnly?0:null,authenticatedReadback:'NOT_RUN',items};

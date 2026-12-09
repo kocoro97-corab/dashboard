@@ -76,3 +76,20 @@ test('scheduled ordinary index host publishes and reports from existing committe
  assert.equal(receipts[0].items[0].collectionState,'published');assert.equal(receipts[0].items[0].storeState,'published');
  assert.equal(receipts[0].authenticatedReadback,'NOT_RUN');
 });
+
+test('existing provider batch collects two separately verified listings once; unchanged storage does not call the source again',async t=>{
+ const batches=[];
+ const f=fixture(t,{a:{contract:{readAllowed:true,automationAllowed:true,storageAllowed:true,batchAllowed:true,validUntil:86400000},
+  batchMax:20,batchWindowsFor:()=>[{scope:'global',start:0,end:86400000,limit:100,closeReserve:10,cost:1}],
+  readBatch:async requests=>{batches.push(requests.map(r=>r.listing));
+   return requests.map(r=>({...r,price:100,observedAt:1000000,observationVerified:true}));}}});
+ f.input.targets=[f.target,{...f.target,listing:'KRX:KOSDAQ'}];
+ const initial=await f.run();
+ assert.deepEqual(initial.results.map(x=>x.status),['published','published']);
+ assert.deepEqual(batches,[['KRX:KOSPI','KRX:KOSDAQ']]);
+ assert.equal(await f.used(),1);
+ const second=await f.run();
+ assert.deepEqual(second.results.map(x=>x.status),['reuse','reuse']);
+ assert.equal(batches.length,1);
+ assert.equal(f.calls.length,0);
+});
