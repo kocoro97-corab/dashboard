@@ -3,6 +3,7 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),vm=require('node:vm');
 const source=fs.readFileSync('js/transport.js','utf8');
+const receiptsSource=fs.readFileSync('js/public-ohlcv-receipts-v1.js','utf8');
 const endpoint='https://synthetic-shared-relay.workers.dev/api';
 const token='a'.repeat(64);
 const sectorUrl='https://m.stock.naver.com/api/stocks/theme?page=1&pageSize=100';
@@ -15,6 +16,8 @@ function fixture({development=true}={}){
  const ctx=vm.createContext({
    URL,Response,AbortController,Event,performance:{now:()=>nowMs},
    location,AppRouter:{validHash:()=>true},
+   DashboardShell:{getStatus:()=>({authenticated:!!authToken,publicConnected:development})},
+   MYInvestDataFreshnessPolicyV1:{ageExpired:(at,ttl,now)=>now<at||now-at>=ttl,observationScope:()=>1},
    MYINVEST_PERSISTENT_RELAY:{endpoint},
    MYINVEST_TRANSPORT_CONFIG:{mode:'relay',endpoint,devSession:development,publicMarket:development,persistentRelay:true},
    LS:()=>authToken,dispatchEvent:()=>{},
@@ -34,7 +37,8 @@ function fixture({development=true}={}){
  vm.runInContext(source,ctx,{filename:'transport.js'});
  const api=ctx.DashboardTransport;
  const tick=async()=>{await new Promise(resolve=>setImmediate(resolve))};
- return {api,calls,releases,location,tick,setToken:value=>{authToken=value},advance:ms=>{nowMs+=ms}};
+ vm.runInContext(receiptsSource,ctx,{filename:'public-ohlcv-receipts-v1.js'});
+ return {api,receipts:ctx.MYInvestPublicOhlcvReceiptsV1,calls,releases,location,tick,setToken:value=>{authToken=value},advance:ms=>{nowMs+=ms}};
 }
 test('shared themes request survives navigation and is joined instead of repeated',async()=>{
  const f=fixture();
@@ -257,4 +261,35 @@ test('different session or a non-allowlisted quote does not join the retained co
  const altered=krCore+'?extra=1';
  const notShared=f.api.marketPublicRead(altered,{signal:new AbortController().signal});await f.tick();
  assert.equal(f.api.readState().sharedActive,0);f.releases[2]();await notShared;
+});
+
+const dailyUrl='https://query1.finance.yahoo.com/v8/finance/chart/AAPL?interval=1d&range=1y';
+const dailyLoader=(f,signal)=>f.api.publicRead(dailyUrl,{signal}).then(r=>r.text());
+
+test('a current daily chart consumer can join the physical request on another eligible menu',async()=>{
+ const f=fixture(),first=new AbortController();
+ const old=f.receipts.readDailyCoalesced(dailyUrl,f.receipts.begin(),{signal:first.signal,loader:s=>dailyLoader(f,s)});
+ const cancelled=assert.rejects(old,/READ_CANCELLED/);
+ await f.tick();assert.equal(f.calls.length,1);
+ f.location.hash='#/stocks';
+ f.api.cancelReads({keepSharedPublic:true,destinationPage:'stocks'});
+ const next=f.receipts.readDailyCoalesced(dailyUrl,f.receipts.begin(),{loader:s=>dailyLoader(f,s)});
+ await f.tick();
+ assert.equal(f.calls.length,1);
+ assert.equal(f.api.readState().sharedJoins,1,'destination joins before the old physical response settles');
+ f.releases[0]();assert.equal(await next,'{"groups":[]}');await cancelled;
+ assert.equal(f.receipts.read(dailyUrl),null,'an unverified response is not a reusable receipt');
+});
+
+test('a queued daily response starts no network request after its last consumer or session is gone',async()=>{
+ const a=fixture(),consumer=new AbortController();
+ const abandoned=a.api.publicRead(dailyUrl,{signal:consumer.signal});
+ const noConsumer=assert.rejects(abandoned,/READ_CANCELLED/);
+ consumer.abort();await noConsumer;await a.tick();
+ assert.equal(a.calls.length,0);
+ const b=fixture(),old=b.api.publicRead(dailyUrl);
+ const noSession=assert.rejects(old,/READ_CANCELLED|SESSION_CHANGED/);
+ b.setToken('b'.repeat(64));await b.tick();
+ for(const release of b.releases)release();
+ await noSession;assert.equal(b.calls.length,0);
 });

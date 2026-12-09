@@ -51,6 +51,10 @@
     }catch{}
     return false;
   }
+  function managesDailyPublicRead(url,c=config(),token=typeof LS==='function'?LS('invest_session_token'):null){
+    return c.mode==='relay'&&c.persistentRelay===true&&c.devSession===true&&c.publicMarket===true&&
+      dailyVisible()&&isSharedPublicUrl(url,dailyTag)&&/^[a-fA-F0-9]{64}$/.test(token||'');
+  }
   function isRelay(){return config().mode==='relay'}
   // Shared physical read budget. Auth and reviewed writes are never replayed.
   const reads=new Set(['publicFetch','krxSavedClose','marketSavedV1','nhQuotes','nhExternalQuotes','nhAccounts','externalHoldings','externalHistory','externalAccounts','googleCalendarStatus','googleCalendarList','googleCalendarEvents','privateMorningBriefing','strategyPerformanceV1','personalCoachV1']);
@@ -237,7 +241,7 @@
     const current=()=>(options.sharedTag!==marketTag||marketPage()!==null&&root.document?.hidden!==true)&&(options.sharedTag!==dailyTag||dailyVisible())&&(accountRead?accountGeneration===accountEpoch&&accountSession(c):sharedPublic||sharedSaved?sharedGeneration===sharedEpoch:generation===epoch&&route===root.location?.hash)&&c===root.MYINVEST_TRANSPORT_CONFIG&&c.endpoint===primaryEndpoint&&c.mode==='relay'&&c.devAccessCode===access&&(!investmentAction(data.action)||investmentReadAllowed(c)&&c.investmentReadRevision===investmentRevision)&&(!savedRead||savedReadAllowed(c))&&(!sharedSaved||root.document?.hidden!==true)&&!options.signal?.aborted&&(token==null||token===(typeof LS==='function'?LS('invest_session_token'):null));
     const diagnosticFamily=({publicFetch:'public',nhQuotes:'nh',krxSavedClose:'krx',privateMorningBriefing:'briefing'})[data.action];
     const send=()=>{
-      if(options.sharedTag===dailyTag&&!options[dailyConsumerKey]?.())throw abortError();
+      if(options.sharedTag===dailyTag&&(!current()||!options[dailyConsumerKey]?.()))throw abortError();
       let observedHttp=null, readingBody=false;
       const controller=queued&&typeof root.AbortController==='function'?new root.AbortController():null;
       const timer=controller&&root.setTimeout?root.setTimeout(()=>controller.abort(),35000):null;
@@ -329,9 +333,7 @@
     const marketShared=options.sharedPublic===true&&options.sharedTag===marketTag&&mode==='relay'&&started.persistentRelay===true&&
       started.devSession===true&&started.publicMarket===true&&!!marketPage()&&root.document?.hidden!==true&&
       isSharedPublicUrl(url,marketTag)&&/^[a-fA-F0-9]{64}$/.test(token||'');
-    const dailyShared=options.sharedPublic!==true&&mode==='relay'&&started.persistentRelay===true&&
-      started.devSession===true&&started.publicMarket===true&&dailyVisible()&&
-      isSharedPublicUrl(url,dailyTag)&&/^[a-fA-F0-9]{64}$/.test(token||'');
+    const dailyShared=options.sharedPublic!==true&&managesDailyPublicRead(url,started,token);
     const consumerShared=marketShared||dailyShared, tag=dailyShared?dailyTag:options.sharedTag;
     const shared=consumerShared||options.sharedPublic===true&&started.devSession===true&&started.publicMarket===true&&!options.signal&&['sectors','news'].includes(options.sharedTag)&&isSharedPublicUrl(url,options.sharedTag)&&typeof token==='string';
     if(options.sharedPublic===true&&started.devSession===true&&started.publicMarket===true&&!shared)throw failure('RELAY_CONFIG_INVALID');
@@ -393,6 +395,6 @@
       return publicRead(url,options);
     return publicRead(url,{...options,sharedPublic:true,sharedTag:marketTag});
   }
-  root.DashboardTransport=Object.freeze({post,publicRead,marketPublicRead,savedIndicesRead,krxCloseRead,isRelay,cancelReads,readState,deferReads,promoteShared});
+  root.DashboardTransport=Object.freeze({post,publicRead,marketPublicRead,savedIndicesRead,krxCloseRead,isRelay,managesDailyPublicRead:url=>managesDailyPublicRead(url),cancelReads,readState,deferReads,promoteShared});
   if(typeof module==='object'&&module.exports)module.exports=root.DashboardTransport;
 })(typeof globalThis!=='undefined'?globalThis:this);
