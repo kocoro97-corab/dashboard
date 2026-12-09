@@ -17,8 +17,8 @@ function synchronizeAuth(){
 }
 root.addEventListener?.('myinvest:development-session',synchronizeAuth);
 function clean(input){if(!input||!valid(input.symbol))return null;return {symbol:input.symbol,name:text(input.name),market:/^\d{6}$/.test(input.symbol)?'KR':'US',theme:text(input.theme),industry:text(input.industry),source:['theme','holding','search','analysis','strategy','industry','news'].includes(input.source)?input.source:'search',mode:input.mode==='day'?'day':'swing',period:input.mode==='day'?'1d':(['5d','20d','60d'].includes(input.period)?input.period:'20d'),rank:finite(input.rank),strength:finite(input.strength),themeReturn:finite(input.themeReturn),relativeStrength:finite(input.relativeStrength),themeReceivedAt:finite(input.themeReceivedAt),observedAt:finite(input.observedAt),dataScope:['kr_theme_daily','kr_industry_sample','us_sector_etf','us_theme_sample'].includes(input.dataScope)?input.dataScope:null,benchmark:['^KS11','SPY'].includes(input.benchmark)?input.benchmark:null,coveragePct:finite(input.coveragePct)!==null&&input.coveragePct>=0&&input.coveragePct<=100?input.coveragePct:null,stockReturn:finite(input.stockReturn),stockRelativeStrength:finite(input.stockRelativeStrength),contextOrigin:publicOrigin(input.contextOrigin),instrumentId:/^[A-Z]{2}:[A-Z0-9]{3,8}:[A-Z0-9._-]{1,20}$/.test(input.instrumentId||'')?input.instrumentId:null,at:Date.now()}}
-function current(){for(const key of [SELECT,STRATEGY])try{const x=JSON.parse(sessionStorage.getItem(key)||'null');if(x&&valid(x.symbol)&&Number.isFinite(x.at)&&x.at<=Date.now()+60000&&Date.now()-x.at<TTL)return {...clean(x),at:x.at}}catch{}return null}
-function select(symbol,options={}){const value=clean({...options,symbol:String(symbol||'').trim().toUpperCase()});if(!value)return null;try{const json=JSON.stringify(value);sessionStorage.setItem(SELECT,json);sessionStorage.setItem(STRATEGY,json)}catch{return null}event('myinvest:workflow-selection');return value}
+function current(){synchronizeAuth();for(const key of [SELECT,STRATEGY])try{const x=JSON.parse(sessionStorage.getItem(key)||'null');if(x&&valid(x.symbol)&&Number.isFinite(x.at)&&x.at<=Date.now()+60000&&Date.now()-x.at<TTL)return {...clean(x),at:x.at}}catch{}return null}
+function select(symbol,options={}){synchronizeAuth();const value=clean({...options,symbol:String(symbol||'').trim().toUpperCase()});if(!value)return null;try{const json=JSON.stringify(value);sessionStorage.setItem(SELECT,json);sessionStorage.setItem(STRATEGY,json)}catch{return null}event('myinvest:workflow-selection');return value}
 function clear(){epoch++;root.MYInvestPublicTechnicalIndicatorsV1?.clear();root.MYInvestPublicOhlcvReceiptsV1?.clear();analyses.clear();for(const p of pending.values())p.controller?.abort();pending.clear();latest.clear();themeGroups=[];for(const k of [SELECT,STRATEGY])try{sessionStorage.removeItem(k)}catch{}event('myinvest:analysis-scope-cleared');}
 const latest=new Map();
 const versionId=v=>typeof v==='string'&&/^[A-Za-z0-9._:^=-]{1,128}$/.test(v)?v:null;
@@ -132,6 +132,10 @@ async function ensure(selection,force=false,{signal,background=false,onReuse}={}
    hash&&hash!==sourceHash(data.sourceContentHash)||method&&method!==versionId(data.analysisVersion))throw Error('ANALYSIS_SOURCE_CHANGED');
   return publish(data)?analyses.get(symbol).value:data;
  }).catch(error=>{
+  const failure=error?.code||error?.message;
+  if(generation===epoch&&latest.get(symbol)===ticket&&!controller?.signal.aborted&&
+     ['INVALID_CHART_IDENTITY','INVALID_CHART_EXCHANGE','ANALYSIS_IDENTITY_MISMATCH','ANALYSIS_SOURCE_CHANGED'].includes(failure))
+    analyses.delete(symbol);
   if(!background&&generation===epoch&&diagnosticRoute===root.location?.hash&&!controller?.signal.aborted&&
      !['SESSION_CHANGED','READ_CANCELLED'].includes(error?.code||error?.message))root.DevelopmentDiagnostics?.note({source:'analysis',code:error?.code||error?.message});
   throw error;
