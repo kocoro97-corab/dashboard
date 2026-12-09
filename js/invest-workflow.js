@@ -132,6 +132,10 @@ async function ensure(selection,force=false,{signal,background=false,onReuse}={}
    hash&&hash!==sourceHash(data.sourceContentHash)||method&&method!==versionId(data.analysisVersion))throw Error('ANALYSIS_SOURCE_CHANGED');
   return publish(data)?analyses.get(symbol).value:data;
  }).catch(error=>{
+  const failure=error?.code||error?.message;
+  if(generation===epoch&&latest.get(symbol)===ticket&&!controller?.signal.aborted&&
+     ['INVALID_CHART_IDENTITY','INVALID_CHART_EXCHANGE','ANALYSIS_IDENTITY_MISMATCH','ANALYSIS_SOURCE_CHANGED'].includes(failure))
+    analyses.delete(symbol);
   if(!background&&generation===epoch&&diagnosticRoute===root.location?.hash&&!controller?.signal.aborted&&
      !['SESSION_CHANGED','READ_CANCELLED'].includes(error?.code||error?.message))root.DevelopmentDiagnostics?.note({source:'analysis',code:error?.code||error?.message});
   throw error;

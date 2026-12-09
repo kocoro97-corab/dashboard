@@ -157,3 +157,11 @@ test('first authenticated selection establishes scope before starting the page c
  const result=await api.ensure(api.current(),false,{signal:screen.signal});
  assert.equal(result.symbol,'035720');assert.equal(api.current().symbol,'035720');assert.equal(calls,1);
 });
+
+test('a verified source identity conflict discards the previously retained analysis for that symbol',async()=>{
+ const {api}=setup();
+ api.registerAnalyzer(async(symbol,{force})=>{if(force)throw Error('INVALID_CHART_IDENTITY');return data({symbol});});
+ await api.ensure({symbol:'AAPL'});assert.ok(api.retained({symbol:'AAPL'}));
+ await assert.rejects(api.ensure({symbol:'AAPL'},true),/INVALID_CHART_IDENTITY/);
+ assert.equal(api.retained({symbol:'AAPL'}),null);
+});
