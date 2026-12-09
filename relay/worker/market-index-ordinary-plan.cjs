@@ -5,7 +5,7 @@ const instant=n=>Number.isSafeInteger(n)&&n>0;
 function createIndexOrdinaryPlan({mode,selectApprovedInput,makePorts,now=Date.now}={}){
  if(mode!=='bounded-existing-dev')return async()=>[];
  if(![selectApprovedInput,makePorts,now].every(f=>typeof f==='function'))throw Error('INDEX_ORDINARY_PORTS');
- return async({now:scheduledAt,db:meteredDb}={})=>{
+ return async({now:plannedAt,scheduledAt=plannedAt,db:meteredDb}={})=>{
   if(typeof meteredDb?.prepare!=='function'||!instant(scheduledAt)||scheduledAt>now())return [];
   const plan=await selectApprovedInput({scheduledAt});
   if(!plan||!['KR','US'].includes(plan.market)||plan.group!=='index'||plan.foreground===true||
