@@ -10,7 +10,7 @@ import worker_code_only as approved
 ROOT = Path(__file__).resolve().parents[1]
 SEEDS = (
     'relay/worker/market-saved-review-worker.mjs',
-    'relay/worker/market-index-dev-projection.cjs',
+    'relay/worker/market-index-ordinary-plan.cjs',
     'relay/worker/nh-saved-display-bridge.mjs',
     'server/market-collection-host-v1.cjs',
 )
