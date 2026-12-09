@@ -25,7 +25,7 @@ def fixed_relay(value):
 
 
 def build(output, root=ROOT, relay_endpoint=None, *, use_public_config=True, public_data=None,
-          source_branch='feat/nh-integration-v2', source_revision=None, private_briefing_endpoint=None, include_investment_read_adapter=False, preserve_verified_bls_history=False, saved_index_providers=None):
+          source_branch='feat/nh-integration-v2', source_revision=None, private_briefing_endpoint=None, include_investment_read_adapter=False, preserve_verified_bls_history=False, saved_index_providers=None, enable_multi_briefing_preview=False):
     # Only the original V2 branch and this specific isolated performance review
     # may identify the source of a development Pages artifact.
     if source_branch not in ('feat/nh-integration-v2','fix/visible-first-market-20261125','fix/visible-first-data-20261125','fix/relay-timing-diagnostics-20261125','fix/relay-retry-isolation-preview-20261126','feat/mobile-sector-news-calendar-ui-20261126','fix/verified-query-performance-20261126','feat/private-original-briefing-read-20261126','fix/validated-candidate-20261129','fix/private-briefing-sheets-20261202'):
@@ -39,6 +39,8 @@ def build(output, root=ROOT, relay_endpoint=None, *, use_public_config=True, pub
         relay_endpoint=doc['endpoint']
     if relay_endpoint is not None:relay_endpoint=fixed_relay(relay_endpoint)
     private_endpoint='https://myinvest-v2-private-original-preview.kocoro97.workers.dev/api'
+    if enable_multi_briefing_preview is not False and (enable_multi_briefing_preview is not True or not private_briefing_endpoint):
+        raise ValueError('DEV_MULTI_BRIEFING_REQUIRES_ISOLATED_READER')
     if private_briefing_endpoint is not None and (private_briefing_endpoint!=private_endpoint or relay_endpoint!='https://myinvest-v2-dev-relay.kocoro97.workers.dev/api' or source_branch not in ('feat/private-original-briefing-read-20261126','fix/validated-candidate-20261129','fix/private-briefing-sheets-20261202')):
         raise ValueError('DEV_PRIVATE_READER_ENDPOINT_INVALID')
     output = Path(output)
@@ -74,8 +76,13 @@ def build(output, root=ROOT, relay_endpoint=None, *, use_public_config=True, pub
     if relay_endpoint:
         text=text.replace(marker, '<script>window.MYINVEST_PERSISTENT_RELAY=Object.freeze('+json.dumps({'profile':'isolated','endpoint':relay_endpoint},separators=(',',':'))+');</script>\n'+marker)
     if private_briefing_endpoint:
-        text=text.replace(marker,'<script>window.MYINVEST_PRIVATE_BRIEFING_RELAY=Object.freeze('+json.dumps({'profile':'isolated-private-original','endpoint':private_briefing_endpoint},separators=(',',':'))+');</script>\n'+marker)
+        text=text.replace(marker,'<script>window.MYINVEST_PRIVATE_BRIEFING_RELAY=Object.freeze('+json.dumps({'profile':'isolated-private-original','endpoint':private_briefing_endpoint,**({'multiBriefingPreview': True} if enable_multi_briefing_preview else {})},separators=(',',':'))+');</script>\n'+marker)
     text = text.replace(marker, '<script>window.MYINVEST_TRANSPORT_CONFIG={mode:"relay",endpoint:"",devSession:true};</script>\n<script defer src="js/dev_market.js?v=1"></script>\n<script defer src="js/dev_inspection.js?v=1"></script>\n<script defer src="js/dev_connect.js?v=2"></script>\n' + marker)
+    # Multi-briefing scripts are limited to the existing isolated development reader.
+    if private_briefing_endpoint:
+        briefing_anchor = '<script defer src="js/private-original-briefing.js?v=9-display-freshness"></script>'
+        if text.count(briefing_anchor) != 1: raise ValueError('DEV_BRIEFING_ANCHOR_CHANGED')
+        text = text.replace(briefing_anchor, briefing_anchor + '\n<script defer src="js/briefing-browser-v2.js?v=2-display-freshness"></script>\n<script defer src="js/briefing-host-v2.js?v=2-session-limit"></script>', 1)
     # Development OCR remains available from pinned local assets, but is requested
     # by dev_ocr.js only after explicit user-granted development access.
     text = text.replace(marker, '<script defer src="js/dev_ocr.js?v=2-lazy"></script>\n'+marker)

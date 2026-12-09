@@ -76,8 +76,17 @@ class RepairTests(unittest.TestCase):
      if part.get_param('name',header='content-disposition')=='metadata':captured.append(json.loads(part.get_payload(decode=True)))
     return {'id':NEW}
    return raw(method,path,body,mime)
-  with tempfile.TemporaryDirectory() as t,patch.object(m,'BASELINE_VERSION',OLD),patch.object(m,'baseline',return_value=(doc['before'],doc['settings'],rows)),patch.object(m.u.package,'validate_package'),patch.object(m.review,'observe',return_value=({'readyForOwnedResume':True},None,None)):
+  historical={name:('synthetic historical '+name).encode() for name in m.BASELINE_HASHES}
+  hashes={name:m.u.sha(value) for name,value in historical.items()}
+  with tempfile.TemporaryDirectory() as t,patch.object(m,'BASELINE_VERSION',OLD),patch.object(m,'BASELINE_HASHES',hashes),patch.object(m.u,'modules',return_value=historical),patch.object(m,'baseline',return_value=(doc['before'],doc['settings'],rows)),patch.object(m.u.package,'validate_package'),patch.object(m.review,'observe',return_value=({'readyForOwnedResume':True},None,None)):
    path=Path(t)/'journal.json';out=m.stage(api,'/private',path,'a'*40);self.assertEqual(out['candidate'],NEW);self.assertTrue(out['strictSettings']);self.assertNotIn('migrations',captured[0]);self.assertTrue(all(set(b)=={'name','type','version_id'} and b['type']=='inherit' for b in captured[0]['bindings']));self.assertEqual({b['name'] for b in captured[0]['bindings']},set(rows));m.stage(api,'/private',path,'a'*40);self.assertEqual(len(captured),1)
+ def test_historical_repair_refuses_current_multi_briefing_package(self):
+  state,doc,api,reader,*_=fixtures.OwnedReview().fixture()
+  with tempfile.TemporaryDirectory() as t,patch.object(m,'baseline',return_value=(doc['before'],doc['settings'],{})):
+   journal=Path(t)/'journal.json'
+   with self.assertRaisesRegex(m.Stop,'UNRELATED_PRIVATE_CODE_CHANGE_STOP'):
+    m.stage(lambda *a:self.fail('must not upload unrelated current modules'),'/private',journal,'a'*40)
+   self.assertFalse(journal.exists())
  def test_ambiguous_upload_journal_never_uploads_again(self):
   with tempfile.TemporaryDirectory() as t:
    path=Path(t)/'journal.json';path.write_text(json.dumps({'phase':'UPLOAD_ATTEMPTED'}))

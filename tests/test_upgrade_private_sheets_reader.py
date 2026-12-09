@@ -61,8 +61,8 @@ class Upgrade(unittest.TestCase):
   s,call=self.fixture(fail)
   with self.assertRaisesRegex(m.Stop,'MANUAL_RECOVERY'):call()
   self.assertEqual(s['settings']['limits'],{'cpu_ms':25})
- def test_module_packaging_imports_all_five_modules_without_network(self):
-  modules=m.modules();self.assertEqual(len(modules),5);m.package.validate_package(modules)
+ def test_module_packaging_imports_all_seven_modules_without_network(self):
+  modules=m.modules();self.assertEqual(len(modules),7);m.package.validate_package(modules)
  def test_multipart_rejects_unknown_or_duplicate_module(self):
   raw,mime=m.package.upload_body({}, {'worker.mjs':b'x','secret.mjs':b'CANARY'})
   with self.assertRaises(m.Stop):m.parse_modules({'body':raw,'contentType':mime})

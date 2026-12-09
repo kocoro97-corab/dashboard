@@ -17,7 +17,7 @@ function viewFixture(){
  return {view,host,calls,ctx,tick,timers,reply,find,setToken:v=>session=v,setWall:v=>wall=Date.parse(v)};
 }
 test('same session and date share one in-flight request; successful receipt remains exact',async()=>{
- const f=viewFixture(),a=f.view.refresh(),b=f.view.refresh();assert.equal(a,b);assert.equal(f.calls.length,1);assert.equal(f.calls[0].options.waitForCooldown,false);assert.equal(f.view.status().loading,true);assert.match(f.find('mipr1-status').textContent,/25초/);f.tick(1420);f.reply(f.calls[0],receipt());assert.equal((await a).code,'OK');assert.equal(f.view.status().ready,true);assert.equal(f.view.status().latest,true);assert.equal(f.view.status().lastReadMs,1420);assert.match(f.find('mipr1-meta').textContent,/SHA-256 대조 완료/);assert.equal(f.find('mipr1-reader').children[0].textContent,receipt().report.content);assert.equal(f.timers.size,0,'completed reads retain no expiry timer');
+ const f=viewFixture(),a=f.view.refresh(),b=f.view.refresh();assert.equal(a,b);assert.equal(f.calls.length,1);assert.equal(f.calls[0].options.waitForCooldown,false);assert.equal(f.view.status().loading,true);assert.match(f.find('mipr1-status').textContent,/25초/);f.tick(1420);f.reply(f.calls[0],receipt());assert.equal((await a).code,'OK');assert.equal(f.view.status().ready,true);assert.equal(f.view.status().latest,true);assert.equal(f.view.status().lastReadMs,1420);assert.match(f.find('mipr1-meta').textContent,/SHA-256 대조 완료/);assert.equal(f.find('mipr1-reader').children[0].textContent,receipt().report.content);assert.equal(f.timers.size,1,'display-only expiry timer does not start network');
 });
 test('unresolved queued/network request settles at 25 seconds and late response cannot display',async()=>{
  const f=viewFixture(),a=f.view.refresh();f.tick(24999);assert.equal(f.view.status().loading,true);f.tick(1);assert.equal((await a).code,'PRIVATE_BRIEFING_TIMEOUT');assert.equal(f.calls[0].options.signal.aborted,true);assert.equal(f.view.status().loading,false);assert.equal(f.view.status().ready,false);assert.match(f.find('mipr1-status').textContent,/25초/);f.reply(f.calls[0],receipt());await Promise.resolve();await Promise.resolve();assert.equal(f.find('mipr1-reader').hidden,true);assert.equal(f.timers.size,0);
@@ -46,7 +46,7 @@ test('existing latest read checks after 07:00 KST and bounds misses without poll
  const next=f.view.refreshIfNeeded();assert.equal(f.calls.length,2);f.reply(f.calls[1],old);await next;
  assert.equal((await f.view.refreshIfNeeded()).reused,true);
  assert.equal((await f.view.refreshIfNeeded(day)).reused,true);
- assert.equal(f.timers.size,0);
+ assert.equal(f.timers.size,1,'only display timing remains');
  f.setWall('2026-11-27T22:05:01Z');
  const next2=f.view.refreshIfNeeded();assert.equal(f.calls.length,3);
  const today=receipt('2026-11-28','NEW');today.dates=['2026-11-28',day,day2];
@@ -108,7 +108,7 @@ test('known relay congestion retains one same-session display without pretending
  assert.match(f.find('mipr1-status').textContent,/최신 조회 지연 또는 실패.*RELAY_BUSY/);
  assert.doesNotMatch(f.find('mipr1-status').textContent,/오늘 검증 저장본 없음/);
  assert.equal(f.calls.length,2);assert.equal(f.timers.size,1);
- f.tick(300000);assert.equal(f.find('pre').textContent,'');assert.equal(f.timers.size,0);
+ f.setWall('2026-12-01T01:00:00Z');f.tick(3600000);assert.equal(f.find('pre').textContent,'');assert.equal(f.timers.size,0);
 });
 test('latest 25 second timeout retains verified display and ignores a late newer response',async()=>{
  const f=await setupVerified(),p=f.view.refresh();
@@ -143,4 +143,44 @@ test('report day, archive time, unknown generation, and local verified observati
  f.calls[1].reject(new TypeError('SECRET'));
  assert.equal((await p).code,'RELAY_UPSTREAM_NETWORK');
  assert.ok(f.find('mipr1-meta').textContent.startsWith(saved));assert.doesNotMatch(f.find('mipr1-status').textContent,/SECRET/);
+});
+
+test('5m freshness and cache expire independently of display; at 66m the unattended original is gone with no fetch',async()=>{
+ const f=await setupVerified(),v=f.view.status(),at=Date.parse('2026-12-01T00:00:00Z');
+ assert.equal(v.lastVerifiedAt,at);assert.equal(v.displayUntil,at+3600000);assert.equal(v.fresh,true);
+ f.setWall('2026-12-01T00:05:00Z');f.tick(300000);
+ const stale=f.view.status();
+ assert.equal(stale.fresh,false);assert.equal(stale.latest,false);assert.equal(stale.displayed,true);
+ assert.equal(stale.lastVerifiedAt,at);assert.match(f.find('mipr1-status').textContent,/최신 확인 아님/);
+ f.setWall('2026-12-01T01:06:00Z');f.tick(3660000);
+ assert.equal(f.find('pre').textContent,'');assert.equal(f.view.status().displayUntil,null);
+ assert.equal(f.view.status().lastVerifiedAt,at);assert.equal(f.calls.length,1);assert.equal(f.timers.size,0);
+});
+test('display retained at 59m during transient latest failure expires at old deadline, independent of request completion',async()=>{
+ const f=await setupVerified(),d=f.view.status().displayUntil;
+ f.setWall('2026-12-01T00:59:00Z');f.tick(3540000);
+ const req=f.view.refreshIfNeeded();assert.equal(f.calls.length,2);assert.equal(f.find('pre').textContent,'VERIFIED OLD ORIGINAL');
+ f.calls[1].resolve({status:503,ok:false,json:async()=>({code:'RELAY_BUSY'})});
+ assert.equal((await req).retained,true);assert.equal(f.view.status().displayUntil,d);
+ f.setWall('2026-12-01T01:00:00Z');f.tick(60000);
+ assert.equal(f.find('pre').textContent,'');assert.equal(f.calls.length,2);
+});
+test('explicit successful historical read gets a new time-bounded display even after old display expiration',async()=>{
+ const f=await setupVerified();f.setWall('2026-12-01T01:06:00Z');f.tick(3960000);
+ assert.equal(f.find('pre').textContent,'');
+ const req=f.view.refresh(day2);assert.equal(f.calls[1].input.mode,'date');
+ f.reply(f.calls[1],receipt(day2,'OLD ARCHIVE, NEWLY VERIFIED'));assert.equal((await req).ok,true);
+ assert.equal(f.find('pre').textContent,'OLD ARCHIVE, NEWLY VERIFIED');
+ assert.equal(f.view.status().lastVerifiedAt,Date.parse('2026-12-01T01:06:00Z'));
+ assert.equal(f.view.status().displayUntil,Date.parse('2026-12-01T02:06:00Z'));
+ assert.equal(f.view.status().latest,false);
+});
+test('shorter session authorization ends unattended display before the absolute archive display cap',async()=>{
+ const f=viewFixture(),until=Date.parse('2026-12-01T00:02:00Z');
+ f.ctx.sessionLeftMs=()=>until-f.ctx.Date.now();
+ const req=f.view.refreshIfNeeded();f.reply(f.calls[0],receipt());await req;
+ assert.equal(f.view.status().displayed,true);
+ f.setWall('2026-12-01T00:02:00Z');f.tick(120000);
+ assert.equal(f.view.status().displayed,false);assert.equal(f.view.status().lastVerifiedAt,null);
+ assert.equal(f.find('pre').textContent,'');assert.equal(f.calls.length,1);
 });

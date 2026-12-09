@@ -80,7 +80,7 @@
       config.externalStore=config.accountReads&&data.developmentExternalStore===true;
       config.googleCalendarReadOnly=fixed&&data.developmentGoogleCalendarReadOnly===true;
       // No credential is replayed on a fallback route, and primary capabilities stay intact.
-      config.privateBriefings=false;
+      config.privateBriefings=false;config.privateBriefingsV2=false;config.privateBriefingRevision=null;
       if(window.MYINVEST_PRIVATE_BRIEFING_RELAY){
         const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
         try{
@@ -92,6 +92,8 @@
             Array.isArray(reader.privateBriefingRelayFeatures)&&reader.privateBriefingRelayFeatures.includes('privateMorningBriefing')&&
             reader.freshTestEnvironment===true&&reader.testEnvironment==='nh-staging'&&reader.gatewayVersion===2&&reader.storeEngine==='account-store-v2'&&
             ['scriptHash','sheetHash','sourceDigest'].every(key=>/^[a-f0-9]{64}$/i.test(data[key]||'')&&reader[key]===data[key]);
+          config.privateBriefingsV2=config.privateBriefings&&window.MYINVEST_PRIVATE_BRIEFING_RELAY.multiBriefingPreview===true&&reader.privateBriefingRelayFeatures.includes('privateMorningBriefingV2');
+          config.privateBriefingRevision=config.privateBriefings?reader.developmentPrivateBriefingRevision:null;
         }catch{}finally{clearTimeout(timer)}
       }
       // Mounted News views may have tried before the isolated server was verified.
