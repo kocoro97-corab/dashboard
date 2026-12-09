@@ -77,3 +77,36 @@ test('cancellation during the final dispatch gate reaches the gate and prevents 
  assert.equal((await job).status,'held');
  await new Promise(r=>setImmediate(r));assert.equal(inner.aborted,true);assert.deepEqual(calls,[]);
 });
+
+const dailyReq={...req,operation:'publicDaily',days:['2026-11-24','2026-11-25']};
+const dailyFor=r=>({...r,rows:r.days.map(day=>({day,open:1,high:2,low:1,close:2,volume:0}))});
+test('daily host ranks eligible sources but a source-specific read never falls back',async()=>{
+ const sent=[];
+ const {router,calls}=setup({a:{read:async r=>({...dailyFor(r),rows:[]})},b:{read:async r=>dailyFor(r)},onPhysical:p=>sent.push(p)});
+ assert.deepEqual(router.rankDaily(dailyReq),['A','B']);assert.deepEqual(sent,[]);
+ assert.equal((await router.readDailyFrom(dailyReq,'A')).status,'held');
+ assert.deepEqual(sent,['A']);
+ assert.equal((await router.readDailyFrom(dailyReq,'B')).provider,'B');assert.deepEqual(sent,['A','B']);
+ assert.deepEqual(calls,[]);
+});
+test('daily host cannot bypass exact profile, NH trust boundary, final dispatch gate or reserved close budget',async()=>{
+ const sent=[],gated=[];
+ const trustedShape={priority:0,operations:['publicDaily'],contract:{readAllowed:true,automationAllowed:true,storageAllowed:true,validUntil:2000000},supports:()=>true,verify:()=>true,windowsFor:()=>batchWindow(),read:()=>assert.fail('unexpected dispatch')};
+ const {router}=setup({extra:{NH:trustedShape},profiles:[{...dailyReq,providers:['B','NH']}],beforePhysical:p=>{gated.push(p);return false;},onPhysical:p=>sent.push(p)});
+ assert.deepEqual(router.rankDaily(dailyReq),['B']);
+ for(const provider of ['A','NH','B','UNKNOWN'])assert.equal((await router.readDailyFrom(dailyReq,provider)).status,'held');
+ assert.deepEqual(gated,['B']);assert.deepEqual(sent,[]);
+ const protectedRouter=setup({a:{windowsFor:()=>batchWindow(1,1,1)},onPhysical:p=>sent.push(p)}).router;
+ assert.equal((await protectedRouter.readDailyFrom(dailyReq,'A')).status,'held');assert.deepEqual(sent,[]);
+ assert.throws(()=>router.rankDaily(req),/DAILY_SCOPE/);
+ assert.throws(()=>router.readDailyFrom(req,'B'),/DAILY_SCOPE/);
+});
+test('same source daily subscribers share exact reads and cancel independently',async()=>{
+ let release,started;const hold=new Promise(r=>release=r),start=new Promise(r=>started=r),sent=[];
+ const {router}=setup({a:{read:async r=>{started();await hold;return dailyFor(r);}},b:{read:async r=>dailyFor(r)},onPhysical:p=>sent.push(p)});
+ const c=new AbortController(),a=router.readDailyFrom(dailyReq,'A',{signal:c.signal});
+ try{await start;const b=router.readDailyFrom(dailyReq,'A');c.abort();assert.equal((await a).status,'held');
+ assert.equal((await router.readDailyFrom(dailyReq,'B')).provider,'B');
+ release();assert.equal((await b).provider,'A');assert.deepEqual(sent,['A','B']);
+ }finally{release();}
+});

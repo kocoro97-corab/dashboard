@@ -126,7 +126,7 @@ function createProviderRouter(storage,{providers,readPool,metrics,now=Date.now,t
   }
   const sorted=a.sort((a,b)=>Number(a.full)-Number(b.full)||Number(a.reservePressure)-Number(b.reservePressure)||(a.score!==null&&b.score!==null?a.score-b.score:a.score!==null?-1:b.score!==null?1:a.waves-b.waves)||a.order-b.order);return details?sorted:sorted.map(x=>x.p);
  }
- async function attempt(p,r,signal,{priority=1,probe=false}={}){
+ async function attempt(p,r,signal,{priority=1,probe=false,dispatchGuard}={}){
   const requestKey=hash(['provider-router-v1',p.name,r]);
   return readPool.run(p.name,async(inner,markDispatch)=>{
    if(inner.aborted||!eligible(p,r))throw Error('ROUTER_HELD');
@@ -138,6 +138,7 @@ function createProviderRouter(storage,{providers,readPool,metrics,now=Date.now,t
    try{
     if(inner.aborted||now()>=claim.until||!eligible(p,r))throw Error('ROUTER_HELD');
     if(beforePhysical&&await beforePhysical(p.name,[structuredClone(r)],{signal:inner})!==true)throw Error('ROUTER_HELD');
+    if(dispatchGuard&&await dispatchGuard({signal:inner})!==true)throw Error('ROUTER_HELD');
     if(inner.aborted||now()>=claim.until||!eligible(p,r))throw Error('ROUTER_HELD');
     health=recovery.begin(p.name,{probe});if(!health)throw Error('ROUTER_RECOVERY_HELD');
     markDispatch();try{onPhysical?.(p.name,1);}catch{}try{finish=metrics?.begin(p.name,r.operation,r);}catch{}
@@ -153,7 +154,7 @@ function createProviderRouter(storage,{providers,readPool,metrics,now=Date.now,t
    }finally{health?.(quality==='valid'?'valid':transportFailure?'failure':'neutral');try{finish?.({failed,cancelled:inner.aborted,quality,verifiedObservation:quality==='valid'&&r.operation==='publicQuote',observedAt});}catch{}await budget.settle(requestKey,claim.fence);}
   },{signal,requestKey,trackPhysical:true,priority});
  }
- async function readOne(r,{signal,exclude,priority=1}={}){
+ async function readOne(r,{signal,exclude,only,priority=1,dispatchGuard}={}){
   if(signal?.aborted)return {status:'held'};
   const c=new AbortController();let timer,hedgeTimer;const stop=()=>c.abort();signal?.addEventListener('abort',stop,{once:true});if(signal?.aborted)stop();
   try{return await new Promise(resolve=>{
@@ -161,20 +162,20 @@ function createProviderRouter(storage,{providers,readPool,metrics,now=Date.now,t
    const finish=v=>{if(done)return;done=true;clearTimeout(hedgeTimer);resolve(v);c.abort();};
    c.signal.addEventListener('abort',()=>finish({status:'held'}),{once:true});if(c.signal.aborted){finish({status:'held'});return;}
    timer=setTimeout(()=>finish({status:'held'}),timeoutMs);
-   function launch(){if(done||next>=candidates.length)return;const p=candidates[next++];inflight++;attempt(p,r,c.signal,{priority}).then(v=>{if(!done&&!c.signal.aborted)finish(v);},()=>{inflight--;if(done)return;if(next<candidates.length)launch();else if(!inflight)finish({status:'held'});});}
-   try{candidates=ranked(r).filter(p=>p.name!==exclude).slice(0,exclude?1:2);if(!candidates.length){finish({status:'held'});return;}launch();if(r.operation==='publicQuote'&&hedgeMs!==null&&candidates.length>1)hedgeTimer=setTimeout(()=>{if(!done&&next===1)launch();},hedgeMs);}catch{finish({status:'held'});}
+   function launch(){if(done||next>=candidates.length)return;const p=candidates[next++];inflight++;attempt(p,r,c.signal,{priority,dispatchGuard}).then(v=>{if(!done&&!c.signal.aborted)finish(v);},()=>{inflight--;if(done)return;if(next<candidates.length)launch();else if(!inflight)finish({status:'held'});});}
+   try{candidates=ranked(r).filter(p=>p.name!==exclude&&(only===undefined||p.name===only)).slice(0,exclude!==undefined||only!==undefined?1:2);if(!candidates.length){finish({status:'held'});return;}launch();if(r.operation==='publicQuote'&&hedgeMs!==null&&candidates.length>1)hedgeTimer=setTimeout(()=>{if(!done&&next===1)launch();},hedgeMs);}catch{finish({status:'held'});}
   });}finally{clearTimeout(timer);clearTimeout(hedgeTimer);signal?.removeEventListener('abort',stop);}
  }
  // Exact in-flight sharing only. Each caller can leave independently; no
  // batching delay is introduced on the foreground read path.
- function entry(r,priority){const k=hash(r);let e=active.get(k);if(e)return [e,false];
+ function entry(r,priority,k=hash(r)){let e=active.get(k);if(e)return [e,false];
   if(active.size>=4096)throw Error('ROUTER_CAPACITY');
   const controller=new AbortController();let resolve;const promise=new Promise(f=>resolve=f);
   e={r,k,priority,controller,promise,subscribers:0,done:false,finish(v){if(e.done)return;e.done=true;e.outcome=v.status;clearTimeout(e.timer);if(active.get(k)===e)active.delete(k);resolve(v);controller.abort();}};
   active.set(k,e);e.timer=setTimeout(()=>e.finish({status:'held'}),timeoutMs);return [e,true];
  }
  function subscribe(e,signal){if(signal?.aborted)return Promise.resolve({status:'held'});e.subscribers++;return new Promise(resolve=>{let done=false;const finish=v=>{if(done)return;done=true;signal?.removeEventListener('abort',cancel);e.subscribers--;resolve(structuredClone(v));if(!e.subscribers&&!e.done)e.finish({status:'held'});};const cancel=()=>finish({status:'held'});signal?.addEventListener('abort',cancel,{once:true});if(signal?.aborted)cancel();else e.promise.then(finish);});}
- function single(e,exclude){if(e.done)return;readOne(e.r,{signal:e.controller.signal,exclude,priority:e.priority}).then(v=>e.finish(v),()=>e.finish({status:'held'}));}
+ function single(e,exclude,only){if(e.done)return;readOne(e.r,{signal:e.controller.signal,exclude,only,priority:e.priority}).then(v=>e.finish(v),()=>e.finish({status:'held'}));}
  function batchCapable(p){return p&&p.contract?.batchAllowed===true&&typeof p.readBatch==='function'&&typeof p.batchWindowsFor==='function'&&int(p.batchMax)&&p.batchMax>=2&&p.batchMax<=100;}
  // Only a trusted, explicitly enabled, one-physical-call batch adapter may
  // group homogeneous quotes. Quota cost is adapter policy (credits may differ
@@ -240,6 +241,22 @@ function createProviderRouter(storage,{providers,readPool,metrics,now=Date.now,t
   const l=readPool.load?.(name);if(l&&(l.queued>0||l.active>=l.limit||l.resource?.headroom<=0))return {status:'held'};
   const c=new AbortController(),abort=()=>c.abort();signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();let timer;
   try{return await Promise.race([attempt(p,r,c.signal,{priority:0,probe:true}).catch(()=>({status:'held'})),new Promise(resolve=>{timer=setTimeout(()=>{c.abort();resolve({status:'held'});},timeoutMs);})]);}finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);c.abort();}}
- return Object.freeze({read,readMany,restoreEvaluation,refreshEvaluation,refreshIfDue,checkRecovery});
+ // Trusted daily host only. Ranking does not dispatch or authorize storage.
+ function rankDaily(input){const r=request(input);if(r.operation!=='publicDaily')throw Error('DAILY_SCOPE');return ranked(r).map(p=>p.name);}
+ function readDailyFrom(input,provider,{signal,priority=1,dispatchGuard}={}){
+  const r=request(input);if(r.operation!=='publicDaily'||!id(provider)||!int(priority)||priority>2)throw Error('DAILY_SCOPE');
+  if(signal?.aborted)return Promise.resolve({status:'held'});
+  // A job-specific authority gate may not be shared with another caller.
+  // The existing pool/budget still enforce one physical request key.
+  if(dispatchGuard!==undefined){
+   if(typeof dispatchGuard!=='function')throw Error('DAILY_DISPATCH_GUARD');
+   return readOne(r,{signal,only:provider,priority,dispatchGuard});
+  }
+  // Do not join a generic fallback or a different source's series.
+  const [e,fresh]=entry(r,priority,hash(['daily-source-v1',provider,r])),result=subscribe(e,signal);
+  if(fresh)single(e,undefined,provider);
+  return result;
+ }
+ return Object.freeze({read,readMany,rankDaily,readDailyFrom,restoreEvaluation,refreshEvaluation,refreshIfDue,checkRecovery});
 }
 module.exports=Object.freeze({createProviderRouter});

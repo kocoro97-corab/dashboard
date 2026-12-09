@@ -96,3 +96,26 @@ test('actual router dispatch denies revoked grant or expired market schedule aft
   assert.equal(rights,['revoked','verified'].includes(which)?1:0,which);
  }
 });
+
+test('unsupported NH spot composite is skipped before admission; existing alternative still enters',async()=>{
+ for(const [listing,nhAllowed] of [['KRX:KOSPI',false],['KRX:KOSDAQ',false],['KRX:OTHER',true]]){
+  const stock={...target,listing},admitted=[],authorized=[];
+  const db={prepare:()=>assert.fail('no storage')};
+  const plan=createIndexOrdinaryPlan({mode:'bounded-existing-dev',now:()=>at,
+   selectApprovedInput:async()=>({...await selectApprovedInput(),targets:[stock],reconcileOnly:false}),
+   makePorts:async()=>({runId:'fixture-scope',authorize:()=>false,reserveExistingWrite:()=>false,readCommitted:()=>null,recordReceipt:()=>true,
+    admitExistingProviderRequest:({provider})=>{admitted.push(provider);return true},
+    verifyExistingProviderAuthority:({provider})=>{authorized.push(provider);return true},
+    collectOnce:async(_,{signal,beforePhysical})=>{
+     const q={...stock,operation:'publicQuote'};
+     assert.equal(await beforePhysical('nh',[q],{signal}),nhAllowed);
+     assert.equal(await beforePhysical('existing-approved',[q],{signal}),true);
+     return {collection:{results:[{kind:'index',listing,status:'held'}]},physicalProviderCalls:0,providerMeterVerified:true};
+    }
+   })
+  });
+  const [lane]=await plan({now:at,db});await lane.run({db,usage:{},usageBasis:'account-headroom',validUntil:at+500,signal:new AbortController().signal});
+  assert.deepEqual(admitted,nhAllowed?['nh','existing-approved']:['existing-approved']);
+  assert.deepEqual(authorized,admitted);
+ }
+});
