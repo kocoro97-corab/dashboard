@@ -75,7 +75,51 @@ function publicBackground(value,authenticated){
  ).map(({kind,market,outcome,elapsedMs})=>({kind,market,outcome,elapsedMs,storage:'not_verified'})):[];
  return Object.values(view).some(v=>v!==null)?{...view,...(terminal.length?{terminal}:{})}:null;
 }
-const api=Object.freeze({build,publicQuotes,publicBackground});
+// Comparison rows only aggregate bounded existing observations. Missing is not zero.
+const COMPARE_PAGES=['home','market','sectors','stocks','strategy','news','settings','diagnostics','coach','performance'];
+const COMPARE_PHASES=['mount','navigation','refresh'];
+const COMPARE_RESULTS=['ready','partial','failed','cancelled','unavailable'];
+const COMPARE_LANES=['public_read','nh_quote','krx_saved_close'];
+function comparison({authenticated,verified,routes,data,relay,collection,now=Date.now()}={}){
+ const missing=()=>({status:'NOT_OBSERVED',value:null});
+ const observation=(value,basis)=>value===null?missing():{status:'OBSERVED',value,basis};
+ const eligible=authenticated===true&&verified===true;
+ const screen=eligible?list(routes?.samples).slice(-50).filter(r=>COMPARE_PAGES.includes(r?.page)&&
+  COMPARE_PHASES.includes(r.phase)&&COMPARE_RESULTS.includes(r.result)&&ms(r.elapsedMs)!==null):[];
+ const byScreen=COMPARE_PAGES.map(page=>({page,phases:Object.fromEntries(COMPARE_PHASES.map(phase=>{
+  const rows=screen.filter(r=>r.page===page&&r.phase===phase);
+  if(!rows.length)return [phase,missing()];
+  const ready=rows.filter(r=>r.result==='ready').map(r=>r.elapsedMs).sort((a,b)=>a-b);
+  return [phase,observation({statuses:Object.fromEntries(COMPARE_RESULTS.map(k=>[k,rows.filter(r=>r.result===k).length])),
+   readyMedianMs:ready.length?ready[Math.floor((ready.length-1)/2)]:null},'BROWSER_RETAINED_SAMPLE_WINDOW')];
+ }))}));
+ const market=eligible?list(routes?.marketReads).slice(-50).filter(r=>['home','market'].includes(r?.page)&&
+  COMPARE_LANES.includes(r.kind)&&['response','http_error','transport_error','cancelled','deferred'].includes(r.outcome)):[];
+ // Existing market meter starts on the leased job, not on consumers joining it.
+ // It does not identify upstream requests or allow global/per-provider dedupe.
+ const physicalByLane=Object.fromEntries(COMPARE_LANES.map(kind=>{
+  const rows=market.filter(r=>r.kind===kind);
+  const dispatchKnown=rows.length>0&&rows.every(r=>ms(r.physicalMs)!==null||(['cancelled','deferred'].includes(r.outcome)&&r.physicalMs===null));
+  return [kind,observation(dispatchKnown?rows.filter(r=>ms(r.physicalMs)!==null).length:null,'BROWSER_RELAY_DISPATCH_RECORDED')];
+ }));
+ const tracked=eligible?list(data).slice(-50).filter(r=>['sectors','themes','strategy'].includes(r?.view)&&
+  count(r.analysisId)!==null&&r.analysisId>0&&[1,5,20,60].includes(r.period)):[];
+ const analysis=Object.fromEntries(['sectors','themes','strategy'].map(view=>{
+  const unique=[...new Map(tracked.filter(r=>r.view===view).map(r=>[r.analysisId,r])).values()];
+  return [view,observation(unique.length?{attempted:unique.length,analysisCompleted:unique.filter(r=>ms(r.analysisCompleteMs)!==null).length,
+   finalDomObserved:unique.filter(r=>ms(r.finalDomMs)!==null).length}:null,'BROWSER_ANALYSIS_ID_SAMPLE_WINDOW')];
+ }));
+ const server=eligible&&collection?.scope==='TRUSTED_HOST_EXISTING_EVIDENCE'&&time(collection.observedAt,now)!==null?collection:null;
+ const a=server?.analysis;
+ const hostValues=['stockRuns','groupRuns','strategyRuns','archiveReused','strategyReused'];
+ const projectedAnalysis=a&&time(a.sampledAt,server.observedAt)!==null&&hostValues.some(k=>count(a[k])!==null)
+  ?observation({sampledAt:a.sampledAt,...Object.fromEntries(hostValues.map(k=>[k,count(a[k])]))},'EXISTING_HOST_PIPELINE_RETURN_VALUE'):missing();
+ return {schemaVersion:1,scope:'RETAINED_BROWSER_SAMPLES_WITH_OPTIONAL_EXISTING_HOST_EVIDENCE',
+  comparisonLimits:['NO_DEVICE_OR_NETWORK_INFERENCE','NO_SERVER_OR_PROVIDER_CALL_COUNT','NO_D1_METADATA_ATTESTATION','NO_GLOBAL_PHYSICAL_DEDUP'],
+  screen:byScreen,relay:{physicalByLane,joinEvents:observation(eligible?count(relay?.sharedJoins):null,'DOCUMENT_CUMULATIVE_SHARED_CONSUMER_JOINS'),
+   uniqueWireRequests:missing(),providerCalls:missing()},analysis,host:{pipeline:projectedAnalysis,d1Metadata:missing()}};
+}
+const api=Object.freeze({build,publicQuotes,publicBackground,comparison});
 if(typeof module==='object'&&module.exports)module.exports=api;else root.MYInvestDiagnosticSummaryV2=api;
 })(typeof globalThis!=='undefined'?globalThis:this);
 
@@ -151,7 +195,8 @@ DashboardPages.register('diagnostics',()=>{
     const native=data.authenticated===true?root.MYInvestMarketSavedPanelV1?.diagnosticSnapshot?.():null;
     const savedMarketUse=native?Object.fromEntries(['responses','noData','errors','leasedResponses','nativeQuoteInstalls'].map(k=>[k,safeCounter(native[k])])):null;
     const collection=data.authenticated===true?(resourcePanel?.collectionSnapshot?.()??null):null;
-    const text=JSON.stringify({...data,session:sessionEvidence(),integrated:integrated(data),krxSavedReadback:krxReadback(data),serverCollectionEvidence:collection,publicBackground,savedMarketUse,serverEvidenceStatus:collection?'EVIDENCE_ATTACHED_CHECK_EACH_LANE':'UNVERIFIED',
+    const comparison=root.MYInvestDiagnosticSummaryV2.comparison({authenticated:data.authenticated,verified:warmAllowed,routes:meter?.snapshot?.(),data:meter?.dataSnapshot?.(),relay,collection});
+    const text=JSON.stringify({...data,session:sessionEvidence(),integrated:integrated(data),comparison,krxSavedReadback:krxReadback(data),serverCollectionEvidence:collection,publicBackground,savedMarketUse,serverEvidenceStatus:collection?'EVIDENCE_ATTACHED_CHECK_EACH_LANE':'UNVERIFIED',
       performance:{browser:meter?.browserSnapshot?.(),routes:meter?.snapshot?.(),data:data.authenticated===true?(meter?.dataSnapshot?.()??[]):[],relay:relaySummary}});try{await navigator.clipboard.writeText(text);if(active)copyStatus.textContent='인증정보·계좌자료를 제외한 검증 결과를 복사했습니다.'}catch{if(active){copyText.value=text;copyText.hidden=false;copyText.select();copyStatus.textContent='아래 결과를 선택해 복사하세요.'}}}
  async function copyPerformance(){
   const meter=root.MYInvestWebPerformance;
