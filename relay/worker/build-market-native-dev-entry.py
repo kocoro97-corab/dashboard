@@ -83,7 +83,7 @@ def build(handoff, output):
         f'import krx from {json.dumps(ENTRY)};\nexport * from {json.dumps(ENTRY)};\n'
         'import {composeNativeMarketDevEntry} from "./relay/worker/market-native-dev-entry.mjs";\n'
         'export function withExistingDevelopmentPorts(ordinaryPorts){\n'
-        ' return composeNativeMarketDevEntry(krx,{enableSavedRead:true,ordinaryPorts});\n}\n'
+        ' return composeNativeMarketDevEntry(krx,{enableSavedRead:true,ordinaryPorts,reportUnlinkedOrdinary:true});\n}\n'
         '// Saved route stays disabled unless the existing explicitly approved env flag is true.\n'
         'export default withExistingDevelopmentPorts();\n', encoding="utf-8")
 

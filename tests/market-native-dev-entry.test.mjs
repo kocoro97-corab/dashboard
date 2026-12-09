@@ -19,7 +19,7 @@ test('pinned native Worker remains the default for legacy /api, scheduler, and o
  const k=await import(pathToFileURL(join(stage,'krx-approved/myinvest-index-close-worker-local/worker/krx-pilot-entry-candidate.mjs')));
  const m=await import(pathToFileURL(join(stage,'market-native-dev.mjs')));
  assert.equal(m.RelayGate,k.RelayGate);
- assert.equal(m.default.scheduled,k.default.scheduled);
+ assert.deepEqual(await m.default.scheduled({},{}),await k.default.scheduled({},{}));
  assert.equal(composeNativeMarketDevEntry(k.default),k.default);
  assert.deepEqual(await m.default.scheduled({},{}),{status:'disabled'});
  const req=()=>new Request('https://myinvest-v2-dev-relay.kocoro97.workers.dev/api');
@@ -41,6 +41,12 @@ test('existing saved GET is rejected by saved handler and flags do not bypass na
  assert.equal((await res.json()).code,'RELAY_METHOD_DENIED');
  const ports={loadExistingAccountUsage(){assert.fail('closed KRX must block ordinary');},
   selectExistingApprovedInput(){assert.fail('no catalog');},openExistingWriterPorts(){assert.fail('no Writer');}};
+ const tick={cron:'*/5 * * * *',scheduledTime:Date.now()};
+ const opted={...env,MYINVEST_MARKET_CRON_MODE:'bounded-existing-dev',MYINVEST_SAVED_INDEX_WRITE:'true'};
+ assert.deepEqual(await m.default.scheduled(tick,opted),{
+  close:{status:'disabled'},ordinary:{status:'held',reason:'ORDINARY_HOST_NOT_LINKED'}});
+ assert.deepEqual(await m.default.scheduled(tick,{...opted,MYINVEST_SAVED_INDEX_WRITE:'false'}),{status:'disabled'});
+ assert.deepEqual(await m.default.scheduled({...tick,cron:'* * * * *'},opted),{status:'disabled'});
  const composed=m.withExistingDevelopmentPorts(ports);
  assert.deepEqual(await composed.scheduled({},env),{status:'disabled'});
  const result=await composed.scheduled({cron:'*/5 * * * *',scheduledTime:Date.now()},
