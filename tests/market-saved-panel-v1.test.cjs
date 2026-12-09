@@ -131,3 +131,15 @@ test('revalidation can begin while display grants remain valid; no call before t
  assert.equal(b.api.priorIndexForDisplay('^KS11').price,1101);await next;
  b.advance(5000);assert.equal(b.api.priorIndexForDisplay('^KS11'),null);b.panel.destroy();
 });
+
+test('configuration disable during refresh blocks retained values and rejects a late matching response',async()=>{
+ let delaying=false,finish;
+ const result=q=>response(q,{items:[priorRow('KOSPI',1101,nativeNow+20000)]});
+ const b=setup('home',{nativeIndexReuse:nativeConfig,fetcher:q=>delaying?
+  new Promise(r=>{finish=()=>r(result(q));}):result(q)});
+ await flush();assert.equal(b.api.priorIndexForDisplay('^KS11').price,1101);
+ delaying=true;const old=b.panel.refresh();b.disable();await b.panel.refreshIfNeeded();
+ assert.equal(b.api.priorIndexForDisplay('^KS11'),null);assert.doesNotMatch(b.host.text,/1101/);
+ finish();await old;assert.doesNotMatch(b.host.text,/1101/);
+ assert.equal(b.calls.length,2);b.panel.destroy();
+});

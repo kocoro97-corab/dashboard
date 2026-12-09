@@ -3,6 +3,7 @@ const test=require('node:test'),assert=require('node:assert/strict');
 const {createHash}=require('node:crypto');
 const {DatabaseSync}=require('node:sqlite');
 const {tick,snapshotKey}=require('../server/routed-macro-collection-v1.cjs');
+const {createIndexD1Project}=require('../relay/worker/market-index-d1-project.cjs');
 const {handoffIndexSnapshot}=require('../server/market-index-snapshot-handoff-v1.cjs');
 const {createMarketSavedD1Bridge,ROUTE,ORIGIN}=require('../relay/worker/market-saved-d1-bridge.cjs');
 const at=Date.parse('2026-12-09T10:00:00+09:00'), grant={storageAllowed:true,displayAllowed:true,validUntil:at+10000};
@@ -18,13 +19,18 @@ function setup(t){
  const project={transaction:async fn=>{db.exec('BEGIN IMMEDIATE');try{const res=await fn({get:k=>select.get({1:k}),put});db.exec('COMMIT');return res;}catch(e){db.exec('ROLLBACK');throw e;}}};
  const target={kind:'index',market:'KR',listing:'KRX:KOSPI',venue:'KRX',currency:'KRW',basis:'INDEX:price',session:'regular',
   sessionId:'fixture-day',verified:true,tradingDay:'2026-12-09',start:at-60000,end:at+10000000,validUntil:at+10000000,scheduleObservedAt:at-65000};
- const now=()=>n,key=snapshotKey(target), run=opts=>handoffIndexSnapshot(target,{storage,project,now,authorize:async()=>grant,...opts});
+ const now=()=>n,key=snapshotKey(target), run=opts=>handoffIndexSnapshot(target,{storage,project,now,authorize:async()=>({...grant,validUntil:n+10000}),...opts});
  const collect=()=>tick({market:'KR',group:'index',targets:[target]},{storage,now,router:{readMany:async rs=>{calls+=rs.length;return rs.map(request=>({request,status:'observation',provider:'fixture',value:{price:123,observedAt:n-5}}));}}});
  const reader=createMarketSavedD1Bridge({env:{MYINVEST_SAVED_INDEX_READ:'true',MARKET_D1:{prepare(sql){
   assert.match(sql,/^SELECT /);return{bind:k=>({first:()=>{reads++;return select.get({1:k});}})};}}},now,
   authenticate:async()=> 'owner',resolveScope:async()=>({input:{targets:[target]},validUntil:n+20000}),authorizeView:async()=>true,authorizeRecord:async()=>true});
  const req=()=>new Request(ROUTE,{method:'POST',headers:{Origin:ORIGIN,'Content-Type':'application/json'},body:JSON.stringify({market:'KR',dataset:'indices',action:'marketSavedV1',token:'a'.repeat(64)})});
- return {target,key,collect,run,reader,req,put,m,advance:ms=>{n+=ms;},usage:()=>({reads,calls,writes})};
+ const adapter=options=>createIndexD1Project({db:{prepare(sql){return {bind(...args){
+ const params=Object.fromEntries(args.map((x,i)=>[i+1,x]));
+ return {first:async()=>db.prepare(sql).get(params)??null,
+ run:async()=>{const r=db.prepare(sql).run(params);writes+=r.changes;return {success:true,meta:r};}};
+ }};}},authorizeCommit:async()=>true,consumeWriteBudget:async()=>true,...options});
+ return {target,key,collect,run,reader,req,put,m,adapter,advance:ms=>{n+=ms;},usage:()=>({reads,calls,writes})};
 }
 test('one existing collector receipt reaches exact D1 shape and authenticated gateway without a second provider call',async t=>{
  const f=setup(t);assert.equal((await f.collect()).results[0].status,'published');
@@ -48,4 +54,34 @@ test('bad existing hash, older observations and unversioned corrections never ov
  put({...committed,observedAt:at});assert.equal((await f.run()).status,'older-observation');
  put({...committed,price:1});assert.equal((await f.run()).status,'revision-hold');
  assert.equal(f.usage().writes,3);
+});
+
+test('D1-shaped port inserts once and reads back the same committed observation',async t=>{
+ const f=setup(t);await f.collect();let admitted=0;
+ const adapter=()=>f.adapter({consumeWriteBudget:async()=>{admitted++;return true;}});
+ assert.equal((await f.run({project:adapter()})).status,'published');
+ assert.equal((await (await f.reader(f.req())).json()).data.items[0].data.price,123);
+ assert.equal((await f.run({project:adapter()})).status,'unchanged');
+ assert.equal(admitted,1);assert.deepEqual(f.usage(),{reads:1,calls:1,writes:1});
+});
+test('budget refusal or permission withdrawn before commit does not write',async t=>{
+ const f=setup(t);await f.collect();let auth=0;
+ assert.equal((await f.run({project:f.adapter({consumeWriteBudget:async()=>false})})).status,'write-hold');
+ assert.equal((await f.run({project:f.adapter({authorizeCommit:async()=>++auth===1})})).status,'write-hold');
+ assert.equal(f.usage().writes,0);
+});
+test('an insert race returns conflict and does not overwrite the concurrent row',async t=>{
+ const f=setup(t);await f.collect();let concurrent;
+ const r=await f.run({project:f.adapter({consumeWriteBudget:async()=>{
+  concurrent=await f.run({project:f.adapter()});return true;
+ }})});
+ assert.equal(concurrent.status,'published');assert.equal(r.status,'write-conflict');assert.equal(f.usage().writes,1);
+});
+test('compare-and-swap update does not replace a concurrent newer observation',async t=>{
+ const f=setup(t);await f.collect();await f.run({project:f.adapter()});
+ f.advance(1800000);await f.collect();let race;
+ const r=await f.run({project:f.adapter({consumeWriteBudget:async()=>{
+  f.advance(1800000);await f.collect();race=await f.run({project:f.adapter()});return true;
+ }})});
+ assert.equal(race.status,'published');assert.equal(r.status,'write-conflict');assert.equal(f.usage().writes,2);
 });
