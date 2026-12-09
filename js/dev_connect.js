@@ -29,6 +29,14 @@
     DEV_UI_ERROR:'개발 연결 화면 처리에 실패했습니다.'
   });
   const known=code=>typeof code==='string'&&Object.prototype.hasOwnProperty.call(errors,code);
+  const privateProbeCodes=new Set(['AUTH_REQUIRED','PRIVATE_BRIEFING_FORBIDDEN','DEV_PAGE_REQUIRED','RELAY_ORIGIN_DENIED',
+    'RELAY_PREFLIGHT_DENIED','RELAY_PATH_DENIED','RELAY_SCOPE_BLOCKED','RELAY_CONFIG_INVALID','RELAY_BAD_REQUEST',
+    'PRIVATE_BRIEFING_UNAVAILABLE','RELAY_TARGET_MISMATCH','RELAY_UPSTREAM_NETWORK','RELAY_UPSTREAM_TIMEOUT','RELAY_BAD_RESPONSE','RELAY_RATE_LIMIT','RELAY_BUSY']);
+  let privateProbe=Object.freeze({stage:'APP_VERSION',outcome:'NOT_RUN',http:null,code:null});
+  function notePrivateProbe(outcome,http=null,code=null){
+    privateProbe=Object.freeze({stage:'APP_VERSION',outcome,http:Number.isInteger(http)&&http>=100&&http<=599?http:null,
+      code:privateProbeCodes.has(code)?code:null});
+  }
   function reject(code){throw Object.assign(new Error(),{devCode:code})}
   function valid(value){
     if(fixed)return fixedValid&&value===persistent.endpoint;
@@ -42,6 +50,7 @@
   const config={mode:'relay',endpoint:fixedValid?persistent.endpoint:'',devSession:true,persistentRelay:fixed};
   if(!fixed&&saved&&valid(saved.endpoint)&&/^[A-Za-z0-9_-]{16,128}$/.test(saved.code))Object.assign(config,{endpoint:saved.endpoint,devAccessCode:saved.code});
   config.connectionPending=!!(config.endpoint||fixed);
+  Object.defineProperty(config,'privateBriefingProbeEvidence',{get:()=>privateProbe});
   window.MYINVEST_TRANSPORT_CONFIG=config;
   const panel=document.createElement('div');panel.id='devConnect';
   panel.style.cssText='position:fixed;inset:0;z-index:20000;background:#0f172a;color:#eee;display:grid;place-items:center;padding:16px';
@@ -62,6 +71,7 @@
     }
     config.endpoint=endpoint;if(!fixed)config.devAccessCode=code;
     config.connectionPending=true;panel.querySelector('button').disabled=true;status.textContent='격리 환경 확인 중…';
+    notePrivateProbe('NOT_RUN');
     let stage='network',http=null;
     try{
       const response=await DashboardTransport.post({action:'appVersion'});
@@ -83,10 +93,19 @@
       config.privateBriefings=false;config.privateBriefingsV2=false;config.privateBriefingRevision=null;
       if(window.MYINVEST_PRIVATE_BRIEFING_RELAY){
         const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
+        let privateHttp=null;
         try{
           const privateResponse=await DashboardTransport.post({action:'appVersion'},{privateBriefingProbe:true,signal:controller.signal});
+          privateHttp=privateResponse.status;
           const reader=await privateResponse.json();
-          config.privateBriefings=privateResponse.ok&&reader.success===true&&reader.relayProfile==='persistent'&&
+          if(!reader||typeof reader!=='object'||Array.isArray(reader)){
+            notePrivateProbe('INVALID_ENVELOPE',privateHttp);
+          }else if(!privateResponse.ok||reader.success!==true){
+            notePrivateProbe('JSON_REJECTED',privateHttp,reader.code);
+          }else{
+            notePrivateProbe('CAPABILITY_MISMATCH',privateHttp);
+          }
+          config.privateBriefings=privateResponse.ok&&reader?.success===true&&reader.relayProfile==='persistent'&&
             reader.developmentPrivateBriefings===true&&reader.developmentPrivateBriefingAuthority==='gas-login-owner-v1'&&
             /^[a-f0-9]{32}$/.test(reader.developmentPrivateBriefingRevision||'')&&
             Array.isArray(reader.privateBriefingRelayFeatures)&&reader.privateBriefingRelayFeatures.includes('privateMorningBriefing')&&
@@ -94,7 +113,13 @@
             ['scriptHash','sheetHash','sourceDigest'].every(key=>/^[a-f0-9]{64}$/i.test(data[key]||'')&&reader[key]===data[key]);
           config.privateBriefingsV2=config.privateBriefings&&window.MYINVEST_PRIVATE_BRIEFING_RELAY.multiBriefingPreview===true&&reader.privateBriefingRelayFeatures.includes('privateMorningBriefingV2');
           config.privateBriefingRevision=config.privateBriefings?reader.developmentPrivateBriefingRevision:null;
-        }catch{}finally{clearTimeout(timer)}
+          if(config.privateBriefings)notePrivateProbe('PASS',privateHttp);
+        }catch(error){
+          const localConfig=privateHttp===null&&['RELAY_CONFIG_INVALID','PRIVATE_BRIEFING_UNAVAILABLE'].includes(error?.code);
+          notePrivateProbe(controller.signal.aborted?'TIMED_OUT':localConfig?'CLIENT_CONFIG_REJECTED':
+            privateHttp===403&&error?.name==='SyntaxError'?'HTTP_403_NON_JSON':privateHttp!==null&&error?.name==='SyntaxError'?'NON_JSON':
+            privateHttp!==null?'RESPONSE_UNREADABLE':'NO_EXPOSED_RESPONSE',privateHttp,localConfig?error.code:null);
+        }finally{clearTimeout(timer)}
       }
       // Mounted News views may have tried before the isolated server was verified.
       window.dispatchEvent(new Event('myinvest-private-briefing-capability'));

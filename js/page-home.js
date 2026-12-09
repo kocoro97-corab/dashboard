@@ -92,7 +92,7 @@ DashboardPages.register('home',()=>{
    const close=(!fresh.valid||fresh.stale)&&['^KS11','^KQ11'].includes(id)?(root.MyInvestKrxSavedClosePanel?.latestDatedCloseForDisplay??root.MyInvestKrxSavedClosePanel?.latestCloseForDisplay)?.(id):null;
    const archived=(!fresh.valid||fresh.stale)?root.MYInvestMarketSavedPanelV1?.priorIndexForDisplay?.(id):null;
    const saved=archived&&(!fresh.valid||!fresh.observedAt||archived.observedAt>=fresh.observedAt)?archived:null;
-   const observation=close?{valid:true,price:close.price,delta:null,closeReference:close,origin:root.InvestWorkflow?.marketOrigin?.(id)}:previous?{...previous,valid:true,delta:null,source:'NH · 마지막 정상값',stale:true}:saved??fresh;
+   const observation=close?{valid:true,price:close.price,delta:null,closeReference:close,origin:root.InvestWorkflow?.marketOrigin?.(id)}:previous?{...previous,valid:true,delta:null,source:previous.referenceOnly?previous.source+' · '+previous.contractCode+' · 만기 '+previous.expiry+' · 이전 자료(실시간 아님)':'NH · 마지막 정상값',stale:true}:saved??fresh;
    return {id,name,observation,expired:root.MYInvestDataFreshnessPolicyV1?.ageExpired(observation.receivedAt,60000,now)};
   };
   const main=marketPolicy.display(region,preferences).map(model);
