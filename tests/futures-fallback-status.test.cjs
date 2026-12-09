@@ -47,3 +47,32 @@ test('skipped Daum fallback does not accidentally clear existing diagnostics',as
 test('fallback response from a departed route cannot update quotes or clear its error',async()=>{
  let current=true,finish;const h=harness(()=>new Promise(r=>finish=r),()=>current),pending=h.fn(new Set());current=false;finish({tradePrice:786,prevClosingPrice:770});await pending;assert.equal(h.Q.k3,undefined);assert.equal(h.seen.calls.length,0);
 });
+
+const readStart=source.indexOf('async function getTxt('),readEnd=source.indexOf('\nfunction openDg(',readStart);
+const quoteStart=source.indexOf('async function quote('),quoteEnd=source.indexOf('\nconst KY=',quoteStart);
+function fullReadFixture(oneRead){
+ let calls=0;
+ const rel={isRelay:()=>true,publicRead:async()=>{calls++;return oneRead();}};
+ const net={ok:0,fail:0,log:[]};
+ const get=new Function('DashboardTransport','MYP','NET',
+  source.slice(startTrace,endTrace)+source.slice(readStart,readEnd)+source.slice(quoteStart,quoteEnd)+';return quote;')(rel,()=>'',net);
+ const h=harness(new Function('DashboardTransport','MYP','NET',
+  source.slice(startTrace,endTrace)+source.slice(readStart,readEnd)+';return getJSON;')(rel,()=>'',net));
+ return {get,h,reads:()=>calls};
+}
+for(const [name,raw,expected] of [
+ ['cooldown',()=>{throw Object.assign(Error('PRIVATE_TEST_CANARY'),{code:'READ_COOLDOWN'});},'relay_deferred'],
+ ['relay HTTP',()=>new Response('',{status:502}),'relay_http_error'],
+ ['malformed JSON',()=>new Response('INVALID PRIVATE_TEST_CANARY',{status:200}),'malformed_response'],
+ ['transport',()=>{throw new TypeError('PRIVATE_TEST_CANARY');},'transport_error'],
+ ['authentication',()=>new Response('',{status:401}),'auth_denied']
+])test('both futures display paths distinguish '+name+' with no extra request or raw material',async()=>{
+ const f=fullReadFixture(raw),st=[];
+ assert.equal(await f.get('YM=F',undefined,r=>st.push(r)),null);
+ const domestic=await f.h.fn(new Set());
+ assert.deepEqual(st,[expected]);assert.equal(domestic.fail,1);
+ assert.deepEqual(f.h.seen.diagnostic,[['market','daum','k3',expected]]);
+ assert.equal(f.reads(),2);
+ assert.equal(f.h.Q.k3,undefined);
+ assert.doesNotMatch(JSON.stringify([st,f.h.seen.diagnostic]),/PRIVATE_TEST_CANARY/);
+});

@@ -191,7 +191,8 @@ export function attachMarketResourceCron(original,{loadUsage,planOrdinary,now=Da
   }catch{}
   return {...projected,lane:key,targetIntervalMs,queuedDelayMs,nextEligibleAt:Math.max(at,projected.storedAt??0)+targetIntervalMs,gapMode:tight?'conserve':'normal',utcDay:utc(observedAt),capacity,
    usageBasis,...(['saved','reused'].includes(projected.status)?{collection:projected.status}:{}),
-   evidencePersisted,writerReceiptRecorded:typeof result?.receiptRecorded==='boolean'?result.receiptRecorded:null,d1:meter.view()};
+   evidencePersisted,writerReceiptRecorded:typeof result?.receiptRecorded==='boolean'?result.receiptRecorded:null,
+   physicalProviderCalls:int(result?.physicalProviderCalls)?result.physicalProviderCalls:null,d1:meter.view()};
  }
  // Preserve other entrypoints even when the host declares them non-enumerable.
  const descriptors=Object.getOwnPropertyDescriptors(original);

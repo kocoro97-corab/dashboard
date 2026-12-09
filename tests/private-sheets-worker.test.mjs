@@ -96,3 +96,19 @@ test('public metadata rejects bearer headers while normal owner private reads ke
  assert.equal(rejected.status,400);assert.equal((await rejected.json()).code,'RELAY_BAD_REQUEST');
  assert.equal((await f.send({action:'appVersion'})).status,200);assert.equal(f.network.length,0);
 });
+
+test('unwired extra tab keeps the real regular owner route, never advertises or calls V2',async()=>{
+ const f=fixture();f.env.MYINVEST_NEWS_MULTI_ENABLED='true';
+ for(const missing of [undefined,'0','not-a-tab-id']){
+  f.env.MYINVEST_NEWS_EXTRA_SHEET_ID=missing;
+  const status=await (await f.send({action:'appVersion'})).json();
+  assert.equal(status.developmentPrivateSheetsBriefings,true);
+  assert.deepEqual(status.privateBriefingRelayFeatures,['privateMorningBriefing']);
+  const token=await f.login(),before=f.network.length;
+  const unsupported=await f.send({action:'privateMorningBriefing',schemaVersion:2,mode:'latest'},token);
+  assert.equal(unsupported.status,400);assert.equal(f.network.length,before,'unwired optional route must not touch Google');
+  const regular=await (await f.send({action:'privateMorningBriefing',mode:'latest'},token)).json();
+  assert.equal(regular.archiveStorage,'google-sheets');
+  assert.equal(regular.report.contentSha256,createHash('sha256').update(original).digest('hex'));
+ }
+});

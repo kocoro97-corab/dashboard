@@ -121,7 +121,7 @@ function marketRead(page,kind,savedSampleId,meta){
 }
 function futureValidation(page,source,target,outcome){
  if(!['home','market'].includes(page)||!Object.hasOwn(FUTURE_TARGETS,source)||!FUTURE_TARGETS[source].includes(target)||
-    !['unverified_response','missing_payload','identity_mismatch','invalid_quote','invalid_contract','invalid_observation','validated','applied_memory','older_observation','display_only'].includes(outcome))return;
+    !['unverified_response','auth_denied','relay_deferred','relay_http_error','transport_error','malformed_response','missing_payload','identity_mismatch','invalid_quote','invalid_contract','invalid_observation','validated','applied_memory','older_observation','display_only'].includes(outcome))return;
  const route=[...pending].reverse().find(([,r])=>r.page===page&&['navigation','refresh'].includes(r.phase));
  if(!route)return;
  futureRows.push({routeSampleId:route[0],page,source,target,outcome});

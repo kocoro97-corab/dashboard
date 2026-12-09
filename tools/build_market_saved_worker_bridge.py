@@ -11,10 +11,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ENTRY = 'relay/worker/market-saved-d1-bridge.cjs'
+ORDINARY_ENTRY = 'relay/worker/market-index-ordinary-plan.cjs'
+ORDINARY_RELAY_FILES = frozenset({
+    'relay/worker/market-index-dev-projection.cjs',
+    'relay/worker/market-index-d1-project.cjs',
+})
 DEP = re.compile(r"""\brequire\((['"])([^'"\n]+)\1\)""")
 EXACT_CRYPTO = 'node:crypto'
 
-def bundle(root=ROOT):
+def bundle(root=ROOT, *, entry=ENTRY):
+    if entry not in (ENTRY, ORDINARY_ENTRY):
+        raise ValueError('unexpected bridge entry')
     sources = {}
     def visit(key):
         if key in sources:
@@ -28,7 +35,9 @@ def bundle(root=ROOT):
             if not spec.startswith('.') or not spec.endswith(('.cjs','.js')):
                 raise ValueError('non-portable dependency: ' + spec)
             dep = (root / key).parent.joinpath(spec).resolve().relative_to(root).as_posix()
-            if not dep.startswith(('server/','js/')):
+            if not dep.startswith(('server/','js/')) and not (
+                    entry == ORDINARY_ENTRY and dep in ORDINARY_RELAY_FILES
+            ):
                 raise ValueError('unexpected dependency root')
             visit(dep)
             return '__load(' + json.dumps(dep) + ')'
@@ -36,7 +45,7 @@ def bundle(root=ROOT):
         if re.search(r'\brequire\s*\(', code):
             raise ValueError('unresolved require: ' + key)
         sources[key] = code
-    visit(ENTRY)
+    visit(entry)
     parts = ["""import {sha256} from './saved-d1-sha256.mjs';
 const __crypto=Object.freeze({createHash(algo){
  if(algo!=='sha256')throw Error('HASH_ALGORITHM');
@@ -51,7 +60,7 @@ function __load(k){
 }"""]
     for key, code in sorted(sources.items()):
         parts.append('__modules[' + json.dumps(key) + ']=function(module){\n' + code + '\n};')
-    parts.append('export default __load(' + json.dumps(ENTRY) + ');')
+    parts.append('export default __load(' + json.dumps(entry) + ');')
     return '\n'.join(parts)+'\n'
 
 if __name__ == '__main__':

@@ -13,9 +13,9 @@ class Element {
  querySelectorAll(tag){return this.children.filter(c=>c.tag===tag)}
  remove(){this.isConnected=false}
 }
-function fixture(withScenarios=false){
- let chosen={symbol:'AAPL',market:'US',mode:'swing',period:'5d',at:10},factory,pick;
- const runs=[],requests=[],pending=[],evaluated=[],end=[],timers=new Map();
+function fixture(withScenarios=false,initial={}){
+ let chosen={symbol:'AAPL',market:'US',mode:'swing',period:'5d',at:10,...initial},factory,pick;
+ const runs=[],requests=[],pending=[],evaluated=[],end=[],timers=new Map(),events=new Map();
  let now=Date.parse('2026-11-28T02:00:00Z'),serial=0,sub, getEvidence;
  class Clock extends Date {static now(){return now}}
  const sample={name:'fixture',entry:100,stop:95,target1:110,target2:120};
@@ -29,6 +29,7 @@ function fixture(withScenarios=false){
  const root={
   location:{hash:'#/strategy'},
   InvestWorkflow:workflow,
+  addEventListener:(type,fn)=>events.set(type,fn),removeEventListener:type=>events.delete(type),
   setTimeout:fn=>{timers.set(++serial,fn);return serial},clearTimeout:id=>timers.delete(id),
   MYInvestAnalysisIntegrationPanelV1:{mount:(_view,provider)=>{getEvidence=provider;return {update(){},destroy(){}}}},
   MYInvestWebPerformance:{dataStart:(page,market,mode,{period})=>{runs.push([page,market,mode,period]);return {analysisId:runs.length,complete(){},first(){},finalDom(){},end(status){end.push(status)}}}}
@@ -37,7 +38,7 @@ function fixture(withScenarios=false){
   DashboardPages:{register:(_,create)=>{factory=create},legacy:()=>({mount(){},refresh:async()=>{},unmount(){}})}});
  const page=factory(),ctx={subscribe:cb=>{sub=cb;return ()=>sub=null},snapshot:()=>null},view=new Element('main');
  const finish=(symbol,receivedAt=now)=>pending.shift()({symbol,observedAt:now-3600000,receivedAt,metrics:{last:1,change:1},currency:'USD',source:'fixture'});
- return {page,ctx,view,runs,requests,evaluated,end,finish,timers,now:()=>now,advance:ms=>now+=ms,emit:()=>sub?.(),evidence:()=>getEvidence(),clearSelection:()=>chosen=null,pick:change=>{chosen={...chosen,...change};pick(chosen)}};
+ return {page,ctx,view,runs,requests,evaluated,end,finish,timers,now:()=>now,advance:ms=>now+=ms,emit:()=>sub?.(),event:type=>events.get(type)?.(),evidence:()=>getEvidence(),clearSelection:()=>chosen=null,pick:change=>{chosen={...chosen,...change};pick(chosen)}};
 }
 test('shell mount then refresh starts one analysis and waits for it',async()=>{
  const x=fixture();x.page.mount(x.view,x.ctx);
@@ -102,4 +103,14 @@ test('cleared selection cannot leave the old conditional strategy visible',async
  assert.equal(x.timers.size,0);
  assert.ok(walk(x.view).some(el=>el.textContent?.startsWith('분석할 종목을 선택하세요')));
  assert.ok(!walk(x.view).some(el=>el.textContent==='이 조건값으로 위험한도 계산'));
+});
+
+test('KRX close event updates only the Korean strategy benchmark context without requesting stock analysis',async()=>{
+ const x=fixture(false,{symbol:'005930',market:'KR'});x.page.mount(x.view,x.ctx);
+ const initial=x.page.refresh(x.ctx);await tick();x.finish('005930');await initial;
+ assert.equal(x.requests.length,1);assert.equal(x.evaluated.length,1);
+ x.event('myinvest:krx-close-reference');
+ assert.equal(x.requests.length,1);assert.equal(x.evaluated.length,2);
+ x.page.unmount();x.event('myinvest:krx-close-reference');
+ assert.equal(x.evaluated.length,2);
 });

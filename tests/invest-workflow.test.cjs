@@ -165,3 +165,38 @@ test('a verified source identity conflict discards the previously retained analy
  await assert.rejects(api.ensure({symbol:'AAPL'},true),/INVALID_CHART_IDENTITY/);
  assert.equal(api.retained({symbol:'AAPL'}),null);
 });
+
+test('strategy judges the existing benchmark against authenticated same-day KRX official revision without mixing deltas',()=>{
+ const at=Date.parse('2026-12-07T23:15:00Z'),day='2026-12-07',closeAt=Date.parse('2026-12-07T06:30:00Z');
+ const quote={observedAt:closeAt,p:105,prev:100};let proof,row,state='closed';
+ const c=vm.createContext({window:null,Date:class extends Date{static now(){return at}},Event,dispatchEvent(){},
+  Q:{'^KS11':quote},
+  MYInvestDataFreshnessPolicyV1:require('../js/data-freshness-policy-v1.js'),
+  MyInvestKrxSavedClosePanel:{sessionState:()=>state,finalReuseProof:()=>proof,latestCloseForDisplay:()=>row}});
+ c.window=c;vm.runInContext(fs.readFileSync('js/invest-workflow.js','utf8'),c);
+ const selection={symbol:'005930',market:'KR',mode:'swing',observedAt:at,themeReturn:1};
+ const d=data({symbol:selection.symbol,observedAt:closeAt,receivedAt:at,currency:'KRW',exchange:'KRX'});
+ function evaluate(){return c.InvestWorkflow.judge(d,selection,null)}
+ function official(revision,p,hash){
+  proof={integrity:true,scopeMatches:true,displayAuthorized:true,expectedTradingDay:day,tradingDay:day,
+    revision,expectedRevision:revision,closeAt,verifiedAt:at-1000,until:at+1000,sourceContentHash:hash};
+  row={price:p,tradingDay:day,revision,closeAt,provenance:{tradingDay:day,sourceContentHash:hash,finalRevision:String(revision),analysisVersion:'krx-close-reference-v1'}};
+ }
+ official(1,105,'a'.repeat(64));
+ const initial=evaluate();assert.equal(initial.benchmarkInput.verification,'official-close-agrees');
+ assert.ok(Math.abs(initial.marketRate-5)<1e-9);assert.equal(initial.benchmarkInput.origin.finalRevision,'1');
+ official(2,98,'b'.repeat(64));
+ const corrected=evaluate();assert.equal(corrected.benchmarkInput.verification,'official-close-differs');
+ assert.equal(corrected.marketRate,null);assert.equal(corrected.benchmarkInput.origin.finalRevision,'2');
+ assert.match(corrected.unfavorable.join(' '),/KRX 공식 마감값과 기존 관측값 불일치/);
+ assert.notEqual(corrected.label,'스윙 기술적 관찰후보');
+ quote.observedAt-=1;
+ assert.equal(evaluate().benchmarkInput.verification,'official-close-only');
+ assert.equal(evaluate().marketRate,null);
+ state='regular';assert.equal(evaluate().benchmarkInput.verification,'ordinary-observation');
+ state='closed';proof.until=at;assert.equal(evaluate().benchmarkInput.origin,null);
+ proof.until=at+1000;proof.scopeMatches=false;assert.equal(evaluate().benchmarkInput.origin,null);
+ proof.scopeMatches=true;row.provenance.sourceContentHash='c'.repeat(64);
+ assert.equal(evaluate().benchmarkInput.origin,null);
+ assert.equal(quote.p,105,'ordinary quote is never overwritten by saved correction');
+});
