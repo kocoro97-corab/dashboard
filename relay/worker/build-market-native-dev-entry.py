@@ -2,9 +2,9 @@
 """Stage review sources with verified KRX modules. No deployment or settings changes."""
 import argparse
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
-import shutil
 
 KRX_HASH = "d0bc6c0ef5cd10bfc98c5b1b6446d0e1ff6a811c904791a3ffcc7b925cde4406"
 ENTRY = "./krx-approved/myinvest-index-close-worker-local/worker/krx-pilot-entry-candidate.mjs"
@@ -28,20 +28,57 @@ def build(handoff, output):
         target = output / "krx-approved" / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
-    # Stage tracked source families for the existing transitive CJS graph only.
-    for name in ("sector-insights.js", "integrated-strategy-engine.js", "work-personal-news.js"):
-        (output / "js").mkdir(exist_ok=True)
-        shutil.copyfile(SOURCE / "js" / name, output / "js" / name)
-    for name, pattern in (("relay/worker", "*.cjs"), ("relay/worker", "*.mjs"),
-                          ("server", "*.cjs"), ("offline/market-cron-review", "*.mjs"),
-                          ("offline/market-runtime-link", "index-cron-host.mjs")):
-        for src in (SOURCE / name).glob(pattern):
-            if src.name.endswith(".test.mjs"):
-                continue
-            target = output / name / src.name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(src, target)
-    shutil.copyfile(SOURCE / "relay/worker/policy.json", output / "relay/worker/policy.json")
+    # Compile the exact existing saved bridge and the explicitly allowlisted
+    # ordinary closure into ES modules using the same Worker SHA-256 contract.
+    spec = importlib.util.spec_from_file_location(
+        "build_saved", SOURCE / "tools/build_market_saved_worker_bridge.py")
+    compiler = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(compiler)
+    relay = output / "relay/worker"
+    relay.mkdir(parents=True)
+    manifest = json.loads((SOURCE / "relay/worker/review-integration-manifest.json").read_text())
+    saved = compiler.bundle().encode("utf-8")
+    if hashlib.sha256(saved).hexdigest() != manifest["reviewSavedBridgeBundleSha256"]:
+        raise ValueError("APPROVED_SAVED_BRIDGE_PIN_MISMATCH")
+    policy = (SOURCE / "relay/worker/policy.json").read_bytes()
+    if hashlib.sha256(policy).hexdigest() != manifest["approvedPolicySha256"]:
+        raise ValueError("APPROVED_POLICY_PIN_MISMATCH")
+    # Pin the canonical bundle unchanged. Its transitive analysis code uses
+    # only Buffer.byteLength; provide a scoped UTF-8 equivalent in the staged
+    # module, without modifying the approved bundle or any Worker globals.
+    scoped_buffer = (
+        b"const Buffer=Object.freeze({byteLength(value){"
+        b"if(typeof value!=='string')throw TypeError('UTF8_STRING_REQUIRED');"
+        b"return new TextEncoder().encode(value).byteLength;}});\n"
+    )
+    (relay / "market-saved-d1-bridge.staged.mjs").write_bytes(scoped_buffer + saved)
+    (relay / "market-index-ordinary-plan.staged.mjs").write_text(
+        compiler.bundle(entry=compiler.ORDINARY_ENTRY), encoding="utf-8")
+    (relay / "policy.staged.mjs").write_text(
+        "export default " + json.dumps(json.loads(policy), separators=(",", ":")) + ";\n",
+        encoding="utf-8")
+    def stage(name, substitutions=None):
+        source = (SOURCE / name).read_text(encoding="utf-8")
+        for old, new in (substitutions or {}).items():
+            if source.count(old) != 1:
+                raise ValueError("UNEXPECTED_STAGE_IMPORT: " + name)
+            source = source.replace(old, new)
+        target = output / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(source, encoding="utf-8")
+    stage("relay/worker/market-native-dev-entry.mjs", {
+        "./market-saved-d1-bridge.cjs": "./market-saved-d1-bridge.staged.mjs"})
+    stage("relay/worker/market-saved-review-worker.mjs", {
+        "./market-saved-d1-bridge.cjs": "./market-saved-d1-bridge.staged.mjs",
+        "'./policy.json' with {type:'json'}": "'./policy.staged.mjs'"})
+    stage("relay/worker/market-saved-host.mjs")
+    stage("relay/worker/saved-d1-sha256.mjs")
+    stage("offline/market-runtime-link/index-cron-host.mjs", {
+        "../../relay/worker/market-index-ordinary-plan.cjs":
+        "../../relay/worker/market-index-ordinary-plan.staged.mjs"})
+    for name in ("market-cron-resource-overlay", "collection-cadence-v1",
+                 "cf-free-usage-snapshot", "query-meter", "shared-state", "sha256"):
+        stage("offline/market-cron-review/" + name + ".mjs")
     (output / "market-native-dev.mjs").write_text(
         f'import krx from {json.dumps(ENTRY)};\nexport * from {json.dumps(ENTRY)};\n'
         'import {composeNativeMarketDevEntry} from "./relay/worker/market-native-dev-entry.mjs";\n'
