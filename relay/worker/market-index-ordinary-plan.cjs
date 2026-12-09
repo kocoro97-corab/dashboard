@@ -2,6 +2,11 @@
 // Optional host link for the existing ordinary scheduler. No raw D1 fallback.
 const {createDevIndexProjection}=require('./market-index-dev-projection.cjs');
 const instant=n=>Number.isSafeInteger(n)&&n>0;
+// Capability absence is not a global provider preference or permission change.
+const nhSpotComposites=new Set(['KRX:KOSPI','KRX:KOSDAQ','^KS11','^KQ11']);
+const unsupportedNhSpot=(name,r)=>typeof name==='string'&&/^nh(?:$|[-_])/i.test(name)&&r.operation==='publicQuote'&&
+ r.market==='KR'&&r.venue==='KRX'&&r.currency==='KRW'&&/^regular$/i.test(r.session)&&
+ typeof r.basis==='string'&&r.basis.startsWith('INDEX:')&&nhSpotComposites.has(r.listing);
 function createIndexOrdinaryPlan({mode,selectApprovedInput,makePorts,now=Date.now}={}){
  if(mode!=='bounded-existing-dev')return async()=>[];
  if(![selectApprovedInput,makePorts,now].every(f=>typeof f==='function'))throw Error('INDEX_ORDINARY_PORTS');
@@ -44,6 +49,7 @@ function createIndexOrdinaryPlan({mode,selectApprovedInput,makePorts,now=Date.no
       const r=requests?.[0];
       if(!live(now(),sourceSignal)||!Array.isArray(requests)||requests.length!==1||r?.operation!=='publicQuote'||
          !['market','venue','listing','currency','session','basis'].every(k=>r[k]===t[k]))return false;
+      if(unsupportedNhSpot(provider,r))return false;
       // Admission may wait on an existing budget/circuit gate. Recheck the
       // current provider grant afterward; admission is not authority evidence.
       const scope={provider,target:t,request:r,usage,validUntil};
