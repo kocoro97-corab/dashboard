@@ -1,0 +1,90 @@
+'use strict';const test=require('node:test'),assert=require('node:assert/strict'),{webcrypto,createHash}=require('node:crypto');const {createController,validate}=require('../../js/briefing-browser-v2.js');const date='2026-12-09',now=()=>Date.parse('2026-12-09T07:00:00Z'),content='시험\n원문 😀',hash=createHash('sha256').update(content).digest('hex');const regular={id:'regular:'+date,date,kind:'regular',generatedAt:null,status:'VERIFIED',savedAt:'2026-12-09T00:30:00Z',utf8Bytes:Buffer.byteLength(content),sha256:hash,partCount:1},extra={...regular,id:'12345678-1234-1234-1234-123456789abc',kind:'intraday',generatedAt:'2026-12-09T04:00:00Z',savedAt:'2026-12-09T04:05:00Z'};const response=(id=extra.id)=>({success:true,schemaVersion:2,private:true,cacheable:false,records:[extra,regular],latestId:extra.id,report:{...(id===regular.id?regular:extra),content,format:'verbatim-text',origin:'scheduled-task-archive-unverified'}});const setup=(request=async q=>response(q.id),opts={})=>{let scope='session-a';const c=createController({scope:()=>scope,request,crypto:webcrypto,TextEncoder,now,...opts});return {c,change:s=>scope=s}};
+test('latest is intraday, regular selectable, explicit refresh calls origin',async()=>{let calls=0;const {c}=setup(async q=>{calls++;return response(q.id)});assert.equal((await c.refresh()).ok,true);assert.equal(c.snapshot().report.id,extra.id);assert.equal((await c.refresh(regular.id)).ok,true);assert.equal(c.snapshot().report.id,regular.id);await c.refresh();assert.equal(calls,3);});
+for(const [name,mutate] of [['duplicate',r=>r.records.push(extra)],['unordered',r=>r.records.reverse()],['wrong report',r=>r.report={...r.report,...regular}],['bad SHA',r=>r.report.content='tampered'],['public response',r=>r.private=false],['cacheable response',r=>r.cacheable=true],['pending',r=>r.records[0]={...extra,status:'PENDING'}],['missing body',r=>r.report=null],['wrong schema',r=>r.schemaVersion=1]])test(name,async()=>{const {c}=setup(async()=>{const r=response();mutate(r);return r});assert.equal((await c.refresh()).ok,false);assert.equal(c.snapshot().report,null);});
+test('session changed after response starts',async()=>{let resolve;const {c,change}=setup(()=>new Promise(r=>resolve=r));const p=c.refresh();change('session-b');resolve(response());assert.equal((await p).ok,false);assert.equal(c.snapshot().report,null)});
+test('logout clears verified content',async()=>{const {c,change}=setup();await c.refresh();change(null);assert.equal(c.snapshot().report,null)});
+test('newer selection supersedes old request',async()=>{let res;let n=0;const {c}=setup(()=>++n===1?new Promise(r=>res=r):Promise.resolve(response()));const p=c.refresh();await c.refresh();res(response());assert.equal((await p).ok,false);assert.equal(c.snapshot().report.id,extra.id)});
+test('timeout bounded even if transport ignores signal',async()=>{const {c}=setup(()=>new Promise(()=>{}),{deadlineMs:10});assert.equal((await c.refresh()).ok,false);assert.equal(c.snapshot().loading,false)});
+test('destroy clears data and rejects late response',async()=>{let res;const {c}=setup(()=>new Promise(r=>res=r));const p=c.refresh();c.destroy();res(response());assert.equal((await p).ok,false);assert.equal(c.snapshot().report,null)});
+test('list has no body',()=>{const r=response();r.report=null;assert.equal(validate(r,'list',undefined,now()).report,null)});
+const {createReader}=require('./briefing-read-adapter.cjs'),contract=require('./briefing-multi-contract.cjs');
+test('end-to-end mock storage through real reader and browser digest',async()=>{const r=[date,'VERIFIED',regular.savedAt,...contract.encodeBody(content)],e=[extra.id,date,extra.kind,extra.generatedAt,'VERIFIED',extra.savedAt,...contract.encodeBody(content+' 추가')];let bodyReads=0;const reader=createReader({authorize:async()=>'session-a',readMetadata:async()=>({regularHeader:contract.REGULAR_HEADER,extraHeader:contract.EXTRA_HEADER,regular:[r.slice(0,6)],extra:[e.slice(0,9)]}),readSelected:async({kind})=>{bodyReads++;return kind==='regular'?r:e},now});const {c}=setup(q=>reader(q));assert.equal((await c.refresh()).ok,true);assert.equal(c.snapshot().report.content,content+' 추가');assert.equal((await c.refresh(regular.id)).ok,true);assert.equal(c.snapshot().report.content,content);assert.equal(bodyReads,2);});
+const {createSessionCache}=require('../../js/briefing-browser-v2.js');
+function cacheFixture(){let t=now(),scope='session-a',calls=0,fail=false;const clock=()=>t,cache=createSessionCache({now:clock});return {cache,advance:ms=>t+=ms,change:s=>scope=s,count:()=>calls,fail:()=>fail=true,make:()=>createController({scope:()=>scope,request:async q=>{calls++;if(fail)throw Object.assign(Error('READ_FAILED'),{code:'READ_FAILED'});return response(q.id)},crypto:webcrypto,TextEncoder,now:clock,cache})};}
+test('menu remount uses verified latest without origin read',async()=>{const f=cacheFixture(),a=f.make();await a.refresh();a.destroy();const b=f.make();assert.deepEqual(await b.refreshIfNeeded(),{ok:true,reused:true});assert.equal(f.count(),1);assert.equal(b.snapshot().report.id,extra.id)});
+test('manual refresh always requests origin',async()=>{const f=cacheFixture(),a=f.make();await a.refresh();await a.refreshIfNeeded();await a.refresh();assert.equal(f.count(),2)});
+test('five minute TTL causes new read',async()=>{const f=cacheFixture(),a=f.make();await a.refresh();a.destroy();f.advance(300000);await f.make().refreshIfNeeded();assert.equal(f.count(),2)});
+test('logout then new mount cannot reuse cache',async()=>{const f=cacheFixture(),a=f.make();await a.refresh();a.invalidate();a.destroy();const b=f.make();await b.refreshIfNeeded();assert.equal(f.count(),2)});
+test('new authorization scope requires new read',async()=>{const f=cacheFixture(),a=f.make();await a.refresh();a.destroy();f.change('session-b');await f.make().refreshIfNeeded();assert.equal(f.count(),2)});
+test('selected historical report does not masquerade as latest',async()=>{const f=cacheFixture(),a=f.make();await a.refresh();await a.refresh(regular.id);a.destroy();const b=f.make();await b.refreshIfNeeded();assert.equal(f.count(),3);assert.equal(b.snapshot().report.id,extra.id)});
+test('failed manual refresh invalidates cache',async()=>{const f=cacheFixture(),a=f.make();await a.refresh();f.fail();await a.refresh();a.destroy();const b=f.make();assert.equal((await b.refreshIfNeeded()).ok,false);assert.equal(f.count(),3);assert.equal(b.snapshot().report,null)});
+test('clock rollback invalidates verified cache',async()=>{const f=cacheFixture(),a=f.make();await a.refresh();a.destroy();f.advance(-1000);await f.make().refreshIfNeeded();assert.equal(f.count(),2)});
+test('old in-flight response cannot replace newer shared cache entry',async()=>{let resolve;const cache=createSessionCache({now});const opts={scope:()=> 'session-a',crypto:webcrypto,TextEncoder,now,cache};const a=createController({...opts,request:()=>new Promise(r=>resolve=r)}),b=createController({...opts,request:async()=>response()});const p=a.refresh();await b.refresh();const old=response();old.report.content='old';old.report.sha256=createHash('sha256').update('old').digest('hex');old.report.utf8Bytes=3;old.records[0]={...old.records[0],sha256:old.report.sha256,utf8Bytes:3};resolve(old);await p;const c=createController({...opts,request:async()=>{throw Error('unexpected')}});assert.equal((await c.refreshIfNeeded()).reused,true);assert.equal(c.snapshot().report.content,content)});
+
+test('same-session transient refresh retains visible verified content, auth denial clears it',async()=>{
+ let mode='success';
+ const {c}=setup(async()=>{if(mode==='success')return response();throw Object.assign(Error(mode),{code:mode});});
+ assert.equal((await c.refresh()).ok,true);
+ mode='RELAY_BUSY';const p=c.refresh();assert.equal(c.snapshot().report.content,content);await p;
+ assert.equal(c.snapshot().report.content,content);
+ assert.equal(c.snapshot().error,'RELAY_BUSY');
+ mode='AUTH_REQUIRED';await c.refresh();
+ assert.equal(c.snapshot().report,null);
+});
+
+function uiClock(){
+ let at=now(),n=0;const tasks=new Map();
+ return {now:()=>at,setTimer:(fn,ms)=>{const id=++n;tasks.set(id,{fn,at:at+ms});return id},clearTimer:id=>tasks.delete(id),
+  shift:ms=>{at+=ms;for(const [id,x] of [...tasks])if(x.at<=at&&tasks.delete(id))x.fn();},tasks};
+}
+test('v2: 5-minute freshness, unchanged cache observation, hard deadline and old route read',async()=>{
+ const clock=uiClock(),cache=createSessionCache({now:clock.now});let calls=0,last;
+ const ports={scope:()=> 'session-a',request:async q=>{calls++;return response(q.id)},crypto:webcrypto,TextEncoder,cache,...clock,onChange:s=>last=s};
+ const a=createController(ports);await a.refresh();const verified=a.snapshot().lastVerifiedAt;a.destroy();
+ clock.shift(240000);const b=createController(ports);assert.equal((await b.refreshIfNeeded()).reused,true);
+ assert.equal(b.snapshot().lastVerifiedAt,verified);assert.equal(b.snapshot().displayUntil,verified+3600000);
+ clock.shift(60000);assert.equal(last.fresh,false);assert.equal(last.displayed,true);
+ clock.shift(3660000);assert.equal(last.report,null);assert.equal(last.error,'DISPLAY_EXPIRED');assert.equal(calls,1);
+ assert.equal((await b.refresh(regular.id)).ok,true);assert.equal(last.report.id,regular.id);
+ assert.equal(last.lastVerifiedAt,clock.now());assert.equal(last.displayUntil,clock.now()+3600000);
+ b.destroy();
+});
+test('v2: shorter authorization deadline clears an unattended mount',async()=>{
+ const clock=uiClock(),end=clock.now()+120000;let dom;
+ const {c}=setup(undefined,{...clock,sessionLeftMs:()=>end-clock.now(),onChange:s=>dom=s});
+ await c.refresh();assert.equal(dom.displayUntil,end);
+ clock.shift(120000);assert.equal(dom.report,null);assert.equal(dom.error,'SESSION_CHANGED');
+ assert.equal(dom.lastVerifiedAt,null);
+});
+test('v2 exact host keeps previous verified DOM only for confirmed transient exceptions and never on invalid payload',async()=>{
+ const vm=require('node:vm'),fs=require('node:fs');
+ const el=tag=>({tag,textContent:'',children:[],append(...x){this.children.push(...x)},replaceChildren(...x){this.children=x},setAttribute(){},addEventListener(){},removeEventListener(){}});
+ const doc={createElement:tag=>Object.assign(el(tag),{ownerDocument:doc}),addEventListener(){},removeEventListener(){}};const root=el('host');root.ownerDocument=doc;
+ let failure=null,rendered=0;
+ const ctx=vm.createContext({
+  Date:class extends Date{static now(){return now()}}, crypto:webcrypto,TextEncoder,setTimeout,clearTimeout,AbortController,addEventListener(){},
+  LS:()=> 'a'.repeat(64),MYINVEST_TRANSPORT_CONFIG:{privateBriefingsV2:true},MYInvestPrivateOriginalBriefing:{available:()=>true,clearSessionCache(){}},
+  MYInvestPrivateBriefingViewer:{render:(_d,body)=>{rendered++;return {...el('verified'),textContent:body}}},
+  DashboardTransport:{post:async(payload,opts)=>{
+   assert.equal(payload.action,'privateMorningBriefing');assert.equal(payload.schemaVersion,2);assert.equal(opts.waitForCooldown,false);
+   if(failure==='network')throw new TypeError('canary');
+   if(failure==='bad-json')return {status:200,ok:true,json:async()=>{throw new SyntaxError('canary')}};
+   if(failure==='forbidden')return {status:403,ok:false,json:async()=>({code:'RELAY_BUSY'})};
+   if(failure==='ambiguous')return {status:503,ok:false,json:async()=>({code:'PRIVATE_BRIEFING_READ_FAILED'})};
+   return {status:200,ok:true,json:async()=>response(payload.id)};
+  }}
+ });
+ for(const path of ['../../js/briefing-browser-v2.js','../../js/briefing-host-v2.js'])vm.runInContext(fs.readFileSync(require.resolve(path),'utf8'),ctx);
+ const m=ctx.MYInvestPrivateBriefingHost.mount(root);
+ const panel=()=>root.children[0].children[0];
+ assert.equal((await m.refresh()).ok,true);
+ failure='network';const transient=await m.refresh();assert.equal(transient.code,'RELAY_UPSTREAM_NETWORK');assert.equal(transient.retained,true);
+ assert.equal(rendered,1,'visual is reused');assert.equal(panel().children.at(-1).children[0].textContent,content);
+ assert.match(panel().children[4].textContent,/시장 관측 시각 미확인.*저장 기록.*최근 원문 대조.*표시 만료/);
+ for(const [name,code] of [['bad-json','INVALID_RESPONSE'],['forbidden','AUTH_REQUIRED'],['ambiguous','PRIVATE_BRIEFING_READ_FAILED']]){
+  failure=null;await m.refresh();failure=name;
+  assert.equal((await m.refresh()).code,code);
+  assert.equal(panel().children.at(-1).children.length,0);assert.equal(panel().children[4].textContent,'');
+ }
+ m.destroy();
+});

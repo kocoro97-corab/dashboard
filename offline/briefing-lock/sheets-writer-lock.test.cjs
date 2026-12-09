@@ -1,0 +1,35 @@
+'use strict';
+const {test}=require('node:test'),assert=require('node:assert/strict');
+const {createSheetsWriterLock,FIXED,PREFIX}=require('./sheets-writer-lock.cjs');
+const {EXTRA_HEADER,extraRow}=require('../../tests/briefing-integrated/briefing-multi-contract.cjs');
+const {createExtraSaver}=require('../../tests/briefing-integrated/extra-save-execution.cjs');
+const id='synthetic-spreadsheet-id',sheetId=25,date='2026-12-09',at='2026-12-09T04:00:00Z',runId='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',taskId='synthetic-task-id-001';
+const run={run_id:runId,recorded_status:'completed',completed_at:at,content_truncated:false,is_failure_message:false,content_text:`MYINVEST_BRIEFING_BEGIN ${date}\n테스트 원문\nMYINVEST_BRIEFING_END ${date}`};
+const value=()=>extraRow({run,date,kind:'intraday',savedAt:at,researchVerified:true});
+function fixture(){let names=new Map(),rows=Array.from({length:180},()=>Array(21).fill('')),allowed=true,hook=null,failAfter=false,calls=0,writes=0;const copy=structuredClone;
+ const api={readNamedRanges:async()=>({spreadsheetId:id,namedRanges:copy([...names.values()])}),batchUpdate:async({spreadsheetId,requests})=>{
+  assert.equal(spreadsheetId,id);calls++;if(hook){const f=hook;hook=null;await f(requests)}
+  // Model documented all-or-nothing batches; missing-ID errors are explicit test assumptions.
+  const ns=new Map(copy([...names])),rs=copy(rows);let w=0;
+  for(const q of requests){if(q.addNamedRange){const n=q.addNamedRange.namedRange;if(ns.has(n.namedRangeId))throw Error('DUPLICATE_ID');ns.set(n.namedRangeId,copy(n));}else if(q.updateNamedRange){const n=q.updateNamedRange.namedRange;if(!ns.has(n.namedRangeId))throw Error('MISSING_ID');ns.get(n.namedRangeId).range=copy(n.range);}else if(q.deleteNamedRange){if(!ns.delete(q.deleteNamedRange.namedRangeId))throw Error('MISSING_ID');}else if(q.updateCells){const x=q.updateCells,r=x.range;assert.equal(r.sheetId,sheetId);assert.equal(x.fields,'userEnteredValue');x.rows[0].values.forEach((v,i)=>rs[r.startRowIndex-1][r.startColumnIndex+i]=v.userEnteredValue.stringValue);w++;}else throw Error('UNKNOWN_REQUEST');}
+  names=ns;rows=rs;writes+=w;if(failAfter){failAfter=false;throw Error('NETWORK_AFTER_COMMIT')}return {spreadsheetId:id,replies:requests.map(()=>({}))};
+ }};
+ const readRow=async({sheetId:s,row})=>{assert.equal(s,sheetId);return copy(rows[row-2]);};
+ const verifyArchiveAccess=async()=>allowed;
+ const make=()=>createSheetsWriterLock({api,spreadsheetId:id,sheetId,verifyArchiveAccess,readRow});
+ const remove=()=>{names.clear()};
+ const host=()=>({...make(),verifyArchiveAccess,readRow,readAuthorizedRun:async()=>({taskId,run,lastRunId:runId,researchVerified:true,mode:'one-off'}),readIndex:async()=>({sheetId,tab:'ArchiveExtra',rows:181,columns:21,header:EXTRA_HEADER,entries:rows.map((v,i)=>({row:i+2,meta:v.slice(0,9)}))})});
+ return {make,host,remove,names:()=>names,rows:()=>rows,deny:()=>{allowed=false},hook:f=>{hook=f},fail:()=>{failAfter=true},counts:()=>({calls,writes})};}
+const request={taskId,runId,date,kind:'intraday'};
+test('actual saver integration: one pending + one verified, duplicate run no cell write',async()=>{const f=fixture(),save=createExtraSaver(f.host(),{now:()=>Date.parse(at),sheetId});assert.equal((await save(request)).status,'ARCHIVE_SAVE_PASS');assert.equal(f.rows()[0][4],'VERIFIED');assert.equal(f.names().size,0);assert.equal((await save(request)).status,'ALREADY_MATCHED');assert.equal(f.counts().writes,2)});
+test('two distinct hosts cannot acquire same lock concurrently',async()=>{const f=fixture();let entered=0;const jobs=[f.make(),f.make()].map(a=>a.withExclusiveWriter(async()=>{entered++;await new Promise(r=>setTimeout(r,10));return true}));const r=await Promise.allSettled(jobs);assert.equal(entered,1);assert.equal(r.filter(x=>x.status==='fulfilled').length,1);assert.equal(f.names().size,0)});
+test('access denied before acquisition does not mutate metadata',async()=>{const f=fixture();f.deny();await assert.rejects(f.make().withExclusiveWriter(()=>true));assert.deepEqual(f.counts(),{calls:0,writes:0})});
+test('unknown acquisition outcome retains lock and never calls callback',async()=>{const f=fixture();f.fail();let entered=false;await assert.rejects(f.make().withExclusiveWriter(()=>{entered=true}));assert.equal(entered,false);assert.equal(f.names().size,2);assert.equal(f.counts().writes,0)});
+test('revoked owner marker between final read and pending batch fences write',async()=>{const f=fixture(),a=f.make();await assert.rejects(a.withExclusiveWriter(async lease=>{f.hook(()=>f.remove());await a.writePending({lease,sheetId,row:2,values:value()})}));assert.equal(f.counts().writes,0);assert.equal(f.rows()[0][4],'')});
+test('stale owner release cannot delete replacement lock',async()=>{const f=fixture(),a=f.make();await assert.rejects(a.withExclusiveWriter(async()=>{f.hook(()=>{const ns=f.names();const owner=[...ns.keys()].find(k=>k.startsWith(PREFIX));const old=ns.get(owner);ns.delete(owner);const replacement=PREFIX+'b'.repeat(32);ns.set(replacement,{...old,namedRangeId:replacement,name:'MYINVEST_ARCHIVE_EXTRA_OWNER_'+'b'.repeat(32)})});return true}));assert.equal(f.names().size,2);assert.ok(f.names().has(FIXED));assert.ok(f.names().has(PREFIX+'b'.repeat(32)))});
+test('ambiguous pending write holds lock and refuses new writer',async()=>{const f=fixture(),a=f.make();await assert.rejects(a.withExclusiveWriter(async lease=>{f.fail();await a.writePending({lease,sheetId,row:2,values:value()})}));assert.equal(f.rows()[0][4],'PENDING');assert.equal(f.names().size,2);await assert.rejects(f.make().withExclusiveWriter(()=>true));assert.equal(f.counts().writes,1)});
+test('foreign pending row cannot be finalized',async()=>{const f=fixture(),a=f.make();await assert.rejects(a.withExclusiveWriter(lease=>a.writeVerified({lease,sheetId,row:2,expected:value(),status:'VERIFIED'})));assert.equal(f.counts().writes,0)});
+test('regular archive or header writes rejected',async()=>{const f=fixture(),a=f.make();await assert.rejects(a.withExclusiveWriter(lease=>a.writePending({lease,sheetId:0,row:2,values:value()})));assert.equal(f.counts().writes,0)});
+test('permission withdrawn before cell write fails closed',async()=>{const f=fixture(),a=f.make();await assert.rejects(a.withExclusiveWriter(async lease=>{f.deny();await a.writePending({lease,sheetId,row:2,values:value()})}));assert.equal(f.counts().writes,0)});
+test('expired local lease cannot write after release',async()=>{const f=fixture(),a=f.make();let captured;await a.withExclusiveWriter(async l=>{captured=l;return true});await assert.rejects(a.writePending({lease:captured,sheetId,row:2,values:value()}));assert.equal(f.counts().writes,0)});
+test('callback cannot release lock while own PENDING remains',async()=>{const f=fixture(),a=f.make();await assert.rejects(a.withExclusiveWriter(async lease=>{await a.writePending({lease,sheetId,row:2,values:value()});return true}),/LOCK_RELEASE_UNSAFE/);assert.equal(f.rows()[0][4],'PENDING');assert.equal(f.names().size,2)});

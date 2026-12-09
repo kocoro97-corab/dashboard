@@ -1,0 +1,24 @@
+'use strict';
+const test=require('node:test'),a=require('node:assert/strict'),c=require('./briefing-multi-contract.cjs'),{createReader}=require('./briefing-read-adapter.cjs');
+const day='2026-12-09',id='12345678-1234-1234-1234-123456789abc',now=()=>Date.parse('2026-12-09T05:00:00Z');
+const reg=[day,'VERIFIED','2026-12-08T22:30:00Z',...c.encodeBody('정기 원문')];
+const pending=c.extraRow({run:{run_id:id,recorded_status:'completed',content_truncated:false,is_failure_message:false,completed_at:'2026-12-09T04:00:00Z',content_text:`MYINVEST_BRIEFING_BEGIN ${day}\n 수시 😀\n\nMYINVEST_BRIEFING_END ${day}`},date:day,kind:'intraday',savedAt:'2026-12-09T04:01:00Z',researchVerified:true});
+const extra=c.finalize(pending,pending,{aclVerified:true,uniqueRun:true,sameExecutionOwnsWrite:true});
+function fixture(){let scope='owner-session-1',rows=[extra.slice()],regular=[reg.slice()],calls={meta:0,body:0,auth:0};const host={now,authorize:async()=>{calls.auth++;return scope},readMetadata:async()=>{calls.meta++;return {regularHeader:c.REGULAR_HEADER.slice(),extraHeader:c.EXTRA_HEADER.slice(),regular:regular.map(r=>r.slice(0,6)),extra:rows.map(r=>r.slice(0,9))}},readSelected:async({kind,id})=>{calls.body++;return (kind==='extra'?rows.find(r=>r[0]===id):regular.find(r=>'regular:'+r[0]===id))?.slice()}};return {host,rows,regular,calls,scope:s=>scope=s,read:(input)=>createReader(host)({schemaVersion:2,...input})}}
+test('latest selects intraday without changing regular',async()=>{const f=fixture(),r=await f.read({mode:'latest'});a.equal(r.latestId,id);a.equal(r.report.content,' 수시 😀\n');a.deepEqual(f.regular,[reg]);a.equal(f.calls.body,1)});
+test('regular explicitly selectable',async()=>{const f=fixture();a.equal((await f.read({mode:'id',id:'regular:'+day})).report.content,'정기 원문');a.equal(f.calls.body,1)});
+test('list reads metadata only',async()=>{const f=fixture(),r=await f.read({mode:'list'});a.equal(r.records.length,2);a.equal(r.report,null);a.equal(f.calls.body,0);a.ok(r.records.every(x=>!('content'in x)))});
+test('pending hidden and not selectable',async()=>{const f=fixture();f.rows[0]=pending;await a.rejects(f.read({mode:'id',id}),/NOT_FOUND/);a.equal(f.calls.body,0)});
+test('no access before metadata read',async()=>{const f=fixture();f.scope(null);await a.rejects(f.read({mode:'latest'}),/AUTH_REQUIRED/);a.equal(f.calls.meta,0)});
+test('auth revoked after metadata',async()=>{const f=fixture(),old=f.host.readMetadata;f.host.readMetadata=async()=>{const r=await old();f.scope(null);return r};await a.rejects(f.read({mode:'latest'}),/SESSION_CHANGED/);a.equal(f.calls.body,0)});
+test('session changed after selected body',async()=>{const f=fixture(),old=f.host.readSelected;f.host.readSelected=async(x)=>{const r=await old(x);f.scope('owner-session-2');return r};await a.rejects(f.read({mode:'latest'}),/SESSION_CHANGED/)});
+test('duplicate run blocks archive',async()=>{const f=fixture();f.rows.push(extra.slice());await a.rejects(f.read({mode:'latest'}),/DUPLICATE_ID/);a.equal(f.calls.body,0)});
+test('duplicate regular date blocks archive',async()=>{const f=fixture();f.regular.push(reg.slice());await a.rejects(f.read({mode:'latest'}),/DUPLICATE_ID/)});
+test('wrong selected identity rejected',async()=>{const f=fixture();f.host.readSelected=async()=>reg.slice();await a.rejects(f.read({mode:'latest'}))});
+test('body hash tamper rejected',async()=>{const f=fixture();f.rows[0][9]='tampered';await a.rejects(f.read({mode:'latest'}),/INTEGRITY_FAILED/)});
+test('valid body replaced concurrently rejected',async()=>{const f=fixture(),old=f.host.readSelected;f.host.readSelected=async(x)=>{const r=await old(x);return [...r.slice(0,6),...c.encodeBody('new body')]};await a.rejects(f.read({mode:'latest'}),/ARCHIVE_CHANGED/)});
+test('concurrent index change rejected',async()=>{const f=fixture(),old=f.host.readSelected;f.host.readSelected=async(x)=>{const r=await old(x);f.rows.length=0;return r};await a.rejects(f.read({mode:'latest'}),/ARCHIVE_CHANGED/)});
+test('header mismatch fails closed',async()=>{const f=fixture(),old=f.host.readMetadata;f.host.readMetadata=async()=>({...await old(),extraHeader:[]});await a.rejects(f.read({mode:'list'}),/INVALID_ARCHIVE_LAYOUT/)});
+test('unknown mode or input key rejected before auth',async()=>{const f=fixture();await a.rejects(f.read({mode:'write'}),/INVALID_REQUEST/);await a.rejects(f.read({mode:'latest',path:'anything'}),/INVALID_REQUEST/);a.equal(f.calls.auth,0)});
+test('no extra rows remains compatible',async()=>{const f=fixture();f.rows.length=0;a.equal((await f.read({mode:'latest'})).report.content,'정기 원문')});
+test('empty archive is explicit no report',async()=>{const f=fixture();f.rows.length=f.regular.length=0;const r=await f.read({mode:'latest'});a.equal(r.latestId,null);a.equal(r.report,null);a.equal(f.calls.body,0)});

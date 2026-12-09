@@ -71,6 +71,10 @@ function createIndexOrdinaryPlan({mode,selectApprovedInput,makePorts,now=Date.no
     const item=receipt.items[0],verified=item?.writeEvidence;
     if(!signal.aborted&&item?.storeState==='published'&&item.confirmedWrites===1&&verified?.kind==='index-conditional-write'&&
        verified.sha256===item.sha256&&verified.storedAt>=receipt.startedAt&&verified.storedAt<=receipt.finishedAt){
+     // A confirmed write and an acknowledged execution receipt are separate.
+     // Do not promote this write into the cadence evidence chain if the
+     // invocation receipt failed to persist. Do not repeat the provider call.
+     if(!receiptRecorded)return {status:'partial',reason:'RECEIPT_UNVERIFIED',receiptRecorded:false,writeConfirmed:true};
      return {status:'saved',receiptRecorded,evidence:{...verified,receiptVerified:true,storageVerified:true,
       tradingDay:item.tradingDay,cadenceScope,runId:receipt.runId,scheduledAt,sourceCollected:receipt.mode==='after-collection'&&item.collectionState==='published'}};
     }

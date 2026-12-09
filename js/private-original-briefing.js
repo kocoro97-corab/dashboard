@@ -36,7 +36,8 @@ function available(){
 }
 // One session-scoped date index and one verified body per requested date.
 const shared=new Map(),mounted=new Set();let sharedScope=null,sharedDates=[],preferredDate=null,latestCheck=null;
-const RECHECK_MS=5*60*1000;
+const RECHECK_MS=5*60*1000,DISPLAY_MS=60*60*1000;
+const displayable=(r,t)=>Number.isFinite(r?.observedAt)&&t>=r.observedAt&&t<r.displayUntil;
 const publicationDay=ms=>new Date(ms+2*60*60*1000).toISOString().slice(0,10);
 function clearSessionCache(){shared.clear();sharedDates=[];preferredDate=null;latestCheck=null;sharedScope=null;for(const invalidate of mounted)invalidate()}
 function authorizedToken(token){return available()&&typeof token==='string'&&/^[a-f0-9]{64}$/i.test(token)&&!(typeof root.sessionLeftMs==='function'&&root.sessionLeftMs()<=0)}
@@ -68,7 +69,7 @@ function retainReport(token,key,checked,requestedAt){
  if(!report)return null;
  // The freshly verified body is authoritative even if an archive correction
  // kept the old timestamp, or changed only the timestamp rather than the hash.
- const verified={...report,observedAt:now};
+ const verified={...report,observedAt:now,displayUntil:now+DISPLAY_MS};
  shared.set(report.date,{report:verified,checkedAt:now});
  return verified;
 }
@@ -82,12 +83,31 @@ function mount(host){
  if(!host||typeof host.replaceChildren!=='function')return {refresh:async()=>null,destroy(){}};
  const d=host.ownerDocument||root.document;
  const node=(tag,text,className)=>{const n=d.createElement(tag);if(text!==undefined)n.textContent=text;if(className)n.className=className;return n};
- let closed=false,sequence=0,records=[],current=null,selected='',failureCode='',pending=null,verifiedToken=null,recordsToken=null,lastReadMs=null,renderedReport=null,holdTimer=null;
- const clearHoldTimer=()=>{if(holdTimer!==null){root.clearTimeout(holdTimer);holdTimer=null;}};
+ let closed=false,sequence=0,records=[],current=null,selected='',failureCode='',pending=null,verifiedToken=null,recordsToken=null,lastReadMs=null,renderedReport=null,displayTimer=null,lastVerifiedAt=null;
+ const clearDisplayTimer=()=>{if(displayTimer!==null){root.clearTimeout(displayTimer);displayTimer=null;}};
+ const readable=()=>verifiedToken===sessionToken()&&scopeMatches(sharedScope,sessionToken());
+ const fresh=(now)=>displayable(current,now)&&!pending&&!failureCode&&recent(current.observedAt,now);
+ const effectiveDisplayUntil=(r,t)=>Math.min(r.displayUntil,t+(typeof root.sessionLeftMs==='function'?root.sessionLeftMs():Infinity));
+ const ageKst=t=>new Date(t).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+' KST';
+ function checkDisplay(){
+   if(closed||!current)return;
+   if(!readable()){clearSessionCache();return;}
+   show();
+ }
+ function armDisplay(now){
+   clearDisplayTimer();
+   if(!current)return;
+   const remaining=typeof root.sessionLeftMs==='function'?root.sessionLeftMs():Infinity;
+   const freshUntil=current.observedAt+RECHECK_MS;
+   const until=Math.min(current.displayUntil,now+remaining,freshUntil>now?freshUntil:Infinity);
+   if(Number.isFinite(until))displayTimer=root.setTimeout(checkDisplay,Math.max(1,until-now));
+ }
+ root.addEventListener?.('focus',checkDisplay);
+ d.addEventListener?.('visibilitychange',checkDisplay);
  const sessionToken=()=>typeof LS==='function'?LS('invest_session_token'):null;
  const clock=()=>root.performance?.now?.()??Date.now();
  const elapsed=start=>Math.max(0,Math.round(clock()-start));
- const safeCodes=new Set(['AUTH_REQUIRED','PRIVATE_BRIEFING_FORBIDDEN','PRIVATE_BRIEFING_NOT_FOUND','PRIVATE_BRIEFING_INTEGRITY_FAILED','PRIVATE_BRIEFING_INVALID_RESPONSE','PRIVATE_BRIEFING_DUPLICATE_DATE','PRIVATE_BRIEFING_TOO_LARGE','PRIVATE_BRIEFING_ARCHIVE_UNAVAILABLE','PRIVATE_BRIEFING_ARCHIVE_LIMIT','PRIVATE_BRIEFING_READ_FAILED','PRIVATE_BRIEFING_NOT_CONFIGURED','PRIVATE_BRIEFING_TIMEOUT','PRIVATE_BRIEFING_UNAVAILABLE','READ_QUEUE_FULL','READ_COOLDOWN','READ_CANCELLED','SESSION_CHANGED','RELAY_BUSY','RELAY_RATE_LIMIT','RELAY_UPSTREAM_NETWORK']);
+ const safeCodes=new Set(['AUTH_REQUIRED','PRIVATE_BRIEFING_FORBIDDEN','PRIVATE_BRIEFING_NOT_FOUND','PRIVATE_BRIEFING_INTEGRITY_FAILED','PRIVATE_BRIEFING_INVALID_RESPONSE','PRIVATE_BRIEFING_DUPLICATE_DATE','PRIVATE_BRIEFING_TOO_LARGE','PRIVATE_BRIEFING_ARCHIVE_UNAVAILABLE','PRIVATE_BRIEFING_ARCHIVE_LIMIT','PRIVATE_BRIEFING_READ_FAILED','PRIVATE_BRIEFING_NOT_CONFIGURED','PRIVATE_BRIEFING_TIMEOUT','PRIVATE_BRIEFING_UNAVAILABLE','READ_QUEUE_FULL','READ_COOLDOWN','READ_CANCELLED','SESSION_CHANGED','RELAY_BUSY','RELAY_RATE_LIMIT','RELAY_UPSTREAM_NETWORK','PRIVATE_BRIEFING_DISPLAY_EXPIRED']);
  // Generic archive/read errors also encode integrity and authorization failures.
  // Only evidence of a known transient leaves a previously verified view visible.
  const transientCodes=new Set(['PRIVATE_BRIEFING_TIMEOUT','READ_QUEUE_FULL','READ_COOLDOWN','RELAY_BUSY','RELAY_RATE_LIMIT','RELAY_UPSTREAM_NETWORK']);
@@ -108,7 +128,11 @@ function mount(host){
  content.setAttribute('aria-label','ChatGPT 예약 브리핑 저장 원문');wrap.append(metadata,reader,source);host.replaceChildren(wrap);
  function show(){
    if(closed)return;
+   const now=Date.now();
+   const expired=!!current&&!displayable(current,now);
+   if(expired){current=null;verifiedToken=null;if(!pending&&!failureCode)failureCode='PRIVATE_BRIEFING_DISPLAY_EXPIRED';}
    reader.hidden=!current;source.hidden=!current;
+   armDisplay(now);
    controls.hidden=!available();
    choose.hidden=!records.length;refreshBtn.disabled=!!pending;
    wrap.setAttribute('aria-busy',pending?'true':'false');
@@ -121,11 +145,11 @@ function mount(host){
      const label=(current.date===todayKst?'오늘 원문':'보관 원문')+' · 브리핑 날짜 '+current.date;
      const check=pending?' · 최신 저장본 확인 중 (최대 25초) · 기존 검증 원문 유지':
        failureCode?' · 최신 조회 지연 또는 실패 · 기존 검증 원문 표시 ['+safeCode(failureCode)+'] · 최신 확인 아님':
+       !fresh(now)?' · 이전에 검증한 원문 · 최신 확인 아님':
        preferredDate!==todayKst?' · 오늘 검증 저장본 없음':'';
      status.textContent=label+' · 비공개 보관함 · 읽기 전용 · 앱에서 재작성하지 않음'+check;
-     const kst=t=>new Date(t).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+' KST';
-     metadata.textContent='보관함 기록 시각 '+kst(current.savedAt)+' · 생성 시각 미확인 · 시장 관측 시각 미확인 · 이번 브라우저 원문 대조 '+kst(current.observedAt)+
-       ' · SHA-256 대조 완료 · 작성 주체의 진위는 별도 검증 전'+(lastReadMs===null?'':' · 최근 조회 '+(lastReadMs/1000).toFixed(1)+'초');
+     metadata.textContent='보관함 기록 시각 '+ageKst(current.savedAt)+' · 생성 시각 미확인 · 시장 관측 시각 미확인 · 이번 브라우저 원문 대조 '+ageKst(current.observedAt)+
+       ' · SHA-256 대조 완료 · 표시 만료 '+ageKst(effectiveDisplayUntil(current,now))+' (세션 종료 시 즉시 제거) · 작성 주체의 진위는 별도 검증 전'+(lastReadMs===null?'':' · 최근 조회 '+(lastReadMs/1000).toFixed(1)+'초');
      if(renderedReport!==current){
        content.textContent=current.content;renderedReport=current;
        try{reader.replaceChildren(root.MYInvestPrivateBriefingViewer.render(d,current.content))}
@@ -134,6 +158,8 @@ function mount(host){
    }else{
      renderedReport=null;content.textContent='';reader.replaceChildren();source.open=false;metadata.textContent='';
      status.textContent=!available()?'비공개 원문 자동 조회 연결 미활성화 · 테스트 GAS 및 중계 설정이 필요합니다. 별도 AI 재생성이나 직접 입력은 필요하지 않습니다.':
+       pending?'비공개 원문 조회 대기·서버 응답 중… (최대 25초)':
+       failureCode==='PRIVATE_BRIEFING_DISPLAY_EXPIRED'?'기존 검증 원문 표시 시간이 만료됐습니다. 최신 저장 원문 새로고침 또는 보관 날짜를 선택하세요.':
        failureCode==='PRIVATE_BRIEFING_NOT_FOUND'?(records.length?'검증 완료된 최신 저장본이 없습니다. 날짜 목록에서 기존 보관 원문을 선택할 수 있습니다.':'아직 조회할 수 있는 비공개 저장본이 없습니다.'):
        failureCode==='PRIVATE_BRIEFING_FORBIDDEN'?'이 세션에는 원문 읽기 권한이 없습니다. 상단 로그아웃 후 같은 소유자 ID로 다시 로그인해 인증하세요.':
        failureCode==='AUTH_REQUIRED'?'소유자 로그인이 필요합니다. 상단 로그아웃 후 다시 로그인하세요.':
@@ -147,7 +173,7 @@ function mount(host){
  }
  function invalidate(){
    if(closed)return;
-   clearHoldTimer();sequence++;const previous=pending;pending=null;previous?.cancel('SESSION_CHANGED');
+   clearDisplayTimer();lastVerifiedAt=null;sequence++;const previous=pending;pending=null;previous?.cancel('SESSION_CHANGED');
    records=[];recordsToken=null;current=null;verifiedToken=null;selected='';failureCode='SESSION_CHANGED';lastReadMs=null;show();
  }
  function refresh(date,{reuse=false}={}){
@@ -159,16 +185,15 @@ function mount(host){
    if(pending){const previous=pending;pending=null;previous.cancel('READ_CANCELLED')}
    // Only the latest action may retain an already displayed, verified body in
    // this same mount and private authorization scope. No stale cache revival.
-   clearHoldTimer();
+   clearDisplayTimer();
    const hold=key==='latest'&&authorized&&current?.date===preferredDate&&verifiedToken===token&&
-      recent(current.observedAt,Date.now())?current:null;
-   const holdUntil=hold?hold.observedAt+RECHECK_MS:0;
+      displayable(current,Date.now())?current:null;
    ++sequence;current=hold;verifiedToken=hold?token:null;failureCode='';lastReadMs=null;
    if(recordsToken!==token){records=[];selected='';recordsToken=null}
    if(!connected){records=[];selected='';show();return Promise.resolve({ok:false,code:'DISABLED'})}
    if(!authorized){records=[];selected='';failureCode='AUTH_REQUIRED';show();return Promise.resolve({ok:false,code:failureCode})}
    const cached=reuse?cachedReport(token,key):null;
-   if(cached){records=cached.dates;recordsToken=token;current=cached.report;verifiedToken=current?token:null;selected=current?.date||'';failureCode=current?'':'PRIVATE_BRIEFING_NOT_FOUND';show();return Promise.resolve({ok:!!current,code:failureCode||'OK',reused:true})}
+   if(cached){records=cached.dates;recordsToken=token;current=cached.report;lastVerifiedAt=current?.observedAt??lastVerifiedAt;verifiedToken=current?token:null;selected=current?.date||'';failureCode=current?'':'PRIVATE_BRIEFING_NOT_FOUND';show();return Promise.resolve({ok:!!current,code:failureCode||'OK',reused:true})}
    // A deliberate refresh supersedes the previously verified snapshot.
    if(!reuse&&key==='latest')latestCheck=null;
    // Bound the entire UI wait, including the shared queue, response body and hash.
@@ -178,12 +203,6 @@ function mount(host){
    let cancelResolve;const cancelled=new Promise(resolve=>{cancelResolve=resolve});
    const job={key,token,promise:null,cancel(code){cancelResolve({code});controller.abort()}};
    pending=job;show();if(!hold)status.textContent='비공개 원문 조회 대기·서버 응답 중… (최대 25초)';
-   if(hold)holdTimer=root.setTimeout(()=>{
-     holdTimer=null;
-     if(current!==hold||sequence!==id)return;
-     current=null;verifiedToken=null;show();
-     if(pending)status.textContent='비공개 원문 재확인 중…';
-   },Math.max(0,holdUntil-Date.now()));
    const active=()=>!closed&&pending===job&&id===sequence&&token===sessionToken()&&sharedScope===requestScope&&scopeMatches(requestScope,token)&&!controller.signal.aborted;
    const input={action:ACTION,token,mode:date?'date':'latest'};if(date)input.date=date;
    const timer=root.setTimeout(()=>job.cancel('PRIVATE_BRIEFING_TIMEOUT'),READ_DEADLINE_MS);
@@ -213,8 +232,8 @@ function mount(host){
      pending=null;const readMs=elapsed(start);lastReadMs=readMs;
      if(token!==sessionToken()||sharedScope!==requestScope||!scopeMatches(requestScope,token)){clearSessionCache();failureCode='SESSION_CHANGED';show();return {ok:false,code:failureCode}}
      const checked=result.checked;
-     if(checked){clearHoldTimer();current=retainReport(token,key,checked,requestedAt);records=checked.dates;recordsToken=token;verifiedToken=current?token:null;selected=current?.date||'';failureCode=current?'':'PRIVATE_BRIEFING_NOT_FOUND'}
-     else if(current===hold&&hold&&Date.now()<holdUntil&&transientCodes.has(result.code)){
+     if(checked){current=retainReport(token,key,checked,requestedAt);lastVerifiedAt=current?.observedAt??lastVerifiedAt;records=checked.dates;recordsToken=token;verifiedToken=current?token:null;selected=current?.date||'';failureCode=current?'':'PRIVATE_BRIEFING_NOT_FOUND'}
+     else if(current===hold&&displayable(hold,Date.now())&&transientCodes.has(result.code)){
        shared.delete(hold.date);latestCheck=null;
        failureCode=result.code;show();return {ok:false,code:failureCode,retained:true};
      }
@@ -223,8 +242,16 @@ function mount(host){
    }).finally(()=>root.clearTimeout(timer));
    return job.promise;
  }
- function destroy(){clearHoldTimer();mounted.delete(invalidate);closed=true;sequence++;const previous=pending;pending=null;previous?.cancel('READ_CANCELLED');records=[];recordsToken=null;current=null;verifiedToken=null;selected='';failureCode='';content.textContent='';reader.replaceChildren();source.open=false;metadata.textContent='';host.replaceChildren()}
- function statusInfo(){if((current||pending)&&!scopeMatches(sharedScope,sessionToken()))clearSessionCache();const ready=!!current&&!pending&&!failureCode&&verifiedToken===sessionToken()&&scopeMatches(sharedScope,sessionToken());return {ready,latest:ready&&!pending&&!failureCode&&current.date===preferredDate,connected:available(),private:true,loading:!!pending,lastReadMs}}
+ function destroy(){clearDisplayTimer();root.removeEventListener?.('focus',checkDisplay);d.removeEventListener?.('visibilitychange',checkDisplay);lastVerifiedAt=null;mounted.delete(invalidate);closed=true;sequence++;const previous=pending;pending=null;previous?.cancel('READ_CANCELLED');records=[];recordsToken=null;current=null;verifiedToken=null;selected='';failureCode='';content.textContent='';reader.replaceChildren();source.open=false;metadata.textContent='';host.replaceChildren()}
+ function statusInfo(){
+   if(!scopeMatches(sharedScope,sessionToken())&&(current||pending||lastVerifiedAt!==null))clearSessionCache();
+   const now=Date.now();
+   if(current&&!displayable(current,now))show();
+   const displayed=!!current&&readable(),verifiedFresh=displayed&&fresh(now);
+   const latest=verifiedFresh&&current.date===preferredDate&&recent(latestCheck?.at,now)&&latestCheck.period===publicationDay(now);
+   return {ready:verifiedFresh,latest,fresh:verifiedFresh,displayed,lastVerifiedAt,displayUntil:displayed?effectiveDisplayUntil(current,now):null,
+     connected:available(),private:true,loading:!!pending,lastReadMs};
+ }
 
  mounted.add(invalidate);show();
  return Object.freeze({refresh,refreshIfNeeded:date=>refresh(date,{reuse:true}),destroy,status:statusInfo});

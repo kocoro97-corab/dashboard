@@ -41,7 +41,7 @@ class State:
             for row in self.settings['bindings']:
                 if row['type']=='secret_text':row.pop('text',None)
             assert config['migrations']['new_sqlite_classes']==['RelayGate'] if 'migrations' in config else self.resuming
-            assert {p.get_filename() for p in parts[1:]}=={'worker.mjs','drive-archive.mjs','configured-archive-reader.mjs','sheets-archive-reader.mjs','sheets-archive-contract.mjs'}
+            assert {p.get_filename() for p in parts[1:]}=={'worker.mjs','drive-archive.mjs','configured-archive-reader.mjs','sheets-archive-reader.mjs','sheets-archive-contract.mjs','sheets-multi-reader.mjs','worker-multi-binding.mjs'}
             assert all(part.get_content_type()=='application/javascript+module' for part in parts[1:])
             assert b"import policy from './policy.json'" not in parts[1].get_payload(decode=True)
             return {}
@@ -142,7 +142,7 @@ class DeploymentTests(unittest.TestCase):
                     self.assertEqual(report['requestStage'],'PRIVATE_WORKER_UPLOAD')
     def test_exact_api_module_package_compiles_without_json_modules_or_network(self):
         modules=m.worker_modules()
-        self.assertEqual(set(modules),{'worker.mjs','drive-archive.mjs','configured-archive-reader.mjs','sheets-archive-reader.mjs','sheets-archive-contract.mjs'})
+        self.assertEqual(set(modules),{'worker.mjs','drive-archive.mjs','configured-archive-reader.mjs','sheets-archive-reader.mjs','sheets-archive-contract.mjs','sheets-multi-reader.mjs','worker-multi-binding.mjs'})
         self.assertNotIn(b"import policy from './policy.json'",modules['worker.mjs'])
         self.assertIn(b'const policy=',modules['worker.mjs'])
         m.validate_package(modules)
