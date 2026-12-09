@@ -135,9 +135,13 @@ function create(){
    status.textContent='분석 완료 · 일봉 '+data.bars.length+'개 · '+new Date().toLocaleString('ko-KR');
    display(data.bars,data.source,sym,new Date(data.receivedAt).toLocaleString('ko-KR'),data.currency,data);
    timing?.first();outcome='ready';
-  }catch{
+  }catch(error){
    if(seq!==sequence||!active)return;
-   if(keep&&root.InvestWorkflow.retained({symbol:sym})){
+   // Same-session retention is only safe when there is no conflicting
+   // evidence. An invalid identity, bar set or revision invalidates display.
+   const code=error?.code||error?.message;
+   const transient=['READ_CANCELLED','READ_COOLDOWN','READ_NETWORK','READ_TIMEOUT','RELAY_BUSY','RELAY_UPSTREAM_NETWORK'].includes(code);
+   if(transient&&keep&&root.InvestWorkflow.retained({symbol:sym})){
     status.textContent='갱신 실패 · 이전 유효 분석 유지';return;
    }
    lastAnalysis=null;renderHolding();status.textContent='분석 불가 · 검증된 일봉 데이터 부족 또는 공용 시세 중계 미연결';
