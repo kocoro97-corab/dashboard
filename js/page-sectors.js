@@ -654,8 +654,19 @@ function create(){
     },previewCriteria).catch(()=>{});
    }
    if(durableEvidence){
+    const cohort=analytics.get(key),token=typeof LS==='function'?LS('invest_session_token'):null;
+    const cohortActive=()=>active&&generation===analysisVersion&&analytics.get(key)===cohort&&
+     keyFor(market)===key&&(typeof LS!=='function'||token===LS('invest_session_token'));
     const snapshots=[...inputs].map(([symbol,series])=>({series,readAt:readTimes.get(symbol)}));
-    void ordinaryWrite.then(()=>previewStore.rememberSectorEvidence(previewCriteria,durableEvidence,snapshots,job.startedAt)).catch(()=>{});
+    void ordinaryWrite.then(async()=>{
+     const result=await previewStore.rememberSectorEvidence(previewCriteria,durableEvidence,snapshots,job.startedAt);
+     if(result?.status!=='stored'||!cohortActive())return;
+     const hash=await root.MYInvestSectorPublicPreviewV1?.evidenceBinding?.(snapshots);
+     const tradingDay=root.MYInvestExchangeSessionProof?.localDay(durableEvidence.observedAt,market==='KR'?'Asia/Seoul':'America/New_York');
+     if(cohortActive())cohort.contextOrigin=root.InvestWorkflow?.publicOrigin?.({
+      kind:'sector-analysis',tradingDay,sourceContentHash:hash,analysisVersion:durableEvidence.formula
+     });
+    }).catch(()=>{});
    }
    if(outcome==='ready'&&previewStore&&visible()){
     const result=analytics.get(key),observed=result?.asof;
@@ -763,7 +774,7 @@ function create(){
   const target=list;
   if(!(market==='KR'&&category==='industry'))target.append(make('h3',label));target.append(make('p','기간 '+n+'거래일 · 기준 '+data.benchmarkSymbol+' '+pct(data.benchmark)+' · 수신 '+new Date(data.received).toLocaleString('ko-KR')+' · 공통 관측일 '+new Date(data.asof).toLocaleDateString('ko-KR')+' · 관측 종가 가격수익률 (배당·분배금 제외, 실시간 아님)','stv2-muted'));
   const table=make('table',undefined,'stv2-table'),head=make('tr');['섹터/테마','기간 수익률','기준 대비','데이터 범위','관측일'].forEach(x=>head.append(make('th',x)));table.append(head);
-  for(const row of data.rows){const tr=make('tr');tr.append((()=>{const cell=make('td');if(market==='US'&&category==='industry')cell.append(button(row.name+' ('+row.symbol+') · ETF 대리지표',()=>root.MYInvestStockSelection?.open(row.symbol,{name:row.name,industry:row.name,source:'industry',mode,relativeStrength:row.relative,stockRelativeStrength:row.relative,stockReturn:row.change,themeReturn:row.change,themeReceivedAt:data.received,observedAt:row.asof,dataScope:'us_sector_etf',benchmark:'SPY',period})));else cell.textContent=row.name+' ('+row.symbol+')';return cell})(),make('td',pct(row.change)),make('td',pct(row.relative)),make('td',row.coverage),make('td',new Date(row.asof).toLocaleDateString('ko-KR')));table.append(tr)}
+  for(const row of data.rows){const tr=make('tr');tr.append((()=>{const cell=make('td');if(market==='US'&&category==='industry')cell.append(button(row.name+' ('+row.symbol+') · ETF 대리지표',()=>root.MYInvestStockSelection?.open(row.symbol,{name:row.name,industry:row.name,source:'industry',mode,contextOrigin:data.contextOrigin,relativeStrength:row.relative,stockRelativeStrength:row.relative,stockReturn:row.change,themeReturn:row.change,themeReceivedAt:data.received,observedAt:row.asof,dataScope:'us_sector_etf',benchmark:'SPY',period})));else cell.textContent=row.name+' ('+row.symbol+')';return cell})(),make('td',pct(row.change)),make('td',pct(row.relative)),make('td',row.coverage),make('td',new Date(row.asof).toLocaleDateString('ko-KR')));table.append(tr)}
   target.append(tableScroll(table));if(category==='industry')renderInsights(data,target);
   if(market==='US'){
    const proof=make('details',undefined,'stv2-verified-rotation');
@@ -793,7 +804,7 @@ function create(){
   if(mode==='swing')list.append(make('p','스윙 관찰: 상대강도와 기간 수익률만 표시. 실적·기관수급·진입/손절 검증 전 매수 추천이 아닙니다.','stv2-muted'));
  }
 
- function openStock(stock,theme){const data=analytics.get(keyFor()),entry=data?.themes?.find(x=>x.name===theme);if(root.MYInvestStockSelection)root.MYInvestStockSelection.open(stock.symbol,{name:stock.name,theme,mode,source:'theme',themeReturn:entry?.change??null,relativeStrength:entry?.relative??null,stockReturn:stock.change,stockRelativeStrength:stock.relative,rank:entry?data.themes.indexOf(entry)+1:null,themeReceivedAt:data?.received||null,observedAt:entry?.asof||null,benchmark:'SPY',dataScope:'us_theme_sample',coveragePct:entry?.quality?.coverage==null?null:entry.quality.coverage*100,period})}
+ function openStock(stock,theme){const data=analytics.get(keyFor()),entry=data?.themes?.find(x=>x.name===theme);if(root.MYInvestStockSelection)root.MYInvestStockSelection.open(stock.symbol,{name:stock.name,theme,mode,source:'theme',contextOrigin:data?.contextOrigin,themeReturn:entry?.change??null,relativeStrength:entry?.relative??null,stockReturn:stock.change,stockRelativeStrength:stock.relative,rank:entry?data.themes.indexOf(entry)+1:null,themeReceivedAt:data?.received||null,observedAt:entry?.asof||null,benchmark:'SPY',dataScope:'us_theme_sample',coveragePct:entry?.quality?.coverage==null?null:entry.quality.coverage*100,period})}
  function renderUSThemes(data){
   list.append(make('h3','미국 일반종목 테마 · 검증 표본'),make('p','운용사 공개 구성자료의 미국 상장 일반종목 표본 · 종가 가격수익률 동일가중 · 검증된 구성종목 60% 미만은 순위 보류 · 전체 미국 시장 순위 아님','stv2-muted'));
   const cards=make('div',undefined,'stv2-grid stv2-us-themes');

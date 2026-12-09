@@ -6,10 +6,20 @@ const SELECT='myinvest_stock_selection_v2',STRATEGY='myinvest_strategy_selection
 const valid=s=>typeof s==='string'&&/^(?:[0-9]{6}|[A-Z][A-Z0-9.=-]{0,14})$/.test(s),text=v=>typeof v==='string'?v.replace(/[\x00-\x1f]/g,'').slice(0,120):'',finite=v=>typeof v==='number'&&Number.isFinite(v)?v:null;
 let analyzer=null,epoch=0;const analyses=new Map(),pending=new Map();let themeGroups=[];
 const event=name=>root.dispatchEvent(new Event(name));
-function clean(input){if(!input||!valid(input.symbol))return null;return {symbol:input.symbol,name:text(input.name),market:/^\d{6}$/.test(input.symbol)?'KR':'US',theme:text(input.theme),industry:text(input.industry),source:['theme','holding','search','analysis','strategy','industry','news'].includes(input.source)?input.source:'search',mode:input.mode==='day'?'day':'swing',period:input.mode==='day'?'1d':(['5d','20d','60d'].includes(input.period)?input.period:'20d'),rank:finite(input.rank),strength:finite(input.strength),themeReturn:finite(input.themeReturn),relativeStrength:finite(input.relativeStrength),themeReceivedAt:finite(input.themeReceivedAt),observedAt:finite(input.observedAt),dataScope:['kr_theme_daily','kr_industry_sample','us_sector_etf','us_theme_sample'].includes(input.dataScope)?input.dataScope:null,benchmark:['^KS11','SPY'].includes(input.benchmark)?input.benchmark:null,coveragePct:finite(input.coveragePct)!==null&&input.coveragePct>=0&&input.coveragePct<=100?input.coveragePct:null,stockReturn:finite(input.stockReturn),stockRelativeStrength:finite(input.stockRelativeStrength),instrumentId:/^[A-Z]{2}:[A-Z0-9]{3,8}:[A-Z0-9._-]{1,20}$/.test(input.instrumentId||'')?input.instrumentId:null,at:Date.now()}}
+function authMarker(){
+ if(typeof LS!=='function')return null;
+ const status=root.DevelopmentSession?.getStatus?.()?.state;
+ return ['EXPIRED','DENIED','LOCKED'].includes(status)?null:LS('invest_session_token')??null;
+}
+let authScope=authMarker();
+function synchronizeAuth(){
+ const auth=authMarker();if(authScope!==auth){authScope=auth;clear();}
+}
+root.addEventListener?.('myinvest:development-session',synchronizeAuth);
+function clean(input){if(!input||!valid(input.symbol))return null;return {symbol:input.symbol,name:text(input.name),market:/^\d{6}$/.test(input.symbol)?'KR':'US',theme:text(input.theme),industry:text(input.industry),source:['theme','holding','search','analysis','strategy','industry','news'].includes(input.source)?input.source:'search',mode:input.mode==='day'?'day':'swing',period:input.mode==='day'?'1d':(['5d','20d','60d'].includes(input.period)?input.period:'20d'),rank:finite(input.rank),strength:finite(input.strength),themeReturn:finite(input.themeReturn),relativeStrength:finite(input.relativeStrength),themeReceivedAt:finite(input.themeReceivedAt),observedAt:finite(input.observedAt),dataScope:['kr_theme_daily','kr_industry_sample','us_sector_etf','us_theme_sample'].includes(input.dataScope)?input.dataScope:null,benchmark:['^KS11','SPY'].includes(input.benchmark)?input.benchmark:null,coveragePct:finite(input.coveragePct)!==null&&input.coveragePct>=0&&input.coveragePct<=100?input.coveragePct:null,stockReturn:finite(input.stockReturn),stockRelativeStrength:finite(input.stockRelativeStrength),contextOrigin:publicOrigin(input.contextOrigin),instrumentId:/^[A-Z]{2}:[A-Z0-9]{3,8}:[A-Z0-9._-]{1,20}$/.test(input.instrumentId||'')?input.instrumentId:null,at:Date.now()}}
 function current(){for(const key of [SELECT,STRATEGY])try{const x=JSON.parse(sessionStorage.getItem(key)||'null');if(x&&valid(x.symbol)&&Number.isFinite(x.at)&&x.at<=Date.now()+60000&&Date.now()-x.at<TTL)return {...clean(x),at:x.at}}catch{}return null}
 function select(symbol,options={}){const value=clean({...options,symbol:String(symbol||'').trim().toUpperCase()});if(!value)return null;try{const json=JSON.stringify(value);sessionStorage.setItem(SELECT,json);sessionStorage.setItem(STRATEGY,json)}catch{return null}event('myinvest:workflow-selection');return value}
-function clear(){epoch++;root.MYInvestPublicTechnicalIndicatorsV1?.clear();root.MYInvestPublicOhlcvReceiptsV1?.clear();analyses.clear();pending.clear();latest.clear();themeGroups=[];for(const k of [SELECT,STRATEGY])try{sessionStorage.removeItem(k)}catch{}}
+function clear(){epoch++;root.MYInvestPublicTechnicalIndicatorsV1?.clear();root.MYInvestPublicOhlcvReceiptsV1?.clear();analyses.clear();for(const p of pending.values())p.controller?.abort();pending.clear();latest.clear();themeGroups=[];for(const k of [SELECT,STRATEGY])try{sessionStorage.removeItem(k)}catch{}event('myinvest:analysis-scope-cleared');}
 const latest=new Map();
 const versionId=v=>typeof v==='string'&&/^[A-Za-z0-9._:^=-]{1,128}$/.test(v)?v:null;
 function windowFor(symbol,now){
@@ -19,57 +29,118 @@ function windowFor(symbol,now){
  return {market,scope:[clock,kr?.state??(us?'closed':'unknown')].join('|'),
   latestCompletedDay:kr?.latestCompletedDay??us?.date??null};
 }
+const sourceHash=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v)?v:null;
+const dateId=v=>typeof v==='string'&&/^20\d{2}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&
+ new Date(Date.parse(v)).toISOString().slice(0,10)===v?v:null;
+function publicOrigin(raw){
+ if(!raw||!['sector-analysis','market-close','stock-daily'].includes(raw.kind))return null;
+ const tradingDay=dateId(raw.tradingDay),hash=sourceHash(raw.sourceContentHash),method=versionId(raw.analysisVersion);
+ if(!tradingDay||!hash||!method)return null;
+ return Object.freeze({kind:raw.kind,tradingDay,sourceContentHash:hash,
+  finalRevision:raw.kind==='sector-analysis'?null:versionId(raw.finalRevision),analysisVersion:method});
+}
+const identityOf=a=>a?.analysisContext??null;
+function marketOrigin(id){
+ const close=root.MyInvestKrxSavedClosePanel?.latestDatedCloseForDisplay?.(id);
+ return publicOrigin({...close?.provenance,kind:'market-close'});
+}
 function publish(analysis){
  if(!analysis||!valid(analysis.symbol)||!Array.isArray(analysis.bars)||analysis.bars.length<21)return false;
  const now=Date.now(),receivedAt=analysis.receivedAt??now;
  if(!Number.isSafeInteger(receivedAt)||receivedAt<=0||receivedAt>now)return false;
  const working=windowFor(analysis.symbol,receivedAt),proof=analysis.sessionProof;
  const validDates=proof?.status==='ready'&&Array.isArray(proof.dates)&&Array.isArray(proof.openDates);
- const tradingDay=validDates?proof.dates.at(-1)??null:null,sourceRevision=versionId(analysis.sourceContentHash??analysis.sourceRevision);
- // Session completion alone does not certify the provider's final bytes.
+ const tradingDay=validDates?dateId(proof.dates.at(-1)):null,hash=sourceHash(analysis.sourceContentHash);
+ const sourceRevision=versionId(analysis.sourceRevision??analysis.sourceContentHash),method=versionId(analysis.analysisVersion);
+ // Ordinary Yahoo/IndexedDB checksums are not evidence of an official close.
  const final=analysis.finalEvidence;
- const finalVerified=!!(validDates&&!proof.openDates.length&&sourceRevision&&
-  final?.verified===true&&final.market===working.market&&final.tradingDay===tradingDay&&final.sourceRevision===sourceRevision);
- const context={...working,tradingDay,sourceRevision,final:finalVerified,method:versionId(analysis.analysisVersion)};
- analyses.set(analysis.symbol,{value:{...analysis,receivedAt,analysisContext:Object.freeze({...context})},context});
+ const finalVerified=!!(tradingDay&&!proof.openDates.length&&sourceRevision&&hash&&method&&
+  final?.verified===true&&final.market===working.market&&final.tradingDay===tradingDay&&final.sourceRevision===sourceRevision&&
+  sourceHash(final.sourceContentHash)===hash);
+ const context=Object.freeze({...working,tradingDay,sourceRevision,sourceContentHash:hash,
+  finalRevision:finalVerified?sourceRevision:null,final:finalVerified,method,analysisVersion:method});
+ analyses.set(analysis.symbol,{value:Object.freeze({...analysis,receivedAt,analysisContext:context}),context});
  while(analyses.size>64)analyses.delete(analyses.keys().next().value);return true;
 }
+function consume(p,signal,onReuse){
+ if(signal?.aborted)return Promise.reject(Error('READ_CANCELLED'));
+ p.users++;
+ return new Promise((resolve,reject)=>{
+  let done=false;
+  const finish=(fn,value)=>{
+   if(done)return;done=true;signal?.removeEventListener?.('abort',cancel);
+   p.users--;if(!p.users&&!p.settled)p.controller?.abort();fn(value);
+  };
+  const cancel=()=>finish(reject,Error('READ_CANCELLED'));
+  signal?.addEventListener?.('abort',cancel,{once:true});
+  p.job.then(value=>{if(!done){finish(resolve,value);try{onReuse?.();}catch{}}},error=>finish(reject,error));
+ });
+}
+function expectation(selection){
+ const expected=versionId(selection.sourceRevision),day=dateId(selection.tradingDay),hash=sourceHash(selection.sourceContentHash),
+  method=versionId(root.MYInvestPublicTechnicalIndicatorsV1?.VERSION)??versionId(selection.analysisVersion);
+ if((selection.sourceRevision!==undefined&&!expected)||(selection.tradingDay!==undefined&&!day)||
+    (selection.sourceContentHash!==undefined&&!hash)||(selection.analysisVersion!==undefined&&
+      versionId(selection.analysisVersion)!==method))throw Error('ANALYSIS_SOURCE_REVISION_INVALID');
+ return {expected,day,hash,method};
+}
+function matches(c,{expected,day,hash,method}){
+ return !!c&&(!expected||c.sourceRevision===expected)&&(!day||c.tradingDay===day)&&
+   (!hash||c.sourceContentHash===hash)&&(!method||c.method===method);
+}
+function retained(selection,now=Date.now()){
+ synchronizeAuth();
+ if(!selection||!valid(selection.symbol))return null;
+ const scope=windowFor(selection.symbol,now),entry=analyses.get(selection.symbol);
+ if(!entry||!matches(entry.context,expectation(selection))||now<entry.value.receivedAt)return null;
+ const c=entry.context,ttl=root.MYInvestDataFreshnessPolicyV1?.TTL_MS.strategyAnalysis??300000;
+ return c.scope===scope.scope&&now-entry.value.receivedAt<ttl?entry.value:null;
+}
 async function ensure(selection,force=false,{signal,background=false,onReuse}={}){
+ synchronizeAuth();
  if(!selection||!valid(selection.symbol)||!analyzer)throw Error('ANALYSIS_UNAVAILABLE');
  if(signal?.aborted)throw Error('READ_CANCELLED');
  const symbol=selection.symbol,now=Date.now(),scope=windowFor(symbol,now),cached=analyses.get(symbol);
- const hasExpected=selection.sourceRevision!==undefined;
- const expected=versionId(selection.sourceRevision),method=versionId(root.MYInvestPublicTechnicalIndicatorsV1?.VERSION);
- if(hasExpected&&!expected)throw Error('ANALYSIS_SOURCE_REVISION_INVALID');
- const sameVersion=cached&&(!expected||cached.context.sourceRevision===expected)&&(!method||cached.context.method===method);
- const verifiedFinal=sameVersion&&expected&&cached.context.final&&scope.latestCompletedDay===cached.context.tradingDay;
- if(!force&&cached&&now>=cached.value.receivedAt&&(verifiedFinal||
-  sameVersion&&cached.context.scope===scope.scope&&now-cached.value.receivedAt<(root.MYInvestDataFreshnessPolicyV1?.TTL_MS.strategyAnalysis??300000))){onReuse?.();return cached.value;}
- const key=JSON.stringify([symbol,scope.scope,expected,method]),prior=pending.get(key);
- if(prior&&!prior.signal?.aborted){
-  if(!force||prior.force){const value=await prior.job;if(signal?.aborted)throw Error('READ_CANCELLED');onReuse?.();return value;}
+ const spec=expectation(selection),{expected,day,hash,method}=spec,c=cached?.context;
+ const same=matches(c,spec);
+ const verifiedFinal=same&&expected&&hash&&day&&method&&c.final&&scope.latestCompletedDay===c.tradingDay;
+ if(!force&&cached&&now>=cached.value.receivedAt&&(verifiedFinal||retained(selection,now))){
+  onReuse?.();return cached.value;
+ }
+ const key=JSON.stringify([symbol,scope.scope,expected,day,hash,method]),prior=pending.get(key);
+ if(prior&&!prior.controller?.signal.aborted){
+  if(!force||prior.force)return consume(prior,signal,onReuse);
   const priorEpoch=epoch;
-  try{await prior.job}catch{}
+  try{await consume(prior,signal)}catch{}
   if(priorEpoch!==epoch||signal?.aborted)throw Error('READ_CANCELLED');
   return ensure(selection,true,{signal,background,onReuse});
  }
  const generation=epoch,diagnosticRoute=root.location?.hash,ticket=Symbol();
- // Keep a request for a superseded revision from replacing a newer symbol result.
+ const controller=typeof AbortController==='function'?new AbortController():null;
+ const p={job:null,controller,force,users:0,settled:false};
  latest.set(symbol,ticket);
- const job=analyzer(symbol,{signal,force,sourceRevision:expected}).then(data=>{
+ let lookup;
+ try{lookup=analyzer(symbol,{signal:controller?.signal,force,sourceRevision:expected,tradingDay:day,sourceContentHash:hash,analysisVersion:method});}
+ catch(error){lookup=Promise.reject(error);}
+ p.job=Promise.resolve(lookup).then(data=>{
+  synchronizeAuth();
   if(generation!==epoch)throw Error('SESSION_CHANGED');
-  if(signal?.aborted||latest.get(symbol)!==ticket||windowFor(symbol,Date.now()).scope!==scope.scope)throw Error('READ_CANCELLED');
+  if(controller?.signal.aborted||latest.get(symbol)!==ticket||windowFor(symbol,Date.now()).scope!==scope.scope)throw Error('READ_CANCELLED');
   if(data?.symbol!==symbol)throw Error('ANALYSIS_IDENTITY_MISMATCH');
-  if(expected&&versionId(data.sourceContentHash??data.sourceRevision)!==expected)throw Error('ANALYSIS_SOURCE_CHANGED');
+  const actualDay=dateId(data.sessionProof?.dates?.at(-1));
+  if(expected&&versionId(data.sourceRevision??data.sourceContentHash)!==expected||day&&day!==actualDay||
+   hash&&hash!==sourceHash(data.sourceContentHash)||method&&method!==versionId(data.analysisVersion))throw Error('ANALYSIS_SOURCE_CHANGED');
   return publish(data)?analyses.get(symbol).value:data;
  }).catch(error=>{
-  if(!background&&generation===epoch&&diagnosticRoute===root.location?.hash&&!['SESSION_CHANGED','READ_CANCELLED'].includes(error?.code||error?.message))root.DevelopmentDiagnostics?.note({source:'analysis',code:error?.code||error?.message});
+  if(!background&&generation===epoch&&diagnosticRoute===root.location?.hash&&!controller?.signal.aborted&&
+     !['SESSION_CHANGED','READ_CANCELLED'].includes(error?.code||error?.message))root.DevelopmentDiagnostics?.note({source:'analysis',code:error?.code||error?.message});
   throw error;
  }).finally(()=>{
-  if(pending.get(key)?.job===job)pending.delete(key);
+  p.settled=true;
+  if(pending.get(key)===p)pending.delete(key);
   if(latest.get(symbol)===ticket)latest.delete(symbol);
  });
- pending.set(key,{job,signal,force});return job;
+ pending.set(key,p);return consume(p,signal);
 }
 function compatible(h,exchange){if(h.market==='domestic')return h.currency==='KRW';const id=String(h.instrumentId||''),e={NMS:'XNAS',NGM:'XNAS',NCM:'XNAS',NYQ:'XNYS',PCX:'ARCX',ASE:'XASE',BTS:'BATS'}[exchange];return h.currency==='USD'&&!!e&&id.split(':')[1]===e}
 function holdings(ctx,selection,analysis){let snap;try{snap=ctx?.snapshot()}catch{return []}if(!Array.isArray(snap?.details)||!Array.isArray(snap?.result?.rows))return [];if(snap.details.length!==snap.result.rows.length)return [];return snap.details.filter((h,i)=>{const a=snap.result.rows[i];return valid(h?.code)&&!h.draft&&a?.identity&&!a.issues?.includes('IDENTITY_UNKNOWN')&&Number.isFinite(h.quantity)&&h.quantity>0&&Number.isFinite(h.avgPrice)&&h.avgPrice>0&&(!selection||h.code===selection.symbol)&&(!analysis||compatible(h,analysis.exchange))})}
@@ -135,10 +206,13 @@ function opportunity(selection,analysis,ctx,now=Date.now()){
  const qualified=scoped&&['us_theme_sample','kr_industry_sample'].includes(kind)&&coverageOk&&timeOk&&barsOk&&positiveStrength&&selection.mode==='swing';
  const status=held?'holding':qualified?'qualified_watch':selection.mode==='day'?'intraday_unverified':'insufficient';
  const label=held?'기존 보유종목 관리':qualified?'스윙 상대강세 관심후보':selection.mode==='day'?'단타 관찰 · 진입 판단 보류':'스윙 검증 보류';
- return {track,status,label,basis:'주도 산업·테마 → 종목 상대강도 → 기술적 일봉 검증의 관찰 경로 · 매수 권유/주문 신호 아님',checks,warnings};
+ return {track,status,label,basis:'주도 산업·테마 → 종목 상대강도 → 기술적 일봉 검증의 관찰 경로 · 매수 권유/주문 신호 아님',checks,warnings,origin:identityOf(analysis),contextOrigin:publicOrigin(selection.contextOrigin),
+  marketOrigin:marketOrigin(selection.market==='KR'?'^KS11':'^GSPC')};
 }
 function scenarios(analysis,selection){
- if(!verifiedAnalysis(analysis,selection,Date.now())||selection.mode==='day')return [];
+ const now=Date.now(),received=analysis?.receivedAt,ttl=root.MYInvestDataFreshnessPolicyV1?.TTL_MS.strategyAnalysis??300000;
+ if(!verifiedAnalysis(analysis,selection,now)||selection.mode==='day'||
+  !Number.isSafeInteger(received)||received<=0||received>now||now-received>=ttl)return [];
  const m=analysis.metrics;
  if(![m?.high20,m?.low20,m?.ma20,m?.last].every(positive))return [];
  return [['돌파 관찰',m.high20,m.low20,'직전 20봉 고점 돌파 뒤 종가 유지·거래량 확인'],
@@ -189,7 +263,7 @@ function selector({ctx,onSelect,searchId='workflowStockSearch'}){const element=e
    }
   }
  }
- function draw(){if(!alive)return;if(tab==='themes'&&!themesTried&&!themeLoading)void loadThemes();body.replaceChildren();for(const b of tabs.children)b.setAttribute('aria-pressed',String(b.dataset.tab===tab));if(tab==='search'){body.append(form,results);return}if(tab==='holdings'){const rows=holdings(ctx);if(!rows.length)body.append(el('p','검증된 계좌 자료 미수신 또는 선택 가능 종목 없음 · 미보유를 의미하지 않습니다.'));for(const h of rows){const b=el('button',(h.name||h.code)+' ('+h.code+') · '+h.accountLabel+' · '+h.quantity+'주 · 평단 '+h.avgPrice+' '+h.currency);b.type='button';b.onclick=()=>pick({symbol:h.code,name:h.name,instrumentId:h.instrumentId},{source:'holding'});body.append(b)}return}if(!themeGroups.length){body.append(el('p',themeLoading?'테마 구성종목 조회 중…':'검증된 테마 구성종목 미수신'));if(!themesTried)void loadThemes();else if(!themeLoading){const retry=el('button','테마 다시 조회');retry.type='button';retry.onclick=()=>{themesTried=false;draw()};body.append(retry)}return}for(const group of themeGroups){const box=el('details',null,'dense-details');box.append(el('summary',(group.market==='KR'?'한국':'미국')+(group.kind==='industry'?(group.proxy==='ETF'?' · 산업 ETF':' · 산업'):' · 테마')+' · '+group.name+(group.rank?' · '+group.rank+'위':'')));for(const s of group.stocks){const b=el('button',root.InstrumentNames?.label(s.symbol,s.name)||s.name+' ('+s.symbol+')');b.type='button';b.onclick=()=>pick(s,{source:group.kind==='industry'?'industry':'theme',industry:group.kind==='industry'?group.name:'',theme:group.kind==='industry'?'':group.name,rank:group.rank,strength:group.strength,themeReturn:group.themeReturn,relativeStrength:group.relativeStrength,themeReceivedAt:group.themeReceivedAt,observedAt:group.observedAt,period:group.period,dataScope:group.dataScope,benchmark:group.benchmark,coveragePct:group.coveragePct,stockReturn:s.stockReturn,stockRelativeStrength:s.stockRelativeStrength});box.append(b)}body.append(box)}}
+ function draw(){if(!alive)return;if(tab==='themes'&&!themesTried&&!themeLoading)void loadThemes();body.replaceChildren();for(const b of tabs.children)b.setAttribute('aria-pressed',String(b.dataset.tab===tab));if(tab==='search'){body.append(form,results);return}if(tab==='holdings'){const rows=holdings(ctx);if(!rows.length)body.append(el('p','검증된 계좌 자료 미수신 또는 선택 가능 종목 없음 · 미보유를 의미하지 않습니다.'));for(const h of rows){const b=el('button',(h.name||h.code)+' ('+h.code+') · '+h.accountLabel+' · '+h.quantity+'주 · 평단 '+h.avgPrice+' '+h.currency);b.type='button';b.onclick=()=>pick({symbol:h.code,name:h.name,instrumentId:h.instrumentId},{source:'holding'});body.append(b)}return}if(!themeGroups.length){body.append(el('p',themeLoading?'테마 구성종목 조회 중…':'검증된 테마 구성종목 미수신'));if(!themesTried)void loadThemes();else if(!themeLoading){const retry=el('button','테마 다시 조회');retry.type='button';retry.onclick=()=>{themesTried=false;draw()};body.append(retry)}return}for(const group of themeGroups){const box=el('details',null,'dense-details');box.append(el('summary',(group.market==='KR'?'한국':'미국')+(group.kind==='industry'?(group.proxy==='ETF'?' · 산업 ETF':' · 산업'):' · 테마')+' · '+group.name+(group.rank?' · '+group.rank+'위':'')));for(const s of group.stocks){const b=el('button',root.InstrumentNames?.label(s.symbol,s.name)||s.name+' ('+s.symbol+')');b.type='button';b.onclick=()=>pick(s,{source:group.kind==='industry'?'industry':'theme',industry:group.kind==='industry'?group.name:'',theme:group.kind==='industry'?'':group.name,rank:group.rank,strength:group.strength,themeReturn:group.themeReturn,relativeStrength:group.relativeStrength,themeReceivedAt:group.themeReceivedAt,observedAt:group.observedAt,period:group.period,dataScope:group.dataScope,benchmark:group.benchmark,coveragePct:group.coveragePct,stockReturn:s.stockReturn,stockRelativeStrength:s.stockRelativeStrength,contextOrigin:group.contextOrigin});box.append(b)}body.append(box)}}
  for(const [value,label] of [['themes','테마 종목'],['holdings','내 보유종목'],['search','직접 검색']]){const b=el('button',label);b.type='button';b.dataset.tab=value;b.onclick=()=>{tab=value;draw()};tabs.append(b)}element.append(el('h3','공통 종목 선택'),tabs,body);const off=ctx.subscribe?.(()=>{if(tab!=='search')draw()});const update=()=>{if(tab==='themes')draw()};root.addEventListener('myinvest:workflow-themes',update);draw();return {element,input,results,refresh:draw,destroy(){alive=false;seq++;off?.();root.removeEventListener('myinvest:workflow-themes',update);element.remove()}}}
-root.InvestWorkflow=Object.freeze({select,current,clear,publish,ensure,compatible,holdings,registerThemes,search,judge,opportunity,scenarios,selector,registerAnalyzer(fn){analyzer=fn}});
+root.InvestWorkflow=Object.freeze({select,current,clear,publish,ensure,retained,identityOf,publicOrigin,marketOrigin,compatible,holdings,registerThemes,search,judge,opportunity,scenarios,selector,registerAnalyzer(fn){analyzer=fn}});
 })(window);

@@ -26,15 +26,15 @@ test('stock analysis reuses the same fresh daily data across modes for KR and US
  let reads=[];
  const wf=fs.readFileSync('js/invest-workflow.js','utf8');
  const code=section(wf,'function clear(){','function compatible(');
- const flow=vm.runInNewContext(code+'\n({ensure,clear})',{
-  epoch:0,analyses:new Map(),pending:new Map(),themeGroups:[],root:{},valid:()=>true,
+ const flow=vm.runInNewContext(code+'\n({ensure,clear,retained})',{
+  epoch:0,AbortController,synchronizeAuth(){},analyses:new Map(),pending:new Map(),themeGroups:[],root:{},valid:()=>true,
   analyzer:async symbol=>{reads.push(symbol);return {symbol,bars:Array(21).fill(1),receivedAt:Date.now()}}
  });
  const fn=section(stock,' async function analyze(sym,force=false)',' function selectStock');
  const calls=[];
  const analyze=vm.runInNewContext(fn+'\nanalyze',{
-  symbol:null,lastAnalysis:null,sequence:0,mode:"day",active:true,results:{replaceChildren(){}},status:{},stockLabel:x=>x,
-  holdingsFor:()=>({rows:[]}),renderHolding(){},display(){},root:{InvestWorkflow:{ensure:(selection,force)=>{calls.push(force);return flow.ensure(selection,force)},publish(){}}}
+  symbol:null,lastAnalysis:null,analysisController:null,AbortController,sequence:0,mode:"day",active:true,results:{replaceChildren(){}},status:{},stockLabel:x=>x,
+  holdingsFor:()=>({rows:[]}),renderHolding(){},display(){},root:{InvestWorkflow:{retained:flow.retained,ensure:(selection,force,opts)=>{calls.push(force);return flow.ensure(selection,force,opts)}}}
  });
  for(const s of ['005930','AAPL']){await analyze(s);await analyze(s);await analyze(s,true);}
  assert.deepEqual(reads,['005930','005930','AAPL','AAPL']);

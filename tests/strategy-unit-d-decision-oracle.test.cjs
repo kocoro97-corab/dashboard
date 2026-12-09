@@ -9,7 +9,7 @@ function setup(){
 }
 const stock={symbol:'AAPL',mode:'swing',market:'US',theme:'SYNTHETIC',benchmark:'SPY',dataScope:'us_theme_sample',
  themeReturn:2,relativeStrength:1,stockRelativeStrength:2,coveragePct:60,observedAt:NOW-DAY};
-const data={symbol:'AAPL',currency:'USD',exchange:'NMS',observedAt:NOW-DAY,bars:Array(60).fill({c:100}),
+const data={symbol:'AAPL',currency:'USD',exchange:'NMS',receivedAt:NOW,observedAt:NOW-DAY,bars:Array(60).fill({c:100}),
  metrics:{last:100,ma5:99,ma20:95,ma60:90,rsi:65,volumeRatio:1.2,high20:110,low20:80}};
 const benchmark={p:101,prev:100,observedAt:NOW-1000};
 const owned={snapshot:()=>({details:[{code:'AAPL',market:'overseas',currency:'USD',instrumentId:'US:XNAS:AAPL',quantity:1,avgPrice:80}],result:{rows:[{identity:true}]}})};

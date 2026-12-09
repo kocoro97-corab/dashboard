@@ -55,13 +55,14 @@ test('aborted speculative chart cannot override or clear a foreground chart cach
  const code=fs.readFileSync('js/invest-workflow.js','utf8');
  const part=code.slice(code.indexOf('function clear(){'),code.indexOf('function compatible('));
  const calls=[];
- const flow=vm.runInNewContext(part+'\n({ensure})',{epoch:0,analyses:new Map(),pending:new Map(),themeGroups:[],root:{},valid:()=>true,
+ const flow=vm.runInNewContext(part+'\n({ensure})',{epoch:0,AbortController,synchronizeAuth(){},analyses:new Map(),pending:new Map(),themeGroups:[],root:{},valid:()=>true,
  analyzer:(symbol,{signal})=>new Promise(resolve=>calls.push({signal,finish:tag=>resolve({symbol,bars:Array(21).fill(1),tag,receivedAt:Date.now()})}))});
  const c=new AbortController(),pref=flow.ensure({symbol:'AAPL'},false,{signal:c.signal,background:true});
+ const cancelled=assert.rejects(pref,/READ_CANCELLED/);
  c.abort();
  const current=flow.ensure({symbol:'AAPL'});assert.equal(calls.length,2);
  calls[1].finish('foreground');await current;
- calls[0].finish('aborted');await assert.rejects(pref,/READ_CANCELLED/);
+ calls[0].finish('aborted');await cancelled;
  assert.equal((await flow.ensure({symbol:'AAPL'})).tag,'foreground');
 });
 test('shell arms bounded warmups after successful or partial market completion without legacy fan-out',()=>{

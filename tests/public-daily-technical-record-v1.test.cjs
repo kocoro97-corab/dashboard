@@ -46,3 +46,12 @@ test('prior method yields valid raw bars but not a reusable prior calculation',a
  assert.equal(read.currentMethod,false);assert.equal(read.fresh,false);assert.equal(read.rawFresh,true);
  assert.equal(read.data.bars.length,85);
 });
+
+test('normalized input hash ignores receipt and method, but changes if any input bar changes',async()=>{
+ const a=stock();
+ const hash=await codec.contentHash(a);
+ assert.match(hash,/^[a-f0-9]{64}$/);
+ assert.equal(await codec.contentHash({...a,receivedAt:a.receivedAt+1000,analysisVersion:'another'}),hash);
+ const b={...a,bars:a.bars.map((v,i)=>i===1?{...v,v:v.v+1}:v)};
+ assert.notEqual(await codec.contentHash(b),hash);
+});

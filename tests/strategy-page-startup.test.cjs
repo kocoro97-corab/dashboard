@@ -33,7 +33,7 @@ function fixture(withScenarios=false){
   MYInvestAnalysisIntegrationPanelV1:{mount:(_view,provider)=>{getEvidence=provider;return {update(){},destroy(){}}}},
   MYInvestWebPerformance:{dataStart:(page,market,mode,{period})=>{runs.push([page,market,mode,period]);return {analysisId:runs.length,complete(){},first(){},finalDom(){},end(status){end.push(status)}}}}
  };
- vm.runInNewContext(source,{window:root,Date:Clock,document:{createElement:tag=>new Element(tag)},
+ vm.runInNewContext(source,{window:root,Date:Clock,AbortController,document:{createElement:tag=>new Element(tag)},
   DashboardPages:{register:(_,create)=>{factory=create},legacy:()=>({mount(){},refresh:async()=>{},unmount(){}})}});
  const page=factory(),ctx={subscribe:cb=>{sub=cb;return ()=>sub=null},snapshot:()=>null},view=new Element('main');
  const finish=(symbol,receivedAt=now)=>pending.shift()({symbol,observedAt:now-3600000,receivedAt,metrics:{last:1,change:1},currency:'USD',source:'fixture'});

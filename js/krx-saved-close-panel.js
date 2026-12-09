@@ -62,7 +62,7 @@
   state.setAttribute('aria-live','polite');
   const automatic=el('button','최근 공개일로');automatic.type='button';
   panel.append(summary,label,button,state,automatic);view.append(panel);
-  let alive=true,controller=null,timer=null,measurement=null,settleClose=null,initialToken=token(),initialConfig=bind();
+  let alive=true,controller=null,timer=null,measurement=null,settleClose=null,paintExpiry=null,initialToken=token(),initialConfig=bind();
   const syncButton=()=>{button.disabled=!startAllowed()||!!controller||!date(input.value)||input.value>input.max;};
   const finishLookup=(result,cacheHit=false)=>{
    const id=measurement;measurement=null;
@@ -73,11 +73,18 @@
    if(timer!==null){root.clearTimeout(timer);timer=null;}
    const c=controller;controller=null;settleClose?.();settleClose=null;c?.abort();syncButton();
   };
-  const wipe=()=>{cancel();state.textContent='거래일을 선택해 저장자료를 조회하세요.';};
+  const stopPaintExpiry=()=>{if(paintExpiry!==null)root.clearTimeout(paintExpiry);paintExpiry=null;};
+  const wipe=()=>{cancel();stopPaintExpiry();state.textContent='거래일을 선택해 저장자료를 조회하세요.';};
   function draw(items,day){
-   state.replaceChildren(...items.map(i=>el('span',i.status==='stored'?
+   stopPaintExpiry();
+   const at=Date.now(),next=items.filter(i=>Number.isSafeInteger(i.displayUntil)&&i.displayUntil>at).map(i=>i.displayUntil);
+   state.replaceChildren(...items.map(i=>el('span',i.status==='stored'&&(i.displayUntil===null||i.displayUntil>at)?
     names[i.indexId]+' '+Number(i.closeValue).toLocaleString('ko-KR',{maximumFractionDigits:4})+' · '+day+' KRX 마감 ':
     names[i.indexId]+(i.status==='missing'?' 저장자료 없음 ':' 저장자료 미확인 '))));
+   if(next.length)paintExpiry=root.setTimeout(()=>{
+    paintExpiry=null;
+    if(alive&&scope()&&input.value===day){draw(items,day);announce();}
+   },Math.min(2147483647,Math.min(...next)-at));
   }
   function readMemory(){
    if(scope()&&date(input.value)&&input.value<=input.max&&saved?.day===input.value){
@@ -154,7 +161,10 @@
      if(i.market!=='KR'||i.tradingDay!==day||i.session!=='REGULAR_CLOSE'||i.provider!=='KRX'||i.unit!=='INDEX_POINTS'||
        !Number.isSafeInteger(i.revision)||i.revision<1||!Number.isSafeInteger(i.closeAt)||i.closeAt<1||i.closeAt>Date.now()||kst(i.closeAt)!==day||
        typeof i.closeValue!=='string'||!/^\d{1,12}(?:\.\d{1,12})?$/.test(i.closeValue)||Number(i.closeValue)<=0)throw Error();
-     return {indexId:i.indexId,status:'stored',closeValue:i.closeValue,closeAt:i.closeAt,revision:i.revision,integrityVerified:i.integrityVerified===true};
+     if(Number.isSafeInteger(i.displayUntil)&&i.displayUntil<=Date.now())return {indexId:i.indexId,status:'missing'};
+     return {indexId:i.indexId,status:'stored',closeValue:i.closeValue,closeAt:i.closeAt,revision:i.revision,integrityVerified:i.integrityVerified===true,
+      displayUntil:Number.isSafeInteger(i.displayUntil)&&i.displayUntil>0?i.displayUntil:null,
+      sourceContentHash:typeof i.sourceContentHash==='string'&&/^[a-f0-9]{64}$/.test(i.sourceContentHash)?i.sourceContentHash:null};
     });
     if(!scope()||!current())return;
     // Reuse the already authenticated reply; never log any price, credential,
@@ -189,7 +199,7 @@
   sessionChanged();readMemory();
   const close=()=>{alive=false;for(const e of authEvents)root.removeEventListener(e,sessionChanged);
    root.removeEventListener('myinvest:cancel-reads',wipe);root.removeEventListener('pagehide',hide);
-   document.removeEventListener('visibilitychange',onVisibility);cancel();panel.remove();};
+   document.removeEventListener('visibilitychange',onVisibility);cancel();stopPaintExpiry();panel.remove();};
   close.refresh=()=>{refreshPublication();if(!saved||Date.now()>=saved.until)queueAutomatic();};
   return close;
  }
@@ -198,7 +208,7 @@
  function latestCloseForDisplay(indexId){
   if(!Object.hasOwn(names,indexId)||!scope()||stage()!=='VERIFIED'||!saved||saved.day!==publishedAt(Date.now())?.tradingDay)return null;
   const row=saved.items.find(item=>item.indexId===indexId&&item.status==='stored');
-  return row?{price:Number(row.closeValue),tradingDay:saved.day,closeAt:row.closeAt,revision:row.revision,source:'KRX 공식 마감값'}:null;
+  return displayRow(row,saved.day);
  }
  // Reuse only the authenticated display read of the latest completed day.
  // The existing Worker read validates the saved ledger envelope and rights.
@@ -209,10 +219,13 @@
   if(day?.state!=='closed'||day.latestCompletedDay!==saved.day||publishedAt(now)?.tradingDay!==saved.day)return null;
   const row=saved.items.find(item=>item.indexId===indexId&&item.status==='stored');
   const revision=readback?.tradingDay===saved.day?readback.items.find(i=>i.indexId===indexId&&i.status==='stored')?.revision:null;
-  if(!row||row.integrityVerified!==true||revision!==row.revision)return null;
+  if(!row||row.integrityVerified!==true||revision!==row.revision||!row.sourceContentHash||!row.displayUntil)return null;
+  const sessionUntil=typeof sessionLeftMs==='function'?now+sessionLeftMs():now;
+  const until=Math.min(saved.until,row.displayUntil,sessionUntil);
+  if(!Number.isSafeInteger(until)||until<=now)return null;
   return {integrity:true,scopeMatches:true,displayAuthorized:true,tradingDay:saved.day,
     expectedTradingDay:day.latestCompletedDay,revision:row.revision,expectedRevision:revision,
-    verifiedAt:saved.verifiedAt,closeAt:row.closeAt,until:saved.until};
+    verifiedAt:saved.verifiedAt,closeAt:row.closeAt,sourceContentHash:row.sourceContentHash,until};
  }
  async function pendingFinalRead(){
   // Mount queues the current authenticated read in a microtask. Never start
@@ -222,10 +235,17 @@
   if(p&&startAllowed()&&p.token===token()&&p.config===bind()&&p.day===publishedAt(Date.now())?.tradingDay)
    await p.done;
  }
+ function displayRow(row,day){
+  if(!row||row.displayUntil!==null&&row.displayUntil<=Date.now())return null;
+  return {price:Number(row.closeValue),tradingDay:day,closeAt:row.closeAt,revision:row.revision,source:'KRX 공식 마감값',
+   provenance:row.integrityVerified&&row.sourceContentHash&&row.displayUntil?Object.freeze({
+    tradingDay:day,sourceContentHash:row.sourceContentHash,finalRevision:String(row.revision),analysisVersion:'krx-close-reference-v1'
+   }):null};
+ }
  function latestDatedCloseForDisplay(indexId){
   if(!Object.hasOwn(names,indexId)||!scope()||stage()!=='VERIFIED'||!displayClose)return null;
   const row=displayClose.items.find(item=>item.indexId===indexId&&item.status==='stored');
-  return row?{price:Number(row.closeValue),tradingDay:displayClose.day,closeAt:row.closeAt,revision:row.revision,source:'KRX 공식 마감값'}:null;
+  return displayRow(row,displayClose.day);
  }
  function evidence(){
   if(!scope()||stage()!=='VERIFIED'||!readback)return null;

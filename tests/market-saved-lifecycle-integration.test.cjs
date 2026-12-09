@@ -322,7 +322,7 @@ test('cold authenticated KRX read yields only a latest completed day proof on pr
   assert.equal(done,!valid);
   assert.equal(panel.finalReuseProof('^KS11'),null);
   const row=await f.response(['stored','missing']).json();
-  row.items[0].integrityVerified=true;row.items[0].tradingDay=day;row.items[0].closeAt=Date.parse(day+'T15:30:00+09:00');
+  Object.assign(row.items[0],{integrityVerified:true,sourceContentHash:'f'.repeat(64),displayUntil:f.context.Date.now()+15000});row.items[0].tradingDay=day;row.items[0].closeAt=Date.parse(day+'T15:30:00+09:00');
   f.requests[0].resolve(Response.json(row));await doneRead;await flush();
   assert.equal(!!panel.finalReuseProof('^KS11'),valid,wall);
   assert.equal(panel.finalReuseProof('^KQ11'),null);
@@ -339,9 +339,36 @@ test('legacy close without integrity proof remains display-only; lease recheck a
  f.advance(60001);h.close.refresh();await flush();
  assert.equal(f.count,2);
  const updated=await f.response().json();
- updated.items[0].revision=2;updated.items[0].integrityVerified=true;updated.items[0].closeValue='1235.50';
+ Object.assign(updated.items[0],{revision:2,integrityVerified:true,sourceContentHash:'f'.repeat(64),displayUntil:f.context.Date.now()+1234,closeValue:'1235.50'});
  f.requests[1].resolve(Response.json(updated));await flush();
  assert.equal(api.finalReuseProof('^KS11').revision,2);
  assert.match(h.text,/1,235\.5/);
+ assert.equal(api.finalReuseProof('^KS11').until,f.context.Date.now()+1234);
+ f.advance(1234);h.close.refresh();
+ assert.equal(api.finalReuseProof('^KS11'),null);
+ assert.equal(api.latestDatedCloseForDisplay('^KS11'),null);
  h.close();
+});
+
+test('partial close lease cannot exceed server rights and a response expiring in transit cannot display',async()=>{
+ for(const delayed of [false,true]){
+  const f=fixture(Date.parse('2026-12-07T08:39:00+09:00')),api=f.context.MyInvestKrxSavedClosePanel;
+  const h=f.open('home');await flush();
+  const body=await f.response(['stored','missing']).json();
+  const deadline=f.context.Date.now()+1200;
+  Object.assign(body.items[0],{integrityVerified:true,sourceContentHash:'a'.repeat(64),displayUntil:deadline});
+  if(delayed)f.advance(1200);
+  f.requests[0].resolve(Response.json(body));await flush();
+  if(delayed){
+   assert.equal(api.finalReuseProof('^KS11'),null);
+   assert.doesNotMatch(h.text,/1,234\.5/);
+  }else{
+   assert.equal(api.finalReuseProof('^KS11').until,deadline);
+   f.advance(1200);
+   for(const timer of f.timers.values())if(timer.ms===1200)timer.f();
+   assert.doesNotMatch(h.text,/1,234\.5/);
+   assert.equal(api.finalReuseProof('^KS11'),null);
+  }
+  h.close();
+ }
 });
