@@ -1,5 +1,5 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
-function setup(){const saved=new Map(),ctx=vm.createContext({window:null,Event,Date,sessionStorage:{getItem:k=>saved.get(k),setItem:(k,v)=>saved.set(k,v),removeItem:k=>saved.delete(k)},dispatchEvent(){}});ctx.window=ctx;vm.runInContext(fs.readFileSync('js/invest-workflow.js','utf8'),ctx);return {api:ctx.InvestWorkflow,saved}}
+function setup(){const saved=new Map(),ctx=vm.createContext({window:null,Event,Date,AbortController,sessionStorage:{getItem:k=>saved.get(k),setItem:(k,v)=>saved.set(k,v),removeItem:k=>saved.delete(k)},dispatchEvent(){}});ctx.window=ctx;vm.runInContext(fs.readFileSync('js/invest-workflow.js','utf8'),ctx);return {api:ctx.InvestWorkflow,saved}}
 function data(extra={}){return {symbol:'AAPL',exchange:'NMS',currency:'USD',bars:Array.from({length:80},()=>({c:100})),observedAt:Date.now()-86400000,receivedAt:Date.now(),metrics:{last:100,ma5:99,ma20:95,ma60:90,rsi:50,volumeRatio:1.4,high20:110,low20:80},...extra}}
 test('shared selection restores public metadata only, expires and clears on logout',()=>{const f=setup();f.api.select('AAPL',{theme:'반도체',mode:'day',quantity:500,avgPrice:10,accountNumber:'SYNTHETIC',token:'SECRET'});assert.equal(f.api.current().theme,'반도체');assert.equal(f.api.current().mode,'day');assert.equal(f.saved.size,2);assert.ok(![...f.saved.values()].some(s=>/quantity|avgPrice|accountNumber|SECRET/.test(s)));for(const [k,v] of f.saved)f.saved.set(k,JSON.stringify({...JSON.parse(v),at:Date.now()-3600001}));assert.equal(f.api.current(),null);f.api.select('MSFT');f.api.clear();assert.equal(f.saved.size,0)});
 test('conditional targets use observed levels and 1R/2R, never create daily-only intraday signals',()=>{const {api}=setup(),d=data(),selection={symbol:'AAPL',market:'US',mode:'swing',themeReturn:null};const cases=api.scenarios(d,selection);assert.equal(cases.length,2);assert.equal(cases[0].entry,110);assert.equal(cases[0].stop,80);assert.equal(cases[0].target1,140);assert.equal(cases[0].target2,170);assert.equal(api.scenarios(d,{...selection,mode:'day'}).length,0);for(const x of [data({bars:[{}]}),data({observedAt:null}),data({observedAt:Date.now()-5*86400000})])assert.equal(api.scenarios(x,selection).length,0);assert.equal(api.judge(d,{...selection,mode:'day'}).label,'판단 불가');assert.notEqual(api.judge(d,selection).label,'매수 후보')});
@@ -58,6 +58,7 @@ test('day to swing reuses the same daily source; clock and revision changes inva
  await api.ensure({symbol:'AAPL',sourceRevision:'r2'});assert.equal(calls,3);
 });
 test('only verified final and explicitly current revision bypass TTL',async()=>{
+ const hash='a'.repeat(64),day='2026-12-04',method='tech-v1';
  let at=Date.parse('2026-12-04T22:00:00Z'),calls=0;
  const ctx=vm.createContext({Date:class extends Date{static now(){return at}},Intl,Event,dispatchEvent(){},
   MYInvestDataFreshnessPolicyV1:require('../js/data-freshness-policy-v1.js'),
@@ -65,13 +66,77 @@ test('only verified final and explicitly current revision bypass TTL',async()=>{
  ctx.window=ctx;
  vm.runInContext(fs.readFileSync('js/invest-workflow.js','utf8'),ctx);
  const api=ctx.InvestWorkflow;
- api.registerAnalyzer(async(s,{sourceRevision})=>{calls++;return data({symbol:s,receivedAt:at,sourceRevision,
+ api.registerAnalyzer(async(s,{sourceRevision})=>{calls++;return data({symbol:s,receivedAt:at,sourceRevision,sourceContentHash:hash,analysisVersion:method,
   sessionProof:{status:'ready',dates:['2026-12-04'],openDates:[]},
-  finalEvidence:{verified:true,market:'US',tradingDay:'2026-12-04',sourceRevision}});});
- await api.ensure({symbol:'AAPL',sourceRevision:'r1'});
+  finalEvidence:{verified:true,market:'US',tradingDay:day,sourceRevision,sourceContentHash:hash}});});
+ await api.ensure({symbol:'AAPL',sourceRevision:'r1',tradingDay:day,sourceContentHash:hash,analysisVersion:method});
  at+=7*3600000;
- const kept=await api.ensure({symbol:'AAPL',sourceRevision:'r1'});
+ const kept=await api.ensure({symbol:'AAPL',sourceRevision:'r1',tradingDay:day,sourceContentHash:hash,analysisVersion:method});
  assert.equal(kept.analysisContext.final,true);assert.equal(calls,1);
- await api.ensure({symbol:'AAPL',sourceRevision:'r2'});assert.equal(calls,2);
+ await api.ensure({symbol:'AAPL',sourceRevision:'r2',tradingDay:day,sourceContentHash:hash,analysisVersion:method});assert.equal(calls,2);
  await assert.rejects(api.ensure({symbol:'AAPL',sourceRevision:'!unknown'}),/ANALYSIS_SOURCE_REVISION_INVALID/);
+});
+
+test('one cancelled analysis consumer leaves the other attached to the single physical job',async()=>{
+ const {api}=setup(),a=new AbortController(),b=new AbortController();
+ let finish,signal,calls=0;
+ api.registerAnalyzer((symbol,opts)=>{calls++;signal=opts.signal;return new Promise(r=>finish=r)});
+ const home=api.ensure({symbol:'AAPL',mode:'day'},false,{signal:a.signal});
+ const strategy=api.ensure({symbol:'AAPL',mode:'swing'},false,{signal:b.signal});
+ assert.equal(calls,1);
+ a.abort();await assert.rejects(home,/READ_CANCELLED/);assert.equal(signal.aborted,false);
+ finish(data());assert.equal((await strategy).symbol,'AAPL');
+});
+test('last cancelled consumer cancels the analyzer; a late result cannot replace an unrelated new job',async()=>{
+ const {api}=setup(),a=new AbortController(),calls=[];
+ api.registerAnalyzer((symbol,{signal})=>new Promise(finish=>calls.push({signal,finish})));
+ const old=api.ensure({symbol:'AAPL'},false,{signal:a.signal});
+ a.abort();await assert.rejects(old,/READ_CANCELLED/);assert.equal(calls[0].signal.aborted,true);
+ const next=api.ensure({symbol:'AAPL'});
+ calls[0].finish(data({metrics:{last:50}}));calls[1].finish(data());
+ assert.equal((await next).metrics.last,100);assert.equal(api.retained({symbol:'AAPL'}).metrics.last,100);
+});
+test('a rejected exact-input update does not discard the same-symbol valid display',async()=>{
+ const {api}=setup(),hash='a'.repeat(64);let forceCount=0;
+ api.registerAnalyzer(async(symbol,{force})=>{
+  if(force){forceCount++;throw Error('fixture failure');}
+  return data({symbol,sourceRevision:'r1',sourceContentHash:hash,analysisVersion:'v1',
+   sessionProof:{status:'ready',dates:['2026-12-04'],openDates:[]}});
+ });
+ const selection={symbol:'AAPL',tradingDay:'2026-12-04',sourceRevision:'r1',sourceContentHash:hash,analysisVersion:'v1'};
+ const initial=await api.ensure(selection);
+ assert.equal(api.identityOf(initial).sourceContentHash,hash);
+ assert.equal(api.identityOf(initial).finalRevision,null);
+ await assert.rejects(api.ensure(selection,true),/fixture failure/);
+ assert.equal(forceCount,1);assert.equal(api.retained(selection),initial);
+ assert.equal(api.retained({...selection,sourceContentHash:'b'.repeat(64)}),null);
+ assert.equal(api.retained({symbol:'MSFT'}),null);
+ api.clear();assert.equal(api.retained(selection),null);
+});
+test('expired analysis is not a strategy proposal even if the closing bars remain suitable for historic display',()=>{
+ const {api}=setup(),selection={symbol:'AAPL',mode:'swing'};
+ assert.equal(api.scenarios(data({receivedAt:Date.now()-300001}),selection).length,0);
+ assert.equal(api.scenarios(data({receivedAt:Date.now()+300000}),selection).length,0);
+ assert.equal(api.scenarios(data(),selection).length,2);
+});
+
+test('analysis credential rotation rejects a late result and drops public retained context',async()=>{
+ let token='one',finish;
+ const ctx=vm.createContext({Event,Date,AbortController,LS:()=>token,dispatchEvent(){}});ctx.window=ctx;
+ vm.runInContext(fs.readFileSync('js/invest-workflow.js','utf8'),ctx);
+ const api=ctx.InvestWorkflow;api.registerAnalyzer(()=>new Promise(r=>finish=r));
+ const old=api.ensure({symbol:'AAPL'});token='two';finish(data());
+ await assert.rejects(old,/SESSION_CHANGED/);
+ assert.equal(api.retained({symbol:'AAPL'}),null);
+});
+test('market and sector origin carry only public evidence, never authorize stock cache use',()=>{
+ const {api}=setup(),hash='a'.repeat(64);
+ const origin={kind:'sector-analysis',tradingDay:'2026-12-04',sourceContentHash:hash,analysisVersion:'sector-v2',finalRevision:'r99',token:'secret'};
+ api.select('AAPL',{contextOrigin:origin});
+ const got=api.current();
+ assert.equal(got.contextOrigin.sourceContentHash,hash);
+ assert.equal(got.contextOrigin.finalRevision,null);
+ assert.equal(got.contextOrigin.token,undefined);
+ assert.equal(got.sourceContentHash,undefined);
+ assert.equal(api.publicOrigin({...origin,tradingDay:'2026-02-30'}),null);
 });

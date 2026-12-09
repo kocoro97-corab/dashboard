@@ -51,6 +51,12 @@ async function sha(text){
  return [...new Uint8Array(bytes)].map(n=>n.toString(16).padStart(2,'0')).join('');
 }
 const inputs=r=>JSON.stringify([r.symbol,r.provider,r.currency,r.exchange,r.basis,r.scope,r.sessionProof,r.bars]);
+// Normalized analysis input only; a local content hash is not a final revision.
+async function contentHash(value){
+ if(!route(value?.symbol,value?.provider)||!Array.isArray(value?.bars)||!value.bars.length||value.bars.length>370)return null;
+ try{return await sha(JSON.stringify([value.symbol,value.provider,value.currency,value.exchange,value.basis,
+  value.bars.map(b=>[b.t,b.o,b.h,b.l,b.c,b.v??null])]));}catch{return null;}
+}
 async function encode(a,now=Date.now()){
  try{
   const record=ready(a,now);if(!record)return null;
@@ -74,7 +80,7 @@ async function decode(wire,symbol,provider,now=Date.now()){
   const ttl=policy.TTL_MS.strategyAnalysis;
   const rawFresh=now-data.receivedAt<ttl&&data.scope===policy.observationScope(market(symbol),now);
   const currentMethod=data.analysisVersion===version();
-  return {sourceRevision:stored.inputVersion,rawFresh,currentMethod,fresh:rawFresh&&currentMethod,
+  return {sourceRevision:stored.inputVersion,sourceContentHash:await contentHash(data),rawFresh,currentMethod,fresh:rawFresh&&currentMethod,
    data:Object.freeze({...data,source:'Yahoo Finance ('+provider+')'})};
  }catch{return null}
 }
@@ -106,6 +112,6 @@ function reclaimStamp(record){
   return data.receivedAt;
  }catch{return null}
 }
-const api=Object.freeze({FAMILY,route,encode,decode,MAX_WIRE,RETENTION,repairIntegrity,reclaimStamp});
+const api=Object.freeze({FAMILY,route,contentHash,encode,decode,MAX_WIRE,RETENTION,repairIntegrity,reclaimStamp});
 if(local)module.exports=api;else root.MYInvestPublicDailyTechnicalRecordV1=api;
 })(globalThis);

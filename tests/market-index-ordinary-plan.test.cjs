@@ -26,7 +26,7 @@ test('reconcile uses the scheduler capability and explicit receipt, not provider
   }});
  const [lane]=await plan({now:at,db});
  const result=await lane.run({db,usage:{},usageBasis:'account-headroom',validUntil:at+500,signal:new AbortController().signal});
- assert.equal(result.status,'partial');assert.equal(result.receiptRecorded,true);
+ assert.equal(result.status,'saved');assert.equal(result.receiptRecorded,true);
  assert.equal(receipt.physicalProviderCalls,0);assert.equal(receipt.items[0].confirmedWrites,1);
  assert.equal(receipt.authenticatedReadback,'NOT_RUN');assert.equal(loads,1);assert.equal(writes,1);
 });

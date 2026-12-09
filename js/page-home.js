@@ -62,7 +62,8 @@ DashboardPages.register('home',()=>{
   if(m.closeReference){
    setText(card.value,num(m.price)+unit(id));setText(card.change,'장중 시세 미수신 · 공식 마감 참고값');
    if(card.change.className!=='homev4-percent neutral')card.change.className='homev4-percent neutral';
-   setText(card.source,'KRX 공식 마감 · '+m.closeReference.tradingDay+' · 실시간 아님');return;
+   const origin=m.origin;
+   setText(card.source,'KRX 공식 마감 · '+m.closeReference.tradingDay+(origin?' · 리비전 '+origin.finalRevision:'')+' · 실시간 아님');return;
   }
   setText(card.value,m.valid?num(m.price)+unit(id):'미수신');
   setText(card.change,m.valid?pct(m.delta):'등락률 미확인');
@@ -91,7 +92,7 @@ DashboardPages.register('home',()=>{
    const close=(!fresh.valid||fresh.stale)&&['^KS11','^KQ11'].includes(id)?(root.MyInvestKrxSavedClosePanel?.latestDatedCloseForDisplay??root.MyInvestKrxSavedClosePanel?.latestCloseForDisplay)?.(id):null;
    const archived=(!fresh.valid||fresh.stale)?root.MYInvestMarketSavedPanelV1?.priorIndexForDisplay?.(id):null;
    const saved=archived&&(!fresh.valid||!fresh.observedAt||archived.observedAt>=fresh.observedAt)?archived:null;
-   const observation=close?{valid:true,price:close.price,delta:null,closeReference:close}:previous?{...previous,valid:true,delta:null,source:'NH · 마지막 정상값',stale:true}:saved??fresh;
+   const observation=close?{valid:true,price:close.price,delta:null,closeReference:close,origin:root.InvestWorkflow?.marketOrigin?.(id)}:previous?{...previous,valid:true,delta:null,source:'NH · 마지막 정상값',stale:true}:saved??fresh;
    return {id,name,observation,expired:root.MYInvestDataFreshnessPolicyV1?.ageExpired(observation.receivedAt,60000,now)};
   };
   const main=marketPolicy.display(region,preferences).map(model);

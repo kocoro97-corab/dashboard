@@ -13,7 +13,10 @@ function createIndexOrdinaryPlan({mode,selectApprovedInput,makePorts,now=Date.no
      plan.targets[0]?.kind!=='index'||plan.targets[0]?.verified!==true)return [];
   const input=structuredClone({market:plan.market,group:'index',targets:plan.targets});
   const authorized=plan.authorized===true,operating=plan.operating===true,needsUpdate=plan.needsUpdate===true;
-  return [{key:input.market+'-index',priority:1,authorized,operating,needsUpdate,
+  const t=input.targets[0],cadenceScope=JSON.stringify([t.market,t.venue,t.listing,t.currency,t.basis,t.sessionId,t.tradingDay]);
+  const priority=Number.isInteger(plan.priority)&&plan.priority>=0&&plan.priority<=6?plan.priority:1;
+  return [{key:input.market+'-index',priority,authorized,operating,needsUpdate,cadenceScope,
+   authoritativeChange:plan.hasAuthoritativeDelta===true,
    async run({db,usage,usageBasis,validUntil,signal}={}){
     if(!signal||typeof signal.addEventListener!=='function'||signal.aborted||db!==meteredDb||usageBasis!=='account-headroom'||!usage||!instant(validUntil)||validUntil<=now()||
        !authorized||!operating||!needsUpdate)return {status:'held',reason:'INVOCATION_HEADROOM'};
@@ -33,7 +36,6 @@ function createIndexOrdinaryPlan({mode,selectApprovedInput,makePorts,now=Date.no
     }else{
      if(![ports.collectOnce,ports.admitExistingProviderRequest,ports.verifyExistingProviderAuthority].every(f=>typeof f==='function'))
       return {status:'held',reason:'PROVIDER_UNAVAILABLE'};
-     const t=input.targets[0];
      const live=(time,sourceSignal)=>!signal.aborted&&sourceSignal&&!sourceSignal.aborted&&time<validUntil&&
       [t.scheduleObservedAt,t.validUntil,t.start,t.end].every(instant)&&
       t.scheduleObservedAt<=time&&time<t.validUntil&&t.start<=time&&time<t.end;
@@ -60,7 +62,14 @@ function createIndexOrdinaryPlan({mode,selectApprovedInput,makePorts,now=Date.no
     }
     let receiptRecorded=false;
     if(!signal.aborted)try{receiptRecorded=await ports.recordReceipt({...receipt,scheduledAt,physicalProviderCalls:providerCalls})===true;}catch{}
-    // The scheduler requires verified readback and an authoritative ledger revision.
+    const item=receipt.items[0],verified=item?.writeEvidence;
+    if(!signal.aborted&&item?.storeState==='published'&&item.confirmedWrites===1&&verified?.kind==='index-conditional-write'&&
+       verified.sha256===item.sha256&&verified.storedAt>=receipt.startedAt&&verified.storedAt<=receipt.finishedAt){
+     return {status:'saved',receiptRecorded,evidence:{...verified,receiptVerified:true,storageVerified:true,
+      tradingDay:item.tradingDay,cadenceScope,runId:receipt.runId,scheduledAt,sourceCollected:receipt.mode==='after-collection'&&item.collectionState==='published'}};
+    }
+    // A duplicate or an exact readback after a lost acknowledgment cannot
+    // invent a new last-normal-write timestamp.
     const status=receipt.items.some(r=>['published','stored-readback','unchanged'].includes(r.storeState))?'partial':'held';
     return {status,reason:'RECEIPT_UNVERIFIED',receiptRecorded};
    }}];
