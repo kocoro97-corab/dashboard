@@ -31,7 +31,7 @@ function fixture(wall=Date.parse('2026-12-07T08:39:00+09:00')){
  function open(route){
   context.location.hash='#/'+route;const root=new Element('main'),close=context.MyInvestKrxSavedClosePanel.mount(root);
   const [panel]=root.children;
-  return {close,button:panel.children[2],get value(){return panel.children[1].children[0].value},get text(){return text(panel.children[3])}};
+  return {close,panel,button:panel.children[2],get value(){return panel.children[1].children[0].value},get text(){return text(panel.children[3])}};
  }
  function response(storage=['stored','stored']){
   return new Response(JSON.stringify({success:true,items:['^KS11','^KQ11'].map((indexId,i)=>({
@@ -371,4 +371,28 @@ test('partial close lease cannot exceed server rights and a response expiring in
   }
   h.close();
  }
+});
+
+test('permission expiry is per index and repaints cards even while a historical date is selected',async()=>{
+ const f=fixture(Date.parse('2026-12-07T08:39:00+09:00')),api=f.context.MyInvestKrxSavedClosePanel;
+ const events=[];const h=f.open('home');
+ f.context.addEventListener('myinvest:krx-close-reference',()=>events.push([
+  api.latestDatedCloseForDisplay('^KS11')?.price??null,api.latestDatedCloseForDisplay('^KQ11')?.price??null]));
+ await flush();
+ const body=await f.response().json(),n=f.context.Date.now();
+ for(const [i,item] of body.items.entries())Object.assign(item,{integrityVerified:true,sourceContentHash:'a'.repeat(64),displayUntil:n+(i===0?1234:80000)});
+ f.requests[0].resolve(Response.json(body));await flush();
+ assert.equal(api.finalReuseProof('^KS11').until,n+1234);
+ assert.equal(api.finalReuseProof('^KQ11').until,n+60000);
+ assert.deepEqual(events.at(-1),[1234.5,678.9]);
+ const date=h.panel.children[1].children[0];
+ date.value='2026-12-03';date.dispatchEvent(new Event('change'));
+ f.advance(1234);
+ for(const timer of [...f.timers.values()])if(timer.ms===1234)timer.f();
+ await flush();
+ assert.deepEqual(events.at(-1),[null,678.9]);
+ assert.equal(api.finalReuseProof('^KS11'),null);
+ assert.equal(api.finalReuseProof('^KQ11').until,n+60000);
+ assert.equal(f.count,1,'permission expiry must not make a new call');
+ f.logout();h.close();
 });

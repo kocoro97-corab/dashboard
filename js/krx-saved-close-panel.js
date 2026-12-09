@@ -20,7 +20,7 @@
  const valid=()=>visible()&&validSession();
  const startAllowed=()=>valid()&&stage()==='VERIFIED';
  // Only completed responses. No second request scheduler, persistence, or cross-session fallback.
- let saved=null,displayClose=null,manualDay=null,owner=null,config=null,readback=null,negativeRead=null,pendingClose=null;
+ let saved=null,displayClose=null,manualDay=null,owner=null,config=null,readback=null,negativeRead=null,pendingClose=null,displayExpiry=null;
  const MAX_AUTOMATIC_UNSUCCESSFUL=3, RETRY_MISSING_MS=60000, RETRY_FAILED_MS=120000;
  const autoBlocked=(day,now=Date.now())=>negativeRead?.day===day&&
    (negativeRead.automaticFailures>=MAX_AUTOMATIC_UNSUCCESSFUL||now<negativeRead.retryAt);
@@ -28,7 +28,24 @@
  const publishedAt=now=>{const minute=Math.floor(now/60000);if(publicationMinute!==minute){publicationMinute=minute;publication=root.MYInvestKrCompletedSessionCalendarV1?.lastOfficialPublication?.({now,schedule,requiredFrom:schedule.from})??null;}return publication;};
  const announce=()=>{if(typeof root.Event==='function')root.dispatchEvent?.(new root.Event('myinvest:krx-close-reference'));};
  const dropSaved=()=>{if(saved){saved=null;Promise.resolve().then(announce);}};
- const dropDisplayClose=()=>{if(displayClose){displayClose=null;Promise.resolve().then(announce);}};
+ const stopDisplayExpiry=()=>{if(displayExpiry!==null)root.clearTimeout(displayExpiry);displayExpiry=null;};
+ const dropDisplayClose=()=>{stopDisplayExpiry();if(displayClose){displayClose=null;Promise.resolve().then(announce);}};
+ function armDisplayExpiry(){
+  stopDisplayExpiry();
+  const n=Date.now(),cached=displayClose;
+  const next=cached?.items.map(i=>i.displayUntil).filter(t=>Number.isSafeInteger(t)&&t>n)??[];
+  if(!next.length)return;
+  displayExpiry=root.setTimeout(()=>{
+   displayExpiry=null;
+   if(!scope()||displayClose!==cached)return;
+   const at=Date.now();
+   // The main cards can keep the latest official day while the panel is
+   // browsing a historic day. Their permission expiry must repaint separately.
+   const items=cached.items.filter(i=>i.displayUntil===null||!Number.isSafeInteger(i.displayUntil)||at<i.displayUntil);
+   if(items.length!==cached.items.length){displayClose=items.length?{day:cached.day,items}:null;announce();}
+   armDisplayExpiry();
+  },Math.min(2147483647,Math.min(...next)-n));
+ }
  const clear=()=>{dropSaved();dropDisplayClose();readback=null;manualDay=null;owner=null;config=null;negativeRead=null;};
  function scope(){
   if(!validSession()){clear();return false;}
@@ -162,6 +179,7 @@
        !Number.isSafeInteger(i.revision)||i.revision<1||!Number.isSafeInteger(i.closeAt)||i.closeAt<1||i.closeAt>Date.now()||kst(i.closeAt)!==day||
        typeof i.closeValue!=='string'||!/^\d{1,12}(?:\.\d{1,12})?$/.test(i.closeValue)||Number(i.closeValue)<=0)throw Error();
      if(Number.isSafeInteger(i.displayUntil)&&i.displayUntil<=Date.now())return {indexId:i.indexId,status:'missing'};
+     if(i.integrityVerified===true&&!Number.isSafeInteger(i.displayUntil))return {indexId:i.indexId,status:'invalid'};
      return {indexId:i.indexId,status:'stored',closeValue:i.closeValue,closeAt:i.closeAt,revision:i.revision,integrityVerified:i.integrityVerified===true,
       displayUntil:Number.isSafeInteger(i.displayUntil)&&i.displayUntil>0?i.displayUntil:null,
       sourceContentHash:typeof i.sourceContentHash==='string'&&/^[a-f0-9]{64}$/.test(i.sourceContentHash)?i.sourceContentHash:null};
@@ -173,10 +191,10 @@
       items:items.map(i=>({indexId:i.indexId,status:i.status,revision:i.revision??null})),cron:null,d1Write:null};
     const count=items.filter(i=>i.status==='stored').length;
     const invalid=items.some(i=>i.status==='invalid');
-    if(count&&!invalid){saved={day,items,verifiedAt:readback.observedAt,until:readback.observedAt+(count===2?60000:15000)};announce();}
+    if(count){saved={day,items,verifiedAt:readback.observedAt,until:readback.observedAt+(count===2?60000:15000)};announce();}
     else if(saved?.day===day)dropSaved();
     if(day===publishedAt(Date.now())?.tradingDay){
-     if(count&&!invalid){displayClose={day,items};announce();}
+     if(count){displayClose={day,items};armDisplayExpiry();announce();}
      else dropDisplayClose();
     }
     if(count===2){if(negativeRead?.day===day)negativeRead=null;}
