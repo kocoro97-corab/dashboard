@@ -67,3 +67,62 @@ test('development transport separates pre-response rejection and interrupted bod
  {source:'transport',layer:'browser',code:'FRONTEND_NETWORK',http:null,context:'public/relay-no-response'},
  {source:'transport',layer:'browser',code:'FRONTEND_NETWORK',http:200,context:'public/relay-body-interrupted'}]);
 });
+
+test('identical daily chart follows market → sectors → stocks without replay; prior consumers cannot receive it',async()=>{
+ const endpoint='https://relay.synthetic.workers.dev/api';
+ const f=setup({mode:'relay',endpoint,persistentRelay:true,devSession:true,publicMarket:true});
+ f.ctx.MYINVEST_PERSISTENT_RELAY={endpoint};
+ f.ctx.location=new URL('https://kocoro97-corab.github.io/dashboard-v2-dev/#/market');f.ctx.AppRouter={validHash:h=>['#/market','#/sectors','#/stocks'].includes(h)};
+ const controllers=Array.from({length:3},()=>new AbortController());
+ const url='https://query1.finance.yahoo.com/v8/finance/chart/005930.KS?interval=1d&range=1y';
+ let finish;
+ f.ctx.fetch=(...args)=>{f.calls.push(args);return new Promise(resolve=>{finish=resolve})};
+ const prior=f.api.publicRead(url,{signal:controllers[0].signal});
+ const priorRejected=assert.rejects(prior,e=>e.code==='READ_CANCELLED');
+ await new Promise(r=>setImmediate(r));
+ assert.equal(f.calls.length,1);
+ f.ctx.location.hash='#/sectors';
+ f.api.cancelReads({keepSharedPublic:true,destinationPage:'sectors'});
+ controllers[0].abort();
+ const theme=f.api.publicRead(url,{signal:controllers[1].signal});
+ const themeRejected=assert.rejects(theme,e=>e.code==='READ_CANCELLED');
+ f.ctx.location.hash='#/stocks';
+ f.api.cancelReads({keepSharedPublic:true,destinationPage:'stocks'});
+ controllers[1].abort();
+ const stock=f.api.publicRead(url,{signal:controllers[2].signal});
+ finish({ok:true,status:200,json:async()=>({success:true,text:'verified-by-consumer'})});
+ await Promise.all([priorRejected,themeRejected]);
+ assert.equal(await (await stock).text(),'verified-by-consumer');
+ assert.equal(f.calls.length,1);assert.equal(f.api.readState().sharedJoins,2);
+});
+
+test('daily chart sharing does not survive session invalidation or start an aborted queued read',async()=>{
+ const endpoint='https://relay.synthetic.workers.dev/api';
+ const f=setup({mode:'relay',endpoint,persistentRelay:true,devSession:true,publicMarket:true});
+ f.ctx.MYINVEST_PERSISTENT_RELAY={endpoint};f.ctx.location=new URL('https://kocoro97-corab.github.io/dashboard-v2-dev/#/market');f.ctx.AppRouter={validHash:h=>['#/market','#/sectors','#/stocks'].includes(h)};
+ const chart=s=>'https://query1.finance.yahoo.com/v8/finance/chart/'+s+'?interval=1d&range=1y';
+ const finish=[];f.ctx.fetch=(...args)=>{f.calls.push(args);return new Promise(r=>finish.push(r))};
+ const a=f.api.publicRead(chart('SPY')), b=f.api.publicRead(chart('AAPL'));
+ const checkA=assert.rejects(a),checkB=assert.rejects(b);
+ const controller=new AbortController(),c=f.api.publicRead(chart('MSFT'),{signal:controller.signal});
+ const checkC=assert.rejects(c,e=>e.code==='READ_CANCELLED');
+ controller.abort();
+ await new Promise(r=>setImmediate(r));assert.equal(f.calls.length,2);
+ f.api.cancelReads();
+ for(const done of finish)done({ok:true,status:200,json:async()=>({success:true,text:'old-session'})});
+ await Promise.all([checkA,checkB,checkC]);
+ await new Promise(r=>setImmediate(r));assert.equal(f.calls.length,2);
+});
+
+test('explicit daily refresh does not join an earlier ordinary read',async()=>{
+ const endpoint='https://relay.synthetic.workers.dev/api';
+ const f=setup({mode:'relay',endpoint,persistentRelay:true,devSession:true,publicMarket:true});
+ f.ctx.MYINVEST_PERSISTENT_RELAY={endpoint};
+ f.ctx.location=new URL('https://kocoro97-corab.github.io/dashboard-v2-dev/#/stocks');f.ctx.AppRouter={validHash:()=>true};
+ const url='https://query1.finance.yahoo.com/v8/finance/chart/005930.KS?interval=1d&range=1y';
+ const resolve=[];f.ctx.fetch=(...args)=>{f.calls.push(args);return new Promise(r=>resolve.push(r))};
+ const a=f.api.publicRead(url),b=f.api.publicRead(url,{dailyForce:true});
+ await new Promise(r=>setImmediate(r));assert.equal(f.calls.length,2);
+ resolve.forEach((done,i)=>done({ok:true,status:200,json:async()=>({success:true,text:String(i)})}));
+ assert.equal(await (await a).text(),'0');assert.equal(await (await b).text(),'1');
+});
