@@ -140,3 +140,20 @@ test('market and sector origin carry only public evidence, never authorize stock
  assert.equal(got.sourceContentHash,undefined);
  assert.equal(api.publicOrigin({...origin,tradingDay:'2026-02-30'}),null);
 });
+
+test('first authenticated selection establishes scope before starting the page consumer',async()=>{
+ let token=null,calls=0,screen;
+ const saved=new Map(),rootEvents=new EventTarget();
+ const ctx=vm.createContext({Event,Date,AbortController,LS:()=>token,
+  addEventListener:rootEvents.addEventListener.bind(rootEvents),dispatchEvent:rootEvents.dispatchEvent.bind(rootEvents),
+  sessionStorage:{getItem:k=>saved.get(k),setItem:(k,v)=>saved.set(k,v),removeItem:k=>saved.delete(k)}});
+ ctx.window=ctx;
+ vm.runInContext(fs.readFileSync('js/invest-workflow.js','utf8'),ctx);
+ const api=ctx.InvestWorkflow;
+ rootEvents.addEventListener('myinvest:analysis-scope-cleared',()=>screen?.abort());
+ api.select('MSFT');token='fixture-authenticated';
+ api.registerAnalyzer(async(symbol,{signal})=>{calls++;assert.equal(signal.aborted,false);return data({symbol});});
+ api.select('035720');screen=new AbortController();
+ const result=await api.ensure(api.current(),false,{signal:screen.signal});
+ assert.equal(result.symbol,'035720');assert.equal(api.current().symbol,'035720');assert.equal(calls,1);
+});
