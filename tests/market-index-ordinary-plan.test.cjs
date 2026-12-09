@@ -25,8 +25,28 @@ test('reconcile uses the scheduler capability and explicit receipt, not provider
     collectOnce:()=>assert.fail('re-fetch'),recordReceipt:async r=>{receipt=r;return true;}};
   }});
  const [lane]=await plan({now:at,db});
- const result=await lane.run({db,usage:{},usageBasis:'account-headroom',validUntil:at+500});
+ const result=await lane.run({db,usage:{},usageBasis:'account-headroom',validUntil:at+500,signal:new AbortController().signal});
  assert.equal(result.status,'partial');assert.equal(result.receiptRecorded,true);
  assert.equal(receipt.physicalProviderCalls,0);assert.equal(receipt.items[0].confirmedWrites,1);
  assert.equal(receipt.authenticatedReadback,'NOT_RUN');assert.equal(loads,1);assert.equal(writes,1);
+});
+
+test('ordinary dispatch holds if account budget expires while admission is awaited',async()=>{
+ let clock=at,recorded,checked=0,providerCalls=0;
+ const c=new AbortController(),db={prepare:()=>assert.fail('not eligible for writing')};
+ const plan=createIndexOrdinaryPlan({mode:'bounded-existing-dev',now:()=>clock,
+  selectApprovedInput:async()=>({...await selectApprovedInput(),reconcileOnly:false}),
+  makePorts:async({signal})=>{
+   assert.equal(signal,c.signal);
+   return {runId:'cron-budget-expiry',authorize:()=>assert.fail('no publication'),reserveExistingWrite:()=>assert.fail('no write'),
+    readCommitted:()=>assert.fail('no commit'),recordReceipt:async r=>{recorded=r;return true;},
+    admitExistingProviderRequest:async(_scope,ctx)=>{assert.equal(ctx.signal,signal);checked++;clock+=500;return true;},
+    collectOnce:async(input,{beforePhysical,signal:parent})=>{
+     assert.equal(parent,signal);
+     if(await beforePhysical('fixture',[{...input.targets[0],operation:'publicQuote'}],{signal:parent}))providerCalls++;
+     return {collection:{results:[{kind:'index',listing:target.listing,status:'held'}]},providerMeterVerified:true,physicalProviderCalls:providerCalls};
+    }};
+  }});
+ const [lane]=await plan({now:at,db});await lane.run({db,usage:{},usageBasis:'account-headroom',validUntil:at+500,signal:c.signal});
+ assert.equal(checked,1);assert.equal(providerCalls,0);assert.equal(recorded.physicalProviderCalls,0);
 });

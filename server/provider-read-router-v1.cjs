@@ -52,7 +52,8 @@ function metricRank(summary,r,minSamples){
  // not evidence of official finality or permission.
  return (1-quality)*1000000+lat;
 }
-function createProviderRouter(storage,{providers,readPool,metrics,now=Date.now,timeoutMs=10000,hedgeMs=null,minSamples=5,profiles=[],evaluationMaxAgeMs=1800000,evaluationIntervalMs=300000,recoveryOptions={}}={}){
+function createProviderRouter(storage,{providers,readPool,metrics,now=Date.now,timeoutMs=10000,hedgeMs=null,minSamples=5,profiles=[],evaluationMaxAgeMs=1800000,evaluationIntervalMs=300000,recoveryOptions={},beforePhysical,onPhysical}={}){
+ if([beforePhysical,onPhysical].some(f=>f!==undefined&&typeof f!=='function'))throw Error('ROUTER_DISPATCH_HOOK');
  if(typeof storage?.transaction!=='function'||typeof readPool?.run!=='function'||typeof now!=='function'||!int(timeoutMs)||timeoutMs<1||timeoutMs>20000||!(hedgeMs===null||int(hedgeMs)&&hedgeMs>0&&hedgeMs<timeoutMs)||!int(minSamples)||minSamples<1||!providers||Object.keys(providers).length>64||!Array.isArray(profiles)||profiles.length>128||!int(evaluationMaxAgeMs)||evaluationMaxAgeMs<1||evaluationMaxAgeMs>86400000||!int(evaluationIntervalMs)||evaluationIntervalMs<1||evaluationIntervalMs>86400000)throw Error('ROUTER_CONFIG');
  const table=[];for(const [name,p] of Object.entries(providers)){
   if(!id(name)||!p||typeof p.read!=='function'||typeof p.verify!=='function'||typeof p.supports!=='function'||typeof p.windowsFor!=='function'||!int(p.priority)||!Array.isArray(p.operations)||!p.operations.length||p.operations.some(o=>!operations.includes(o)))throw Error('ROUTER_PROVIDER');
@@ -136,8 +137,10 @@ function createProviderRouter(storage,{providers,readPool,metrics,now=Date.now,t
    let finish,health,failed=true,quality='unknown',observedAt,transportFailure=false;
    try{
     if(inner.aborted||now()>=claim.until||!eligible(p,r))throw Error('ROUTER_HELD');
+    if(beforePhysical&&await beforePhysical(p.name,[structuredClone(r)],{signal:inner})!==true)throw Error('ROUTER_HELD');
+    if(inner.aborted||now()>=claim.until||!eligible(p,r))throw Error('ROUTER_HELD');
     health=recovery.begin(p.name,{probe});if(!health)throw Error('ROUTER_RECOVERY_HELD');
-    markDispatch();try{finish=metrics?.begin(p.name,r.operation,r);}catch{}
+    markDispatch();try{onPhysical?.(p.name,1);}catch{}try{finish=metrics?.begin(p.name,r.operation,r);}catch{}
     let raw;try{raw=await p.read(structuredClone(r),{signal:inner});}catch(e){transportFailure=!inner.aborted;throw e;}failed=false;
     if(inner.aborted||now()>=claim.until||!eligible(p,r))throw Error('ROUTER_HELD');
     const verified=await p.verify(structuredClone(r),structuredClone(raw),{signal:inner});
@@ -211,8 +214,10 @@ function createProviderRouter(storage,{providers,readPool,metrics,now=Date.now,t
    const claim=await budget.reserve({requestKey,kind:'quote',sessionEnd:Math.min(...windows.map(w=>w.end),p.contract.validUntil),windows});if(claim.status!=='reserved')throw Error('ROUTER_BATCH_HELD');
    let finish,finishBand,health,quality='unknown',failed=true,transportFailure=false,validRows=0,worstObservedAt;
    try{if(inner.aborted||now()>=claim.until||!batchCapable(p)||entries.some(e=>e.done||!eligible(p,e.r)))throw Error('ROUTER_BATCH_HELD');
+    if(beforePhysical&&await beforePhysical(p.name,structuredClone(requests),{signal:inner})!==true)throw Error('ROUTER_BATCH_HELD');
+    if(inner.aborted||now()>=claim.until||!batchCapable(p)||entries.some(e=>e.done||!eligible(p,e.r)))throw Error('ROUTER_BATCH_HELD');
     health=recovery.begin(p.name);if(!health)throw Error('ROUTER_RECOVERY_HELD');
-    markDispatch();try{finish=metrics?.begin(p.name,'publicQuoteBatch',requests[0]);}catch{}try{finishBand=metrics?.begin(p.name,batchBand(requests.length),requests[0]);}catch{}
+    markDispatch();try{onPhysical?.(p.name,1);}catch{}try{finish=metrics?.begin(p.name,'publicQuoteBatch',requests[0]);}catch{}try{finishBand=metrics?.begin(p.name,batchBand(requests.length),requests[0]);}catch{}
     let raw;try{raw=await p.readBatch(structuredClone(requests),{signal:inner});}catch(e){transportFailure=!inner.aborted;throw e;}failed=false;
     if(inner.aborted||now()>=claim.until||!Array.isArray(raw)||raw.length>requests.length)throw Error('ROUTER_BATCH_INVALID');
     const index=new Map();for(const v of raw){const match=entries.find(e=>keys.every(k=>e.r[k]===v?.[k])&&v.operation===e.r.operation);if(!match||index.has(match.k))throw Error('ROUTER_BATCH_INVALID');index.set(match.k,v);}
