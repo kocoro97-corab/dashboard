@@ -25,10 +25,10 @@ function setup(t){
   assert.match(sql,/^SELECT /);return{bind:k=>({first:()=>{reads++;return select.get({1:k});}})};}}},now,
   authenticate:async()=> 'owner',resolveScope:async()=>({input:{targets:[target]},validUntil:n+20000}),authorizeView:async()=>true,authorizeRecord:async()=>true});
  const req=()=>new Request(ROUTE,{method:'POST',headers:{Origin:ORIGIN,'Content-Type':'application/json'},body:JSON.stringify({market:'KR',dataset:'indices',action:'marketSavedV1',token:'a'.repeat(64)})});
- const adapter=options=>createIndexD1Project({db:{prepare(sql){return {bind(...args){
+ const adapter=({loseResponse=false,...options}={})=>createIndexD1Project({now,db:{prepare(sql){return {bind(...args){
  const params=Object.fromEntries(args.map((x,i)=>[i+1,x]));
  return {first:async()=>db.prepare(sql).get(params)??null,
- run:async()=>{const r=db.prepare(sql).run(params);writes+=r.changes;return {success:true,meta:r};}};
+ run:async()=>{const r=db.prepare(sql).run(params);writes+=r.changes;if(loseResponse)throw Error('SIMULATED_LOST_RESPONSE');return {success:true,meta:r};}};
  }};}},authorizeCommit:async()=>true,consumeWriteBudget:async()=>true,...options});
  return {target,key,collect,run,reader,req,put,m,adapter,advance:ms=>{n+=ms;},usage:()=>({reads,calls,writes})};
 }
@@ -75,7 +75,7 @@ test('an insert race returns conflict and does not overwrite the concurrent row'
  const r=await f.run({project:f.adapter({consumeWriteBudget:async()=>{
   concurrent=await f.run({project:f.adapter()});return true;
  }})});
- assert.equal(concurrent.status,'published');assert.equal(r.status,'write-conflict');assert.equal(f.usage().writes,1);
+ assert.equal(concurrent.status,'published');assert.equal(r.status,'stored-readback');assert.equal(r.confirmedWrites,0);assert.equal(f.usage().writes,1);
 });
 test('compare-and-swap update does not replace a concurrent newer observation',async t=>{
  const f=setup(t);await f.collect();await f.run({project:f.adapter()});
@@ -123,4 +123,25 @@ test('development projection is disabled by default and enforces the exact ident
  const {createDevIndexProjection}=require('../relay/worker/market-index-dev-projection.cjs');
  assert.equal(createDevIndexProjection({env:{}}),null);
  assert.throws(()=>createDevIndexProjection({env:{MYINVEST_SAVED_INDEX_WRITE:'true'}}),/INDEX_DEV_HOST/);
+});
+
+test('schedule expiry while reserving write budget prevents final D1 write even if authority remains valid',async t=>{
+ const f=setup(t);await f.collect();f.target.validUntil=at+50;
+ const r=await f.run({project:f.adapter({consumeWriteBudget:async()=>{f.advance(50);return true;}})});
+ assert.equal(r.status,'write-hold');assert.equal(f.usage().writes,0);
+});
+test('lost write reply is verified once from D1 and never claimed as acknowledged write or retried',async t=>{
+ const f=setup(t);await f.collect();
+ const r=await f.run({project:f.adapter({loseResponse:true})});
+ assert.equal(r.status,'stored-readback');assert.equal(r.readback,'MATCHED');
+ assert.equal(r.confirmedWrites,null);assert.equal(r.writeAttempts,1);assert.equal(f.usage().writes,1);assert.equal(f.usage().calls,1);
+ assert.equal((await (await f.reader(f.req())).json()).data.items[0].data.price,123);
+});
+test('same digest but changed prior payload cannot win the conditional UPDATE',async t=>{
+ const f=setup(t);await f.collect();const first=await f.run({project:f.adapter()});
+ f.advance(1800000);await f.collect();
+ const r=await f.run({project:f.adapter({consumeWriteBudget:async()=>{
+  f.put(f.key,{payload:'{}',sha256:first.sha256});return true;
+ }})});
+ assert.equal(r.status,'write-conflict');assert.equal(r.readback,'NOT_MATCHED');
 });

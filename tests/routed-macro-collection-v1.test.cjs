@@ -65,11 +65,12 @@ test('scheduled ordinary index host publishes and reports from existing committe
  const deps=Object.fromEntries(['authenticateSchedule','collectClose','authenticateClose','loadDaily','authenticateDaily','loadStrategy','authenticateStrategy'].map(k=>[k,async()=>{throw Error('unexpected');}]));
  const host=createCollectionHost(f.s,{allowStart:true,now:f.now,runtime:f.runtime,pipelineDeps:deps,
   loadCloseInput:async()=>null,loadQuoteInput:async()=>null,loadMacroInput:async(m,g)=>m==='KR'&&g==='index'?f.input:null,
-  indexProjection:proj,onIndexProjectionReceipt:async r=>receipts.push(r),
+  indexProjection:proj,onIndexProjectionReceipt:async r=>{receipts.push(r);throw Error('fixture receipt sink unavailable');},
   verifyQuote:async()=>true,router:f.router,monitor:{refresh:async()=>[true]},
   windowFor:()=>({start:0,end:86400000,limitMs:20000,closeReserveMs:1000}),
   limits:Object.fromEntries(['closeKR','closeUS','quoteKR','quoteUS','indexKR','indexUS','fxFuturesKR','fxFuturesUS','evaluation','resources'].map(k=>[k,500]))});
- await host.runOnce();
+ const result=await host.runOnce();
+ assert.ok(result.some(r=>r.status==='complete'&&r.projectionReport?.receiptRecording==='failed'&&r.projectionReport.storeConfirmed===1));
  assert.equal(await f.used(),1);assert.equal(calls.length,1);assert.equal(receipts.length,1);
  assert.match(receipts[0].runId,/^[0-9a-f-]{36}$/);
  assert.equal(receipts[0].items[0].collectionState,'published');assert.equal(receipts[0].items[0].storeState,'published');

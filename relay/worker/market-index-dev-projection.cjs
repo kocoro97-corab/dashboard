@@ -8,7 +8,7 @@ function createDevIndexProjection({env,storage,authorize,reserveExistingWrite,no
  if(env?.MYINVEST_SAVED_INDEX_WRITE!=='true')return null;
  if(typeof env?.MARKET_D1?.prepare!=='function'||typeof authorize!=='function'||typeof reserveExistingWrite!=='function')throw Error('INDEX_DEV_HOST');
  return createIndexProjection({storage,authorize,now,createProject:({signal})=>createIndexD1Project({
-  db:env.MARKET_D1,signal,consumeWriteBudget:reserveExistingWrite,
+  db:env.MARKET_D1,signal,now,consumeWriteBudget:reserveExistingWrite,
   authorizeCommit:async({key:_,...scope},opts)=>indexGrantMatches(await authorize(Object.freeze(scope),opts),scope,now())
  })});
 }

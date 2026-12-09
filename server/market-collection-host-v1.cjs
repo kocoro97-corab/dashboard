@@ -27,13 +27,20 @@ function createCollectionHost(storage,{runtime,pipelineDeps,loadCloseInput,loadQ
   if(newsSectorLink)lane('link'+market,'ordinary',background.newsDisclosure,async({signal})=>{const input=await newsSectorLink.loadInput(market,{signal});if(signal.aborted)return {complete:false};if(input===null)return {complete:true,settled:true};if(input.sector?.market!==market)throw Error('HOST_MARKET_SCOPE');const result=await newsSectorLink.tick(input,{signal});return {complete:!signal.aborted&&['prepared','reuse','contract-hold'].includes(result.status),settled:true};});
   if(sectorAnalysis)lane('sector'+market,'ordinary',background.sectorTheme,async({signal})=>{const input=await sectorAnalysis.loadInput(market,{signal});if(signal.aborted)return {complete:false};if(input===null)return {complete:true,settled:true};if(input.market!==market)throw Error('HOST_MARKET_SCOPE');const result=await sectorAnalysis.tick(input,{signal});return {complete:!signal.aborted&&result?.status==='prepared',settled:true};});
   if(loadMacroInput)for(const [group,gap] of [['index',background.marketIndex],['fxFutures',background.fxFutures]])lane(group+market,'ordinary',gap,async({signal,runId})=>{const input=await loadMacroInput(market,group,{signal});if(signal.aborted)return {complete:false};if(input===null)return {complete:true,settled:true};if(input.market!==market||input.group!==group||input.foreground===true)throw Error('HOST_MARKET_SCOPE');const result=await runtime.macroTick(input,{signal});
+   let projectionReport;
    if(group==='index'&&indexProjection&&!signal.aborted){
     let receipt;
     try{receipt=await indexProjection.afterCollection(input,{signal,runId,sourceResult:result});}
     catch{receipt={runId,market,mode:'after-collection',projectionState:'UNVERIFIED',authenticatedReadback:'NOT_RUN'};}
-    if(!signal.aborted)try{await onIndexProjectionReceipt(receipt,{signal});}catch{}
+    let receiptRecording='not-run';
+    if(!signal.aborted)try{receiptRecording=await onIndexProjectionReceipt(receipt,{signal})===true?'recorded':'unconfirmed';}
+    catch{receiptRecording='failed';}
+    const rows=Array.isArray(receipt.items)?receipt.items:[];
+    projectionReport={receiptRecording,storeConfirmed:rows.filter(r=>['published','stored-readback','unchanged'].includes(r.storeState)).length,
+     storeUnconfirmed:rows.filter(r=>!['published','stored-readback','unchanged','source-not-ready','source-not-verified'].includes(r.storeState)).length,
+     projectionUnverified:receipt.projectionState==='UNVERIFIED'};
    }
-   return {complete:!signal.aborted&&Array.isArray(result?.results)&&result.results.every(r=>['published','reuse','session-hold'].includes(r.status))};});
+   return {complete:!signal.aborted&&Array.isArray(result?.results)&&result.results.every(r=>['published','reuse','session-hold'].includes(r.status)),...(projectionReport?{projectionReport}:{})};});
  }
  if(newsTargets){const {scope}=require('./public-news-collection-v1.cjs');const seen=new Set();for(const target of structuredClone(newsTargets)){const t=scope(target),name='news_'+require('node:crypto').createHash('sha256').update(JSON.stringify(t)).digest('hex').slice(0,24);if(seen.has(name))throw Error('HOST_NEWS_DUPLICATE');seen.add(name);newsByMarket[t.market].push(name);lane(name,'ordinary',background.newsDisclosure,async({signal})=>{const result=await runtime.newsTick(target,{signal});return {complete:!signal.aborted&&['published','reuse','contract-hold'].includes(result.status)};});}}
  // Maintenance uses only saved data. No dependency on collection success or provider permission.

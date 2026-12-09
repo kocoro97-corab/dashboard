@@ -52,7 +52,7 @@ async function handoffIndexSnapshot(target,{storage,project,authorize,now=Date.n
    if(before.observedAt===body.observedAt)return {status:'revision-hold'};
   }
   if(!await allowed(body))return {status:signal?.aborted?'cancelled':'rights-hold'};
-  await tx.put(key,{payload,sha256});
+  await tx.put(key,{payload,sha256},Object.freeze({scheduleObservedAt:t.scheduleObservedAt,validUntil:t.validUntil}));
   return {status:'published',key,sha256};
  });
 }
