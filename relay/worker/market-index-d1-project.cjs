@@ -24,8 +24,8 @@ function createIndexD1Project({db,consumeWriteBudget,authorizeCommit,signal}={})
        new TextEncoder().encode(row.payload).length>4096||row.sha256!==digest(row.payload))throw Error('INDEX_D1_ENVELOPE');
     const parsed=JSON.parse(row.payload);
     if(parsed.kind!=='index'||parsed.verified!==true||snapshotKey(parsed)!==key)throw Error('INDEX_D1_IDENTITY');
-    staged={row:{payload:row.payload,sha256:row.sha256},scope:Object.freeze({key,market:parsed.market,
-     listing:parsed.listing,basis:parsed.basis,session:parsed.session,provider:parsed.provider,tradingDay:parsed.tradingDay})};
+    staged={row:{payload:row.payload,sha256:row.sha256},scope:Object.freeze({key,kind:parsed.kind,market:parsed.market,venue:parsed.venue,currency:parsed.currency,
+     listing:parsed.listing,basis:parsed.basis,session:parsed.session,sessionId:parsed.sessionId,provider:parsed.provider,tradingDay:parsed.tradingDay,purpose:'public-index-saved-reference'})};
    }
   });
   let result;try{result=await fn(ops);}finally{closed=true;}
@@ -35,10 +35,12 @@ function createIndexD1Project({db,consumeWriteBudget,authorizeCommit,signal}={})
   const allowed=async()=>!signal?.aborted&&await authorizeCommit(staged.scope,{signal})===true&&!signal?.aborted;
   if(!await allowed()||await consumeWriteBudget(staged.scope,{signal})!==true||!await allowed())
    return {status:signal?.aborted?'cancelled':'write-hold'};
-  const r=before===null?await db.prepare(insert).bind(key,payload,sha256).run()
-   :await db.prepare(update).bind(key,payload,sha256,before.sha256).run();
-  if(r?.success!==true||!Number.isInteger(r.meta?.changes))return {status:'write-unverified'};
-  return r.meta.changes===1?result:{status:'write-conflict'};
+  let r;try{
+   r=before===null?await db.prepare(insert).bind(key,payload,sha256).run()
+    :await db.prepare(update).bind(key,payload,sha256,before.sha256).run();
+  }catch{return {status:'write-unverified',writeAttempts:1,confirmedWrites:null};}
+  if(r?.success!==true||!Number.isInteger(r.meta?.changes))return {status:'write-unverified',writeAttempts:1,confirmedWrites:null};
+  return r.meta.changes===1?{...result,writeAttempts:1,confirmedWrites:1}:{status:'write-conflict',writeAttempts:1,confirmedWrites:0};
  }});
 }
 module.exports=Object.freeze({createIndexD1Project});

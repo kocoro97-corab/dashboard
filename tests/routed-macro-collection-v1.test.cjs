@@ -54,3 +54,24 @@ test('scheduled index publisher writes the two exact lower-case regular-session 
  assert.deepEqual(second.results.map(r=>r.status),['reuse','reuse']);
  assert.equal(await f.used(),2);
 });
+
+test('scheduled ordinary index host publishes and reports from existing committed receipt without refetch',async t=>{
+ const f=fixture(t),calls=[],receipts=[];
+ f.target.session='regular';f.target.tradingDay='2026-12-09';
+ const {createIndexProjection}=require('../server/market-index-projection-run-v1.cjs');
+ const proj=createIndexProjection({storage:f.s,now:f.now,
+  authorize:async identity=>({identity,storageAllowed:true,displayAllowed:true,validUntil:f.now()+30000}),
+  createProject:()=>({transaction:fn=>fn({get:async()=>null,put:async(key,row)=>calls.push({key,row})})})});
+ const deps=Object.fromEntries(['authenticateSchedule','collectClose','authenticateClose','loadDaily','authenticateDaily','loadStrategy','authenticateStrategy'].map(k=>[k,async()=>{throw Error('unexpected');}]));
+ const host=createCollectionHost(f.s,{allowStart:true,now:f.now,runtime:f.runtime,pipelineDeps:deps,
+  loadCloseInput:async()=>null,loadQuoteInput:async()=>null,loadMacroInput:async(m,g)=>m==='KR'&&g==='index'?f.input:null,
+  indexProjection:proj,onIndexProjectionReceipt:async r=>receipts.push(r),
+  verifyQuote:async()=>true,router:f.router,monitor:{refresh:async()=>[true]},
+  windowFor:()=>({start:0,end:86400000,limitMs:20000,closeReserveMs:1000}),
+  limits:Object.fromEntries(['closeKR','closeUS','quoteKR','quoteUS','indexKR','indexUS','fxFuturesKR','fxFuturesUS','evaluation','resources'].map(k=>[k,500]))});
+ await host.runOnce();
+ assert.equal(await f.used(),1);assert.equal(calls.length,1);assert.equal(receipts.length,1);
+ assert.match(receipts[0].runId,/^[0-9a-f-]{36}$/);
+ assert.equal(receipts[0].items[0].collectionState,'published');assert.equal(receipts[0].items[0].storeState,'published');
+ assert.equal(receipts[0].authenticatedReadback,'NOT_RUN');
+});

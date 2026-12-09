@@ -19,7 +19,7 @@ function setup(t){
  const project={transaction:async fn=>{db.exec('BEGIN IMMEDIATE');try{const res=await fn({get:k=>select.get({1:k}),put});db.exec('COMMIT');return res;}catch(e){db.exec('ROLLBACK');throw e;}}};
  const target={kind:'index',market:'KR',listing:'KRX:KOSPI',venue:'KRX',currency:'KRW',basis:'INDEX:price',session:'regular',
   sessionId:'fixture-day',verified:true,tradingDay:'2026-12-09',start:at-60000,end:at+10000000,validUntil:at+10000000,scheduleObservedAt:at-65000};
- const now=()=>n,key=snapshotKey(target), run=opts=>handoffIndexSnapshot(target,{storage,project,now,authorize:async()=>({...grant,validUntil:n+10000}),...opts});
+ const now=()=>n,key=snapshotKey(target), run=opts=>handoffIndexSnapshot(target,{storage,project,now,authorize:async scope=>({...grant,identity:scope,validUntil:n+10000}),...opts});
  const collect=()=>tick({market:'KR',group:'index',targets:[target]},{storage,now,router:{readMany:async rs=>{calls+=rs.length;return rs.map(request=>({request,status:'observation',provider:'fixture',value:{price:123,observedAt:n-5}}));}}});
  const reader=createMarketSavedD1Bridge({env:{MYINVEST_SAVED_INDEX_READ:'true',MARKET_D1:{prepare(sql){
   assert.match(sql,/^SELECT /);return{bind:k=>({first:()=>{reads++;return select.get({1:k});}})};}}},now,
@@ -43,7 +43,7 @@ test('missing commit, expired or revoked rights and cancellation never publish',
  const f=setup(t);assert.equal((await f.run()).status,'source-not-verified');await f.collect();
  assert.equal((await f.run({authorize:async()=>({...grant,storageAllowed:false})})).status,'rights-hold');
  let checks=0;
- assert.equal((await f.run({authorize:async()=>++checks===1?grant:null})).status,'rights-hold');
+ assert.equal((await f.run({authorize:async scope=>++checks===1?{...grant,identity:scope}:null})).status,'rights-hold');
  const c=new AbortController();c.abort();assert.equal((await f.run({signal:c.signal})).status,'cancelled');
  assert.equal(f.usage().writes,0);
 });
@@ -84,4 +84,43 @@ test('compare-and-swap update does not replace a concurrent newer observation',a
   f.advance(1800000);await f.collect();race=await f.run({project:f.adapter()});return true;
  }})});
  assert.equal(race.status,'published');assert.equal(r.status,'write-conflict');assert.equal(f.usage().writes,2);
+});
+
+test('future calendar and wrong full writer identity fail before the projection write',async t=>{
+ const f=setup(t);await f.collect();
+ f.target.scheduleObservedAt=at+1;
+ let checked=0;
+ assert.equal((await f.run({authorize:async()=>{checked++;}})).status,'scope-hold');assert.equal(checked,0);
+ f.target.scheduleObservedAt=at-1;
+ for(const [key,value] of [['kind','future'],['venue','OTHER'],['currency','USD'],['sessionId','other'],['listing','KRX:OTHER'],['purpose','other']]){
+  const r=await f.run({authorize:async scope=>({...grant,identity:{...scope,[key]:value}})});
+  assert.equal(r.status,'rights-hold',key);
+ }
+ assert.equal(f.usage().writes,0);
+});
+
+test('storage-only repair reuses approved committed value, no provider call, and reports confirmed read and write separately',async t=>{
+ const {createIndexProjection}=require('../server/market-index-projection-run-v1.cjs');
+ const f=setup(t),sourceResult=await f.collect(),input={group:'index',market:'KR',targets:[f.target]};
+ const authorize=async scope=>({...grant,identity:scope});
+ let allow=false;
+ const projections=createIndexProjection({storage:{transaction:fn=>fn({get:k=>f.m.get(k)})},now:()=>at,authorize,
+  createProject:()=>f.adapter({consumeWriteBudget:async()=>allow})});
+ let receipt=await projections.afterCollection(input,{runId:'fixture-1',sourceResult});
+ assert.equal(receipt.items[0].storeState,'write-hold');assert.equal(receipt.authenticatedReadback,'NOT_RUN');
+ assert.equal(receipt.physicalProviderCalls,null);assert.equal(f.usage().calls,1);
+ allow=true;receipt=await projections.reconcile(input,{runId:'fixture-2'});
+ assert.equal(receipt.physicalProviderCalls,0);assert.equal(receipt.items[0].confirmedWrites,1);
+ assert.equal(receipt.items[0].writeAttempts,1);assert.equal(receipt.items[0].storeState,'published');
+ assert.equal(f.usage().calls,1);
+ assert.equal((await (await f.reader(f.req())).json()).data.items[0].data.price,123);
+ assert.equal((await projections.reconcile(input,{runId:'fixture-3'})).items[0].confirmedWrites,0);
+ assert.equal(f.usage().writes,1);
+ await assert.rejects(projections.afterCollection(input,{runId:'wrong',sourceResult:{results:[{listing:'wrong',kind:'index',status:'published'}]}}),/RECEIPT/);
+});
+
+test('development projection is disabled by default and enforces the exact identity at the D1 commit boundary',()=>{
+ const {createDevIndexProjection}=require('../relay/worker/market-index-dev-projection.cjs');
+ assert.equal(createDevIndexProjection({env:{}}),null);
+ assert.throws(()=>createDevIndexProjection({env:{MYINVEST_SAVED_INDEX_WRITE:'true'}}),/INDEX_DEV_HOST/);
 });
