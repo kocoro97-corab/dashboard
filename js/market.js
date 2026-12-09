@@ -86,17 +86,23 @@ function previousNhFutureForDisplay(id,now=Date.now()){
  if(r.receivedAt>now||now-r.receivedAt>=Math.min(120000,ttl*2)||!validNhFutureContract(r,now)){lastNhFuture.delete(id);return null;}
  return {price:r.p,observedAt:r.observedAt,receivedAt:r.receivedAt};
 }
+function traceFuture(source,target,outcome){
+ if(window.MYINVEST_TRANSPORT_CONFIG?.devSession!==true)return;
+ const hash=window.location?.hash;
+ const page=!hash||hash==='#/home'?'home':hash==='#/market'?'market':null;
+ if(page)window.MYInvestWebPerformance?.futureValidation?.(page,source,target,outcome);
+}
 async function fillNH(requested=Object.keys(NHF),{isCurrent,signal}={}){
   const ids=[...new Set(requested.filter(id=>Object.prototype.hasOwnProperty.call(NHF,id)))],t=hms(new Date());if(!ids.length)return {ok:0,fail:0};
   const guard=typeof publicReadScope==='function'?publicReadScope(isCurrent):()=>true;
   const current=()=>guard()&&!signal?.aborted;
   if(!current())return {ok:0,fail:0,discarded:true};
   const scope=LS('invest_session_token'),r=await nhFetch(ids.map(id=>({k:id,t:'fut',c:NHF[id]})),{signal});if(scope!==LS('invest_session_token')||!current())return {ok:0,fail:0,discarded:true};
-  if(!r.ok){ids.forEach(id=>{retainNhFutureOnFailure(id,r.code,r.http);delete NQ[id];if(SRC[id]==='H'){delete Q[id];delete SRC[id];delete QT[id]};window.ReadStatus?.note({code:r.code,http:r.http,verifiedLayer:r.layer},{scope:'public',key:'future:'+id})});NH_STATUS='실패 · '+r.msg+' · '+t;return{ok:0,fail:ids.length}}
+  if(!r.ok){ids.forEach(id=>{traceFuture('nh',id,'unverified_response');retainNhFutureOnFailure(id,r.code,r.http);delete NQ[id];if(SRC[id]==='H'){delete Q[id];delete SRC[id];delete QT[id]};window.ReadStatus?.note({code:r.code,http:r.http,verifiedLayer:r.layer},{scope:'public',key:'future:'+id})});NH_STATUS='실패 · '+r.msg+' · '+t;return{ok:0,fail:ids.length}}
   let ok=0;const ds=[],er=[];
   ids.forEach(id=>{const d=r.data[id],validObservation=d&&Number.isFinite(d.observedAt)&&d.observedAt>0&&d.observedAt<=Date.now()+300000&&Date.now()-d.observedAt<=4*86400000;
-    if(d&&(id!=='k4'||validObservation&&validNhFutureContract(d))&&Number.isFinite(d.p)&&d.p>0&&Number.isFinite(d.prev)&&d.prev>0&&typeof d.code==='string'&&new RegExp('^'+NHF[id]+'[0-9][1-9ABC]000$').test(d.code)){NQ[id]={p:d.p,prev:d.prev,basis:d.basis,t:d.t||t,at:t,code:d.code,expiry:d.expiry||null,contractVerified:d.contractVerified===true};Q[id]={p:d.p,prev:d.prev,observedAt:d.observedAt||null,contractCode:d.code||null,expiry:d.expiry||null,contractVerified:d.contractVerified===true,observationKind:d.observationKind||null,marketState:d.marketState||'UNVERIFIED',delayStatus:d.delayStatus||'UNVERIFIED',volume:Number.isFinite(d.volume)?d.volume:null,turnover:Number.isFinite(d.turnover)?d.turnover:null};SRC[id]='H';QT[id]=Date.now();rememberNhFuture(id,d);rootFutureStatus(id,null);ok++;ds.push(id+':'+d.code+'('+d.dir+')')}
-    else{const providerError=(r.errors||{})[id];retainNhFutureOnFailure(id,providerError||(!d?'NH_NO_PRICE':'REJECTED_DATA'));delete NQ[id];if(SRC[id]==='H'){delete Q[id];delete SRC[id];delete QT[id]};rootFutureStatus(id,providerError||(!d?'NH_NO_PRICE':id==='k4'&&!validObservation?'NH_OBSERVATION':id==='k4'&&!validNhFutureContract(d)?'NH_CONTRACT':'NH_NO_PRICE'));er.push(id+': '+((r.errors||{})[id]||(d?'계약·관측시각 또는 시세 검증 실패':'응답 없음')))}});
+    if(d&&(id!=='k4'||validObservation&&validNhFutureContract(d))&&Number.isFinite(d.p)&&d.p>0&&Number.isFinite(d.prev)&&d.prev>0&&typeof d.code==='string'&&new RegExp('^'+NHF[id]+'[0-9][1-9ABC]000$').test(d.code)){NQ[id]={p:d.p,prev:d.prev,basis:d.basis,t:d.t||t,at:t,code:d.code,expiry:d.expiry||null,contractVerified:d.contractVerified===true};Q[id]={p:d.p,prev:d.prev,observedAt:d.observedAt||null,contractCode:d.code||null,expiry:d.expiry||null,contractVerified:d.contractVerified===true,observationKind:d.observationKind||null,marketState:d.marketState||'UNVERIFIED',delayStatus:d.delayStatus||'UNVERIFIED',volume:Number.isFinite(d.volume)?d.volume:null,turnover:Number.isFinite(d.turnover)?d.turnover:null};SRC[id]='H';QT[id]=Date.now();rememberNhFuture(id,d);rootFutureStatus(id,null);traceFuture('nh',id,'applied_memory');ok++;ds.push(id+':'+d.code+'('+d.dir+')')}
+    else{const providerError=(r.errors||{})[id];traceFuture('nh',id,!d?'missing_payload':id==='k4'&&!validObservation?'invalid_observation':![d.p,d.prev].every(v=>Number.isFinite(v)&&v>0)?'invalid_quote':'invalid_contract');retainNhFutureOnFailure(id,providerError||(!d?'NH_NO_PRICE':'REJECTED_DATA'));delete NQ[id];if(SRC[id]==='H'){delete Q[id];delete SRC[id];delete QT[id]};rootFutureStatus(id,providerError||(!d?'NH_NO_PRICE':id==='k4'&&!validObservation?'NH_OBSERVATION':id==='k4'&&!validNhFutureContract(d)?'NH_CONTRACT':'NH_NO_PRICE'));er.push(id+': '+((r.errors||{})[id]||(d?'계약·관측시각 또는 시세 검증 실패':'응답 없음')))}});
   NH_STATUS='선물 '+ok+'/'+ids.length+' 성공 · '+t+(ds.length?' · '+ds.join(' '):'')+(er.length?' · 실패 '+er.join(' / '):'');
   return{ok:ok,fail:ids.length-ok};
 }
@@ -142,8 +148,8 @@ async function fillFutures(skip,requested=Object.keys(FUT),{isCurrent,signal}={}
       Q[id]={p,prev};SRC[id]='D';QT[id]=Date.now();
        // NH can fail before the verified Daum fallback succeeds: clear the resolved visible quote error.
        // Contract/expiry remain unverified and source remains Daum (never claim NH recovery).
-       rootFutureStatus(id,null);
-    }catch(e){if(current()){FST[id]='수신 실패 · '+t;fail++}}
+       rootFutureStatus(id,null);traceFuture('daum',id,'display_only');
+    }catch(e){if(current()){traceFuture('daum',id,'unverified_response');FST[id]='수신 실패 · '+t;fail++}}
   }));
   return{ok:ok,fail:fail};
 }
@@ -267,9 +273,13 @@ async function fillNaver(want,fr,onQuote=null,{includeFlow=true,forceFlow=false,
   return n;
 }
 
-async function quote(s,signal){
+async function quote(s,signal,report){
   const j=await getJSON('https://query1.finance.yahoo.com/v8/finance/chart/'+encodeURIComponent(s)+'?interval=1d&range=1d',signal?{signal}:undefined);
-  const m=j&&j.chart&&j.chart.result&&j.chart.result[0]&&j.chart.result[0].meta;if(!m||String(m.symbol||'').toUpperCase()!==s.toUpperCase()||!Number.isFinite(m.regularMarketPrice)||m.regularMarketPrice<=0)return null;
+  const m=j&&j.chart&&j.chart.result&&j.chart.result[0]&&j.chart.result[0].meta;
+  if(!m){report?.(j?'missing_payload':'unverified_response');return null;}
+  if(String(m.symbol||'').toUpperCase()!==s.toUpperCase()){report?.('identity_mismatch');return null;}
+  if(!Number.isFinite(m.regularMarketPrice)||m.regularMarketPrice<=0){report?.('invalid_quote');return null;}
+  report?.('validated');
   return{p:m.regularMarketPrice,prev:m.chartPreviousClose!=null?m.chartPreviousClose:m.previousClose,observedAt:Number.isFinite(m.regularMarketTime)?m.regularMarketTime*1000:null};
 }
 const KY={};
@@ -281,12 +291,12 @@ async function fillQuotes(list,onQuote=null,schedule=fn=>fn(),signal,isCurrent){
     while(i<list.length){
       if(!current()||signal?.aborted)return;
       const c=list[i++];
-      const q=await schedule(()=>current()&&!signal?.aborted?(isKR(c)?quoteKR(c,signal,current):quote(c,signal)):null);
+      const q=await schedule(()=>current()&&!signal?.aborted?(isKR(c)?quoteKR(c,signal,current):quote(c,signal,outcome=>{if(c.endsWith('=F')&&current()&&!signal?.aborted)traceFuture('yahoo',c,outcome)})):null);
       if(!current()||signal?.aborted)return;
       if(q){
         const last=Q[c]?.observedAt;
-        if(Number.isFinite(last)&&Number.isFinite(q.observedAt)&&q.observedAt<last)continue;
-        Q[c]=q;SRC[c]='Y';QT[c]=Date.now();if(typeof onQuote==='function')onQuote(c);
+        if(Number.isFinite(last)&&Number.isFinite(q.observedAt)&&q.observedAt<last){if(c.endsWith('=F'))traceFuture('yahoo',c,'older_observation');continue;}
+        Q[c]=q;SRC[c]='Y';QT[c]=Date.now();if(c.endsWith('=F'))traceFuture('yahoo',c,'applied_memory');if(typeof onQuote==='function')onQuote(c);
       }else if(Q[c])Q[c].refreshFailed=true;
     }
   }));

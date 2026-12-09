@@ -55,6 +55,18 @@
     return c.mode==='relay'&&c.persistentRelay===true&&c.devSession===true&&c.publicMarket===true&&
       dailyVisible()&&isSharedPublicUrl(url,dailyTag)&&/^[a-fA-F0-9]{64}$/.test(token||'');
   }
+  const publicFutureTargets=['ES=F','NQ=F','YM=F','GC=F','CL=F','BZ=F'];
+  const daumFutureUrl='https://finance.daum.net/api/home/sec?path='+encodeURIComponent('/api/futures/KR4A016C0004');
+  function futureMeta({action,items,url}){
+    if(action==='nhQuotes'&&Array.isArray(items)&&items.length<=2){
+      const ids=['k3','k4'].filter((k,i)=>items.some(x=>x?.k===k&&x.t==='fut'&&x.c===['A01','A06'][i]));
+      return ids.length===items.length&&ids.length?{source:'nh',targets:ids}:null;
+    }
+    if(action!=='publicFetch')return null;
+    if(url===daumFutureUrl)return {source:'daum',targets:['k3']};
+    const target=publicFutureTargets.find(id=>url==='https://query1.finance.yahoo.com/v8/finance/chart/'+encodeURIComponent(id)+'?interval=1d&range=1d');
+    return target?{source:'yahoo',targets:[target]}:null;
+  }
   function isRelay(){return config().mode==='relay'}
   // Shared physical read budget. Auth and reviewed writes are never replayed.
   const reads=new Set(['publicFetch','krxSavedClose','marketSavedV1','nhQuotes','nhExternalQuotes','nhAccounts','externalHoldings','externalHistory','externalAccounts','googleCalendarStatus','googleCalendarList','googleCalendarEvents','privateMorningBriefing','strategyPerformanceV1','personalCoachV1']);
@@ -148,7 +160,7 @@
   function enqueueRead(run,current,signal,limit,sharedTag=null,accountRead=false,waitForCooldown=true,privateRead=false,metric=null){
     if(waiting.length>=128)return Promise.reject(failure('READ_QUEUE_FULL'));
     return new Promise((resolve,reject)=>{
-      const job={run,current,resolve,reject,limit,sharedPublic:sharedTag!==null,sharedTag,accountRead,waitForCooldown,privateRead,metric,cancelled:false,started:false,enqueuedAt:readClock(),startedAt:null,detach(){signal?.removeEventListener('abort',onAbort)},cancel(error,reason='scope_invalidated'){if(this.cancelled)return;this.cancelled=true;this.cancelReason=reason;if(!this.started)this.metric?.finish(error.code==='READ_COOLDOWN'?'deferred':'cancelled',reason);cancelled++;this.detach();reject(error)}};
+      const job={run,current,resolve,reject,limit,sharedPublic:sharedTag!==null,sharedTag,accountRead,waitForCooldown,privateRead,metric,cancelled:false,started:false,enqueuedAt:readClock(),startedAt:null,detach(){signal?.removeEventListener('abort',onAbort)},cancel(error,reason='scope_invalidated'){if(this.cancelled)return;this.cancelled=true;this.cancelReason=reason;this.metric?.consumeCancel?.();if(!this.started)this.metric?.finish(error.code==='READ_COOLDOWN'?'deferred':'cancelled',reason);cancelled++;this.detach();reject(error)}};
       const onAbort=()=>{job.cancel(abortError(),'consumer_abort');pump()};
       if(signal?.aborted){job.cancel(abortError(),'consumer_abort');return}
       signal?.addEventListener('abort',onAbort,{once:true});
@@ -246,7 +258,7 @@
       const controller=queued&&typeof root.AbortController==='function'?new root.AbortController():null;
       const timer=controller&&root.setTimeout?root.setTimeout(()=>controller.abort(),35000):null;
       return root.fetch(endpoint,{method:'POST',headers,body:JSON.stringify(data),credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:savedRead?'no-referrer':'strict-origin-when-cross-origin',signal:queued?controller?.signal:options.signal}).then(async response=>{
-      observedHttp=response.status;
+      observedHttp=response.status;metric?.headers?.(observedHttp);
       if(queued&&typeof response.arrayBuffer==='function'&&typeof response.clone==='function'){
         readingBody=true;await response.clone().arrayBuffer();readingBody=false;
       }
@@ -274,7 +286,7 @@
     const metricRoute=!route||route==='#/home'?'home':route==='#/market'?'market':null;
     const metricKind=data.action==='publicFetch'?'public_read':data.action==='nhQuotes'?'nh_quote':data.action==='krxSavedClose'?'krx_saved_close':null;
     const metric=c.devSession===true&&queued&&metricRoute&&metricKind&&(!sharedPublic||options.sharedTag===marketTag)&&!accountRead
-      ?root.MYInvestWebPerformance?.marketRead?.(metricRoute,metricKind,options.savedSampleId):null;
+      ?root.MYInvestWebPerformance?.marketRead?.(metricRoute,metricKind,options.savedSampleId,futureMeta(data)):null;
     return queued?enqueueRead(send,current,options.signal,c.persistentRelay===true?2:1,sharedSaved?savedTag:sharedPublic?options.sharedTag:null,accountRead,investmentAction(data.action)?false:['publicFetch','privateMorningBriefing','krxSavedClose','marketSavedV1'].includes(data.action)?options.waitForCooldown!==false:true,data.action==='privateMorningBriefing',metric):send();
   }
 
@@ -346,7 +358,7 @@
       const error=cooldownError();
       if(started.devSession===true&&current()){
         root.ReadStatus?.note?.(error,{key:url,scope:'public'});
-        root.MYInvestWebPerformance?.marketRead?.(marketPage(),'public_read')?.finish('deferred');
+        root.MYInvestWebPerformance?.marketRead?.(marketPage(),'public_read',undefined,futureMeta({action:'publicFetch',url}))?.finish('deferred');
       }
       throw error;
     }

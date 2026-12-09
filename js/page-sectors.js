@@ -1166,7 +1166,7 @@ root.MYInvestSectorWarm=Object.freeze({
   if(market==='US')return !!(await usUniverse({onReuse}));
   if(market==='KR'&&root.MYINVEST_TRANSPORT_CONFIG?.publicIndustries===true){
    const value=await root.IndustryData.read(ctx,null,false,{signal,onReuse});
-   return Array.isArray(value?.rows)&&value.rows.length>0&&value.fullyParsed===true;
+   return Array.isArray(value?.rows)&&value.rows.length>0?(value.fullyParsed===true?true:'partial'):false;
   }
   return 'skipped';
  },

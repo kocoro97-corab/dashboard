@@ -7,14 +7,15 @@ const source=fs.readFileSync(path.join(__dirname,'..','js','market.js'),'utf8');
 const begin=source.indexOf('async function fillFutures(');
 const end=source.indexOf('\nconst isKR=',begin);
 assert.ok(begin>=0&&end>begin,'future fallback function exists');
-const functionCode=source.slice(begin,end);
+const startTrace=source.indexOf('function traceFuture('),endTrace=source.indexOf('async function fillNH(',startTrace);
+const functionCode=source.slice(startTrace,endTrace)+source.slice(begin,end);
 function harness(fetcher,current=()=>true){
- const seen={errors:new Map([['future:k3','NH_NO_PRICE']]),calls:[]};
+ const seen={errors:new Map([['future:k3','NH_NO_PRICE']]),calls:[],diagnostic:[]};
  const Q={},SRC={},QT={},FQ={},FST={};
  const rootFutureStatus=(id,error)=>{seen.calls.push({id,error});if(error===null)seen.errors.delete('future:'+id);else seen.errors.set('future:'+id,error)};
  const nnum=v=>v==null||v===''?null:Number.isFinite(Number(v))?Number(v):null;
- const fn=new Function('getJSON','FUT','nnum','hms','FQ','FST','Q','SRC','QT','rootFutureStatus','publicReadScope',functionCode+';return fillFutures')(
-  fetcher,{k3:'KR4A016C0004'},nnum,()=>'18:05:00',FQ,FST,Q,SRC,QT,rootFutureStatus,()=>current);
+ const fn=new Function('getJSON','FUT','nnum','hms','FQ','FST','Q','SRC','QT','rootFutureStatus','publicReadScope','window',functionCode+';return fillFutures')(
+  fetcher,{k3:'KR4A016C0004'},nnum,()=>'18:05:00',FQ,FST,Q,SRC,QT,rootFutureStatus,()=>current,{MYINVEST_TRANSPORT_CONFIG:{devSession:true},location:{hash:'#/market'},MYInvestWebPerformance:{futureValidation:(...items)=>seen.diagnostic.push(items)}});
  return{fn,seen,Q,SRC,QT,FQ,FST};
 }
 test('successful Daum fallback clears prior NH_NO_PRICE without claiming NH source',async()=>{
@@ -25,6 +26,7 @@ test('successful Daum fallback clears prior NH_NO_PRICE without claiming NH sour
  assert.ok(!h.seen.errors.has('future:k3'));
  assert.deepEqual(h.seen.calls,[{id:'k3',error:null}]);
  assert.equal(h.Q.k3.contractVerified,undefined);
+ assert.deepEqual(h.seen.diagnostic,[['market','daum','k3','display_only']]);
  assert.ok(Number.isFinite(h.QT.k3));
 });
 test('failed Daum fallback does not clear unresolved NH failure',async()=>{
