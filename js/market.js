@@ -455,11 +455,16 @@ async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,homeR
       const nh=hasNH?await fillNH(requestedNH,options):none;
       if(!current()||cooling())return {nh,fu:none};
       if(homeOnly&&(nh.ok||nh.fail))firstQuote();
+      if(devGlobal&&nh.ok)for(const id of requestedNH)if(Q[id]&&Q[id]!==priorFutures.get(id))firstQuote(id);
       const fu=daum.length?await fillFutures(new Set(Object.keys(NQ)),daum,options):none;
       if(homeOnly&&current()&&!cooling()&&fu.ok)firstQuote();
+      if(devGlobal&&current()&&!cooling()&&fu.ok)for(const id of daum)if(Q[id]&&Q[id]!==priorFutures.get(id))firstQuote(id);
       return {nh,fu};
     };
-    const early=homeOnly&&!resumeOnly&&dueFutures.length>0;
+    // Home and the verified development market screen share the same
+    // transport budget. Enqueue the existing NH lane after the first public
+    // group starts; a stalled unrelated equity feed must not prevent admission.
+    const early=(homeOnly||devGlobal)&&!resumeOnly&&dueFutures.length>0;
     let futureJob;
     const startFutures=()=>{futureJob??=Promise.allSettled([readFutures()]);};
     const restoreFinal=!force&&krState==='closed'?async symbols=>{
@@ -473,11 +478,11 @@ async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,homeR
     const publicJob=refreshPublicQuoteLanes(due,firstQuote,{restoreFinal,includeFlow:!resumeOnly&&!homeOnly&&(force||krState!=='closed'),forceFlow:force,signal:gate?.signal,isCurrent:current,homeRegion:homeOnly&&!resumeOnly?homeRegion:null,onPriorityStarted:early?startFutures:null});
     let nh=none,fu=none;
     if(early){
-      try{await publicJob;}finally{if(futureJob){
-        const [result]=await futureJob;
-        if(result.status==='fulfilled')({nh,fu}=result.value);
-        else if(current()&&!cooling())throw result.reason;
-      }}
+      const lanes=await bounded(Promise.all([publicJob,futureJob]));
+      if(lanes===stopped)return stoppedResult();
+      const result=lanes[1]?.[0];
+      if(result?.status==='fulfilled')({nh,fu}=result.value);
+      else if(result?.status==='rejected'&&current()&&!cooling())throw result.reason;
     }else{
       if(await bounded(publicJob)===stopped)return stoppedResult();
       if(current()&&!cooling()){
