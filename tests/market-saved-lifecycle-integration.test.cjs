@@ -196,9 +196,10 @@ test('official close of the same day joins on Home to Market, while the old view
  c.location.hash='#/settings';assert.throws(()=>c.DashboardTransport.krxCloseRead(q),/SAVED_READ_UNAVAILABLE/);
 });
 
-test('Worker + local SQL saved KR indices reach both screens without an extra read or live-price overwrite',async()=>{
+test('First ordinary Writer insert reaches both screens and a fresh page through authenticated saved reads',async t=>{
  const {DatabaseSync}=require('node:sqlite');
  const {createHash}=require('node:crypto');
+ const {createIndexOrdinaryPlan}=require('../relay/worker/market-index-ordinary-plan.cjs');
  const {createHandler}=await import('../relay/worker/market-saved-review-worker.mjs');
  const {snapshotKey}=require('../server/routed-macro-collection-v1.cjs');
  const n=Date.now(),f=fixture(n),c=f.context,db=new DatabaseSync(':memory:');
@@ -207,12 +208,45 @@ test('Worker + local SQL saved KR indices reach both screens without an extra re
   sessionId:'current',tradingDay:'2026-12-07',verified:true,start:n+60000,end:n+180000,validUntil:n+240000,scheduleObservedAt:n-1000,priorSession:previous}));
  const provider='source-fixture',observedAt=previous.end-1000;
  db.exec('CREATE TABLE public_market_index_observations_v1(snapshot_key TEXT PRIMARY KEY,payload TEXT,sha256 TEXT)');
- for(const [i,t] of targets.entries()){
-  const raw=JSON.stringify({...t,sessionId:previous.sessionId,tradingDay:previous.tradingDay,provider,price:2000+i,
-   observedAt,receivedAt:observedAt+1,storedAt:observedAt+2});
-  db.prepare('INSERT INTO public_market_index_observations_v1 VALUES(?,?,?)').run(snapshotKey(t),raw,createHash('sha256').update(raw).digest('hex'));
+ t.after(()=>db.close());
+ const keys=[],calls=[],auth=[],leases=[],writeKeys=[],expectedRows=new Map();
+ const writeAt=previous.end+5;
+ const writeDb={prepare(sql){return {bind(...args){return {
+  async first(){return db.prepare(sql.replace('?1','?')).get(...args)??null;},
+  async run(){
+   assert.match(sql,/^INSERT /);
+   writeKeys.push(args[0]);
+   const q=sql.replaceAll(/\?\d+/g,'?');
+   return {success:true,meta:{changes:db.prepare(q).run(...args).changes}};
+  }
+ };}};}};
+ assert.equal(db.prepare('SELECT count(*) AS n FROM public_market_index_observations_v1').get().n,0);
+ for(const [i,cfg] of targets.entries()){
+  const target={...cfg,sessionId:previous.sessionId,tradingDay:previous.tradingDay,start:previous.start,
+   end:previous.end,scheduleObservedAt:previous.start-1};
+  const committed={...target,provider,price:2000+i,observedAt,receivedAt:observedAt+1,storedAt:observedAt+2};
+  let receipt;
+  const getPlan=createIndexOrdinaryPlan({mode:'bounded-existing-dev',now:()=>writeAt,
+   selectApprovedInput:async()=>({market:'KR',group:'index',targets:[target],authorized:true,operating:true,needsUpdate:true,reconcileOnly:true}),
+   makePorts:async()=>({runId:'local-storage-replay-'+i,
+    authorize:async identity=>({identity,storageAllowed:true,displayAllowed:true,validUntil:n+25000}),
+    reserveExistingWrite:async()=>true,
+    collectOnce:()=>assert.fail('storage-only replay cannot touch source'),
+    readCommitted:async key=>{assert.equal(key,snapshotKey(target));return committed;},
+    recordReceipt:async r=>{receipt=r;return true;}})
+  });
+  const [lane]=await getPlan({now:writeAt,db:writeDb});
+  const state=await lane.run({db:writeDb,usage:{fixture:true},usageBasis:'account-headroom',validUntil:n+25000,signal:new AbortController().signal});
+  assert.equal(state.receiptRecorded,true);
+  assert.equal(receipt.items[0].confirmedWrites,1);
+  assert.equal(receipt.authenticatedReadback,'NOT_RUN');
+  assert.equal(receipt.physicalProviderCalls,0);
+  const key=snapshotKey(target),row=db.prepare('SELECT payload,sha256 FROM public_market_index_observations_v1 WHERE snapshot_key = ?').get(key);
+  assert.equal(createHash('sha256').update(row.payload).digest('hex'),receipt.items[0].sha256);
+  assert.equal(JSON.parse(row.payload).price,committed.price);
+  expectedRows.set(key,committed.price);
  }
- const keys=[],calls=[],auth=[],leases=[];
+ assert.deepEqual(writeKeys,targets.map(snapshotKey));
  const metadata={freshTestEnvironment:true,testEnvironment:'nh-staging',scriptHash:'a'.repeat(64),sheetHash:'b'.repeat(64),sourceDigest:'c'.repeat(64),gatewayVersion:2,storeEngine:'account-store-v2'};
  const env={MYINVEST_ENABLED:'true',MYINVEST_GAS_URL:'https://script.google.com/macros/s/SYNTHETIC_ISOLATED/exec',
   MYINVEST_PUBLIC_HOST:new URL(savedEp).hostname,MYINVEST_EXPECTED_METADATA:JSON.stringify(metadata),
@@ -251,5 +285,63 @@ test('Worker + local SQL saved KR indices reach both screens without an extra re
  f.logout();
  assert.equal(api.priorIndexForDisplay('^KQ11'),null);
  assert.doesNotMatch(text(marketHost),/2000|2001/);
- m.destroy();db.close();
+ m.destroy();
+ // A cold page uses a fresh VM/session object and cannot reuse first-page memory.
+ const cold=fixture(n),cc=cold.context;
+ cc.MYINVEST_TRANSPORT_CONFIG.publicMarket=true;
+ cc.MYINVEST_MARKET_SAVED_CONFIG=JSON.parse(JSON.stringify(c.MYINVEST_MARKET_SAVED_CONFIG));
+ cc.window=cc;
+ vm.runInContext(code('market-saved-panel-v1'),cc);
+ cc.fetch=c.fetch;
+ const coldRoot=new Element('section');
+ const cm=cc.MYInvestMarketSavedPanelV1.mount(coldRoot,'home');
+ await flush();assert.equal((await inFlight).status,200);await flush();
+ assert.equal(cc.MYInvestMarketSavedPanelV1.priorIndexForDisplay('^KS11').price,expectedRows.get(snapshotKey(targets[0])));
+ assert.equal(cc.MYInvestMarketSavedPanelV1.priorIndexForDisplay('^KQ11').price,expectedRows.get(snapshotKey(targets[1])));
+ assert.deepEqual(calls,['marketSavedV1','marketSavedV1']);
+ assert.deepEqual(keys.toSorted(),[...targets,...targets].map(snapshotKey).toSorted());
+ assert.deepEqual(auth,['sessionInfo','sessionInfo','sessionInfo','sessionInfo']);
+ assert.equal(writeKeys.length,2,'page reads do not mutate the stored rows');
+ cm.destroy();
+});
+
+test('cold authenticated KRX read yields only a latest completed day proof on preopen or holidays',async()=>{
+ for(const [wall,day,valid] of [
+  ['2026-12-07T08:39:00+09:00','2026-12-04',true],
+  ['2026-12-05T12:00:00+09:00','2026-12-03',false],
+  ['2026-12-12T12:00:00+09:00','2026-12-10',false], // Dec 11 completed but not yet published
+  ['2026-12-25T12:00:00+09:00','2026-12-23',false],
+  ['2026-12-07T16:00:00+09:00','2026-12-04',false]
+ ]){
+  const f=fixture(Date.parse(wall)),panel=f.context.MyInvestKrxSavedClosePanel;
+  const h=f.open('home');let done=false;const doneRead=panel.pendingFinalRead().then(()=>{done=true;});
+  await flush();
+  if(!f.requests.length){assert.equal(day,'');assert.equal(panel.finalReuseProof('^KS11'),null);h.close();continue;}
+  assert.equal(f.requests.length,1);
+  assert.equal(f.requests[0].body.tradingDay,day);
+  assert.equal(done,!valid);
+  assert.equal(panel.finalReuseProof('^KS11'),null);
+  const row=await f.response(['stored','missing']).json();
+  row.items[0].integrityVerified=true;row.items[0].tradingDay=day;row.items[0].closeAt=Date.parse(day+'T15:30:00+09:00');
+  f.requests[0].resolve(Response.json(row));await doneRead;await flush();
+  assert.equal(!!panel.finalReuseProof('^KS11'),valid,wall);
+  assert.equal(panel.finalReuseProof('^KQ11'),null);
+  f.rotate();assert.equal(panel.finalReuseProof('^KS11'),null);
+  h.close();
+ }
+});
+
+test('legacy close without integrity proof remains display-only; lease recheck admits only the new verified revision',async()=>{
+ const f=fixture(Date.parse('2026-12-07T08:39:00+09:00')),api=f.context.MyInvestKrxSavedClosePanel;
+ const h=f.open('home');await flush();f.requests[0].resolve(f.response());await flush();
+ assert.match(h.text,/1,234\.5/);
+ assert.equal(api.finalReuseProof('^KS11'),null);
+ f.advance(60001);h.close.refresh();await flush();
+ assert.equal(f.count,2);
+ const updated=await f.response().json();
+ updated.items[0].revision=2;updated.items[0].integrityVerified=true;updated.items[0].closeValue='1235.50';
+ f.requests[1].resolve(Response.json(updated));await flush();
+ assert.equal(api.finalReuseProof('^KS11').revision,2);
+ assert.match(h.text,/1,235\.5/);
+ h.close();
 });

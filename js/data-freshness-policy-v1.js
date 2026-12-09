@@ -102,7 +102,16 @@ function resumeMarketSymbols(requested,received,now=Date.now(),{publicFutures=fa
    ageExpired(received?.[id],marketQuoteTtl(id),now)).slice(0,24);
 }
 // A dated receipt supports view reuse, not a claim of close/finality.
-function marketQuoteRequest({id,category,marketState='unknown',received,usable,force=false,now=Date.now()}={}){
+function marketQuoteRequest({id,category,marketState='unknown',received,usable,force=false,now=Date.now(),finalClose}={}){
+ if(!force&&marketState==='closed'&&['indices','quotes'].includes(category)&&
+   finalClose?.displayAuthorized===true&&validTime(finalClose.until)&&now<finalClose.until&&
+   validId(finalClose.expectedTradingDay)&&finalClose.tradingDay===finalClose.expectedTradingDay&&
+   Number.isSafeInteger(finalClose.revision)&&finalClose.revision>0&&
+   Number.isSafeInteger(finalClose.expectedRevision)&&finalClose.expectedRevision>0&&
+   savedMarketUse({category:'finalDaily',now,observedAt:finalClose.closeAt,receivedAt:finalClose.verifiedAt,
+     integrity:finalClose.integrity,scopeMatches:finalClose.scopeMatches,finalRevision:String(finalClose.revision),
+     expectedRevision:String(finalClose.expectedRevision),hasAuthoritativeDelta:finalClose.hasAuthoritativeDelta}).refresh==='reuse')
+  return 'reuse-final';
  const maxAge=marketQuoteTtl(id);
  if(force||usable!==true||!validTime(received)||received===0||received>now)return 'revalidate';
  if(!['regular','closed','extended'].includes(marketState)||!['indices','quotes'].includes(category))

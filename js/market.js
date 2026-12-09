@@ -295,7 +295,7 @@ async function fillQuotes(list,onQuote=null,schedule=fn=>fn(),signal,isCurrent){
 // not block the existing Yahoo FX/global-futures fallback. Keep the same
 // four-slot cap for all Yahoo fallbacks combined.
 const quoteLane=s=>s?.endsWith('=X')||s==='DX-Y.NYB'?'fx':s?.endsWith('=F')?'futures':/^(?:\^KS11|\^KQ11|[0-9]{6}(?:\.(?:KS|KQ))?)$/.test(s)?'krEquity':'equity';
-async function refreshPublicQuoteLanes(want,onQuote,{includeFlow=true,forceFlow=false,signal,isCurrent,homeRegion,onPriorityStarted}={}){
+async function refreshPublicQuoteLanes(want,onQuote,{includeFlow=true,forceFlow=false,signal,isCurrent,homeRegion,onPriorityStarted,restoreFinal}={}){
  const groups={equity:[],krEquity:[],fx:[],futures:[]};
  for(const symbol of want)groups[quoteLane(symbol)].push(symbol);
  const current=publicReadScope(isCurrent),queue=[];let running=0;
@@ -311,7 +311,8 @@ async function refreshPublicQuoteLanes(want,onQuote,{includeFlow=true,forceFlow=
  // Same requests, same adapters and queue; the global market order is unchanged.
  const tasks=homeRegion==='KR'?[kr,fx,world,futures]:homeRegion==='US'?[world,fx,kr,futures]:[kr,world,fx,futures];
  const start=async([symbols,flow])=>{
-  if(!symbols.length&&!flow)return;
+  if(restoreFinal&&symbols.some(id=>id==='^KS11'||id==='^KQ11'))symbols=await restoreFinal(symbols);
+  if(!current()||signal?.aborted||!symbols.length&&!flow)return;
   const found=new Set();
   await fillNaver(symbols,found,onQuote,{includeFlow:flow,forceFlow,signal,isCurrent:current});
   if(current()&&!signal?.aborted)await fillQuotes(symbols.filter(s=>!found.has(s)),onQuote,schedule,signal,current);
@@ -383,7 +384,10 @@ async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,homeR
       const ownVenue=lane==='fx'||lane==='futures'||id==='k3'||id==='k4'||Object.hasOwn(FUT,id)||/^(?:\^TNX|\^IRX|\^TYX)$/.test(id);
       const marketState=ownVenue?'unknown':lane==='krEquity'?krState:usClosed?'closed':'unknown';
       const category=ownVenue?'fxFutures':id.startsWith('^')?'indices':'quotes';
-      const decision=policy?.marketQuoteRequest?.({id,category,marketState,received:QT[id],usable:usable(id),force,now})??
+      const at=Date.now();
+      const finalClose=!force&&marketState==='closed'&&(id==='^KS11'||id==='^KQ11')?
+        window.MyInvestKrxSavedClosePanel?.finalReuseProof?.(id,at):null;
+      const decision=policy?.marketQuoteRequest?.({id,category,marketState,received:QT[id],usable:usable(id),force,now:at,finalClose})??
        (!force&&usable(id)&&policy?.ageExpired(QT[id],ttl(id),now)===false?'reuse':'revalidate');
       decisions.set(id,decision);return decision;
     };
@@ -398,7 +402,7 @@ async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,homeR
     // A route/session change must not update the old screen.
     const visibleLanes=new Set(),received=new Set();
     function markUnreceived(){
-      for(const id of due)if(!received.has(id)&&Q[id]&&Q[id].refreshFailed!==true)Q[id]={...Q[id],refreshFailed:true};
+      for(const id of due)if(decisions.get(id)==='revalidate'&&!received.has(id)&&Q[id]&&Q[id].refreshFailed!==true)Q[id]={...Q[id],refreshFailed:true};
       for(const id of dueFutures)if(Q[id]&&Q[id]===priorFutures.get(id))Q[id]={...Q[id],refreshFailed:true};
     }
     function stoppedResult(){
@@ -432,7 +436,15 @@ async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,homeR
     const early=homeOnly&&!resumeOnly&&dueFutures.length>0;
     let futureJob;
     const startFutures=()=>{futureJob??=Promise.allSettled([readFutures()]);};
-    const publicJob=refreshPublicQuoteLanes(due,firstQuote,{includeFlow:!resumeOnly&&!homeOnly&&(force||krState!=='closed'),forceFlow:force,signal:gate?.signal,isCurrent:current,homeRegion:homeOnly&&!resumeOnly?homeRegion:null,onPriorityStarted:early?startFutures:null});
+    const restoreFinal=!force&&krState==='closed'?async symbols=>{
+      await window.MyInvestKrxSavedClosePanel?.pendingFinalRead?.();
+      return symbols.filter(id=>{
+        if(id!=='^KS11'&&id!=='^KQ11')return true;
+        decisions.delete(id);
+        return quoteRequest(id)==='revalidate';
+      });
+    }:null;
+    const publicJob=refreshPublicQuoteLanes(due,firstQuote,{restoreFinal,includeFlow:!resumeOnly&&!homeOnly&&(force||krState!=='closed'),forceFlow:force,signal:gate?.signal,isCurrent:current,homeRegion:homeOnly&&!resumeOnly?homeRegion:null,onPriorityStarted:early?startFutures:null});
     let nh=none,fu=none;
     if(early){
       try{await publicJob;}finally{if(futureJob){
@@ -457,15 +469,18 @@ async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,homeR
     if(!current())return;
     markUnreceived();
     const required=[...new Set([...want,...futures])], finishedAt=Date.now();
-    const valid=id=>decisions.get(id)!=='defer'&&usable(id)&&(policy?policy.ageExpired(QT[id],ttl(id),finishedAt)===false:true);
+    const liveDecision=id=>!['defer','reuse-final'].includes(decisions.get(id));
+    const valid=id=>liveDecision(id)&&usable(id)&&(policy?policy.ageExpired(QT[id],ttl(id),finishedAt)===false:true);
     const got=required.filter(valid).length;
-    const dated=required.filter(id=>decisions.get(id)==='defer').length;
+    const dated=required.filter(id=>!liveDecision(id)).length;
     const degraded=cooling()||got+dated!==required.length;
     renderCards();updateTickGauge();generateScenario();
     st.textContent='갱신 '+hms(new Date())+' · '+(degraded?'일부 미수신 · ':'')+'성공 '+got+'/'+required.length+(dated?' · 마지막 저장 시세 '+dated+'건':'')+(hasNH?' · 선물 NH '+nh.ok+'/'+(nh.ok+nh.fail):'')+(fu.ok+fu.fail?' · 다음 '+fu.ok+'/'+(fu.ok+fu.fail):'')+' · 출처 '+srcSummary(required);
     if(degraded)return {dataState:'degraded'};
-    const expiring=required.filter(id=>decisions.get(id)!=='defer');
-    return {dataState:'ready',expiresAt:expiring.length&&policy?Math.min(...expiring.map(id=>QT[id]+ttl(id))):finishedAt};
+    const expirations=required.filter(liveDecision).map(id=>QT[id]+ttl(id));
+    for(const id of required)if(decisions.get(id)==='reuse-final')
+      expirations.push(window.MyInvestKrxSavedClosePanel?.finalReuseProof?.(id,finishedAt)?.until??finishedAt);
+    return {dataState:'ready',expiresAt:expirations.length&&policy?Math.min(...expirations):finishedAt};
   }catch(e){
     if(st&&current())st.textContent='갱신 실패 '+hms(new Date());
     if(current())return {dataState:'degraded'};

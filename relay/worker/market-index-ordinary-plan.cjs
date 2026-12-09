@@ -5,7 +5,7 @@ const instant=n=>Number.isSafeInteger(n)&&n>0;
 function createIndexOrdinaryPlan({mode,selectApprovedInput,makePorts,now=Date.now}={}){
  if(mode!=='bounded-existing-dev')return async()=>[];
  if(![selectApprovedInput,makePorts,now].every(f=>typeof f==='function'))throw Error('INDEX_ORDINARY_PORTS');
- return async({now:scheduledAt,db:meteredDb}={})=>{
+ return async({now:plannedAt,scheduledAt=plannedAt,db:meteredDb}={})=>{
   if(typeof meteredDb?.prepare!=='function'||!instant(scheduledAt)||scheduledAt>now())return [];
   const plan=await selectApprovedInput({scheduledAt});
   if(!plan||!['KR','US'].includes(plan.market)||plan.group!=='index'||plan.foreground===true||
@@ -14,31 +14,52 @@ function createIndexOrdinaryPlan({mode,selectApprovedInput,makePorts,now=Date.no
   const input=structuredClone({market:plan.market,group:'index',targets:plan.targets});
   const authorized=plan.authorized===true,operating=plan.operating===true,needsUpdate=plan.needsUpdate===true;
   return [{key:input.market+'-index',priority:1,authorized,operating,needsUpdate,
-   async run({db,usage,usageBasis,validUntil}={}){
-    if(db!==meteredDb||usageBasis!=='account-headroom'||!usage||!instant(validUntil)||validUntil<=now()||
+   async run({db,usage,usageBasis,validUntil,signal}={}){
+    if(!signal||typeof signal.addEventListener!=='function'||signal.aborted||db!==meteredDb||usageBasis!=='account-headroom'||!usage||!instant(validUntil)||validUntil<=now()||
        !authorized||!operating||!needsUpdate)return {status:'held',reason:'INVOCATION_HEADROOM'};
-    const ports=await makePorts({db,usage,validUntil,input,scheduledAt});
+    const ports=await makePorts({db,usage,validUntil,input,scheduledAt,signal});
     if(!ports||![ports.authorize,ports.reserveExistingWrite,ports.readCommitted,ports.recordReceipt].every(x=>typeof x==='function')||
-       validUntil<=now())return {status:'held',reason:'NO_AUTOMATION_OR_RETENTION_GRANT'};
+       signal.aborted||validUntil<=now())return {status:'held',reason:'NO_AUTOMATION_OR_RETENTION_GRANT'};
     const projection=createDevIndexProjection({env:{MYINVEST_SAVED_INDEX_WRITE:'true',MARKET_D1:db},
      storage:{transaction:fn=>fn({get:key=>ports.readCommitted(key)})},authorize:async(scope,context)=>{
-      if(validUntil<=now())return null;
+      if(signal.aborted||validUntil<=now())return null;
       const grant=await ports.authorize(scope,context);
-      return grant&&instant(grant.validUntil)&&validUntil>now()?{...grant,validUntil:Math.min(grant.validUntil,validUntil)}:null;
+      return grant&&instant(grant.validUntil)&&!signal.aborted&&validUntil>now()?{...grant,validUntil:Math.min(grant.validUntil,validUntil)}:null;
      },
-     reserveExistingWrite:(scope,ctx)=>validUntil>now()?ports.reserveExistingWrite(scope,ctx):false,now});
+     reserveExistingWrite:(scope,ctx)=>!signal.aborted&&validUntil>now()?ports.reserveExistingWrite(scope,ctx):false,now});
     let receipt,providerCalls=null;
     if(plan.reconcileOnly===true){
-     receipt=await projection.reconcile(input,{runId:ports.runId});providerCalls=0;
+     receipt=await projection.reconcile(input,{runId:ports.runId,signal});providerCalls=0;
     }else{
-     if(typeof ports.collectOnce!=='function')return {status:'held',reason:'PROVIDER_UNAVAILABLE'};
-     const result=await ports.collectOnce(input);
-     receipt=await projection.afterCollection(input,{runId:ports.runId,sourceResult:result?.collection});
+     if(![ports.collectOnce,ports.admitExistingProviderRequest,ports.verifyExistingProviderAuthority].every(f=>typeof f==='function'))
+      return {status:'held',reason:'PROVIDER_UNAVAILABLE'};
+     const t=input.targets[0];
+     const live=(time,sourceSignal)=>!signal.aborted&&sourceSignal&&!sourceSignal.aborted&&time<validUntil&&
+      [t.scheduleObservedAt,t.validUntil,t.start,t.end].every(instant)&&
+      t.scheduleObservedAt<=time&&time<t.validUntil&&t.start<=time&&time<t.end;
+     if(!live(now(),signal))return {status:'held',reason:'SCHEDULE_OR_INVOCATION_EXPIRED'};
+     const beforePhysical=async(provider,requests,{signal:sourceSignal}={})=>{
+      const r=requests?.[0];
+      if(!live(now(),sourceSignal)||!Array.isArray(requests)||requests.length!==1||r?.operation!=='publicQuote'||
+         !['market','venue','listing','currency','session','basis'].every(k=>r[k]===t[k]))return false;
+      // Admission may wait on an existing budget/circuit gate. Recheck the
+      // current provider grant afterward; admission is not authority evidence.
+      const scope={provider,target:t,request:r,usage,validUntil};
+      try{
+       const admitted=await ports.admitExistingProviderRequest(scope,{signal:sourceSignal});
+       if(admitted!==true||!live(now(),sourceSignal))return false;
+       const allowed=await ports.verifyExistingProviderAuthority(scope,{signal:sourceSignal});
+       return allowed===true&&live(now(),sourceSignal);
+      }catch{return false;}
+     };
+     const result=await ports.collectOnce(input,{signal,beforePhysical});
+     if(signal.aborted)return {status:'held',reason:'INVOCATION_HEADROOM'};
+     receipt=await projection.afterCollection(input,{runId:ports.runId,sourceResult:result?.collection,signal});
      if(result?.providerMeterVerified===true&&Number.isSafeInteger(result.physicalProviderCalls)&&result.physicalProviderCalls>=0)
       providerCalls=result.physicalProviderCalls;
     }
     let receiptRecorded=false;
-    try{receiptRecorded=await ports.recordReceipt({...receipt,scheduledAt,physicalProviderCalls:providerCalls})===true;}catch{}
+    if(!signal.aborted)try{receiptRecorded=await ports.recordReceipt({...receipt,scheduledAt,physicalProviderCalls:providerCalls})===true;}catch{}
     // The scheduler requires verified readback and an authoritative ledger revision.
     const status=receipt.items.some(r=>['published','stored-readback','unchanged'].includes(r.storeState))?'partial':'held';
     return {status,reason:'RECEIPT_UNVERIFIED',receiptRecorded};
