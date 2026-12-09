@@ -54,6 +54,10 @@ const startFetch=market.indexOf('async function nhFetch(');
 const endFetch=market.indexOf('function rootFutureStatus(',startFetch);
 assert.ok(startFetch>=0&&endFetch>startFetch,'nhFetch should remain isolated');
 const relaySource=market.slice(startFetch,endFetch);
+const startFailure=market.indexOf('function futureLinkFailure(');
+const endFailure=market.indexOf('async function fillNH(',startFailure);
+assert.ok(startFailure>=0&&endFailure>startFailure,'fixture must load the production error classifier');
+const failureClassifierSource=market.slice(startFailure,endFailure);
 async function fakeRelay({raw='',status=200,token='test-only',failure=null}={}){
  const program=[
   'let releases=0,postCalls=0;',
@@ -62,6 +66,7 @@ async function fakeRelay({raw='',status=200,token='test-only',failure=null}={}){
   'const AbortController=class{constructor(){this.signal={}} abort(){}};',
   'const setTimeout=()=> 1,clearTimeout=()=>{releases++};',
   'const post=async()=>{postCalls++;if(failure)throw failure;return{status,text:async()=>raw}};',
+  failureClassifierSource,
   relaySource,
   "return nhFetch([{k:'k4',t:'fut',c:'A06'}]).then(result=>({result,releases,postCalls}));"
  ].join('\n');
@@ -79,10 +84,18 @@ test('NH relay HTML/502 produces typed error without exposing response body',asy
 test('NH relay timeout and generic errors are distinguishable and timer cleared',async()=>{
  const timeout=await fakeRelay({failure:{name:'AbortError'}});
  assert.equal(timeout.result.code,'NH_TIMEOUT');
+ assert.equal(timeout.result.stage,'transport_error');
  assert.equal(timeout.releases,1);
  const network=await fakeRelay({failure:{name:'TypeError'}});
  assert.equal(network.result.code,'NH_NETWORK_ERROR');
+ assert.equal(network.result.stage,'unverified_response');
  assert.equal(network.releases,1);
+});
+test('NH relay queue rejection is classified as deferred, not a provider response',async()=>{
+ const r=await fakeRelay({failure:{code:'READ_COOLDOWN'}});
+ assert.equal(r.result.ok,false);
+ assert.equal(r.result.stage,'relay_deferred');
+ assert.equal(r.releases,1);
 });
 test('NH missing authentication never calls relay',async()=>{
  const r=await fakeRelay({token:''});
