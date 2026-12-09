@@ -113,3 +113,19 @@ test('final close is not age-based, but revisions, manual requests and wrong sco
  assert.equal(P.savedMarketUse({...fact,scopeMatches:false}).display,'unverified');
  assert.equal(P.savedMarketUse({...fact,storedAt:now+10}).display,'unverified');
 });
+
+test('a closed cash lane bypasses an empty memory cache only with a matching authorized final receipt',()=>{
+ const now=Date.parse('2026-12-07T00:00:00Z');
+ const finalClose={until:now+1000,displayAuthorized:true,tradingDay:'2026-12-04',expectedTradingDay:'2026-12-04',
+  revision:2,expectedRevision:2,closeAt:now-3*86400000,verifiedAt:now-1,integrity:true,scopeMatches:true};
+ const scope={id:'^KS11',category:'indices',marketState:'closed',now,finalClose};
+ assert.equal(p.marketQuoteRequest(scope),'reuse-final');
+ for(const patch of [{displayAuthorized:false},{integrity:false},{scopeMatches:false},{until:now},
+  {expectedRevision:3},{expectedTradingDay:'2026-12-07'},{hasAuthoritativeDelta:true}]){
+  assert.equal(p.marketQuoteRequest({...scope,finalClose:{...finalClose,...patch}}),'revalidate');
+ }
+ for(const patch of [{marketState:'regular'},{marketState:'extended'},{category:'extendedQuotes'},
+  {category:'fxFutures'},{category:'news'},{force:true}]){
+  assert.equal(p.marketQuoteRequest({...scope,...patch}),'revalidate');
+ }
+});

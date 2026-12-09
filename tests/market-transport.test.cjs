@@ -547,3 +547,22 @@ test('a 429 lets the bounded cooldown recovery revalidate even a fresh retained 
  assert.equal(vm.runInContext("Q['^KS11'].p",f.ctx),101);
  assert.equal(vm.runInContext("Q['^KS11'].refreshFailed",f.ctx),undefined);
 });
+
+test('cold closed KR waits for the existing saved read only in its own lane; a missing entry alone reaches the source',async()=>{
+ const f=setup(),now=Date.parse('2026-12-07T08:40:00+09:00'),quotes=[];
+ let release,verified=false;
+ const read=new Promise(r=>release=r);
+ Object.assign(f.ctx,{Date:class extends Date{static now(){return now}},NHF:{},hms:()=>'',renderCards(){},updateTickGauge(){},generateScenario(){},
+  fillNaver:async()=>{},quote:async id=>{quotes.push(id);return {p:100,prev:99}}});
+ Object.assign(f.ctx.window,{MYInvestDataFreshnessPolicyV1:require('../js/data-freshness-policy-v1.js'),
+  MyInvestKrxSavedClosePanel:{sessionState:()=> 'closed',pendingFinalRead:()=>read,
+   finalReuseProof:id=>verified&&id==='^KS11'?{until:now+60000,verifiedAt:now,closeAt:now-2*86400000,
+    tradingDay:'2026-12-04',expectedTradingDay:'2026-12-04',revision:1,expectedRevision:1,
+    integrity:true,scopeMatches:true,displayAuthorized:true}:null}});
+ const p=f.ctx.refreshMarket(['^KS11','^KQ11','^GSPC','KRW=X','ES=F'],{homeOnly:true});
+ await new Promise(setImmediate);
+ assert.deepEqual(quotes.toSorted(),['ES=F','KRW=X','^GSPC']);
+ verified=true;release();await p;
+ assert.deepEqual(quotes.toSorted(),['ES=F','KRW=X','^GSPC','^KQ11']);
+ assert.equal(vm.runInContext("Q['^KS11']",f.ctx),undefined,'confirmed close does not overwrite live quote data');
+});

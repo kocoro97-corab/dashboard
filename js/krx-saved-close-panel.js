@@ -20,7 +20,7 @@
  const valid=()=>visible()&&validSession();
  const startAllowed=()=>valid()&&stage()==='VERIFIED';
  // Only completed responses. No second request scheduler, persistence, or cross-session fallback.
- let saved=null,displayClose=null,manualDay=null,owner=null,config=null,readback=null,negativeRead=null;
+ let saved=null,displayClose=null,manualDay=null,owner=null,config=null,readback=null,negativeRead=null,pendingClose=null;
  const MAX_AUTOMATIC_UNSUCCESSFUL=3, RETRY_MISSING_MS=60000, RETRY_FAILED_MS=120000;
  const autoBlocked=(day,now=Date.now())=>negativeRead?.day===day&&
    (negativeRead.automaticFailures>=MAX_AUTOMATIC_UNSUCCESSFUL||now<negativeRead.retryAt);
@@ -62,7 +62,7 @@
   state.setAttribute('aria-live','polite');
   const automatic=el('button','최근 공개일로');automatic.type='button';
   panel.append(summary,label,button,state,automatic);view.append(panel);
-  let alive=true,controller=null,timer=null,measurement=null,initialToken=token(),initialConfig=bind();
+  let alive=true,controller=null,timer=null,measurement=null,settleClose=null,initialToken=token(),initialConfig=bind();
   const syncButton=()=>{button.disabled=!startAllowed()||!!controller||!date(input.value)||input.value>input.max;};
   const finishLookup=(result,cacheHit=false)=>{
    const id=measurement;measurement=null;
@@ -71,7 +71,7 @@
   const cancel=()=>{
    finishLookup('cancelled');
    if(timer!==null){root.clearTimeout(timer);timer=null;}
-   const c=controller;controller=null;c?.abort();syncButton();
+   const c=controller;controller=null;settleClose?.();settleClose=null;c?.abort();syncButton();
   };
   const wipe=()=>{cancel();state.textContent='거래일을 선택해 저장자료를 조회하세요.';};
   function draw(items,day){
@@ -130,6 +130,12 @@
    measurement=root.MYInvestWebPerformance?.begin?.(page,'saved_lookup')??null;
    if(readMemory()){finishLookup(saved.items.every(i=>i.status==='stored')?'ready':'partial',true);return;}
    const run=new AbortController();controller=run;syncButton();
+   if(latest&&sessionState(Date.now())==='closed'&&sessionCalendar(Date.now())?.latestCompletedDay===day){
+    let resolve;
+    const flight={token:t,config:c,day,done:new Promise(r=>{resolve=r;})};
+    pendingClose=flight;
+    settleClose=()=>{if(pendingClose===flight)pendingClose=null;resolve();};
+   }
    state.textContent='공식 마감 저장자료 확인 중…';
    const current=()=>alive&&controller===run&&panel.isConnected&&token()===t&&bind()===c&&valid()&&input.value===day;
    timer=root.setTimeout(()=>{if(controller!==run)return;const report=current();if(report){suppressAutomatic('failed');finishLookup('failed');}cancel();if(report)state.textContent='저장자료 조회 시간 초과 · 다시 조회하세요.';},25000);
@@ -148,7 +154,7 @@
      if(i.market!=='KR'||i.tradingDay!==day||i.session!=='REGULAR_CLOSE'||i.provider!=='KRX'||i.unit!=='INDEX_POINTS'||
        !Number.isSafeInteger(i.revision)||i.revision<1||!Number.isSafeInteger(i.closeAt)||i.closeAt<1||i.closeAt>Date.now()||kst(i.closeAt)!==day||
        typeof i.closeValue!=='string'||!/^\d{1,12}(?:\.\d{1,12})?$/.test(i.closeValue)||Number(i.closeValue)<=0)throw Error();
-     return {indexId:i.indexId,status:'stored',closeValue:i.closeValue,closeAt:i.closeAt,revision:i.revision};
+     return {indexId:i.indexId,status:'stored',closeValue:i.closeValue,closeAt:i.closeAt,revision:i.revision,integrityVerified:i.integrityVerified===true};
     });
     if(!scope()||!current())return;
     // Reuse the already authenticated reply; never log any price, credential,
@@ -157,7 +163,7 @@
       items:items.map(i=>({indexId:i.indexId,status:i.status,revision:i.revision??null})),cron:null,d1Write:null};
     const count=items.filter(i=>i.status==='stored').length;
     const invalid=items.some(i=>i.status==='invalid');
-    if(count&&!invalid){saved={day,items,until:Date.now()+(count===2?60000:15000)};announce();}
+    if(count&&!invalid){saved={day,items,verifiedAt:readback.observedAt,until:readback.observedAt+(count===2?60000:15000)};announce();}
     else if(saved?.day===day)dropSaved();
     if(day===publishedAt(Date.now())?.tradingDay){
      if(count&&!invalid){displayClose={day,items};announce();}
@@ -167,7 +173,7 @@
     else suppressAutomatic(invalid?'invalid':count?'partial':'missing');
     draw(items,day);finishLookup(count===2?'ready':items.every(i=>i.status==='missing')?'missing':'partial');
    }catch{if(current()){suppressAutomatic('failed');state.textContent='공식 마감 저장자료를 조회할 수 없습니다.';finishLookup('failed');}}
-   finally{if(controller===run){finishLookup('cancelled');if(timer!==null)root.clearTimeout(timer);timer=null;controller=null;syncButton();}}
+   finally{if(controller===run){finishLookup('cancelled');if(timer!==null)root.clearTimeout(timer);timer=null;controller=null;settleClose?.();settleClose=null;syncButton();}}
   };
   let autoQueued=false;
   function queueAutomatic(){
@@ -184,7 +190,7 @@
   const close=()=>{alive=false;for(const e of authEvents)root.removeEventListener(e,sessionChanged);
    root.removeEventListener('myinvest:cancel-reads',wipe);root.removeEventListener('pagehide',hide);
    document.removeEventListener('visibilitychange',onVisibility);cancel();panel.remove();};
-  close.refresh=()=>refreshPublication();
+  close.refresh=()=>{refreshPublication();if(!saved||Date.now()>=saved.until)queueAutomatic();};
   return close;
  }
  // Presentation-only: the official value remains dated by trading day. The
@@ -193,6 +199,28 @@
   if(!Object.hasOwn(names,indexId)||!scope()||stage()!=='VERIFIED'||!saved||saved.day!==publishedAt(Date.now())?.tradingDay)return null;
   const row=saved.items.find(item=>item.indexId===indexId&&item.status==='stored');
   return row?{price:Number(row.closeValue),tradingDay:saved.day,closeAt:row.closeAt,revision:row.revision,source:'KRX 공식 마감값'}:null;
+ }
+ // Reuse only the authenticated display read of the latest completed day.
+ // The existing Worker read validates the saved ledger envelope and rights.
+ // A dated reference outside the response lease remains display-only.
+ function finalReuseProof(indexId,now=Date.now()){
+  if(!Object.hasOwn(names,indexId)||!scope()||stage()!=='VERIFIED'||!saved||saved.until<=now)return null;
+  const day=sessionCalendar(now);
+  if(day?.state!=='closed'||day.latestCompletedDay!==saved.day||publishedAt(now)?.tradingDay!==saved.day)return null;
+  const row=saved.items.find(item=>item.indexId===indexId&&item.status==='stored');
+  const revision=readback?.tradingDay===saved.day?readback.items.find(i=>i.indexId===indexId&&i.status==='stored')?.revision:null;
+  if(!row||row.integrityVerified!==true||revision!==row.revision)return null;
+  return {integrity:true,scopeMatches:true,displayAuthorized:true,tradingDay:saved.day,
+    expectedTradingDay:day.latestCompletedDay,revision:row.revision,expectedRevision:revision,
+    verifiedAt:saved.verifiedAt,closeAt:row.closeAt,until:saved.until};
+ }
+ async function pendingFinalRead(){
+  // Mount queues the current authenticated read in a microtask. Never start
+  // another request here and never wait on a different login or publication.
+  await Promise.resolve();
+  const p=pendingClose;
+  if(p&&startAllowed()&&p.token===token()&&p.config===bind()&&p.day===publishedAt(Date.now())?.tradingDay)
+   await p.done;
  }
  function latestDatedCloseForDisplay(indexId){
   if(!Object.hasOwn(names,indexId)||!scope()||stage()!=='VERIFIED'||!displayClose)return null;
@@ -207,5 +235,5 @@
   return root.MYInvestKrCompletedSessionCalendarV1?.build?.({now,schedule,requiredFrom:schedule.from,closeDelayMinutes:0})?.calendar??null;
  }
  function sessionState(now){return sessionCalendar(now)?.state??'unknown';}
- root.MyInvestKrxSavedClosePanel=Object.freeze({mount,evidence,sessionCalendar,sessionState,latestCloseForDisplay,latestDatedCloseForDisplay});
+ root.MyInvestKrxSavedClosePanel=Object.freeze({mount,evidence,sessionCalendar,sessionState,latestCloseForDisplay,latestDatedCloseForDisplay,finalReuseProof,pendingFinalRead});
 })(globalThis);

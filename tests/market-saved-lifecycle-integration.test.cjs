@@ -304,3 +304,44 @@ test('First ordinary Writer insert reaches both screens and a fresh page through
  assert.equal(writeKeys.length,2,'page reads do not mutate the stored rows');
  cm.destroy();
 });
+
+test('cold authenticated KRX read yields only a latest completed day proof on preopen or holidays',async()=>{
+ for(const [wall,day,valid] of [
+  ['2026-12-07T08:39:00+09:00','2026-12-04',true],
+  ['2026-12-05T12:00:00+09:00','2026-12-03',false],
+  ['2026-12-12T12:00:00+09:00','2026-12-10',false], // Dec 11 completed but not yet published
+  ['2026-12-25T12:00:00+09:00','2026-12-23',false],
+  ['2026-12-07T16:00:00+09:00','2026-12-04',false]
+ ]){
+  const f=fixture(Date.parse(wall)),panel=f.context.MyInvestKrxSavedClosePanel;
+  const h=f.open('home');let done=false;const doneRead=panel.pendingFinalRead().then(()=>{done=true;});
+  await flush();
+  if(!f.requests.length){assert.equal(day,'');assert.equal(panel.finalReuseProof('^KS11'),null);h.close();continue;}
+  assert.equal(f.requests.length,1);
+  assert.equal(f.requests[0].body.tradingDay,day);
+  assert.equal(done,!valid);
+  assert.equal(panel.finalReuseProof('^KS11'),null);
+  const row=await f.response(['stored','missing']).json();
+  row.items[0].integrityVerified=true;row.items[0].tradingDay=day;row.items[0].closeAt=Date.parse(day+'T15:30:00+09:00');
+  f.requests[0].resolve(Response.json(row));await doneRead;await flush();
+  assert.equal(!!panel.finalReuseProof('^KS11'),valid,wall);
+  assert.equal(panel.finalReuseProof('^KQ11'),null);
+  f.rotate();assert.equal(panel.finalReuseProof('^KS11'),null);
+  h.close();
+ }
+});
+
+test('legacy close without integrity proof remains display-only; lease recheck admits only the new verified revision',async()=>{
+ const f=fixture(Date.parse('2026-12-07T08:39:00+09:00')),api=f.context.MyInvestKrxSavedClosePanel;
+ const h=f.open('home');await flush();f.requests[0].resolve(f.response());await flush();
+ assert.match(h.text,/1,234\.5/);
+ assert.equal(api.finalReuseProof('^KS11'),null);
+ f.advance(60001);h.close.refresh();await flush();
+ assert.equal(f.count,2);
+ const updated=await f.response().json();
+ updated.items[0].revision=2;updated.items[0].integrityVerified=true;updated.items[0].closeValue='1235.50';
+ f.requests[1].resolve(Response.json(updated));await flush();
+ assert.equal(api.finalReuseProof('^KS11').revision,2);
+ assert.match(h.text,/1,235\.5/);
+ h.close();
+});
