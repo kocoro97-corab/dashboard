@@ -72,3 +72,12 @@ const {createLaneSupervisor}=require('../server/market-lane-supervisor-v2.cjs');
 test('independent supervisor lanes allow actual quote runtime to publish while close adapter is stuck',async t=>{
  const s=local(t);let release,started;const ready=new Promise(r=>started=r);const f=runtime(s,{timeoutMs:100,overrides:{closeObservation:async j=>{started();return new Promise(r=>release=()=>r(rows(j)));}}});const p=f.rt.pipeline(f.deps);let qr;const sup=createLaneSupervisor(s,{now,lanes:{KR:{kind:'close',maxMs:20,gapMs:10,failureMs:50,run:async({signal})=>{await p.tick(request(),{signal,collectionLimit:1});return {complete:!signal.aborted};}},US_QUOTE:{kind:'ordinary',maxMs:100,gapMs:10,failureMs:50,run:async({signal})=>{qr=await f.rt.quoteTick(quotes(),{verify:proof,signal});return {complete:qr.results[0]?.status==='published',settled:true};}}}});const tick=sup.tick({start:at('20:00'),end:at('23:59'),limitMs:1000,closeReserveMs:100});await ready;const r=await tick;assert.equal(r.KR.status,'interrupted');assert.equal(r.US_QUOTE.status,'complete');assert.equal(qr.results[0].status,'published');assert.equal(await used(s),2);release();await new Promise(r=>setImmediate(r));assert.equal(await repository(s).readPublished(job()),null);
 });
+
+test('NH dispatch guard running after budget admission can forbid the physical period read',async t=>{
+ const s=local(t),f=runtime(s,{overrides:{nhUsPeriod:async p=>response('/gbstock/quote/v1/period',p)}});
+ let checks=0;
+ const v=await f.rt.nhHistory(await fixture(),{isCurrent:g=>g==='g1',dispatchGuard:async({signal})=>{
+  checks++;assert.equal(signal.aborted,false);assert.equal(await used(s),1);return false;
+ }});
+ assert.equal(checks,1);assert.equal(v.history,'hold');assert.deepEqual(f.calls,[]);
+});

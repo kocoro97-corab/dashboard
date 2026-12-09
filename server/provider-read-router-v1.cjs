@@ -126,7 +126,7 @@ function createProviderRouter(storage,{providers,readPool,metrics,now=Date.now,t
   }
   const sorted=a.sort((a,b)=>Number(a.full)-Number(b.full)||Number(a.reservePressure)-Number(b.reservePressure)||(a.score!==null&&b.score!==null?a.score-b.score:a.score!==null?-1:b.score!==null?1:a.waves-b.waves)||a.order-b.order);return details?sorted:sorted.map(x=>x.p);
  }
- async function attempt(p,r,signal,{priority=1,probe=false}={}){
+ async function attempt(p,r,signal,{priority=1,probe=false,dispatchGuard}={}){
   const requestKey=hash(['provider-router-v1',p.name,r]);
   return readPool.run(p.name,async(inner,markDispatch)=>{
    if(inner.aborted||!eligible(p,r))throw Error('ROUTER_HELD');
@@ -138,6 +138,7 @@ function createProviderRouter(storage,{providers,readPool,metrics,now=Date.now,t
    try{
     if(inner.aborted||now()>=claim.until||!eligible(p,r))throw Error('ROUTER_HELD');
     if(beforePhysical&&await beforePhysical(p.name,[structuredClone(r)],{signal:inner})!==true)throw Error('ROUTER_HELD');
+    if(dispatchGuard&&await dispatchGuard({signal:inner})!==true)throw Error('ROUTER_HELD');
     if(inner.aborted||now()>=claim.until||!eligible(p,r))throw Error('ROUTER_HELD');
     health=recovery.begin(p.name,{probe});if(!health)throw Error('ROUTER_RECOVERY_HELD');
     markDispatch();try{onPhysical?.(p.name,1);}catch{}try{finish=metrics?.begin(p.name,r.operation,r);}catch{}
@@ -153,7 +154,7 @@ function createProviderRouter(storage,{providers,readPool,metrics,now=Date.now,t
    }finally{health?.(quality==='valid'?'valid':transportFailure?'failure':'neutral');try{finish?.({failed,cancelled:inner.aborted,quality,verifiedObservation:quality==='valid'&&r.operation==='publicQuote',observedAt});}catch{}await budget.settle(requestKey,claim.fence);}
   },{signal,requestKey,trackPhysical:true,priority});
  }
- async function readOne(r,{signal,exclude,only,priority=1}={}){
+ async function readOne(r,{signal,exclude,only,priority=1,dispatchGuard}={}){
   if(signal?.aborted)return {status:'held'};
   const c=new AbortController();let timer,hedgeTimer;const stop=()=>c.abort();signal?.addEventListener('abort',stop,{once:true});if(signal?.aborted)stop();
   try{return await new Promise(resolve=>{
@@ -161,7 +162,7 @@ function createProviderRouter(storage,{providers,readPool,metrics,now=Date.now,t
    const finish=v=>{if(done)return;done=true;clearTimeout(hedgeTimer);resolve(v);c.abort();};
    c.signal.addEventListener('abort',()=>finish({status:'held'}),{once:true});if(c.signal.aborted){finish({status:'held'});return;}
    timer=setTimeout(()=>finish({status:'held'}),timeoutMs);
-   function launch(){if(done||next>=candidates.length)return;const p=candidates[next++];inflight++;attempt(p,r,c.signal,{priority}).then(v=>{if(!done&&!c.signal.aborted)finish(v);},()=>{inflight--;if(done)return;if(next<candidates.length)launch();else if(!inflight)finish({status:'held'});});}
+   function launch(){if(done||next>=candidates.length)return;const p=candidates[next++];inflight++;attempt(p,r,c.signal,{priority,dispatchGuard}).then(v=>{if(!done&&!c.signal.aborted)finish(v);},()=>{inflight--;if(done)return;if(next<candidates.length)launch();else if(!inflight)finish({status:'held'});});}
    try{candidates=ranked(r).filter(p=>p.name!==exclude&&(only===undefined||p.name===only)).slice(0,exclude!==undefined||only!==undefined?1:2);if(!candidates.length){finish({status:'held'});return;}launch();if(r.operation==='publicQuote'&&hedgeMs!==null&&candidates.length>1)hedgeTimer=setTimeout(()=>{if(!done&&next===1)launch();},hedgeMs);}catch{finish({status:'held'});}
   });}finally{clearTimeout(timer);clearTimeout(hedgeTimer);signal?.removeEventListener('abort',stop);}
  }
@@ -242,9 +243,15 @@ function createProviderRouter(storage,{providers,readPool,metrics,now=Date.now,t
   try{return await Promise.race([attempt(p,r,c.signal,{priority:0,probe:true}).catch(()=>({status:'held'})),new Promise(resolve=>{timer=setTimeout(()=>{c.abort();resolve({status:'held'});},timeoutMs);})]);}finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);c.abort();}}
  // Trusted daily host only. Ranking does not dispatch or authorize storage.
  function rankDaily(input){const r=request(input);if(r.operation!=='publicDaily')throw Error('DAILY_SCOPE');return ranked(r).map(p=>p.name);}
- function readDailyFrom(input,provider,{signal,priority=1}={}){
+ function readDailyFrom(input,provider,{signal,priority=1,dispatchGuard}={}){
   const r=request(input);if(r.operation!=='publicDaily'||!id(provider)||!int(priority)||priority>2)throw Error('DAILY_SCOPE');
   if(signal?.aborted)return Promise.resolve({status:'held'});
+  // A job-specific authority gate may not be shared with another caller.
+  // The existing pool/budget still enforce one physical request key.
+  if(dispatchGuard!==undefined){
+   if(typeof dispatchGuard!=='function')throw Error('DAILY_DISPATCH_GUARD');
+   return readOne(r,{signal,only:provider,priority,dispatchGuard});
+  }
   // Do not join a generic fallback or a different source's series.
   const [e,fresh]=entry(r,priority,hash(['daily-source-v1',provider,r])),result=subscribe(e,signal);
   if(fresh)single(e,undefined,provider);
