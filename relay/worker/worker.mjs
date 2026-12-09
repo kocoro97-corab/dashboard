@@ -1,5 +1,3 @@
-import savedModule from './market-saved-d1-bridge.cjs';
-import {configuredMarketSavedHost} from './market-saved-host.mjs';
 /* Persistent runtime adapter. GAS remains the authentication/account authority.
  * Fixed upstream only; no browser-to-GAS fallback, accounts, tokens or body logs.
  */
@@ -97,16 +95,14 @@ async function readWithin(operation,signal){
   Promise.resolve().then(()=>{if(signal.aborted)throw failure('RELAY_UPSTREAM_NETWORK');return operation()}).then(resolve,reject).finally(()=>signal.removeEventListener('abort',abort));
  });
 }
-export function createHandler({fetcher=fetch,gatewayFactory=createGateway,readDeadline=()=>AbortSignal.timeout(25000),savedHost=configuredMarketSavedHost}={}){const proof={};return async function(request,env){
+export function createHandler({fetcher=fetch,gatewayFactory=createGateway,readDeadline=()=>AbortSignal.timeout(25000)}={}){const proof={};return async function(request,env){
  let lease=null,gate=null,attemptedWrite=false;const origin=request.headers.get('Origin')===ORIGIN;
  const headers={'Content-Type':'application/json;charset=utf-8','Cache-Control':'no-store','Pragma':'no-cache','Vary':'Origin','X-Content-Type-Options':'nosniff','Strict-Transport-Security':'max-age=31536000'};
  if(origin){headers['Access-Control-Allow-Origin']=ORIGIN;headers['Access-Control-Expose-Headers']='Retry-After'}
  const reply=(status,value)=>new Response(status===204?null:JSON.stringify(value),{status,headers});
  try{
   const url=new URL(request.url);if(url.protocol!=='https:')throw failure('RELAY_HTTPS_REQUIRED',403);
-  const config=configuration(env),savedPath=url.href===savedModule.ROUTE&&config.market&&env.MYINVEST_SAVED_INDEX_READ==='true'&&
-   typeof env.MARKET_D1?.prepare==='function'&&typeof savedHost==='function';
-  if(url.hostname!==config.host||!(url.pathname==='/api'||savedPath)||url.search)throw failure('RELAY_PATH_DENIED',404);
+  const config=configuration(env);if(url.hostname!==config.host||url.pathname!=='/api'||url.search)throw failure('RELAY_PATH_DENIED',404);
   if(!origin)throw failure('RELAY_ORIGIN_DENIED',403);
   if(request.method==='OPTIONS'){
    const requested=(request.headers.get('Access-Control-Request-Headers')||'').split(',').map(x=>x.trim().toLowerCase()).filter(Boolean);
@@ -114,32 +110,6 @@ export function createHandler({fetcher=fetch,gatewayFactory=createGateway,readDe
    headers['Access-Control-Allow-Methods']='POST, OPTIONS';headers['Access-Control-Allow-Headers']='Content-Type, Authorization, X-MyInvest-Dev-Client';return reply(204,{});
   }
   if(request.method!=='POST')throw failure('RELAY_METHOD_DENIED',405);
-  if(savedPath){
-   if(request.headers.has('Authorization')||request.headers.has('X-MyInvest-Dev-Client'))throw failure('RELAY_BAD_REQUEST',400);
-   const signal=AbortSignal.any([request.signal,readDeadline()]);
-   const ip=request.headers.get('CF-Connecting-IP');if(!ip)throw failure('RELAY_CONFIG_INVALID',503);
-   gate=env.GATE.get(env.GATE.idFromName('isolated-relay-gate-v1'));
-   const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(config.expected.scriptHash+'|'+ip));
-   const ipHash=Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join('');
-   const quota=await gate.fetch('https://gate/acquire',{method:'POST',body:JSON.stringify({ipHash,login:false})});
-   if(!quota.ok){headers['Retry-After']=quota.status===429?'60':'5';throw failure(quota.status===429?'RELAY_RATE_LIMIT':'RELAY_BUSY',quota.status)}
-   lease=(await quota.json()).lease;if(typeof lease!=='string')throw failure('RELAY_CONFIG_INVALID',503);
-   const gateway=gatewayFactory(config,fetcher,proof,signal);
-   const opts=await savedHost(env);
-   if(!opts||signal.aborted)throw failure('RELAY_PATH_DENIED',404);
-   const read=savedModule.createMarketSavedD1Bridge({...opts,env,authenticate:async token=>{
-    if(signal.aborted)return null;
-    await gateway.verify();
-    const session=await gateway.post({action:'sessionInfo',token});
-    if(signal.aborted||session?.success!==true||session.mustChangePassword!==false)return null;
-    const proof=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token));
-    return !signal.aborted?Array.from(new Uint8Array(proof),x=>x.toString(16).padStart(2,'0')).join(''):null;
-   }});
-   const result=await read(new Request(request,{signal}));
-   if(signal.aborted)throw failure('RELAY_UPSTREAM_NETWORK');
-   for(const [k,v] of result.headers)if(k==='cache-control'||k==='referrer-policy')headers[k]=v;
-   return new Response(result.body,{status:result.status,headers});
-  }
   if(request.headers.get('X-MyInvest-Dev-Client')!=='dashboard-v2-dev')throw failure('DEV_PAGE_REQUIRED',403);
   if(request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase()!=='application/json')throw failure('RELAY_CONTENT_TYPE',415);
   const declared=request.headers.get('Content-Length');if(declared&&(!/^\d+$/.test(declared)||Number(declared)>65536))throw failure('RELAY_REQUEST_SIZE',413);

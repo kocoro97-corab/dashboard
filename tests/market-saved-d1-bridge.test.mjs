@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
-import {createHandler} from '../relay/worker/worker.mjs';
+import {createHandler} from '../relay/worker/market-saved-review-worker.mjs';
 import host from '../relay/worker/market-saved-d1-bridge.cjs';
 const {ROUTE,ORIGIN,createMarketSavedD1Bridge}=host;
 const hash=s=>createHash('sha256').update(s).digest('hex');

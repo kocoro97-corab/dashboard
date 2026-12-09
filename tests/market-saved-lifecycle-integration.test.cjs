@@ -199,7 +199,7 @@ test('official close of the same day joins on Home to Market, while the old view
 test('Worker + local SQL saved KR indices reach both screens without an extra read or live-price overwrite',async()=>{
  const {DatabaseSync}=require('node:sqlite');
  const {createHash}=require('node:crypto');
- const {createHandler}=await import('../relay/worker/worker.mjs');
+ const {createHandler}=await import('../relay/worker/market-saved-review-worker.mjs');
  const {snapshotKey}=require('../server/routed-macro-collection-v1.cjs');
  const n=Date.now(),f=fixture(n),c=f.context,db=new DatabaseSync(':memory:');
  const previous={verified:true,sessionId:'previous',tradingDay:'2026-12-04',start:n-180000,end:n-120000};
