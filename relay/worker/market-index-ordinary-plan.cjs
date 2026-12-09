@@ -69,19 +69,20 @@ function createIndexOrdinaryPlan({mode,selectApprovedInput,makePorts,now=Date.no
     let receiptRecorded=false;
     if(!signal.aborted)try{receiptRecorded=await ports.recordReceipt({...receipt,scheduledAt,physicalProviderCalls:providerCalls})===true;}catch{}
     const item=receipt.items[0],verified=item?.writeEvidence;
+    const physicalProviderCalls=signal.aborted?null:providerCalls;
     if(!signal.aborted&&item?.storeState==='published'&&item.confirmedWrites===1&&verified?.kind==='index-conditional-write'&&
        verified.sha256===item.sha256&&verified.storedAt>=receipt.startedAt&&verified.storedAt<=receipt.finishedAt){
      // A confirmed write and an acknowledged execution receipt are separate.
      // Do not promote this write into the cadence evidence chain if the
      // invocation receipt failed to persist. Do not repeat the provider call.
-     if(!receiptRecorded)return {status:'partial',reason:'RECEIPT_UNVERIFIED',receiptRecorded:false,writeConfirmed:true};
-     return {status:'saved',receiptRecorded,evidence:{...verified,receiptVerified:true,storageVerified:true,
+     if(!receiptRecorded)return {status:'partial',reason:'RECEIPT_UNVERIFIED',receiptRecorded:false,writeConfirmed:true,physicalProviderCalls};
+     return {status:'saved',receiptRecorded,physicalProviderCalls,evidence:{...verified,receiptVerified:true,storageVerified:true,
       tradingDay:item.tradingDay,cadenceScope,runId:receipt.runId,scheduledAt,sourceCollected:receipt.mode==='after-collection'&&item.collectionState==='published'}};
     }
     // A duplicate or an exact readback after a lost acknowledgment cannot
     // invent a new last-normal-write timestamp.
     const status=receipt.items.some(r=>['published','stored-readback','unchanged'].includes(r.storeState))?'partial':'held';
-    return {status,reason:'RECEIPT_UNVERIFIED',receiptRecorded};
+    return {status,reason:'RECEIPT_UNVERIFIED',receiptRecorded,physicalProviderCalls};
    }}];
  };
 }
