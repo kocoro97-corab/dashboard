@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdtempSync,rmSync,cpSync,appendFileSync} from 'node:fs';
+import {mkdtempSync,rmSync,cpSync,appendFileSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {createHash} from 'node:crypto';
 import {composeNativeMarketDevEntry} from '../relay/worker/market-native-dev-entry.mjs';
 
 const handoff=process.env.KRX_REVIEW_HANDOFF;
@@ -93,4 +94,18 @@ test('pinned default entry authenticates through the saved route before exact-ke
  const res=await entry.fetch(req,env);assert.equal(res.status,200);const json=await res.json();
  assert.equal(json.status,'saved-reference');assert.equal(json.data.items[0].data.price,123);
  assert.deepEqual(calls,['appVersion','sessionInfo','sessionInfo']);
+});
+
+test('staged additions need no Node imports or CommonJS and preserve canonical read bundle bytes',{skip:!handoff},t=>{
+ const stage=staged(t);
+ const read=path=>readFileSync(join(stage,path),'utf8');
+ const canonicalHash='07e91145a9160f93848c626ed6b086c04a3e9487f3df057e78201ff22b149bb4';
+ const readBridge=read('relay/worker/market-saved-d1-bridge.staged.mjs');
+ assert.match(readBridge,/^const Buffer=Object\.freeze/);
+ assert.equal(createHash('sha256').update(readBridge.slice(readBridge.indexOf('\n')+1)).digest('hex'),canonicalHash);
+ for(const name of ['market-native-dev.mjs','relay/worker/market-native-dev-entry.mjs','relay/worker/market-saved-review-worker.mjs',
+  'relay/worker/market-index-ordinary-plan.staged.mjs','relay/worker/market-saved-d1-bridge.staged.mjs','offline/market-runtime-link/index-cron-host.mjs']){
+  assert.equal(read(name).match(/(?:from\s+|import\s*)['"](?:node:|[^'"]*\.cjs['"])|\brequire\s*\(/)?.[0],undefined,name);
+ }
+ assert.match(read('krx-approved/active-worker-1fd5de3a.mjs'),/from "node:crypto"/);
 });
