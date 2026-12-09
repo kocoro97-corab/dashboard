@@ -196,7 +196,8 @@ test('official close of the same day joins on Home to Market, while the old view
  c.location.hash='#/settings';assert.throws(()=>c.DashboardTransport.krxCloseRead(q),/SAVED_READ_UNAVAILABLE/);
 });
 
-test('First ordinary Writer insert reaches both screens and a fresh page through authenticated saved reads',async t=>{
+for(const [reconcileOnly,receiptOk] of [[true,true],[false,true],[false,false]])
+test('Ordinary candidate: local writer, authenticated read and screen reuse; replay='+reconcileOnly+', receipt ack='+receiptOk,async t=>{
  const {DatabaseSync}=require('node:sqlite');
  const {createHash}=require('node:crypto');
  const {createIndexOrdinaryPlan}=require('../relay/worker/market-index-ordinary-plan.cjs');
@@ -210,7 +211,7 @@ test('First ordinary Writer insert reaches both screens and a fresh page through
  db.exec('CREATE TABLE public_market_index_observations_v1(snapshot_key TEXT PRIMARY KEY,payload TEXT,sha256 TEXT)');
  t.after(()=>db.close());
  const keys=[],calls=[],auth=[],leases=[],writeKeys=[],expectedRows=new Map();
- const writeAt=previous.end+5;
+ const writeAt=previous.end-50;
  const writeDb={prepare(sql){return {bind(...args){return {
   async first(){return db.prepare(sql.replace('?1','?')).get(...args)??null;},
   async run(){
@@ -224,23 +225,44 @@ test('First ordinary Writer insert reaches both screens and a fresh page through
  for(const [i,cfg] of targets.entries()){
   const target={...cfg,sessionId:previous.sessionId,tradingDay:previous.tradingDay,start:previous.start,
    end:previous.end,scheduleObservedAt:previous.start-1};
-  const committed={...target,provider,price:2000+i,observedAt,receivedAt:observedAt+1,storedAt:observedAt+2};
-  let receipt;
-  const getPlan=createIndexOrdinaryPlan({mode:'bounded-existing-dev',now:()=>writeAt,
-   selectApprovedInput:async()=>({market:'KR',group:'index',targets:[target],authorized:true,operating:true,needsUpdate:true,reconcileOnly:true}),
-   makePorts:async()=>({runId:'local-storage-replay-'+i,
+  const receivedAt=reconcileOnly?observedAt+1:writeAt+1;
+  const committed={...target,provider,price:2000+i,observedAt,receivedAt,storedAt:receivedAt+1};
+  let receipt,collectorStore=reconcileOnly?committed:null,physical=0,clock=writeAt;
+  const getPlan=createIndexOrdinaryPlan({mode:'bounded-existing-dev',now:()=>clock,
+   selectApprovedInput:async({scheduledAt})=>{
+    assert.equal(scheduledAt,writeAt-1);
+    return {market:'KR',group:'index',targets:[target],authorized:true,operating:true,needsUpdate:true,reconcileOnly};
+   },
+   makePorts:async()=>({runId:'local-scheduled-'+i,
     authorize:async identity=>({identity,storageAllowed:true,displayAllowed:true,validUntil:n+25000}),
     reserveExistingWrite:async()=>true,
-    collectOnce:()=>assert.fail('storage-only replay cannot touch source'),
-    readCommitted:async key=>{assert.equal(key,snapshotKey(target));return committed;},
-    recordReceipt:async r=>{receipt=r;return true;}})
+    admitExistingProviderRequest:async()=>true,verifyExistingProviderAuthority:async()=>true,
+    async collectOnce({targets},{beforePhysical,signal}){
+     assert.equal(reconcileOnly,false,'storage replay must not call provider');
+     const [entry]=targets;
+     assert.equal(await beforePhysical(provider,[{...entry,operation:'publicQuote'}],{signal}),true);
+     physical++; clock+=10; collectorStore=committed;
+     return {collection:{results:[{kind:'index',listing:target.listing,status:'published'}]},
+      providerMeterVerified:true,physicalProviderCalls:physical};
+    },
+    readCommitted:async key=>{assert.equal(key,snapshotKey(target));assert.ok(collectorStore);return collectorStore;},
+    recordReceipt:async r=>{receipt=r;if(!receiptOk)throw Error('fixture receipt persistence failure');return true;}})
   });
-  const [lane]=await getPlan({now:writeAt,db:writeDb});
+  const [lane]=await getPlan({now:writeAt,scheduledAt:writeAt-1,db:writeDb});
   const state=await lane.run({db:writeDb,usage:{fixture:true},usageBasis:'account-headroom',validUntil:n+25000,signal:new AbortController().signal});
-  assert.equal(state.receiptRecorded,true);
+  assert.equal(state.receiptRecorded,receiptOk);
+  assert.equal(state.status,receiptOk?'saved':'partial');
+  if(receiptOk){
+   assert.equal(state.evidence.runId,'local-scheduled-'+i);assert.equal(state.evidence.scheduledAt,writeAt-1);
+   assert.equal(state.evidence.sha256,receipt.items[0].sha256);assert.equal(state.evidence.sourceCollected,!reconcileOnly);
+  }else{
+   assert.equal(state.writeConfirmed,true);
+   assert.equal(state.evidence,undefined,'an unrecorded run is not eligible for cadence evidence');
+  }
   assert.equal(receipt.items[0].confirmedWrites,1);
   assert.equal(receipt.authenticatedReadback,'NOT_RUN');
-  assert.equal(receipt.physicalProviderCalls,0);
+  assert.equal(receipt.physicalProviderCalls,reconcileOnly?0:1);
+  assert.equal(physical,reconcileOnly?0:1,'no retry even if receipt recording fails');
   const key=snapshotKey(target),row=db.prepare('SELECT payload,sha256 FROM public_market_index_observations_v1 WHERE snapshot_key = ?').get(key);
   assert.equal(createHash('sha256').update(row.payload).digest('hex'),receipt.items[0].sha256);
   assert.equal(JSON.parse(row.payload).price,committed.price);
