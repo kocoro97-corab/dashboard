@@ -129,6 +129,12 @@ function create(){
  if(owned.length)conditional.append(make('p','보유 관리: 각 계좌 평단을 유지합니다. 추세 유지 시 보유 조건 관찰, 지지 이탈 시 비중 축소/손절 기준 재검토, 목표 도달 시 분할익절 검토. 추가매수·확대는 시장/테마·위험한도 확인 전 확정하지 않습니다.','str4-muted'));else conditional.append(make('p','보유 자료가 없거나 미조회일 수 있습니다. 후보 조건은 실제 매수 권유·주문이 아니며 자금유입·실적·뉴스 검증이 필요합니다.','str4-muted'));
  conditional.append(button('보유종목 관리 보기',()=>{root.location.hash='#/accounts/holdings'}));
  }
+ function onKrxCloseReference(){
+  const selection=readSelection();
+  // Official source corrections change the benchmark context only.
+  // Stock technical bars, analysis computation, account reads and refresh stay untouched.
+  if(active&&selection?.market==='KR'&&fresh(latestData,selection))drawConditional(latestData,selection);
+ }
  function onScopeClear(){
   analysisController?.abort();requestVersion++;cancelExpiry();
   latestData=latestSignature=lastConditional=lastHolding=null;
@@ -233,6 +239,7 @@ function create(){
  }
  function mount(container,ctx){const epoch=++viewEpoch;lastHolding=lastConditional=null;active=true;ctxRef=ctx;view=make('section',undefined,'str4');const style=make('style');style.textContent=css+'.str4-compare-disclosure{margin-top:14px;border:1px solid #465775;border-radius:10px;padding:10px;background:#112039;min-width:0}.str4-compare-disclosure>summary{font-size:14px;font-weight:700;cursor:pointer;padding:6px;min-height:32px}.str4-compare-disclosure[open]>summary{margin-bottom:12px}.str4-compare-host{min-width:0;max-width:100%}';view.append(style,make('h2','단타·스윙 투자전략 V2'),make('p','검증된 일봉의 조건부 시나리오와 직접 입력한 매매계획의 위험한도를 구분합니다.','str4-muted'));const performanceLink=make('a','과거 전략 성과 보기','strategy-performance-link');performanceLink.href='#/performance';const coachLink=make('a','MY AI 투자코치','strategy-performance-link');coachLink.href='#/coach';view.append(performanceLink,coachLink);const briefingHost=make('div');briefingHost.dataset.strategyBlock='private-original';view.append(briefingHost);strategyBriefing=(root.MYInvestPrivateBriefingHost||root.MYInvestPrivateOriginalBriefing)?.mount(briefingHost)||null;root.addEventListener?.('myinvest-private-briefing-capability',refreshBriefing);const earningsPanel=make('section',undefined,'str4-output');
   root.addEventListener?.('myinvest:analysis-scope-cleared',onScopeClear);
+  root.addEventListener?.('myinvest:krx-close-reference',onKrxCloseReference);
 earningsPanel.setAttribute('aria-label','보유·관심종목 실적 발표 위험 점검');view.append(earningsPanel);
 function drawEarningsRisk(){
  earningsPanel.replaceChildren(make('h3','기업 실적 · 향후 21일 이벤트 위험'));
@@ -348,7 +355,7 @@ head=make('div',undefined,'str4-nav');view.append(head);renderHeader();selector=
   const selection=readSelection();
   if(!active||!selection)return;
   if(expiredSignature===signature(selection)||latestData?.symbol===selection.symbol&&!fresh(latestData,selection))return loadStrategy(false,true);
- },refresh:async(ctx,force)=>{const epoch=viewEpoch;if(force===true)void strategyBriefing?.refresh();else refreshBriefing();await legacy.refresh(ctx,force);if(!active||epoch!==viewEpoch)return;renderHeader();renderHolding();return loadStrategy(force)},unmount(){active=false;root.removeEventListener?.('myinvest:analysis-scope-cleared',onScopeClear);analysisController?.abort();analysisController=null;latestSignature=null;root.removeEventListener?.('myinvest-private-briefing-capability',refreshBriefing);strategyBriefing?.destroy();strategyBriefing=null;cancelExpiry();expiredSignature=null;proposed.clear();viewEpoch++;activeAnalysis=null;lastHolding=lastConditional=null;requestVersion++;latestData=null;readinessPanel?.destroy?.();readinessPanel=null;compareDisclosure?.removeEventListener('toggle',toggleComparison);cleanupComparison();compareDisclosure=null;compareHost=null;selector?.destroy();selector=null;unsubscribe?.();unsubscribe=null;view?.remove();view=head=output=holdingPanel=conditional=ctxRef=null;inputs={};earningsRedraw=()=>{};legacy.unmount()},getStatus:()=>({status:active?'ready':'unmounted',mode})};
+ },refresh:async(ctx,force)=>{const epoch=viewEpoch;if(force===true)void strategyBriefing?.refresh();else refreshBriefing();await legacy.refresh(ctx,force);if(!active||epoch!==viewEpoch)return;renderHeader();renderHolding();return loadStrategy(force)},unmount(){active=false;root.removeEventListener?.('myinvest:analysis-scope-cleared',onScopeClear);root.removeEventListener?.('myinvest:krx-close-reference',onKrxCloseReference);analysisController?.abort();analysisController=null;latestSignature=null;root.removeEventListener?.('myinvest-private-briefing-capability',refreshBriefing);strategyBriefing?.destroy();strategyBriefing=null;cancelExpiry();expiredSignature=null;proposed.clear();viewEpoch++;activeAnalysis=null;lastHolding=lastConditional=null;requestVersion++;latestData=null;readinessPanel?.destroy?.();readinessPanel=null;compareDisclosure?.removeEventListener('toggle',toggleComparison);cleanupComparison();compareDisclosure=null;compareHost=null;selector?.destroy();selector=null;unsubscribe?.();unsubscribe=null;view?.remove();view=head=output=holdingPanel=conditional=ctxRef=null;inputs={};earningsRedraw=()=>{};legacy.unmount()},getStatus:()=>({status:active?'ready':'unmounted',mode})};
 }
 DashboardPages.register('strategy',create);
 root.MYInvestStrategyMath=Object.freeze({plan});

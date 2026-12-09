@@ -566,3 +566,37 @@ test('cold closed KR waits for the existing saved read only in its own lane; a m
  assert.deepEqual(quotes.toSorted(),['ES=F','KRW=X','^GSPC','^KQ11']);
  assert.equal(vm.runInContext("Q['^KS11']",f.ctx),undefined,'confirmed close does not overwrite live quote data');
 });
+
+test('verified development global market admits the existing NH futures lane while public quotes wait',async()=>{
+ const f=setup(),stages=[],timers=new Map();let finishPublic,finishNh;
+ const root=f.ctx.window;Object.assign(root,{MYINVEST_TRANSPORT_CONFIG:{devSession:true,persistentRelay:true},location:{hash:'#/market'}});
+ Object.assign(f.ctx,{Event,NHF:{k4:'A06'},sess:()=> 'KR',hms:()=> '',
+  setTimeout:(fn,ms)=>{timers.set(1,{fn,ms});return 1},clearTimeout:id=>timers.delete(id),
+  renderCards(){stages.push('paint')},updateTickGauge(){},generateScenario(){},
+  fillNaver:async (ids,founds)=>{if(!ids.length)return;stages.push('public');await new Promise(r=>finishPublic=r);for(const id of ids)founds.add(id)},
+  fillQuotes:async ids=>assert.equal(ids.length,0),
+  fillNH:(ids,opts)=>{stages.push('nh:'+ids.join(','));assert.equal(opts.signal.aborted,false);return new Promise(r=>finishNh=r)}
+ });
+ const p=f.ctx.refreshMarket(['^GSPC','k4']);
+ assert.deepEqual([...stages].sort(),['nh:k4','public']);
+ assert.equal(timers.get(1).ms,25000);
+ vm.runInContext("Q.k4={p:1500,prev:1490};QT.k4=Date.now();SRC.k4='H'",f.ctx);
+ finishNh({ok:1,fail:0});await new Promise(r=>setImmediate(r));
+ assert.equal(stages.at(-1),'paint','success paints before unrelated public traffic settles');
+ finishPublic();await p;
+ assert.equal(stages.filter(x=>x==='nh:k4').length,1);
+ assert.equal(timers.size,0);
+});
+
+test('parallel development lane still stops its consumer at the existing overall deadline',async()=>{
+ const f=setup();let timeout,resolvePublic,resolveFutures,readSignal,count=0;
+ Object.assign(f.ctx.window,{MYINVEST_TRANSPORT_CONFIG:{devSession:true,persistentRelay:true},location:{hash:'#/market'}});
+ Object.assign(f.ctx,{Event,NHF:{k4:'A06'},sess:()=> 'KR',hms:()=> '',
+  setTimeout(fn){timeout=fn;return 1},renderCards(){assert.fail('expired view')},updateTickGauge(){},generateScenario(){},
+  fillNaver:ids=>ids.length?new Promise(r=>resolvePublic=r):undefined,fillQuotes:async()=>assert.fail('late public fallback'),
+  fillNH:(ids,opts)=>{count++;readSignal=opts.signal;return new Promise(r=>resolveFutures=r)}});
+ const p=f.ctx.refreshMarket(['^GSPC','k4']);assert.equal(readSignal.aborted,false);
+ timeout();assert.equal((await p).dataState,'degraded');assert.equal(readSignal.aborted,true);
+ resolvePublic();resolveFutures({ok:1,fail:0});
+ await new Promise(r=>setImmediate(r));assert.equal(count,1);
+});

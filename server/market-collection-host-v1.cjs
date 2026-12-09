@@ -6,7 +6,7 @@ const {background}=require('./collection-cadence-v1.cjs');
 const MIN=60000;
 const int=(v,min,max)=>Number.isSafeInteger(v)&&v>=min&&v<=max;
 const markets=['KR','US'];
-function createCollectionHost(storage,{runtime,pipelineDeps,loadCloseInput,loadQuoteInput,loadMacroInput,indexProjection,onIndexProjectionReceipt,newsTargets,sectorAnalysis,newsSectorLink,candidateDiscovery,discoveredStrategy,personalCoach,verifyQuote,router,monitor,windowFor,limits,now=Date.now,pollMs=MIN,allowStart=false}={}){
+function createCollectionHost(storage,{runtime,pipelineDeps,loadCloseInput,loadQuoteInput,loadMacroInput,indexProjection,onIndexProjectionReceipt,newsTargets,sectorAnalysis,newsSectorLink,candidateDiscovery,discoveredStrategy,personalCoach,dailyCollection,verifyQuote,router,monitor,windowFor,limits,now=Date.now,pollMs=MIN,allowStart=false}={}){
  if(typeof runtime?.pipeline!=='function'||typeof runtime?.quoteTick!=='function'||typeof loadCloseInput!=='function'||typeof loadQuoteInput!=='function'||typeof verifyQuote!=='function'||typeof router?.refreshEvaluation!=='function'||typeof router?.restoreEvaluation!=='function'||typeof monitor?.refresh!=='function'||typeof windowFor!=='function'||typeof now!=='function'||!int(pollMs,1000,MIN)||typeof allowStart!=='boolean')throw Error('HOST_CONFIG');
  if(loadMacroInput!==undefined&&(typeof loadMacroInput!=='function'||typeof runtime.macroTick!=='function'))throw Error('HOST_MACRO_CONFIG');
  if(indexProjection!==undefined&&(!loadMacroInput||typeof indexProjection?.afterCollection!=='function'||typeof onIndexProjectionReceipt!=='function')||indexProjection===undefined&&onIndexProjectionReceipt!==undefined)throw Error('HOST_INDEX_PROJECTION_CONFIG');
@@ -16,6 +16,9 @@ function createCollectionHost(storage,{runtime,pipelineDeps,loadCloseInput,loadQ
  if(candidateDiscovery!==undefined&&(typeof candidateDiscovery?.tick!=='function'||typeof candidateDiscovery?.loadInput!=='function'))throw Error('HOST_DISCOVERY_CONFIG');
  if(discoveredStrategy!==undefined&&(typeof discoveredStrategy?.tick!=='function'||typeof discoveredStrategy?.loadInput!=='function'))throw Error('HOST_STRATEGY_CONFIG');
  if(personalCoach!==undefined&&(typeof personalCoach?.tick!=='function'||!int(personalCoach.gapMs,MIN,24*60*MIN)))throw Error('HOST_COACH_CONFIG');
+ const dailyEnabled=dailyCollection?.enabled===true;
+ if(dailyCollection!==undefined&&(typeof dailyCollection?.enabled!=='boolean'||dailyEnabled&&typeof dailyCollection.loadScheduledEvent!=='function'))throw Error('HOST_DAILY_CONFIG');
+ const daily=dailyEnabled?require('./daily-retention/daily-collection-service-v1.cjs').createDailyCollectionService(storage,{...dailyCollection,publicRouter:router,now}):null;
  const retentionTargets=structuredClone(newsTargets??[]);
  const pipeline=runtime.pipeline(pipelineDeps),lanes={},newsByMarket={KR:[],US:[],GLOBAL:[]};let restored=false;
  const lane=(name,kind,gapMs,run)=>{const maxMs=limits?.[name];if(!int(maxMs,1,300000))throw Error('HOST_LIMIT');lanes[name]={kind,gapMs,maxMs,failureMs:Math.max(gapMs,5*MIN),run};};
@@ -54,6 +57,12 @@ function createCollectionHost(storage,{runtime,pipelineDeps,loadCloseInput,loadQ
   }};
  }
  if(personalCoach)lane('personalCoach','ordinary',personalCoach.gapMs,async({signal})=>{const result=await personalCoach.tick({signal});return {complete:!signal.aborted&&['ready','idle'].includes(result?.status),settled:true};});
+ if(daily)lane('dailyRetention','ordinary',5*MIN,async({signal})=>{
+  const event=await dailyCollection.loadScheduledEvent({signal});
+  const result=await daily.tick(event,{signal});
+  // A processed tick is not proof that each dataset was saved.
+  return {complete:!signal.aborted&&result.status==='processed'&&result.results.every(x=>['stored','reused','correction-no-value-change'].includes(x.status)),settled:true};
+ });
  lane('evaluation','ordinary',5*MIN,async({signal})=>{if(!restored){await router.restoreEvaluation();restored=true;}if(signal.aborted)return {complete:false};return {complete:await router.refreshEvaluation()===true,settled:true};});
  lane('resources','ordinary',5*MIN,async({signal})=>{if(signal.aborted)return {complete:false};const result=await monitor.refresh();return {complete:Array.isArray(result)&&result.every(x=>x===true),settled:true};});
  const supervisor=createLaneSupervisor(storage,{lanes,now});let controller=null,timer=null;const active=new Map(),last=new Map();
@@ -96,6 +105,6 @@ function createCollectionHost(storage,{runtime,pipelineDeps,loadCloseInput,loadQ
  // One-shot local validation; same durable fences as the timer. No hidden auto start.
  async function runOnce({signal}={}){if(!allowStart)throw Error('HOST_DISABLED');if(controller||active.size)throw Error('HOST_RUNNING');const s=signal??new AbortController().signal;return Promise.all(dispatch(s));}
  function view(){return structuredClone({running:!!controller&&!controller.signal.aborted,lanes:Object.fromEntries(names.map(n=>[n,{running:active.has(n),last:last.get(n)??null}]))});}
- return Object.freeze({start,stop,runOnce,view,inspect:supervisor.inspect,recover:supervisor.recover});
+ return Object.freeze({start,stop,runOnce,view,...(daily?{readSavedDaily:daily.readSaved}:{}),inspect:supervisor.inspect,recover:supervisor.recover});
 }
 module.exports=Object.freeze({createCollectionHost});

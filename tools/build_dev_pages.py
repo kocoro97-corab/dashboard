@@ -88,7 +88,7 @@ def build(output, root=ROOT, relay_endpoint=None, *, use_public_config=True, pub
     text = text.replace(marker, '<script defer src="js/dev_ocr.js?v=2-lazy"></script>\n'+marker)
     # Only the isolated development artifact receives the optional manual strategy
     # comparator. Production index.html, NEWS/PR#8 and live endpoints stay untouched.
-    strategy_anchor = '<script defer src="js/page-strategy.js?v=11-conditional-retain"></script>'
+    strategy_anchor = '<script defer src="js/page-strategy.js?v=12-verified-close-context"></script>'
     if text.count(strategy_anchor) != 1:
         raise ValueError('DEV_STRATEGY_ANCHOR_CHANGED')
     strategy_optional_modules = (
@@ -116,7 +116,7 @@ def build(output, root=ROOT, relay_endpoint=None, *, use_public_config=True, pub
     text = text.replace(strategy_anchor, compare_scripts + strategy_anchor)
     shell_anchor='<script defer src="js/app-shell.js?v=13-background-continuation"></script>'
     if text.count(shell_anchor)!=1:raise ValueError('DEV_SHELL_ANCHOR_CHANGED')
-    text=text.replace(shell_anchor, '<script defer src="js/market-saved-panel-v1.js?v=3-saved-navigation"></script>\n<script defer src="js/resource-monitor-view-v1.js?v=1"></script>\n<script defer src="js/resource-monitor-panel-v1.js?v=2-collection-evidence"></script>\n<script defer src="js/page-diagnostics.js?v=11-warmup-evidence"></script>\n<script defer src="js/view-idle-preload.js?v=3-unified-rotation"></script>\n'+shell_anchor)
+    text=text.replace(shell_anchor, '<script defer src="js/market-saved-panel-v1.js?v=3-saved-navigation"></script>\n<script defer src="js/resource-monitor-view-v1.js?v=1"></script>\n<script defer src="js/resource-monitor-panel-v1.js?v=2-collection-evidence"></script>\n<script defer src="js/page-diagnostics.js?v=12-comparison-evidence"></script>\n<script defer src="js/view-idle-preload.js?v=3-unified-rotation"></script>\n'+shell_anchor)
     # Explicit build-time opt-in to the existing Worker pilot; default public
     # builds do not probe an unverified route or broaden the supported scopes.
     if saved_index_providers is not None:

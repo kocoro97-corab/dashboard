@@ -47,7 +47,7 @@ test('UTC day rollover rejects previous-day proof until fresh evidence, and inac
 });
 test('external binding remains opt-in and does not generate faux Cloudflare row analytics',async t=>{
  const f=setup(t);const r=await f.tick();
- assert.equal(r.ordinary.d1.d1Rows.complete,false);assert.ok(r.ordinary.d1.d1Rows.unknown>=1);
+ assert.equal(r.ordinary.physicalProviderCalls,null);assert.equal(r.ordinary.d1.d1Rows.complete,false);assert.ok(r.ordinary.d1.d1Rows.unknown>=1);
  f.env.MYINVEST_MARKET_CRON_MODE='off';assert.equal((await f.tick()).ordinary.reason,'CRON_OR_BINDING_UNVERIFIED');
 });
 test('resource diagnostics distinguish authenticated actuals, estimate and missing days',async()=>{
@@ -221,6 +221,9 @@ for(const ack of [true,false])test('local Cron overlay projects a Writer receipt
    readCommitted:async()=>value,recordReceipt:async r=>{records.push(r);return ack;},collectOnce:()=>assert.fail('storage-only cannot call the provider')})});
  f=setup(t,{planFactory,writerFixture:true});
  const first=(await f.tick()).ordinary;
+ assert.equal(first.physicalProviderCalls,0,'reconcile-only path records zero actual provider dispatches');
+ assert.ok(first.d1.readCalls>0&&first.d1.writeCalls>0);
+ assert.equal(first.d1.readCalls+first.d1.writeCalls,first.d1.used);
  if(!ack){
   assert.equal(first.status,'partial');
   assert.equal(first.writerReceiptRecorded,false);

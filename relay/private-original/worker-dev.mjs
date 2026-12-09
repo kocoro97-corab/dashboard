@@ -26,7 +26,14 @@ export function configuration(env){
  if(loginOwner&&(!dedicated||typeof env.MYINVEST_NEWS_OWNER_USER!=='string'||!/^[가-힣A-Za-z0-9][가-힣A-Za-z0-9_.@-]{1,63}$/.test(env.MYINVEST_NEWS_OWNER_USER)||env.MYINVEST_PUBLIC_MARKET!=='false'||env.MYINVEST_ACCOUNT_READS!=='false'||env.MYINVEST_EXTERNAL_STORE!=='false'))throw failure('RELAY_CONFIG_INVALID',503);
  if(env.MYINVEST_PRIVATE_BRIEFING_PROVIDER!==undefined&&!dedicated)throw failure('RELAY_CONFIG_INVALID',503);
  if(dedicated&&(env.MYINVEST_PRIVATE_BRIEFINGS!=='true'||!validDedicatedAccount(env.MYINVEST_NEWS_READER_EMAIL,env.MYINVEST_NEWS_READER_PEM,env.MYINVEST_NEWS_FOLDER_ID)))throw failure('RELAY_CONFIG_INVALID',503);
- let multiBriefings;try{const sheetOn=sheetsEnabled(env,{dedicated,loginOwner});multiBriefings=multiEnabled(env,{dedicated,loginOwner,privateBriefings:env.MYINVEST_PRIVATE_BRIEFINGS==='true'},sheetOn)}catch{throw failure('RELAY_CONFIG_INVALID',503)}
+ let sheetOn;try{sheetOn=sheetsEnabled(env,{dedicated,loginOwner})}catch{throw failure('RELAY_CONFIG_INVALID',503)}
+ let multiBriefings=false;
+ try{multiBriefings=multiEnabled(env,{dedicated,loginOwner,privateBriefings:env.MYINVEST_PRIVATE_BRIEFINGS==='true'},sheetOn)}catch{
+  // A missing/invalid optional extra sheet must never disable a correctly
+  // configured regular Sheets reader. Do not advertise/route V2 on any
+  // unverified configuration and do not mask a broken primary binding.
+  if(!(sheetOn&&dedicated&&loginOwner&&env.MYINVEST_PRIVATE_BRIEFINGS==='true'&&env.MYINVEST_NEWS_MULTI_ENABLED==='true'))throw failure('RELAY_CONFIG_INVALID',503);
+ }
  if(env.MYINVEST_EXTERNAL_STORE==='true'&&env.MYINVEST_ACCOUNT_READS!=='true'||!env.GATE)throw failure('RELAY_CONFIG_INVALID',503);
  return {upstream:env.MYINVEST_GAS_URL,host:env.MYINVEST_PUBLIC_HOST,expected,market:env.MYINVEST_PUBLIC_MARKET==='true',futures:env.MYINVEST_PUBLIC_MARKET==='true'&&env.MYINVEST_PUBLIC_FUTURES==='true',accounts:env.MYINVEST_ACCOUNT_READS==='true',store:env.MYINVEST_EXTERNAL_STORE==='true',privateBriefings:env.MYINVEST_PRIVATE_BRIEFINGS==='true',dedicated,loginOwner,multiBriefings};
 }
