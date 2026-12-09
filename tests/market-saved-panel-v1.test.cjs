@@ -76,3 +76,58 @@ test('a verified prior index is reused across home and market only as dated disp
  b.advance(6000);assert.equal(b.api.priorIndexForDisplay('^KS11'),null);
  b.logout();assert.equal(b.api.priorIndexForDisplay('^KS11'),null);m.panel.destroy();
 });
+
+function priorRow(symbol,price,until){
+ const r=nativeRow();delete r.data.nativeUntil;r.target.listing='KRX:'+symbol;
+ Object.assign(r.data,{price,historicalReference:true,fresh:false,tradingDay:'2026-11-26',displayUntil:until});
+ return r;
+}
+const twoIndexConfig={...nativeConfig,targets:{...nativeConfig.targets,'^KQ11':{venue:'KRX',listing:'KRX:KOSDAQ',basis:'INDEX:price'}}};
+
+test('refresh holds verified values, applies a correction, keeps missing symbol, and ignores an older receipt',async()=>{
+ let mode=0,resolveUpdate;
+ const b=setup('home',{nativeIndexReuse:twoIndexConfig,fetcher:q=>{
+  const a=priorRow('KOSPI',1101,nativeNow+20000),z=priorRow('KOSDAQ',2201,nativeNow+29000);
+  if(mode===0)return response(q,{items:[a,z]});
+  if(mode===1)return new Promise(r=>{resolveUpdate=()=>r(response(q,{items:[priorRow('KOSPI',1102,nativeNow+20000),{target:z.target,data:null}],partial:true}));});
+  a.data.price=999;a.data.observedAt--;
+  return response(q,{items:[a],partial:true});
+ }});
+ await flush();mode=1;const pending=b.panel.refresh();
+ assert.equal(b.api.priorIndexForDisplay('^KS11').price,1101);
+ assert.equal(b.api.priorIndexForDisplay('^KQ11').price,2201);
+ resolveUpdate();await pending;
+ assert.equal(b.api.priorIndexForDisplay('^KS11').price,1102);
+ assert.equal(b.api.priorIndexForDisplay('^KQ11').price,2201);
+ assert.equal((b.host.text.match(/KRX:KOSDAQ/g)||[]).length,1);
+ mode=2;await b.panel.refresh();assert.equal(b.api.priorIndexForDisplay('^KS11').price,1102);b.panel.destroy();
+});
+
+test('a row lease expires independently with no extra request; later rows stay in panel and native display',async()=>{
+ const b=setup('home',{nativeIndexReuse:twoIndexConfig,fetcher:q=>response(q,{items:[
+  priorRow('KOSPI',1101,nativeNow+10000),priorRow('KOSDAQ',2201,nativeNow+20000)]})});
+ await flush();const expire=[...b.timers.values()].find(t=>t.ms===10000);assert.ok(expire);
+ b.advance(10000);expire.f();
+ assert.equal(b.api.priorIndexForDisplay('^KS11'),null);
+ assert.doesNotMatch(b.host.text,/1101/);assert.match(b.host.text,/2201/);
+ assert.equal(b.api.priorIndexForDisplay('^KQ11').price,2201);assert.equal(b.calls.length,1);b.panel.destroy();
+});
+
+test('transient and timeout hold original leases, 403 purges both the data and matching in-flight work',async()=>{
+ let mode=0,late;
+ const b=setup('home',{nativeIndexReuse:nativeConfig,fetcher:q=>mode===0?response(q,{items:[priorRow('KOSPI',1101,nativeNow+20000)]}):
+  mode===1?{ok:false,status:503}:mode===2?new Promise(r=>{late=()=>r(response(q,{items:[priorRow('KOSPI',9900,nativeNow+20000)]}));}):{ok:false,status:403}});
+ await flush();mode=1;await b.panel.refresh();assert.match(b.host.text,/갱신 실패/);assert.equal(b.api.priorIndexForDisplay('^KS11').price,1101);
+ mode=2;const pending=b.panel.refresh();[...b.timers.values()].find(t=>t.ms===10000).f();
+ assert.equal(b.api.priorIndexForDisplay('^KS11').price,1101);
+ late();await pending;assert.doesNotMatch(b.host.text,/9900/);
+ mode=3;await b.panel.refresh();assert.equal(b.api.priorIndexForDisplay('^KS11'),null);assert.doesNotMatch(b.host.text,/1101/);b.panel.destroy();
+});
+
+test('revalidation can begin while display grants remain valid; no call before the bounded recheck',async()=>{
+ const b=setup('home',{nativeIndexReuse:nativeConfig,fetcher:q=>response(q,{items:[priorRow('KOSPI',1101,nativeNow+20000)]})});
+ await flush();b.advance(14999);await b.panel.refreshIfNeeded();assert.equal(b.calls.length,1);
+ b.advance(1);const next=b.panel.refreshIfNeeded();assert.equal(b.calls.length,2);
+ assert.equal(b.api.priorIndexForDisplay('^KS11').price,1101);await next;
+ b.advance(5000);assert.equal(b.api.priorIndexForDisplay('^KS11'),null);b.panel.destroy();
+});
