@@ -156,26 +156,47 @@ function verifiedAnalysis(analysis,selection,now){
  return valid(selection?.symbol)&&analysis?.symbol===selection.symbol&&!!analysis.exchange&&
   Array.isArray(analysis.bars)&&analysis.bars.length>=60&&recentObservation(analysis.observedAt,now);
 }
+// The saved KRX close proves the current official value, not a prior close.
+// Never combine it with an unrelated quote's price, delta or session.
+function benchmarkEvidence(indexId,market,now){
+ const usable=market?.refreshFailed!==true&&positive(market?.observedAt)&&now-market.observedAt<86400000&&market.observedAt<=now+300000&&positive(market?.p)&&positive(market?.prev);
+ const observed=usable?(market.p/market.prev-1)*100:null;
+ const fallback={rate:Number.isFinite(observed)?observed:null,verification:'ordinary-observation',origin:null};
+ if(indexId!=='^KS11')return fallback;
+ const panel=root.MyInvestKrxSavedClosePanel,policy=root.MYInvestDataFreshnessPolicyV1;
+ const proof=panel?.finalReuseProof?.(indexId,now);
+ if(!proof||panel.sessionState?.(now)!=='closed'||policy?.marketQuoteRequest?.({id:indexId,category:'indices',marketState:'closed',now,finalClose:proof})!=='reuse-final')return fallback;
+ const row=panel.latestCloseForDisplay?.(indexId),origin=publicOrigin({...row?.provenance,kind:'market-close'});
+ if(!origin||!sourceHash(proof.sourceContentHash)||!positive(row.price)||
+    row.closeAt!==proof.closeAt||row.revision!==proof.revision||row.tradingDay!==proof.tradingDay||
+    origin.tradingDay!==proof.tradingDay||origin.sourceContentHash!==proof.sourceContentHash||
+    origin.finalRevision!==String(proof.revision))return fallback;
+ // Only an exact current-close observation can retain its own previous-value
+ // comparison. A revised official value never patches the ordinary quote.
+ if(fallback.rate===null||market.observedAt!==row.closeAt)return {rate:null,verification:'official-close-only',origin};
+ if(market.p!==row.price)return {rate:null,verification:'official-close-differs',origin};
+ return {rate:fallback.rate,verification:'official-close-agrees',origin};
+}
 function judge(analysis,selection,ctx){
  const favorable=[],unfavorable=[],changes=[],now=Date.now(),m=analysis?.metrics;
  if(!verifiedAnalysis(analysis,selection,now)||![m?.last,m?.ma5,m?.ma20,m?.ma60].every(positive)||!Number.isFinite(m.rsi)||m.rsi<0||m.rsi>100)
   return {label:'판단 불가',favorable,unfavorable:['유효한 최근 일봉 60개와 기준시각 확인 필요 · 핵심 지표 미확인 또는 선택 종목 불일치'],changes:['유효 시계열 수신 후 재분석'],basis:'자료 부족 또는 오래된 관측'};
  const held=holdings(ctx,selection,analysis),benchmark=selection.market==='KR'?'^KS11':'^GSPC',market=typeof Q!=='undefined'?Q[benchmark]:null;
- const validMarket=market?.refreshFailed!==true&&positive(market?.observedAt)&&now-market.observedAt<86400000&&market.observedAt<=now+300000&&positive(market?.p)&&positive(market?.prev);
- const rate=validMarket?(market.p/market.prev-1)*100:null,marketRate=Number.isFinite(rate)?rate:null;
+ const benchmarkInput=benchmarkEvidence(benchmark,market,now),marketRate=benchmarkInput.rate;
  const volumeOk=Number.isFinite(m.volumeRatio)&&m.volumeRatio>=1.2,themeRate=recentObservation(selection.observedAt,now)?finite(selection.themeReturn):null;
  if(m.last>m.ma20)favorable.push('종가가 MA20 위');else unfavorable.push('종가가 MA20 아래');
  if(m.ma5>m.ma20)favorable.push('MA5가 MA20 위');else unfavorable.push('단기 추세 약세');
  if(m.rsi>=70)unfavorable.push('RSI 과열');
  if(volumeOk)favorable.push('직전 20봉 평균 대비 거래량 증가');
- if(marketRate===null)unfavorable.push('시장 방향 미확인');
+ if(benchmarkInput.verification==='official-close-differs')unfavorable.push('KRX 공식 마감값과 기존 관측값 불일치 · 시장 방향 판단 보류');
+ else if(marketRate===null)unfavorable.push(benchmarkInput.origin?'KRX 공식 마감값 확인 · 같은 기준의 등락률 미확인':'시장 방향 미확인');
  if(themeRate===null)unfavorable.push('테마 적합성 미확인');
  changes.push('MA20 이탈 또는 직전 20봉 저점 이탈 시 재평가','돌파 후 종가 유지와 거래량 증가 확인');
  let label=held.length?'보유 관리':m.rsi>=75||m.last<m.ma20&&m.ma5<m.ma20?'위험 회피':
   m.last>m.ma20&&m.ma20>m.ma60&&m.rsi<70&&volumeOk&&marketRate>0&&themeRate>0?'스윙 기술적 관찰후보':'관찰';
  if(selection.mode==='day')label='판단 불가';
  return {label,favorable,unfavorable:selection.mode==='day'?['분봉·호가·실시간 체결 미수신으로 단타 진입 판단 불가',...unfavorable]:unfavorable,
-  changes,basis:'일봉 기술 조건의 규칙 기반 분류 · AI 확률/주문 신호 아님',marketRate,holdingCount:held.length};
+  changes,basis:'일봉 기술 조건의 규칙 기반 분류 · AI 확률/주문 신호 아님',marketRate,benchmarkInput,holdingCount:held.length};
 }
 // P3: public-only path evidence; no quote guessing, account persistence or order authority.
 function opportunity(selection,analysis,ctx,now=Date.now()){
