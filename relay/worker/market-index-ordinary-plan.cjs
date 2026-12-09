@@ -31,17 +31,26 @@ function createIndexOrdinaryPlan({mode,selectApprovedInput,makePorts,now=Date.no
     if(plan.reconcileOnly===true){
      receipt=await projection.reconcile(input,{runId:ports.runId,signal});providerCalls=0;
     }else{
-     if(typeof ports.collectOnce!=='function'||typeof ports.admitExistingProviderRequest!=='function')
+     if(![ports.collectOnce,ports.admitExistingProviderRequest,ports.verifyExistingProviderAuthority].every(f=>typeof f==='function'))
       return {status:'held',reason:'PROVIDER_UNAVAILABLE'};
+     const t=input.targets[0];
+     const live=(time,sourceSignal)=>!signal.aborted&&sourceSignal&&!sourceSignal.aborted&&time<validUntil&&
+      [t.scheduleObservedAt,t.validUntil,t.start,t.end].every(instant)&&
+      t.scheduleObservedAt<=time&&time<t.validUntil&&t.start<=time&&time<t.end;
+     if(!live(now(),signal))return {status:'held',reason:'SCHEDULE_OR_INVOCATION_EXPIRED'};
      const beforePhysical=async(provider,requests,{signal:sourceSignal}={})=>{
-      const t=input.targets[0],r=requests?.[0],at=now();
-      const live=time=>!signal.aborted&&sourceSignal&&!sourceSignal.aborted&&time<validUntil&&
-       t.scheduleObservedAt<=time&&time<t.validUntil&&t.start<=time&&time<t.end;
-      if(!live(at)||!Array.isArray(requests)||requests.length!==1||r?.operation!=='publicQuote'||
+      const r=requests?.[0];
+      if(!live(now(),sourceSignal)||!Array.isArray(requests)||requests.length!==1||r?.operation!=='publicQuote'||
          !['market','venue','listing','currency','session','basis'].every(k=>r[k]===t[k]))return false;
-      const admitted=await ports.admitExistingProviderRequest({provider,target:t,request:r,usage,validUntil},
-       {signal:sourceSignal});
-      return admitted===true&&live(now());
+      // Admission may wait on an existing budget/circuit gate. Recheck the
+      // current provider grant afterward; admission is not authority evidence.
+      const scope={provider,target:t,request:r,usage,validUntil};
+      try{
+       const admitted=await ports.admitExistingProviderRequest(scope,{signal:sourceSignal});
+       if(admitted!==true||!live(now(),sourceSignal))return false;
+       const allowed=await ports.verifyExistingProviderAuthority(scope,{signal:sourceSignal});
+       return allowed===true&&live(now(),sourceSignal);
+      }catch{return false;}
      };
      const result=await ports.collectOnce(input,{signal,beforePhysical});
      if(signal.aborted)return {status:'held',reason:'INVOCATION_HEADROOM'};

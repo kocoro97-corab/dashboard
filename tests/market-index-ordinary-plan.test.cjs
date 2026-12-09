@@ -40,6 +40,7 @@ test('ordinary dispatch holds if account budget expires while admission is await
    assert.equal(signal,c.signal);
    return {runId:'cron-budget-expiry',authorize:()=>assert.fail('no publication'),reserveExistingWrite:()=>assert.fail('no write'),
     readCommitted:()=>assert.fail('no commit'),recordReceipt:async r=>{recorded=r;return true;},
+    verifyExistingProviderAuthority:()=>assert.fail("expired before rights check"),
     admitExistingProviderRequest:async(_scope,ctx)=>{assert.equal(ctx.signal,signal);checked++;clock+=500;return true;},
     collectOnce:async(input,{beforePhysical,signal:parent})=>{
      assert.equal(parent,signal);
@@ -49,4 +50,49 @@ test('ordinary dispatch holds if account budget expires while admission is await
   }});
  const [lane]=await plan({now:at,db});await lane.run({db,usage:{},usageBasis:'account-headroom',validUntil:at+500,signal:c.signal});
  assert.equal(checked,1);assert.equal(providerCalls,0);assert.equal(recorded.physicalProviderCalls,0);
+});
+
+test('actual router dispatch denies revoked grant or expired market schedule after admission; authorized case sends once',async()=>{
+ const {createProviderRouter}=require('../server/provider-read-router-v1.cjs');
+ const {createReadPool}=require('../server/adaptive-read-pool-v1.cjs');
+ for(const which of ['revoked','schedule','cancelled','verified']){
+  let clock=at, calls=0, rights=0;
+  const ctrl=new AbortController(),db={prepare:()=>assert.fail('no confirmed source storage')};
+  const plan=createIndexOrdinaryPlan({mode:'bounded-existing-dev',now:()=>clock,
+   selectApprovedInput:async()=>({...await selectApprovedInput(),reconcileOnly:false}),
+   makePorts:async()=>({
+    runId:'fixture-'+which,authorize:()=>assert.fail('no confirmed source'),reserveExistingWrite:()=>assert.fail('no writes'),
+    readCommitted:()=>assert.fail('no projection'),recordReceipt:async()=>true,
+    admitExistingProviderRequest:async(_,{signal})=>{
+     assert.equal(signal.aborted,false);
+     if(which==='schedule')clock=target.end;
+     if(which==='cancelled')ctrl.abort();
+     return true;
+    },
+    verifyExistingProviderAuthority:async scope=>{
+     rights++;
+     assert.equal(scope.provider,'fixture');
+     assert.equal(scope.target.venue,target.venue);
+     return which!=='revoked';
+    },
+    collectOnce:async({targets},{signal,beforePhysical})=>{
+     const kv=new Map();
+     const storage={transaction:fn=>fn({get:async k=>kv.get(k),put:async(k,v)=>kv.set(k,v)})};
+     const readPool=createReadPool(storage,{providers:{fixture:{initial:1,max:1,queueMs:200,sampleSize:2,targetMs:500,maxQueue:4}},now:()=>clock});
+     const router=createProviderRouter(storage,{
+      now:()=>clock,beforePhysical,readPool,
+      providers:{fixture:{priority:1,operations:['publicQuote'],supports:()=>true,verify:()=>true,
+       windowsFor:()=>[{scope:'fixture',start:at-60000,end:at+120000,limit:10,closeReserve:1,cost:1}],
+       contract:{readAllowed:true,automationAllowed:true,storageAllowed:true,validUntil:at+120000},
+       read:async()=>{calls++;throw Error('fixture: no observation');}}}
+     });
+     await router.read({...targets[0],operation:'publicQuote',maxAgeMs:5000},{signal});
+     return {collection:{results:[{kind:'index',listing:target.listing,status:'held'}]},providerMeterVerified:true,physicalProviderCalls:calls};
+    }
+   })});
+  const [lane]=await plan({now:at,db});
+  await lane.run({db,usage:{},usageBasis:'account-headroom',validUntil:at+120000,signal:ctrl.signal});
+  assert.equal(calls,which==='verified'?1:0,which);
+  assert.equal(rights,['revoked','verified'].includes(which)?1:0,which);
+ }
 });
