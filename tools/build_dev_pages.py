@@ -80,9 +80,9 @@ def build(output, root=ROOT, relay_endpoint=None, *, use_public_config=True, pub
     text = text.replace(marker, '<script>window.MYINVEST_TRANSPORT_CONFIG={mode:"relay",endpoint:"",devSession:true};</script>\n<script defer src="js/dev_market.js?v=1"></script>\n<script defer src="js/dev_inspection.js?v=1"></script>\n<script defer src="js/dev_connect.js?v=2"></script>\n' + marker)
     # Multi-briefing scripts are limited to the existing isolated development reader.
     if private_briefing_endpoint:
-        briefing_anchor = '<script defer src="js/private-original-briefing.js?v=8-bounded-retain"></script>'
+        briefing_anchor = '<script defer src="js/private-original-briefing.js?v=9-display-freshness"></script>'
         if text.count(briefing_anchor) != 1: raise ValueError('DEV_BRIEFING_ANCHOR_CHANGED')
-        text = text.replace(briefing_anchor, briefing_anchor + '\n<script defer src="js/briefing-browser-v2.js?v=1"></script>\n<script defer src="js/briefing-host-v2.js?v=1"></script>', 1)
+        text = text.replace(briefing_anchor, briefing_anchor + '\n<script defer src="js/briefing-browser-v2.js?v=2-display-freshness"></script>\n<script defer src="js/briefing-host-v2.js?v=2-session-limit"></script>', 1)
     # Development OCR remains available from pinned local assets, but is requested
     # by dev_ocr.js only after explicit user-granted development access.
     text = text.replace(marker, '<script defer src="js/dev_ocr.js?v=2-lazy"></script>\n'+marker)

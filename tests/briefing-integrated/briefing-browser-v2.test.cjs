@@ -31,3 +31,60 @@ test('same-session transient refresh retains visible verified content, auth deni
  mode='AUTH_REQUIRED';await c.refresh();
  assert.equal(c.snapshot().report,null);
 });
+
+function uiClock(){
+ let at=now(),n=0;const tasks=new Map();
+ return {now:()=>at,setTimer:(fn,ms)=>{const id=++n;tasks.set(id,{fn,at:at+ms});return id},clearTimer:id=>tasks.delete(id),
+  shift:ms=>{at+=ms;for(const [id,x] of [...tasks])if(x.at<=at&&tasks.delete(id))x.fn();},tasks};
+}
+test('v2: 5-minute freshness, unchanged cache observation, hard deadline and old route read',async()=>{
+ const clock=uiClock(),cache=createSessionCache({now:clock.now});let calls=0,last;
+ const ports={scope:()=> 'session-a',request:async q=>{calls++;return response(q.id)},crypto:webcrypto,TextEncoder,cache,...clock,onChange:s=>last=s};
+ const a=createController(ports);await a.refresh();const verified=a.snapshot().lastVerifiedAt;a.destroy();
+ clock.shift(240000);const b=createController(ports);assert.equal((await b.refreshIfNeeded()).reused,true);
+ assert.equal(b.snapshot().lastVerifiedAt,verified);assert.equal(b.snapshot().displayUntil,verified+3600000);
+ clock.shift(60000);assert.equal(last.fresh,false);assert.equal(last.displayed,true);
+ clock.shift(3660000);assert.equal(last.report,null);assert.equal(last.error,'DISPLAY_EXPIRED');assert.equal(calls,1);
+ assert.equal((await b.refresh(regular.id)).ok,true);assert.equal(last.report.id,regular.id);
+ assert.equal(last.lastVerifiedAt,clock.now());assert.equal(last.displayUntil,clock.now()+3600000);
+ b.destroy();
+});
+test('v2: shorter authorization deadline clears an unattended mount',async()=>{
+ const clock=uiClock(),end=clock.now()+120000;let dom;
+ const {c}=setup(undefined,{...clock,sessionLeftMs:()=>end-clock.now(),onChange:s=>dom=s});
+ await c.refresh();assert.equal(dom.displayUntil,end);
+ clock.shift(120000);assert.equal(dom.report,null);assert.equal(dom.error,'SESSION_CHANGED');
+ assert.equal(dom.lastVerifiedAt,null);
+});
+test('v2 exact host keeps previous verified DOM only for confirmed transient exceptions and never on invalid payload',async()=>{
+ const vm=require('node:vm'),fs=require('node:fs');
+ const el=tag=>({tag,textContent:'',children:[],append(...x){this.children.push(...x)},replaceChildren(...x){this.children=x},setAttribute(){},addEventListener(){},removeEventListener(){}});
+ const doc={createElement:tag=>Object.assign(el(tag),{ownerDocument:doc}),addEventListener(){},removeEventListener(){}};const root=el('host');root.ownerDocument=doc;
+ let failure=null,rendered=0;
+ const ctx=vm.createContext({
+  Date:class extends Date{static now(){return now()}}, crypto:webcrypto,TextEncoder,setTimeout,clearTimeout,AbortController,addEventListener(){},
+  LS:()=> 'a'.repeat(64),MYINVEST_TRANSPORT_CONFIG:{privateBriefingsV2:true},MYInvestPrivateOriginalBriefing:{available:()=>true,clearSessionCache(){}},
+  MYInvestPrivateBriefingViewer:{render:(_d,body)=>{rendered++;return {...el('verified'),textContent:body}}},
+  DashboardTransport:{post:async(payload,opts)=>{
+   assert.equal(payload.action,'privateMorningBriefing');assert.equal(payload.schemaVersion,2);assert.equal(opts.waitForCooldown,false);
+   if(failure==='network')throw new TypeError('canary');
+   if(failure==='bad-json')return {status:200,ok:true,json:async()=>{throw new SyntaxError('canary')}};
+   if(failure==='forbidden')return {status:403,ok:false,json:async()=>({code:'RELAY_BUSY'})};
+   if(failure==='ambiguous')return {status:503,ok:false,json:async()=>({code:'PRIVATE_BRIEFING_READ_FAILED'})};
+   return {status:200,ok:true,json:async()=>response(payload.id)};
+  }}
+ });
+ for(const path of ['../../js/briefing-browser-v2.js','../../js/briefing-host-v2.js'])vm.runInContext(fs.readFileSync(require.resolve(path),'utf8'),ctx);
+ const m=ctx.MYInvestPrivateBriefingHost.mount(root);
+ const panel=()=>root.children[0].children[0];
+ assert.equal((await m.refresh()).ok,true);
+ failure='network';const transient=await m.refresh();assert.equal(transient.code,'RELAY_UPSTREAM_NETWORK');assert.equal(transient.retained,true);
+ assert.equal(rendered,1,'visual is reused');assert.equal(panel().children.at(-1).children[0].textContent,content);
+ assert.match(panel().children[4].textContent,/시장 관측 시각 미확인.*저장 기록.*최근 원문 대조.*표시 만료/);
+ for(const [name,code] of [['bad-json','INVALID_RESPONSE'],['forbidden','AUTH_REQUIRED'],['ambiguous','PRIVATE_BRIEFING_READ_FAILED']]){
+  failure=null;await m.refresh();failure=name;
+  assert.equal((await m.refresh()).code,code);
+  assert.equal(panel().children.at(-1).children.length,0);assert.equal(panel().children[4].textContent,'');
+ }
+ m.destroy();
+});

@@ -25,10 +25,122 @@ function createSessionCache({now=Date.now,ttlMs=300000}={}){
  function reject(s,ticket){if(bound===s&&ticket===epoch)clear();}
  return Object.freeze({get,begin,commit,reject,clear});
 }
-function createController({scope,request,crypto,TextEncoder,now=Date.now,deadlineMs=25000,cache=null,onChange=()=>{}}){if(typeof scope!=='function'||typeof request!=='function'||!crypto?.subtle||!TextEncoder||!Number.isFinite(deadlineMs)||deadlineMs<=0||deadlineMs>25000)throw err('PORTS_REQUIRED');let generation=0,active=null,bound=null,closed=false,state={records:[],latestId:null,report:null,loading:false,error:null};function publish(next){state=next;onChange(snapshot());}function snapshot(){return JSON.parse(JSON.stringify(state));}function clear(code=null,preserveCache=false){generation++;active?.abort();active=null;bound=null;if(!preserveCache)cache?.clear();publish({records:[],latestId:null,report:null,loading:false,error:code});}function checkScope(){const s=scope();if(!s||typeof s!=='string'||(bound!==null&&s!==bound)){clear('SESSION_CHANGED');return null;}return s;}
- async function refresh(id,{reuse=false}={}){if(closed)return {ok:false,code:'CLOSED'};const s=checkScope();if(!s)return {ok:false,code:'SESSION_CHANGED'};bound=s;const mode=id===undefined?'latest':'id';if(reuse&&!active){const saved=cache?.get(s,id);if(saved&&scope()===s){publish({...saved,loading:false,error:null});return {ok:true,reused:true};}}if(mode==='id'&&!state.records.some(r=>r.id===id))return {ok:false,code:'NOT_FOUND'};active?.abort();const controller=new AbortController();active=controller;const ticket=++generation,cacheTicket=cache?.begin(s),previous=state.report&&mode==='latest'?state:null;publish({...state,report:previous?.report??null,loading:true,error:null});const current=()=>!closed&&ticket===generation&&scope()===s&&!controller.signal.aborted;let timer,abortListener;try{const cancelled=new Promise((_,reject)=>{abortListener=()=>reject(err('READ_CANCELLED'));controller.signal.addEventListener('abort',abortListener,{once:true});});const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>{reject(err('READ_TIMEOUT'));controller.abort();},deadlineMs);});const work=async()=>{const data=await request({schemaVersion:2,mode,...(id===undefined?{}:{id})},{signal:controller.signal});if(!current())throw err('SESSION_CHANGED');const next=validate(data,mode,id,now());if(next.report){const bytes=new TextEncoder().encode(next.report.content);const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');if(bytes.length!==next.report.utf8Bytes||hash!==next.report.sha256)throw err('INTEGRITY_FAILED');}return next;};const next=await Promise.race([work(),timeout,cancelled]);if(!current())throw err('SESSION_CHANGED');cache?.commit(s,cacheTicket,next);publish({...next,loading:false,error:null});return {ok:true};}catch(e){const code=e?.code||'READ_FAILED';if(ticket===generation){cache?.reject(s,cacheTicket);if(scope()!==s)clear('SESSION_CHANGED');else if(previous&&['READ_FAILED','READ_TIMEOUT','READ_COOLDOWN','RELAY_BUSY','RELAY_RATE_LIMIT','RELAY_UPSTREAM_NETWORK'].includes(code))publish({...previous,loading:false,error:code});else publish({records:[],latestId:null,report:null,loading:false,error:code});}return {ok:false,code};}finally{clearTimeout(timer);controller.signal.removeEventListener('abort',abortListener);if(active===controller)active=null;}}
- return {refresh,refreshIfNeeded:id=>refresh(id,{reuse:true}),snapshot:()=>{if(bound!==null&&!checkScope())return snapshot();return snapshot();},invalidate:()=>clear('SESSION_CHANGED'),destroy:()=>{const keep=bound!==null&&scope()===bound;closed=true;clear(null,keep);}};}
-function mount(host,ports,{renderOriginal}={}){if(!host?.ownerDocument||typeof renderOriginal!=='function')throw err('PORTS_REQUIRED');const d=host.ownerDocument,node=(tag,t)=>{const n=d.createElement(tag);if(t!==undefined)n.textContent=t;return n};const panel=node('section'),title=node('h3','AI 뉴스·투자전략 원문'),button=node('button','최신 저장 원문 새로고침'),choose=node('select'),status=node('p'),body=node('article');button.type='button';choose.setAttribute('aria-label','정기·수시 브리핑 선택');status.setAttribute('role','status');panel.append(title,button,choose,status,body);host.replaceChildren(panel);const controller=createController({...ports,onChange:s=>{choose.replaceChildren();for(const r of s.records){const opt=node('option',`${r.date} · ${r.kind==='regular'?'정기 07:00 (생성시각 미확인)':(r.kind==='intraday'?'장중':'미국장 전')+' '+new Date(r.generatedAt).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul'})}`);opt.value=r.id;choose.append(opt);}choose.value=s.report?.id||'';choose.disabled=s.loading||!s.records.length;button.disabled=s.loading;body.replaceChildren();status.textContent=s.loading?(s.report?'기존 검증본 표시 · 최신 확인 중…':'비공개 원문 확인 중…'):s.error?(s.report?'최신 조회 실패 · 기존 검증본 표시 · ':'원문 조회 실패 · ')+s.error:s.report?'SHA-256 대조 완료 · 읽기 전용':'검증된 원문 없음';if(s.report){try{body.replaceChildren(renderOriginal(d,s.report.content));}catch{body.append(node('pre',s.report.content));}}}});button.addEventListener('click',()=>void controller.refresh());choose.addEventListener('change',()=>void controller.refresh(choose.value));return {...controller,destroy(){controller.destroy();host.replaceChildren();}};}
+const FRESH_MS=300000,DISPLAY_MS=3600000;
+const transient=new Set(['READ_TIMEOUT','READ_QUEUE_FULL','READ_COOLDOWN','RELAY_BUSY','RELAY_RATE_LIMIT','RELAY_UPSTREAM_NETWORK','PRIVATE_BRIEFING_TIMEOUT']);
+function createController({scope,request,crypto,TextEncoder,now=Date.now,deadlineMs=25000,cache=null,
+ sessionLeftMs=()=>Infinity,setTimer=setTimeout,clearTimer=clearTimeout,onChange=()=>{}}){
+ if(typeof scope!=='function'||typeof request!=='function'||!crypto?.subtle||!TextEncoder||!Number.isFinite(deadlineMs)||deadlineMs<=0||deadlineMs>25000)throw err('PORTS_REQUIRED');
+ const empty=(error=null)=>({records:[],latestId:null,report:null,loading:false,error,lastVerifiedAt:null});
+ const clone=x=>JSON.parse(JSON.stringify(x));
+ let generation=0,active=null,bound=null,closed=false,state=empty(),displayTimer=null;
+ const displayable=(s,t)=>!!s.report&&Number.isFinite(s.lastVerifiedAt)&&t>=s.lastVerifiedAt&&t<s.lastVerifiedAt+DISPLAY_MS;
+ function view(t=now()){
+  const displayUntil=state.report?Math.min(state.lastVerifiedAt+DISPLAY_MS,t+sessionLeftMs()):null;
+  const displayed=displayable(state,t),fresh=displayed&&!state.loading&&!state.error&&t-state.lastVerifiedAt<FRESH_MS;
+  return clone({...state,report:displayed?state.report:null,displayed,fresh,displayUntil:displayed?displayUntil:null,latest:fresh&&state.report.id===state.latestId});
+ }
+ function stopDisplayTimer(){if(displayTimer!==null){clearTimer(displayTimer);displayTimer=null;}}
+ function armDisplay(){
+  stopDisplayTimer();if(!state.report)return;
+  const t=now(),freshUntil=state.lastVerifiedAt+FRESH_MS;
+  const delay=Math.min(state.lastVerifiedAt+DISPLAY_MS-t,freshUntil>t?freshUntil-t:Infinity,sessionLeftMs());
+  if(Number.isFinite(delay)){displayTimer=setTimer(observeTime,Math.max(1,delay));displayTimer?.unref?.();}
+ }
+ function publish(next){state=next;armDisplay();onChange(view());}
+ function clear(code=null,preserveCache=false){generation++;active?.abort();active=null;bound=null;if(!preserveCache)cache?.clear();publish(empty(code));}
+ function checkScope(){const s=scope();if(!s||typeof s!=='string'||sessionLeftMs()<=0||(bound!==null&&s!==bound)){clear('SESSION_CHANGED');return null;}return s;}
+ function observeTime(){
+  if(closed||!state.report)return;
+  if(!checkScope())return;
+  if(!displayable(state,now()))publish({...state,report:null,error:state.error||(!state.loading?'DISPLAY_EXPIRED':null)});
+  else{armDisplay();onChange(view());}
+ }
+ async function refresh(id,{reuse=false}={}){
+  if(closed)return {ok:false,code:'CLOSED'};
+  const s=checkScope();if(!s)return {ok:false,code:'SESSION_CHANGED'};bound=s;
+  if(state.report&&!displayable(state,now()))observeTime();
+  const mode=id===undefined?'latest':'id';
+  if(reuse&&!active){
+   const saved=cache?.get(s,id);
+   if(saved&&scope()===s&&(!saved.report||displayable(saved,now()))){publish({...saved,loading:false,error:null});return {ok:true,reused:true};}
+  }
+  if(mode==='id'&&!state.records.some(r=>r.id===id))return {ok:false,code:'NOT_FOUND'};
+  active?.abort();
+  const controller=new AbortController();active=controller;
+  const ticket=++generation,cacheTicket=cache?.begin(s);
+  const previous=mode==='latest'&&state.report?.id===state.latestId&&displayable(state,now())?state:null;
+  publish({...state,report:previous?.report??null,loading:true,error:null});
+  const current=()=>!closed&&ticket===generation&&scope()===s&&sessionLeftMs()>0&&!controller.signal.aborted;
+  let timer,abortListener;
+  const execute=async()=>{
+   try{
+    const cancelled=new Promise((_,reject)=>{abortListener=()=>reject(err('READ_CANCELLED'));controller.signal.addEventListener('abort',abortListener,{once:true});});
+    const timeout=new Promise((_,reject)=>{timer=setTimer(()=>{reject(err('READ_TIMEOUT'));controller.abort();},deadlineMs);});
+    const work=async()=>{
+     const data=await request({schemaVersion:2,mode,...(id===undefined?{}:{id})},{signal:controller.signal});
+     if(!current())throw err('SESSION_CHANGED');
+     const next=validate(data,mode,id,now());
+     if(next.report){
+      const bytes=new TextEncoder().encode(next.report.content),hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+      if(bytes.length!==next.report.utf8Bytes||hash!==next.report.sha256)throw err('INTEGRITY_FAILED');
+     }
+     return next;
+    };
+    const next=await Promise.race([work(),timeout,cancelled]);if(!current())throw err('SESSION_CHANGED');
+    const verified={...next,lastVerifiedAt:next.report?now():null};
+    cache?.commit(s,cacheTicket,verified);publish({...verified,loading:false,error:null});return {ok:true};
+   }catch(e){
+    const code=e?.code||'READ_FAILED';
+    if(ticket===generation){
+     cache?.reject(s,cacheTicket);
+     if(scope()!==s||sessionLeftMs()<=0)clear('SESSION_CHANGED');
+     else if(previous&&displayable(previous,now())&&state.report===previous.report&&transient.has(code)){
+      publish({...previous,loading:false,error:code});return {ok:false,code,retained:true};
+     }else publish(empty(code));
+    }
+    return {ok:false,code};
+   }finally{clearTimer(timer);controller.signal.removeEventListener('abort',abortListener);if(active===controller)active=null;}
+  };
+  return execute();
+ }
+ return {refresh,refreshIfNeeded:id=>refresh(id,{reuse:true}),observeTime,snapshot:()=>{
+  if(bound!==null&&!checkScope())return view();
+  if(state.report&&!displayable(state,now()))observeTime();
+  return view();
+ },invalidate:()=>clear('SESSION_CHANGED'),destroy:()=>{const keep=bound!==null&&scope()===bound;closed=true;clear(null,keep);}};
+}
+function mount(host,ports,{renderOriginal}={}){
+ if(!host?.ownerDocument||typeof renderOriginal!=='function')throw err('PORTS_REQUIRED');
+ const d=host.ownerDocument,node=(tag,t)=>{const n=d.createElement(tag);if(t!==undefined)n.textContent=t;return n};
+ const panel=node('section'),title=node('h3','AI 뉴스·투자전략 원문'),button=node('button','최신 저장 원문 새로고침'),
+  choose=node('select'),status=node('p'),meta=node('p'),body=node('article');
+ const fmt=t=>new Date(t).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+' KST';
+ let rendered=null;
+ button.type='button';choose.setAttribute('aria-label','정기·수시 브리핑 선택');status.setAttribute('role','status');
+ panel.append(title,button,choose,status,meta,body);host.replaceChildren(panel);
+ const controller=createController({...ports,onChange:s=>{
+  choose.replaceChildren();
+  for(const r of s.records){
+   const opt=node('option',`${r.date} · ${r.kind==='regular'?'정기 07:00 (생성시각 미확인)':(r.kind==='intraday'?'장중':'미국장 전')+' '+new Date(r.generatedAt).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul'})}`);
+   opt.value=r.id;choose.append(opt);
+  }
+  choose.value=s.report?.id||'';choose.disabled=s.loading||!s.records.length;button.disabled=s.loading;
+  status.textContent=s.loading?(s.report?'기존 검증본 표시 · 최신 확인 중…':'비공개 원문 확인 중…'):
+    s.error==='DISPLAY_EXPIRED'?'원문 표시 시간이 만료됐습니다. 보관 날짜를 선택하거나 최신 저장 원문을 새로고침하세요.':
+    s.error?(s.report?'최신 조회 실패 · 기존 검증본 표시 · 최신 확인 아님 · ':'원문 조회 실패 · ')+s.error:
+    s.report?(s.fresh?'SHA-256 대조 완료 · 읽기 전용':'기존 검증 원문 · 최신 확인 아님'):'검증된 원문 없음';
+  const r=s.report;
+  if(!r){meta.textContent='';if(rendered!==null){body.replaceChildren();rendered=null;}return;}
+  meta.textContent='브리핑 날짜 '+r.date+' · 생성 시각 '+(r.generatedAt?fmt(r.generatedAt):'미확인')+
+   ' · 시장 관측 시각 미확인 · 저장 기록 '+fmt(r.savedAt)+' · 최근 원문 대조 '+fmt(s.lastVerifiedAt)+
+   ' · 표시 만료 '+fmt(s.displayUntil)+' (세션 종료 시 즉시 제거)';
+  const key=r.id+'|'+r.sha256;
+  if(key!==rendered){rendered=key;try{body.replaceChildren(renderOriginal(d,r.content));}catch{body.replaceChildren(node('pre',r.content));}}
+ }});
+ button.addEventListener('click',()=>void controller.refresh());choose.addEventListener('change',()=>void controller.refresh(choose.value));
+ root.addEventListener?.('focus',controller.observeTime);d.addEventListener?.('visibilitychange',controller.observeTime);
+ return {...controller,destroy(){root.removeEventListener?.('focus',controller.observeTime);d.removeEventListener?.('visibilitychange',controller.observeTime);controller.destroy();host.replaceChildren();}};
+}
 const api={createController,createSessionCache,validate,mount};
 if(typeof module==='object'&&module.exports)module.exports=api;else root.MYInvestPrivateBriefingV2=Object.freeze(api);
 })(typeof globalThis!=='undefined'?globalThis:this);
