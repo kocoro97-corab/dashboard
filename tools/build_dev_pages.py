@@ -88,7 +88,7 @@ def build(output, root=ROOT, relay_endpoint=None, *, use_public_config=True, pub
     text = text.replace(marker, '<script defer src="js/dev_ocr.js?v=2-lazy"></script>\n'+marker)
     # Only the isolated development artifact receives the optional manual strategy
     # comparator. Production index.html, NEWS/PR#8 and live endpoints stay untouched.
-    strategy_anchor = '<script defer src="js/page-strategy.js?v=11-conditional-retain"></script>'
+    strategy_anchor = '<script defer src="js/page-strategy.js?v=12-verified-close-context"></script>'
     if text.count(strategy_anchor) != 1:
         raise ValueError('DEV_STRATEGY_ANCHOR_CHANGED')
     strategy_optional_modules = (
