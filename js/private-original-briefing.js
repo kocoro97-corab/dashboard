@@ -43,7 +43,7 @@ const publicationDay=ms=>new Date(ms+2*60*60*1000).toISOString().slice(0,10);
 // lifetime as the dev session token) so a reload shows it at once. Bound to a SHA-256 of the
 // token, endpoints and KST publication day; body re-verified by SHA-256 before display.
 // Removed on logout/session end/token change; a reload (pagehide) keeps it; tab close drops it.
-const RESTORE_KEY='myinvest_v2_dev:private-briefing-restore-v1';let restoreTried=null;
+const RESTORE_KEY='myinvest_v2_dev:private-briefing-restore-v1';let restoreTried=null;let restoreBusy=false;
 const restoreStore=()=>{try{return root.MYINVEST_TRANSPORT_CONFIG?.devSession===true?root.sessionStorage:null}catch{return null}};
 function dropRestore(){try{restoreStore()?.removeItem(RESTORE_KEY)}catch{}}
 async function digestHex(text){const h=await root.crypto.subtle.digest('SHA-256',new root.TextEncoder().encode(text));return Array.from(new Uint8Array(h),x=>x.toString(16).padStart(2,'0')).join('')}
@@ -72,6 +72,9 @@ async function restoreLatest(token){
  }catch{dropRestore();return false}
 }
 const restoreStats={attempts:0,hits:0,ms:null};
+function verifiedSession(){return new Promise(resolve=>{let done=false;const finish=()=>{if(done)return;done=true;root.removeEventListener?.('myinvest:development-session',check);root.clearTimeout(t);resolve()};
+ const check=()=>{const st=root.DevelopmentSession?.getStatus?.().state;if(st==='VERIFIED'||root.MYINVEST_SESSION_PROVISIONAL!==true||['SIGNED_OUT','ENDED','PASSWORD_CHANGE_REQUIRED'].includes(st))finish()};
+ const t=root.setTimeout(finish,30000);root.addEventListener?.('myinvest:development-session',check);check()})}
 function clearMemory(){shared.clear();sharedDates=[];preferredDate=null;latestCheck=null;sharedScope=null;for(const invalidate of mounted)invalidate()}
 function clearSessionCache(){dropRestore();clearMemory()}
 function authorizedToken(token){return available()&&typeof token==='string'&&/^[a-f0-9]{64}$/i.test(token)&&!(typeof root.sessionLeftMs==='function'&&root.sessionLeftMs()<=0)}
@@ -215,11 +218,15 @@ function mount(host){
  }
  function refresh(date,{reuse=false}={}){
    if(closed)return Promise.resolve(null);
+   // A provisional (not yet server-verified) reload never displays a private original.
+   if(root.MYINVEST_SESSION_PROVISIONAL===true&&root.DevelopmentSession?.getStatus?.().state!=='VERIFIED')return verifiedSession().then(()=>refresh(date,{reuse}));
    // One restore attempt per page load, only before any live state exists in this page.
+   // Concurrent callers (e.g. several waiting for VERIFIED) wait for the one attempt in flight.
+   if(restoreBusy&&restoreTried)return restoreTried.then(()=>refresh(date,{reuse}));
    if(!restoreTried&&available()&&authorizedToken(sessionToken())){
      if(!preferredDate&&!shared.size&&restoreStore()?.getItem?.(RESTORE_KEY)){
        const t0=clock();restoreStats.attempts++;
-       restoreTried=restoreLatest(sessionToken()).finally(()=>{restoreStats.ms=elapsed(t0)});
+       restoreBusy=true;restoreTried=restoreLatest(sessionToken()).finally(()=>{restoreBusy=false;restoreStats.ms=elapsed(t0)});
        return restoreTried.then(()=>refresh(date,{reuse}));
      }
      restoreTried=Promise.resolve(false);

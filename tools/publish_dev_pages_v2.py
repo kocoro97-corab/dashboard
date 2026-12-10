@@ -26,6 +26,18 @@ DERIVED = {INDEX, META, MANIFEST}
 AUTHOR = {'GIT_AUTHOR_NAME': 'MY INVEST development release', 'GIT_AUTHOR_EMAIL': 'development@users.noreply.github.com',
           'GIT_COMMITTER_NAME': 'MY INVEST development release', 'GIT_COMMITTER_EMAIL': 'development@users.noreply.github.com'}
 SHA = re.compile(r'^[0-9a-f]{40}$')
+SESSION_MARKER = 'const SESSION_MS=300000;   // 5분. 절대 시각 기준이라 화면 꺼짐·백그라운드에서도 정확히 만료'
+
+
+def dev_auth(data):
+    # Same transform as tools/build_dev_pages.py (relay build): close GAS URLs, 1h dev session.
+    text = re.sub(r'const (DEFAULT_GAS_URL|LEGACY_GAS_URL)="[^"]*";', r'const \1="";', data.decode('utf-8'))
+    if text.count(SESSION_MARKER) != 1:
+        raise Stop('DEV_SESSION_DURATION_MARKER_CHANGED')
+    return text.replace(SESSION_MARKER, 'const SESSION_MS=3600000; // Development-only: one hour of user inactivity; background checks do not reset it.').encode('utf-8')
+
+
+TRANSFORMS = {'js/auth.js': dev_auth}
 
 
 class Stop(Exception):
@@ -93,6 +105,19 @@ def plan(pages, source, commit, base, remote_head):
         if path in DERIVED:
             continue
         published = blob(pages, base, path)
+        if path in TRANSFORMS:
+            before, after = blob(source, old, path), blob(source, commit, path)
+            try:
+                derived_before = TRANSFORMS[path](before) if before is not None else None
+            except Stop:
+                derived_before = None  # not a build-derived file: keep the published bytes
+            if derived_before is not None and after is not None and derived_before == published:
+                new = TRANSFORMS[path](after)
+                if new != published:
+                    replace[path] = new
+                continue
+            preserve.append(path)
+            continue
         if blob(source, old, path) == published:
             new = blob(source, commit, path)
             if new is None:

@@ -119,3 +119,15 @@ class PublishDevPagesTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class DevAuthTransformTest(unittest.TestCase):
+    def test_build_derived_auth_follows_source_and_custom_stays(self):
+        m = tool.SESSION_MARKER
+        old = ('const DEFAULT_GAS_URL="https://x";\n' + m + '\nA').encode()
+        new = ('const DEFAULT_GAS_URL="https://x";\n' + m + '\nB').encode()
+        self.assertEqual(tool.dev_auth(new).decode().count('const DEFAULT_GAS_URL="";'), 1)
+        self.assertIn('SESSION_MS=3600000', tool.dev_auth(new).decode())
+        with self.assertRaises(tool.Stop):
+            tool.dev_auth(b'no marker')
+        self.assertNotEqual(tool.dev_auth(old), tool.dev_auth(new))
