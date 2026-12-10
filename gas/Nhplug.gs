@@ -205,85 +205,179 @@ function nhFutObserved_(requestCode,quote) {
   return at;
 }
 
-// ---------- Public futures shared cache (phase 1, approved 2026-12-11) ----------
+// ---------- Public futures shared cache (phase 1, approved 2026-12-11; revised after GPT review) ----------
 // Holds only the public A01/A06 quote. Never account, holding, user or token data.
-// The key is the contract code; each entry also carries the KST session, expiry and
-// observation, and is re-validated on every read so an old quote is never served as live.
-const NH_FUT_CACHE_V2={LIVE_SECONDS:12,IDLE_SECONDS:60,FINAL_SECONDS:1800,FLIGHT_SECONDS:8,FLIGHT_WAIT_MS:3000,FLIGHT_POLL_MS:250};
-// KST sessions: regular 08:45-15:45 on weekdays, night 18:00-06:00 (weekday start).
-// Exchange holidays have no calendar here; an A06 quote with no trade in the open
-// session is treated as idle (holiday or halt) and kept 60 s, never as a final close.
-function nhFutSession_(ms){
-  const k=new Date(ms+9*3600000),dow=k.getUTCDay(),min=k.getUTCHours()*60+k.getUTCMinutes();
-  const at=(off,minutes)=>Date.UTC(k.getUTCFullYear(),k.getUTCMonth(),k.getUTCDate()+off,0,minutes)-9*3600000;
-  const ymd=t=>new Date(t+9*3600000).toISOString().slice(0,10).replace(/-/g,''),weekday=d=>d>=1&&d<=5;
-  if(weekday(dow)&&min>=525&&min<945)return {kind:'DAY',id:'D'+ymd(at(0,0)),startAt:at(0,525),endAt:at(0,945)};
-  if(weekday(dow)&&min>=1080)return {kind:'NIGHT',id:'N'+ymd(at(0,0)),startAt:at(0,1080),endAt:at(1,360)};
-  if(weekday((dow+6)%7)&&min<360)return {kind:'NIGHT',id:'N'+ymd(at(-1,0)),startAt:at(-1,1080),endAt:at(0,360)};
-  for(let off=0;off<5;off++){
-    const d=(dow+off)%7;if(!weekday(d))continue;
-    for(const m of [525,1080]){const open=at(off,m);if(open>ms)return {kind:'CLOSED',id:'C'+open,startAt:null,endAt:open}}
+// Two entries per contract code: a short-lived entry for every session state and a
+// separate verified-close entry. The clock alone never makes a quote final: only an A06
+// quote whose verified trade time lies inside the session that just ended, read at least
+// two minutes after that session closed, is kept as a close. Every read re-validates
+// contract code, request code, expiry, session and observation.
+const NH_FUT_CACHE_V3={LIVE_OBSERVED_SECONDS:12,LIVE_UNOBSERVED_SECONDS:10,IDLE_SECONDS:60,UNCONFIRMED_SECONDS:60,
+  FINAL_REVALIDATE_MS:1800000,FINAL_MAX_SECONDS:21600,FINAL_GRACE_MS:120000,IDLE_AFTER_OPEN_MS:600000,
+  FLIGHT_SECONDS:8,FLIGHT_WAIT_MS:3000,FLIGHT_POLL_MS:250,STATS_SECONDS:21600};
+// KST sessions: regular 08:45-15:45 and night 18:00-06:00, both starting on weekdays.
+// There is no exchange holiday calendar; holidays surface as sessions without trades.
+function nhFutSessions_(ms){
+  const k=new Date(ms+9*3600000),list=[];
+  for(let off=-4;off<=4;off++){
+    const base=Date.UTC(k.getUTCFullYear(),k.getUTCMonth(),k.getUTCDate()+off)-9*3600000,day=new Date(base+9*3600000),dow=day.getUTCDay();
+    if(dow<1||dow>5)continue;
+    const ymd=day.toISOString().slice(0,10).replace(/-/g,'');
+    list.push({kind:'DAY',id:'D'+ymd,startAt:base+525*60000,endAt:base+945*60000});
+    list.push({kind:'NIGHT',id:'N'+ymd,startAt:base+1080*60000,endAt:base+1800*60000});
   }
-  return {kind:'CLOSED',id:'C?',startAt:null,endAt:ms+NH_FUT_CACHE_V2.FINAL_SECONDS*1000};
+  return list;
 }
-function createNhFutureCacheV2_(deps){
-  const C=NH_FUT_CACHE_V2;
+function nhFutSession_(ms){
+  const list=nhFutSessions_(ms),current=list.filter(x=>x.startAt<=ms&&ms<x.endAt)[0];
+  if(current)return current;
+  const prev=list.filter(x=>x.endAt<=ms).sort((a,b)=>b.endAt-a.endAt)[0]||null;
+  const next=list.filter(x=>x.startAt>ms).sort((a,b)=>a.startAt-b.startAt)[0];
+  return {kind:'CLOSED',id:'C'+next.startAt,startAt:prev?prev.endAt:null,endAt:next.startAt,prev:prev};
+}
+function createNhFutureCacheV3_(deps){
+  const C=NH_FUT_CACHE_V3;
   const safe=(fn,fallback)=>{try{return fn()}catch(e){return fallback}};
   const today=ms=>new Date(ms+9*3600000).toISOString().slice(0,10).replace(/-/g,'');
-  function ttlSeconds(session,q,now){
-    if(session.kind==='CLOSED')return Math.max(1,Math.min(C.FINAL_SECONDS,Math.floor((session.endAt-now)/1000)));
-    const idle=Number.isSafeInteger(q.observedAt)&&q.observedAt<session.startAt&&now-session.startAt>600000;
-    return Math.max(1,Math.min(idle?C.IDLE_SECONDS:C.LIVE_SECONDS,Math.floor((session.endAt-now)/1000)));
+  const observed=q=>q&&Number.isSafeInteger(q.observedAt)&&q.observedAt>0?q.observedAt:null;
+  const cap=(seconds,session,now)=>Math.max(1,Math.min(seconds,Math.floor((session.endAt-now)/1000)));
+  // Reuse class of a freshly read quote. fetchStartedAt, not the finish time, decides a close.
+  function classify(q,session,fetchStartedAt,now){
+    const obs=observed(q);
+    if(session.kind!=='CLOSED'){
+      if(obs!==null&&obs>=session.startAt)return {cls:'LIVE_OBSERVED',ttl:cap(C.LIVE_OBSERVED_SECONDS,session,now)};
+      if(obs!==null&&now-session.startAt>C.IDLE_AFTER_OPEN_MS)return {cls:'LIVE_IDLE',ttl:cap(C.IDLE_SECONDS,session,now)};
+      return {cls:'LIVE_UNOBSERVED',ttl:cap(C.LIVE_UNOBSERVED_SECONDS,session,now)};
+    }
+    const prev=session.prev;
+    if(obs!==null&&prev&&obs>=prev.startAt&&obs<=prev.endAt&&fetchStartedAt>=prev.endAt+C.FINAL_GRACE_MS)
+      return {cls:'CLOSED_FINAL',final:true,closes:prev.id,ttl:cap(C.FINAL_MAX_SECONDS,session,now)};
+    return {cls:'CLOSED_UNCONFIRMED',ttl:cap(C.UNCONFIRMED_SECONDS,session,now)};
   }
-  function valid(entry,code,session,now){
-    const q=entry&&entry.q;
-    return !!(q&&entry.v===2&&entry.code===code&&q.code===code&&q.requestCode==='K'+code&&q.contractVerified===true&&
+  function valid(entry,code,session,now,final){
+    const q=entry&&entry.q,obs=observed(q);
+    if(!(q&&entry.v===3&&entry.code===code&&q.code===code&&q.requestCode==='K'+code&&q.contractVerified===true&&
       entry.session===session.id&&entry.expiry===q.expiry&&/^\d{8}$/.test(q.expiry)&&q.expiry>=today(now)&&
       Number.isSafeInteger(entry.cachedAt)&&entry.cachedAt<=now+5000&&now<entry.until&&
-      (q.observedAt==null||Number.isSafeInteger(q.observedAt)&&q.observedAt<=entry.cachedAt+300000));
+      (q.observedAt==null||obs!==null&&obs<=entry.cachedAt+300000)))return false;
+    if(!final)return entry.final!==true;
+    const prev=session.prev;
+    return entry.final===true&&session.kind==='CLOSED'&&!!prev&&entry.closes===prev.id&&obs!==null&&obs>=prev.startAt&&obs<=prev.endAt&&
+      Number.isSafeInteger(entry.revalidateAt);
   }
-  function load(cache,key,code,session,now){
+  function load(cache,key,code,session,now,final){
     if(!cache)return null;
     const raw=safe(()=>cache.get(key),null);if(typeof raw!=='string'||!raw)return null;
-    const entry=safe(()=>JSON.parse(raw),null);return valid(entry,code,session,now)?entry:null;
+    const entry=safe(()=>JSON.parse(raw),null);return valid(entry,code,session,now,final)?entry:null;
   }
   function out(entry,state,now){
-    return Object.assign({},entry.q,{sharedCache:{state:state,ageMs:Math.max(0,now-entry.cachedAt),session:entry.kind,final:entry.kind==='CLOSED'}});
+    return Object.assign({},entry.q,{sharedCache:{state:state,ageMs:Math.max(0,now-entry.cachedAt),cls:entry.cls,final:entry.final===true}});
   }
-  function read(prefix,fetchFresh){
-    const code=deps.code(prefix),key='nhq_shared_v2_'+code,flight='nhq_flight_v2_'+code;
+  // Call-count meter: misses only, so hits stay a single cache read. Not atomic: a lower bound.
+  function count(cache,now,fields){
+    if(!cache)return;
+    safe(()=>{
+      const key='nhq_stats_v3_'+new Date(now+9*3600000).toISOString().slice(0,13).replace(/[-T]/g,'');
+      const v=safe(()=>JSON.parse(cache.get(key)||'{}'),{})||{};
+      Object.keys(fields).forEach(f=>{v[f]=(Number(v[f])||0)+fields[f]});
+      cache.put(key,JSON.stringify(v),C.STATS_SECONDS);
+    });
+  }
+  function fetchOnce(prefix,code,fresh){
+    const startedAt=deps.now(),startSession=nhFutSession_(startedAt);
+    const q=fresh(prefix,code);
+    const now=deps.now();
+    return {q:q,startedAt:startedAt,startSession:startSession,session:nhFutSession_(now),now:now,codeNow:deps.code(prefix)};
+  }
+  function read(prefix,fresh){
+    let code=deps.code(prefix),now=deps.now(),session=nhFutSession_(now);
     const cache=safe(()=>deps.cache(),null);
-    let now=deps.now(),session=nhFutSession_(now),hit=load(cache,key,code,session,now);
-    if(hit)return out(hit,'HIT',now);
-    // Single flight: a request that finds another one fetching waits briefly for its result.
-    if(cache&&safe(()=>cache.get(flight),null)){
-      for(let waited=0;waited<C.FLIGHT_WAIT_MS;waited+=C.FLIGHT_POLL_MS){
-        safe(()=>deps.sleep(C.FLIGHT_POLL_MS));now=deps.now();session=nhFutSession_(now);
-        hit=load(cache,key,code,session,now);if(hit)return out(hit,'SHARED',now);
-        if(!safe(()=>cache.get(flight),null))break;
+    const keys=c=>({short:'nhq_shared_v3_'+c,final:'nhq_final_v3_'+c,flight:'nhq_flight_v3_'+c});
+    let k=keys(code);
+    // 1. A verified close of the session that just ended is reused first.
+    let close=session.kind==='CLOSED'?load(cache,k.final,code,session,now,true):null;
+    if(close&&(now<close.revalidateAt||safe(()=>cache.get(k.flight),null)))return out(close,'FINAL',now);
+    if(!close){
+      const hit=load(cache,k.short,code,session,now,false);if(hit)return out(hit,'HIT',now);
+      // 2. Single flight: wait briefly for another execution that is already reading.
+      if(cache&&safe(()=>cache.get(k.flight),null)){
+        for(let waited=0;waited<C.FLIGHT_WAIT_MS;waited+=C.FLIGHT_POLL_MS){
+          safe(()=>deps.sleep(C.FLIGHT_POLL_MS));now=deps.now();session=nhFutSession_(now);
+          const fin=session.kind==='CLOSED'?load(cache,k.final,code,session,now,true):null;
+          if(fin){count(cache,now,{shared:1});return out(fin,'SHARED',now)}
+          const got=load(cache,k.short,code,session,now,false);
+          if(got){count(cache,now,{shared:1});return out(got,'SHARED',now)}
+          if(!safe(()=>cache.get(k.flight),null))break;
+        }
       }
     }
-    if(cache)safe(()=>cache.put(flight,'1',C.FLIGHT_SECONDS));
-    let q;
-    try{q=fetchFresh(prefix)}finally{if(cache)safe(()=>cache.remove(flight))}
-    now=deps.now();session=nhFutSession_(now);
-    const ttl=ttlSeconds(session,q,now);
-    const entry={v:2,q:q,code:code,expiry:q.expiry,session:session.id,kind:session.kind,cachedAt:now,until:now+ttl*1000};
-    // A contract that rolled or failed validation while fetching is returned once but never shared.
-    if(cache&&valid(entry,code,session,now)&&deps.code(prefix)===code)safe(()=>cache.put(key,JSON.stringify(entry),ttl));
+    // 3. Upstream read. The marker is advisory only (CacheService has no compare-and-set).
+    if(cache)safe(()=>cache.put(k.flight,'1',C.FLIGHT_SECONDS));
+    let r;
+    try{
+      r=fetchOnce(prefix,code,fresh);
+      count(cache,r.now,{miss:1,['nh'+prefix]:1});
+      if(r.codeNow!==code){
+        // The month rolled during the read: the old contract's result is discarded, never returned.
+        count(cache,r.now,{rolled:1});
+        if(cache)safe(()=>cache.remove(k.flight));
+        code=r.codeNow;k=keys(code);if(cache)safe(()=>cache.put(k.flight,'1',C.FLIGHT_SECONDS));
+        r=fetchOnce(prefix,code,fresh);count(cache,r.now,{miss:1,['nh'+prefix]:1});
+        if(r.codeNow!==code)throw nhFailure_('NH_CONTRACT');
+      }
+      if(!r.q||r.q.code!==code||r.q.requestCode!=='K'+code)throw nhFailure_('NH_CONTRACT_CODE');
+    }catch(e){
+      if(cache)safe(()=>cache.remove(k.flight));
+      count(cache,deps.now(),{error:1});
+      if(close){count(cache,deps.now(),{finalOnError:1});return out(close,'FINAL',deps.now())}
+      throw e;
+    }
+    if(cache)safe(()=>cache.remove(k.flight));
+    now=r.now;session=r.session;
+    const c=classify(r.q,session,r.startedAt,now);
+    const entry={v:3,q:r.q,code:code,expiry:r.q.expiry,session:session.id,cls:c.cls,final:c.final===true,closes:c.closes||null,
+      cachedAt:now,until:now+c.ttl*1000,revalidateAt:c.final?now+C.FINAL_REVALIDATE_MS:null};
+    // A session boundary crossed during the read: answer once, never share, never final.
+    if(r.startSession.id!==session.id){
+      count(cache,now,{sessionChanged:1});
+      return out(Object.assign({},entry,{final:false,cls:'UNCACHED_SESSION_CHANGE'}),'MISS',now);
+    }
+    if(!valid(entry,code,session,now,entry.final)){count(cache,now,{rejected:1});return out(Object.assign({},entry,{final:false}),'MISS',now)}
+    if(close&&!entry.final){
+      // Revalidation produced no verified close: keep serving the verified one.
+      close.revalidateAt=now+C.FINAL_REVALIDATE_MS;
+      if(cache)safe(()=>cache.put(k.final,JSON.stringify(close),Math.max(1,Math.floor((close.until-now)/1000))));
+      count(cache,now,{finalKept:1});return out(close,'FINAL',now);
+    }
+    if(cache){
+      const other=load(cache,entry.final?k.final:k.short,code,session,now,entry.final);
+      if(other&&other.cachedAt>=r.startedAt)count(cache,now,{duplicate:1});
+      if(close&&entry.final&&(close.q.p!==entry.q.p||close.q.observedAt!==entry.q.observedAt))count(cache,now,{corrected:1});
+      safe(()=>cache.put(entry.final?k.final:k.short,JSON.stringify(entry),c.ttl));
+    }
     return out(entry,'MISS',now);
   }
-  return {read:read,session:nhFutSession_,ttlSeconds:ttlSeconds};
+  return {read:read,session:nhFutSession_,classify:classify};
 }
 // 선물 1종목 조회: 공개 시세만 세션·월물별 공유 캐시를 거친다.
 function nhFutQuote_(prefix) {
   if(!/^(A01|A06)$/.test(prefix))throw nhFailure_('NH_UNSUPPORTED');
-  return createNhFutureCacheV2_({code:p=>nhFutCode_(p),cache:()=>CacheService.getScriptCache(),now:()=>Date.now(),
+  return createNhFutureCacheV3_({code:p=>nhFutCode_(p),cache:()=>CacheService.getScriptCache(),now:()=>Date.now(),
     sleep:ms=>Utilities.sleep(ms)}).read(prefix,nhFutQuoteFresh_);
 }
-function nhFutQuoteFresh_(prefix) {
+// Editor-only meter for live call-count checks: counts per KST hour, no identities.
+function nhFutCacheStats(){
+  const cache=CacheService.getScriptCache(),now=Date.now(),rows=[];
+  for(let h=0;h<6;h++){
+    const key='nhq_stats_v3_'+new Date(now-h*3600000+9*3600000).toISOString().slice(0,13).replace(/[-T]/g,'');
+    const raw=cache.get(key);if(raw)rows.push(key.slice(13)+' '+raw.replace(/[^\w{}:,"]/g,''));
+  }
+  Logger.log('NH_FUT_CACHE_STATS / '+(rows.join(' | ')||'none'));
+}
+function nhFutQuoteFresh_(prefix,expectedCode) {
   if(!/^(A01|A06)$/.test(prefix))throw nhFailure_('NH_UNSUPPORTED');
-  const code = nhFutCode_(prefix);
+  if(expectedCode!=null&&!new RegExp('^'+prefix+'[0-9][1-9ABC]000$').test(String(expectedCode)))throw nhFailure_('NH_CONTRACT_CODE');
+  const code = expectedCode==null?nhFutCode_(prefix):String(expectedCode);
   // Official N2 PLUG day spec: 9-character request (e.g. KA0169000),
   // 8-character Output_0.iem_cd. Never mix provider code systems.
   const requestCode='K'+code;
