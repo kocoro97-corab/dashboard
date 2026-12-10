@@ -4,7 +4,7 @@
  * and the already-cached InvestWorkflow OHLCV. Never performs requests.
  * Does NOT fabricate verified exchange-session daily bar dates.
  */
-const symbolPattern=/^(?:\d{6}|[A-Z][A-Z0-9.=-]{0,14})$/;
+const symbolPattern=/^(?:[0-9][0-9A-Z]{5}|[A-Z][A-Z0-9.=-]{0,14})$/;
 const validSymbol=s=>typeof s==='string'&&symbolPattern.test(s);
 function evaluate({selection=null,analysis=null,quotes=null,quoteSources=null,received=null,
  publicEvents=null,holdingRows=[],now=Date.now()}={}){
@@ -12,7 +12,7 @@ function evaluate({selection=null,analysis=null,quotes=null,quoteSources=null,re
  const market=selection?.market==='KR'?'KR':selection?.market==='US'?'US':null;
  const symbol=validSymbol(selection?.symbol)?selection.symbol:null;
  const mode=selection?.mode==='day'?'day':'swing';
- if(!market||!symbol||market==='KR'!==/^\d{6}$/.test(symbol))
+ if(!market||!symbol||market==='KR'!==/^[0-9][0-9A-Z]{5}$/.test(symbol))
   return {status:'unavailable',symbol:null,mode,market:null,reason:'검증된 종목 선택 없음',marketRegime:null,
    checks:[],canUseStrictStockSetup:false};
  const indexCore=market==='KR'?['^KS11','^KQ11']:['^GSPC','^IXIC'];
