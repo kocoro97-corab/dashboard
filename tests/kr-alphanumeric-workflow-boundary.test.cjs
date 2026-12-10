@@ -33,7 +33,7 @@ test('direct search finds KR alphanumeric codes typed in either case',async()=>{
  vm.runInNewContext(fs.readFileSync('js/invest-workflow.js','utf8'),{window,sessionStorage,Event:class{},LS:()=>null,EXT_MASTER});
  for(const query of ['0007C0','0007c0','7C0','아크릴']){
   const found=await window.InvestWorkflow.search(query);
-  assert.deepEqual(found.map(r=>[r.symbol,r.market]),[['0007C0','KR']],query);
+  assert.equal(JSON.stringify(found.map(r=>[r.symbol,r.market])),JSON.stringify([['0007C0','KR']]),query);
  }
  assert.equal((await window.InvestWorkflow.search('005930'))[0].symbol,'005930');
 });
