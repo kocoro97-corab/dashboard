@@ -18,8 +18,11 @@
 - 12/9 KS11·KQ11: job failed attempt 3, fetch 3 / HTTP 응답 0 / 저장 0, `NO_PUBLISHED_HEAD`. 시도 12/10 08:20~08:45 KST 모두 `awaiting-headers` 5000ms 시간초과.
 - 이력: 12/3 실패, 12/4 성공, 12/7 실패, 12/8 KS 성공(헤더 617ms)·KQ 실패, 12/9 둘 다 실패.
 - 원인(배포 소스 확인): KRX reader timeout 5000ms(`krx-close-read.mjs`), 5분 간격 최대 3회(`index-close-d1-candidate.mjs` retryMs/maxAttempts), 3회 후 `krx-close-due-loader.mjs`가 `attempt>=3`을 영구 제외 → 그날 자료 포기. 복구 grant 테이블은 12/3 하루 전용 수동 승인.
-- 수정안(미적용, 배포 승인 필요): timeout 12초, 재시도 최대 6회 지수 백오프(5·10·20·40·80분), due-loader 한도 일치. 지수당 하루 최대 6회 호출.
-- 배포 소스 27모듈 사본: scratchpad `worker-src/mods`(세션 임시, 저장소 미반영).
+- 배포본 27모듈 바이트 일치 스냅샷: `relay/worker/krx-deployed-snapshot/` (커밋 5e42cd0, DEPLOYED_SHA256SUMS).
+- **수정 후보(사용자 승인 12/10, 85889e4)**: header 12초, 최대 6회, 5·10·20·40·80분 백오프, due-loader `attempt>=6`. 시험 `tests/krx-retry-backoff.test.cjs` 3/3(node:sqlite 실SQL). 배포 절차 `DEPLOY_KRX_RETRY_KO.md`, `deploy_content.py`(content만 교체, ETag 불일치 시 중단). 점검 모드 실행: ETag 일치.
+- wrangler dry-run에서 상위 폴더 모듈 누락 위험 발견 → wrangler 배포 금지.
+- 배포가 12/11 08:20 KST 전이면 12/9 job(attempt 3<6)이 24시간 창 안에서 자동 재시도 → 수동 D1 복구 불필요할 수 있음.
+- **배포 담당: 코덱스(쓰기 토큰). 미배포.** 배포 후 Claude가 content/ETag·ic5_jobs·ic6_state·ic5_heads 읽기 확인.
 
 ## 차단 / 미해결
 - C: 뉴스 502 실제 원인은 다음 실측 진단의 relay 코드로 확정 필요. 브리핑 생성 실패는 GPT 정기 실행 문제.
@@ -29,5 +32,5 @@
 - 개발 Pages 배포(코덱스 보호 경로, 사용자 승인) 후 PC/Fold6 진단: savedCloseRestore 적중, 첫 저장값/첫 현재값 표시 ms, salvageReuses, 최대 큐 대기, 뉴스 실패 코드.
 
 ## 승인 필요
-1. 이 브랜치 HEAD의 개발 Pages 배포.
-2. 실D1 읽기 방법(토큰 제공 또는 코덱스 실행), KRX 수집기 원본 인계.
+1. 이 브랜치 HEAD의 개발 Pages 배포(코덱스).
+2. KRX 재시도 Worker 배포 실행(코덱스, 승인 완료).
