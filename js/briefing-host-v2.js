@@ -2,7 +2,9 @@
 const api=()=>root.MYInvestPrivateBriefingV2,legacy=()=>root.MYInvestPrivateOriginalBriefing;
 let bound=null,epoch=0,cache=null;const views=new Set();
 const token=()=>typeof LS==='function'?LS('invest_session_token'):null;
-function available(){return legacy()?.available()===true&&root.MYINVEST_TRANSPORT_CONFIG?.privateBriefingsV2===true&&!!api();}
+// Client role is only a presentation hint; the Worker independently verifies
+// owner binding for every V2 request. Never broaden access based on this flag.
+function available(){return legacy()?.available()===true&&root.MYINVEST_TRANSPORT_CONFIG?.privateBriefingsV2===true&&!!api()&&root.MYINVEST_SESSION_PROVISIONAL!==true&&typeof LS==='function'&&LS('invest_is_admin')==='true'&&LS('invest_password_change')!==true;}
 function scope(){const cfg=root.MYINVEST_TRANSPORT_CONFIG,t=token(),endpoint=root.MYINVEST_PRIVATE_BRIEFING_RELAY?.endpoint; if(!available()||typeof t!=='string'||! /^[a-f0-9]{64}$/i.test(t)||typeof root.sessionLeftMs==='function'&&root.sessionLeftMs()<=0)return null; if(!bound||bound.t!==t||bound.cfg!==cfg||bound.transport!==root.DashboardTransport||bound.endpoint!==endpoint||bound.primary!==cfg.endpoint||bound.revision!==cfg.privateBriefingRevision){cache?.clear();bound={t,cfg,transport:root.DashboardTransport,endpoint,primary:cfg.endpoint,revision:cfg.privateBriefingRevision,id:String(++epoch)};}return bound.id;}
 function clear(){bound=null;cache?.clear();for(const f of views)f();}
 // Reload/navigation away: drop memory only; the approved tab copy is removed on logout/session end.
