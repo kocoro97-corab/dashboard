@@ -152,4 +152,7 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as pw:
      check('CLEANUP_AND_NO_PRIVATE_OR_WRITE_REQUESTS',cleanup)
     finally:ctx.close();bridge.terminate();bridge.wait(timeout=5)
  finally:browser.close()
+if args.area in ('both','sectors'):
+ result=subprocess.run([sys.executable,str(ROOT/'tests/browser_sector_heatmap.py'),'--weight-only'],check=False)
+ results.append({'area':'sectors','test':'TURNOVER_WEIGHT_REASONS_AND_PROPORTIONS','status':'PASS' if result.returncode==0 else 'FAIL','scope':'SYNTHETIC_SESSION_AND_FEEDS'})
 (args.output/'results.json').write_text(json.dumps(results,indent=2));print(json.dumps({'passed':sum(x['status']=='PASS' for x in results),'failed':sum(x['status']=='FAIL' for x in results)}));raise SystemExit(1 if any(x['status']=='FAIL' for x in results) else 0)
