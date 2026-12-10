@@ -273,3 +273,14 @@ test('detail chart is opt-in, follows selection only when open, cancels on close
  x.root.InvestWorkflow.clear();assert.equal(detail.open,false);
  stock.instance.unmount();
 });
+
+test('strategy scenario price table replaces duplicate summary prices while preserving calculation controls',async()=>{
+ const x=environment();x.root.InvestWorkflow.select('SERV',{name:'Serve Robotics',mode:'swing'});
+ const strategy=x.mount('strategy');await strategy.entry;await flush();
+ const nodes=desc(strategy.container),bands=nodes.filter(n=>n.dataset.module==='strategy-price-band-v1');
+ assert.ok(bands.length>0,'validated scenarios have price bands');
+ for(const band of bands){assert.match(texts(band),/조건 진입/);assert.match(texts(band),/손절/);assert.match(texts(band),/2차 목표/);}
+ assert.ok(!nodes.some(n=>n.tagName==='P'&&n.textContent.startsWith('조건 진입 ')&&n.textContent.includes('2차 목표')));
+ assert.ok(byButton(strategy.container,'이 조건값으로 위험한도 계산'));
+ strategy.instance.unmount();
+});
