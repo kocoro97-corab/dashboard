@@ -44,6 +44,18 @@ var init_calendar_worker_node_globals = __esm({
 // calendar-native:crypto
 var crypto_exports = {};
 import * as node_crypto_star from "node:crypto";
+const KRX_SESSION_OK = new Map();
+// Public market/news/KRX-close reads only: reuse a positive GAS session check for 60s in this
+// isolate (keyed by token SHA-256, bounded). Login, sessionInfo, private and account reads never use it.
+async function publicSessionOk(token, post) {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(token)));
+  const key = Array.from(new Uint8Array(bytes), (x) => x.toString(16).padStart(2, "0")).join(""), now = Date.now();
+  if ((KRX_SESSION_OK.get(key) || 0) > now) return true;
+  const r = await post({ action: "sessionInfo", token });
+  const ok = r?.success === true && !r.mustChangePassword;
+  if (ok) { if (KRX_SESSION_OK.size >= 256) KRX_SESSION_OK.clear(); KRX_SESSION_OK.set(key, now + 6e4); } else KRX_SESSION_OK.delete(key);
+  return ok;
+}
 var init_crypto = __esm({
   "calendar-native:crypto"() {
     init_calendar_worker_node_globals();
@@ -883,8 +895,7 @@ function createGateway(config, fetcher = fetch, proof = {}, readSignal = null) {
     }
   }, async public(url, token) {
     if (!allowedMarketUrl(url)) throw failure("RELAY_PUBLIC_URL_DENIED", 403);
-    const session = await post({ action: "sessionInfo", token });
-    if (session.success !== true || session.mustChangePassword) throw failure("AUTH_REQUIRED", 401);
+    if (!await publicSessionOk(token, post)) throw failure("AUTH_REQUIRED", 401);
     let r;
     try {
       const host = new URL(url).hostname, referer = host === "news.google.com" ? "https://news.google.com/" : host === "query1.finance.yahoo.com" ? "https://finance.yahoo.com/" : host === "finance.daum.net" ? "https://finance.daum.net/" : "https://stock.naver.com/";
@@ -893,7 +904,7 @@ function createGateway(config, fetcher = fetch, proof = {}, readSignal = null) {
       throw failure("RELAY_UPSTREAM_NETWORK");
     }
     if (r.status >= 300 && r.status < 400) throw failure("RELAY_REDIRECT_DENIED");
-    if (r.status !== 200) throw failure("RELAY_PUBLIC_FAILED");
+    if (r.status !== 200) throw Object.assign(failure("RELAY_PUBLIC_FAILED"), { upstreamHttp: r.status });
     return bounded(r);
   } };
 }
@@ -1029,10 +1040,7 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
       let result;
       if (action === "appVersion") result = { ...metadata, relayProfile: "persistent", developmentPublicMarket: config.market, developmentPublicFutures: config.futures, developmentIndustryMarket: config.market, developmentFuturesReadVersion: 2, developmentReadResilienceVersion: 1, developmentFiveMinuteReferenceVersion: config.market ? 1 : 0, developmentAccountReads: config.accounts, developmentExternalStore: config.store, developmentExternalTestStore: false };
       else if (action === "krxSavedClose") {
-        const read = createKrxSavedCloseRead({db:env.MARKET_D1, authorizeSession: async token => {
-          const r = await gateway.post({action:"sessionInfo", token});
-          return r?.success === true && !r.mustChangePassword;
-        }});
+        const read = createKrxSavedCloseRead({db:env.MARKET_D1, authorizeSession: (token) => publicSessionOk(token, gateway.post)});
         const value = await readWithin(() => read(body.token, body), readSignal);
         if (value.status === "denied") throw failure("AUTH_REQUIRED", 401);
         if (value.status === "invalid") throw failure("RELAY_BAD_REQUEST", 400);
@@ -1049,7 +1057,7 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
       return reply(200, result);
     } catch (error) {
       const code = attemptedWrite ? "RELAY_WRITE_OUTCOME_UNKNOWN" : publicCodes.has(error.code) ? error.code : "RELAY_BAD_RESPONSE";
-      return reply(Number.isInteger(error.status) && error.status >= 400 && error.status <= 599 ? error.status : 502, { success: false, code, layer: "relay" });
+      return reply(Number.isInteger(error.status) && error.status >= 400 && error.status <= 599 ? error.status : 502, { success: false, code, layer: "relay", ...(code === "RELAY_PUBLIC_FAILED" && Number.isInteger(error.upstreamHttp) && error.upstreamHttp >= 100 && error.upstreamHttp <= 599 ? { upstreamHttp: error.upstreamHttp } : {}) });
     } finally {
       if (lease && gate) await gate.fetch("https://gate/release", { method: "POST", body: JSON.stringify({ lease }) }).catch(() => {
       });

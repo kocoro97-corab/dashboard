@@ -37,9 +37,37 @@ test('due loader, ledger cap and KRX header deadline agree on the new limits',()
  assert.match(entry,/createKrxCloseReader\(\{readKey:\(\)=>env\.KRX_API_KEY,now,fetchImpl,timeoutMs:12000\}\)/);
  assert.match(reader,/timeoutMs > 15000/); // 12 s stays inside the reader's own bound
 });
-test('only the three reviewed modules differ from the deployed bytes',()=>{
+test('only the reviewed modules differ from the deployed bytes',()=>{
  const {createHash}=require('node:crypto'),root=path.join(base,'..');
  const changed=fs.readFileSync(path.join(root,'DEPLOYED_SHA256SUMS'),'utf8').trim().split('\n').map(l=>l.split(/\s+/)).filter(([h,n])=>
   createHash('sha256').update(fs.readFileSync(path.join(root,n))).digest('hex')!==h).map(([,n])=>n).sort();
- assert.deepEqual(changed,['myinvest-index-close-worker-local/index-close-d1-candidate.mjs','myinvest-index-close-worker-local/krx-close-due-loader.mjs','myinvest-index-close-worker-local/worker/krx-close-relay-entry.mjs']);
+ assert.deepEqual(changed,['active-worker-1fd5de3a.mjs','myinvest-index-close-worker-local/index-close-d1-candidate.mjs','myinvest-index-close-worker-local/krx-close-due-loader.mjs','myinvest-index-close-worker-local/worker/krx-close-relay-entry.mjs']);
+});
+
+test('public-read session reuse is bounded, positive-only and limited to public/KRX reads',()=>{
+ const src=fs.readFileSync(path.join(__dirname,'../relay/worker/krx-deployed-snapshot/active-worker-1fd5de3a.mjs'),'utf8');
+ const fn=src.slice(src.indexOf('async function publicSessionOk'),src.indexOf('\n}',src.indexOf('async function publicSessionOk')));
+ assert.ok(fn.includes('now + 6e4')&&fn.includes('KRX_SESSION_OK.size >= 256')&&fn.includes('else KRX_SESSION_OK.delete(key)')&&fn.includes('ok = r?.success === true && !r.mustChangePassword'));
+ assert.equal(src.split('publicSessionOk(').length-1,3,'definition + krxSavedClose + gateway.public only');
+ const pub=src.slice(src.indexOf('async public(url, token)'),src.indexOf('function validatePayload'));
+ assert.ok(pub.includes('publicSessionOk(token, post)')&&!pub.includes('action: "sessionInfo"'));
+ assert.ok(src.includes('upstreamHttp: r.status')&&src.includes('code === "RELAY_PUBLIC_FAILED" && Number.isInteger(error.upstreamHttp)'));
+});
+test('gateway.public: one GAS session check per token per 60s, upstream status surfaced',async()=>{
+ const {createGateway}=await import(path.join(__dirname,'../relay/worker/krx-deployed-snapshot/active-worker-1fd5de3a.mjs'));
+ const calls=[];let news=503,session=true;
+ const fetcher=async(url,opts)=>{
+  if(url==='https://script.google.com/macros/s/SYNTH/exec'){const b=JSON.parse(opts.body);calls.push(b.action);
+   return new Response(JSON.stringify({success:b.action==='sessionInfo'?session:true,mustChangePassword:false}),{status:200,headers:{'Content-Type':'application/json'}})}
+  calls.push('public');return new Response('<rss/>',{status:url.includes('news.google.com')?news:200});
+ };
+ const g=createGateway({upstream:'https://script.google.com/macros/s/SYNTH/exec',expected:{sheetHash:'2'.repeat(64)}},fetcher);
+ const tok='e'.repeat(64),u='https://news.google.com/rss/search?q='+encodeURIComponent('코스피 OR 증시 OR 나스닥 when:2d')+'&hl=ko&gl=KR&ceid=KR:ko';
+ await assert.rejects(g.public(u,tok),e=>e.code==='RELAY_PUBLIC_FAILED'&&e.upstreamHttp===503);
+ news=200;assert.equal(await g.public(u,tok),'<rss/>');
+ assert.deepEqual(calls,['sessionInfo','public','public'],'second read reuses the positive check');
+ const other='f'.repeat(64);session=false;
+ await assert.rejects(g.public(u,other),e=>e.code==='AUTH_REQUIRED');
+ await assert.rejects(g.public(u,other),e=>e.code==='AUTH_REQUIRED');
+ assert.equal(calls.filter(x=>x==='sessionInfo').length,3,'negative results are never cached');
 });

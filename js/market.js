@@ -228,8 +228,9 @@ async function getTxt(targetUrl,options={}){
     const family=String(targetUrl).startsWith('https://news.google.com/')?'뉴스':String(targetUrl).startsWith('https://query1.finance.yahoo.com/')?'Yahoo OHLCV':String(targetUrl).startsWith('https://m.stock.naver.com/api/stocks/theme')?'네이버 테마':'공개 시세';
     const safe=new Set(['AUTH_REQUIRED','RELAY_PUBLIC_URL_DENIED','RELAY_PUBLIC_FAILED','RELAY_RATE_LIMIT','RELAY_BUSY','READ_COOLDOWN','RELAY_UPSTREAM_NETWORK','RELAY_REDIRECT_DENIED','RELAY_GAS_ACCESS_REQUIRED','RELAY_TARGET_MISMATCH','RELAY_ACCESS_CLOSED']);
     const safeCode=safe.has(e?.code)?e.code:e?.name==='AbortError'?'TIMEOUT':'NETWORK_OR_RESPONSE',safeHttp=Number.isInteger(e?.http)&&e.http>=100&&e.http<=599?e.http:null;
-    NET.log.push(family+' · '+safeCode+(safeHttp?' · HTTP '+safeHttp:''));
-    options.onReadError?.({code:safeCode,http:safeHttp,layer:['relay','gas','nh'].includes(e?.verifiedLayer)?e.verifiedLayer:null});
+    const upstream=Number.isInteger(e?.upstreamHttp)&&e.upstreamHttp>=100&&e.upstreamHttp<=599?e.upstreamHttp:null;
+    NET.log.push(family+' · '+safeCode+(safeHttp?' · HTTP '+safeHttp:'')+(upstream?' · 원천 HTTP '+upstream:''));
+    options.onReadError?.({code:safeCode,http:safeHttp,upstreamHttp:upstream,layer:['relay','gas','nh'].includes(e?.verifiedLayer)?e.verifiedLayer:null});
     if(NET.log.length>30)NET.log.shift();
     if(options.throwReadError===true)throw e;
   }finally{if(t!==null)clearTimeout(t)}
@@ -731,7 +732,7 @@ const NEWS_FAIL=new Map();
 async function fetchNews(q){
   let failure=null;NEWS_FAIL.delete(q);
   const x=await getTxt('https://news.google.com/rss/search?q='+encodeURIComponent(q)+'&hl=ko&gl=KR&ceid=KR:ko',{sharedPublic:true,sharedTag:'news',onReadError:v=>{failure=v}});
-  if(!x){if(failure){NEWS_FAIL.set(q,failure);try{window.DevelopmentDiagnostics?.note?.({source:'read',page:'news',layer:failure.layer||'browser',code:({TIMEOUT:'READ_TIMEOUT',NETWORK_OR_RESPONSE:'FRONTEND_NETWORK'})[failure.code]??failure.code,http:failure.http})}catch{}}return null;}
+  if(!x){if(failure){NEWS_FAIL.set(q,failure);try{window.DevelopmentDiagnostics?.note?.({source:'read',page:'news',layer:failure.layer||'browser',code:({TIMEOUT:'READ_TIMEOUT',NETWORK_OR_RESPONSE:'FRONTEND_NETWORK'})[failure.code]??failure.code,http:failure.http,...(failure.upstreamHttp?{upstreamHttp:failure.upstreamHttp}:{})})}catch{}}return null;}
   const d=new DOMParser().parseFromString(x,'text/xml');if(d.querySelector('parsererror')||!d.querySelector('rss,feed'))return null;
   return[...d.querySelectorAll('item')].map(i=>{const g=t=>{const e=i.querySelector(t);return e?e.textContent:''};return{t:g('title'),l:g('link'),s:g('source'),d:new Date(g('pubDate')||NaN)}})
 }
@@ -744,7 +745,7 @@ async function loadNews({detail=false}={}){
   $('nst_mk').textContent='불러오는 중...';$('nst_hd').textContent='불러오는 중...';
   const renderN=(list,el,stEl,q)=>{
     if(!Array.isArray(list)){
-      const previous=$(el).querySelector('.news'),f=NEWS_FAIL.get(q),why=f?' ('+f.code+(f.http?' · HTTP '+f.http:'')+')':'';
+      const previous=$(el).querySelector('.news'),f=NEWS_FAIL.get(q),why=f?' ('+f.code+(f.http?' · HTTP '+f.http:'')+(f.upstreamHttp?' · 원천 HTTP '+f.upstreamHttp:'')+')':'';
       $(stEl).textContent=(previous?'원천 수신 실패 · 이전 기사 유지 (최신 아님)':'뉴스 원천 미수신 · 외부 검색 이용')+why;
       return;
     }
