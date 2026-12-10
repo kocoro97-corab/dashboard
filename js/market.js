@@ -948,4 +948,5 @@ function renderNHAccounts(){
   if(typeof renderExternalAssets==='function')renderExternalAssets();
 }
 
-function clock(){const n=new Date(),p=v=>String(v).padStart(2,'0');$('clock').textContent=`${n.getMonth()+1}.${n.getDate()} ${p(n.getHours())}:${p(n.getMinutes())}:${p(n.getSeconds())} KST`}
+// Label says KST, so format in Asia/Seoul regardless of the device time zone.
+function clock(){const n=new Date(Date.now()+9*3600000),p=v=>String(v).padStart(2,'0');$('clock').textContent=`${n.getUTCMonth()+1}.${n.getUTCDate()} ${p(n.getUTCHours())}:${p(n.getUTCMinutes())}:${p(n.getUTCSeconds())} KST`}
