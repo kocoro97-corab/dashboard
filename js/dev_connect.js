@@ -107,7 +107,7 @@
       // The private reader probe (~3s through GAS) runs beside the public start-up: market
       // screens no longer wait for it. Only the run that started it may publish its result.
       const probeRun=++privateProbeRun;
-      void (async()=>{
+      const probeDone=(async()=>{
        if(window.MYINVEST_PRIVATE_BRIEFING_RELAY){
         const stale=()=>probeRun!==privateProbeRun||window.MYINVEST_TRANSPORT_CONFIG!==config||config.endpoint!==endpoint;
         // Private originals are shown only after VERIFIED. On a provisional reload the
@@ -154,6 +154,10 @@
        // Mounted News views may have tried before the isolated server was verified.
        if(probeRun===privateProbeRun)window.dispatchEvent(new Event('myinvest-private-briefing-capability'));
       })();
+      // Login is routed to the owner/inspector-binding server only when this probe has
+      // passed; a login submitted while it runs waits for it (transport caps the wait).
+      config.privateProbePending=probeDone;
+      probeDone.finally(()=>{if(config.privateProbePending===probeDone)config.privateProbePending=null});
       config.externalAccountCatalogVersion=data.externalAccountCatalogVersion===1?1:0;
       stage='storage';
       sessionStorage.setItem(KEY,JSON.stringify(fixed?{endpoint,kind:'persistent'}:{endpoint,code}));
