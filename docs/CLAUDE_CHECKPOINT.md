@@ -13,14 +13,20 @@
    - 진단: `savedCloseRestore {hit/requested/readMs}`.
 - 시험: Node 전체 0 실패(신규 index-close-restore 5, transport-route-salvage 6 포함), Python 전체 OK, JS/GS 구문 OK. 실제 Chromium IndexedDB 저장→새로고침→복원 6ms(읽기 1ms). Python Playwright 브라우저 시험은 로컬 미설치로 NOT_RUN(CI에서 실행).
 
+## B(KRX) 실D1 확인 결과 (12/10, Cloudflare 읽기 전용 토큰, SELECT만)
+- 토큰: Default 환경 network secret(api.cloudflare.com). D1 `myinvest-v2-dev-market`, Worker `myinvest-v2-dev-relay`(수정 12/08, cron */5).
+- 12/9 KS11·KQ11: job failed attempt 3, fetch 3 / HTTP 응답 0 / 저장 0, `NO_PUBLISHED_HEAD`. 시도 12/10 08:20~08:45 KST 모두 `awaiting-headers` 5000ms 시간초과.
+- 이력: 12/3 실패, 12/4 성공, 12/7 실패, 12/8 KS 성공(헤더 617ms)·KQ 실패, 12/9 둘 다 실패.
+- 원인(배포 소스 확인): KRX reader timeout 5000ms(`krx-close-read.mjs`), 5분 간격 최대 3회(`index-close-d1-candidate.mjs` retryMs/maxAttempts), 3회 후 `krx-close-due-loader.mjs`가 `attempt>=3`을 영구 제외 → 그날 자료 포기. 복구 grant 테이블은 12/3 하루 전용 수동 승인.
+- 수정안(미적용, 배포 승인 필요): timeout 12초, 재시도 최대 6회 지수 백오프(5·10·20·40·80분), due-loader 한도 일치. 지수당 하루 최대 6회 호출.
+- 배포 소스 27모듈 사본: scratchpad `worker-src/mods`(세션 임시, 저장소 미반영).
+
 ## 차단 / 미해결
-- B(KRX): 실제 수집 Worker 원본 27모듈 미보유, 실D1 SQL NOT_RUN(Cloudflare 읽기 인증 필요). 12/9 missing 원인 미확정.
 - C: 뉴스 502 실제 원인은 다음 실측 진단의 relay 코드로 확정 필요. 브리핑 생성 실패는 GPT 정기 실행 문제.
 - D: `ORDINARY_HOST_NOT_LINKED` 유지(계정 사용량·예산·영수증 포트 부재).
 
 ## 다음
 - 개발 Pages 배포(코덱스 보호 경로, 사용자 승인) 후 PC/Fold6 진단: savedCloseRestore 적중, 첫 저장값/첫 현재값 표시 ms, salvageReuses, 최대 큐 대기, 뉴스 실패 코드.
-- 코덱스: 기존 인증으로 `tools/diagnostics/krx-close-dec09-readonly.sql` 및 최신 거래일 SELECT 실행 결과 회신.
 
 ## 승인 필요
 1. 이 브랜치 HEAD의 개발 Pages 배포.
