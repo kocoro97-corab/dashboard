@@ -65,3 +65,21 @@
 #pageViewport .account-row-table{width:max-content;min-width:100%;max-width:none}
 #pageViewport .account-row-table :is(td,th){white-space:nowrap;overflow-wrap:normal;font-variant-numeric:tabular-nums}
 #pageViewport .account-row-table .instrument-name{white-space:nowrap;overflow-wrap:normal}
+
+/* Compact analytical tables must not inherit the legacy 560px minimum.
+   Financial account detail tables keep their existing contained scroll. */
+#pageViewport :is(.sva-position-table,.str4-price-table){width:100%;min-width:0;max-width:100%;table-layout:fixed}
+#pageViewport :is(.sva-position-table,.str4-price-table) :is(th,td){padding:5px 2px;white-space:normal;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+#pageViewport .sva-position-table th:first-child{width:34%}
+#pageViewport .str4-price-table th:first-child{width:27%}
+#pageViewport .str4-price-band,#pageViewport .str4-candidate-card{min-width:0;max-width:100%;overflow-wrap:anywhere}
+#pageViewport .str4-price-band p,#pageViewport .str4-candidate-card p{line-height:1.4;margin:4px 0}
+#pageViewport .pv-contrib-track{max-width:100%}
+#pageViewport .pv-contrib-track+*{min-width:0}
+@media(max-width:360px){
+ #pageViewport .pv-kpi strong,#pageViewport .summary-grid dd{white-space:normal;overflow-wrap:anywhere}
+ #pageViewport :is(.sva-position-table,.str4-price-table){font-size:11px}
+ #pageViewport .sva-position-ends{font-size:11px}
+ #pageViewport .str4-candidate-card{padding:6px}
+ #pageViewport .str4-modes button,#pageViewport .str4-nav button{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+}
