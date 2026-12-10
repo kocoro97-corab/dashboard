@@ -26,7 +26,7 @@ function byButton(n,value){return desc(n).find(x=>x.tagName==='BUTTON'&&x.textCo
 async function flush(){for(let i=0;i<25;i++)await Promise.resolve()}
 function environment({at=Date.now()}={}){
  const clock=class extends Date{static now(){return at}};
- const themeRequests=[],chartRequests=[],chartRefreshes=[],chartLeaves=[];
+ const themeRequests=[],chartRequests=[],chartRefreshes=[],chartLeaves=[],scenarioRefreshes=[];
  const local=new Map(),session=new Map(),listeners=new Map(),pages={};
  const storage=m=>({getItem:k=>m.get(k)||null,setItem:(k,v)=>m.set(k,String(v)),removeItem:k=>m.delete(k)});
  const localStorage=storage(local),sessionStorage=storage(session);
@@ -43,7 +43,7 @@ function environment({at=Date.now()}={}){
  root.removeEventListener=(type,fn)=>listeners.set(type,(listeners.get(type)||[]).filter(x=>x!==fn));
  root.dispatchEvent=event=>{for(const cb of listeners.get(event.type)||[])cb(event)};
  const Event=class{constructor(type){this.type=type}};
- const DashboardPages={register:(id,create)=>{pages[id]=create},legacy:options=>({mount(container){if(options.ids.includes('chartsec')){const legacy=new Node('div');legacy.append(chartNode);container.append(legacy);container.firstElementChild=legacy}},unmount(){},refresh:async(ctx,force)=>{if(options.ids.includes('chartsec'))chartRefreshes.push(force)}})};
+ const DashboardPages={register:(id,create)=>{pages[id]=create},legacy:options=>({mount(container){if(options.ids.includes('chartsec')){const legacy=new Node('div');legacy.append(chartNode);container.append(legacy);container.firstElementChild=legacy}},unmount(){},refresh:async(ctx,force)=>{if(options.ids.includes('chartsec'))chartRefreshes.push(force);if(options.ids.includes('strategySection'))scenarioRefreshes.push(force)}})};
  const getJSON=async url=>{
   const symbol=decodeURIComponent(url.split('/chart/')[1].split('?')[0]);
   const kr=/^000660\.(KS|KQ)$/.test(symbol),base=kr?200000:symbol==='AAPL'?200:10,now=Math.floor(clock.now()/1000),timestamp=[],open=[],high=[],low=[],close=[],volume=[];
@@ -64,7 +64,7 @@ function environment({at=Date.now()}={}){
   subscribe:fn=>{subscribers.add(fn);return ()=>subscribers.delete(fn)},chart:async()=>{},sectors:async()=>{},publicConnected:()=>false,development:()=>true
  };
  function mount(page){const container=new Node('main'),instance=pages[page]();instance.mount(container,ctx);return{container,instance,entry:page==='strategy'?instance.refresh(ctx,false):Promise.resolve()}}
- return{root,ctx,mount,themeRequests,chartRequests,chartRefreshes,chartLeaves,notify(){for(const fn of [...subscribers])fn()},flushSearchTimers(){const work=[...searchTimers.values()];searchTimers.clear();work.forEach(fn=>fn())}};
+ return{root,ctx,mount,themeRequests,chartRequests,chartRefreshes,chartLeaves,scenarioRefreshes,notify(){for(const fn of [...subscribers])fn()},flushSearchTimers(){const work=[...searchTimers.values()];searchTimers.clear();work.forEach(fn=>fn())}};
 }
 
 test('sector stock selection carries the same US symbol through analysis and strategy',async()=>{
@@ -297,4 +297,14 @@ test('basic risk plan reuses identical numeric inputs and recalculates only chan
  assert.notEqual(out.children[0],prior,'changed input recalculates');
  const changed=out.children[0];capital.listeners.input();assert.equal(out.children[0],changed);
  strategy.instance.unmount();
+});
+
+test('legacy market scenario remains optional and does not refresh with default strategy entry',async()=>{
+ const x=environment();x.root.InvestWorkflow.select('SERV',{name:'Serve Robotics',mode:'swing'});
+ const strategy=x.mount('strategy');await strategy.entry;await flush();
+ const details=desc(strategy.container).find(n=>n.dataset.module==='strategy-legacy-market-reference');
+ assert.ok(details);assert.equal(x.scenarioRefreshes.length,0);
+ details.open=true;details.listeners.toggle();await flush();assert.deepEqual(x.scenarioRefreshes,[false]);
+ details.open=false;details.listeners.toggle();await strategy.instance.refresh(x.ctx,false);
+ assert.deepEqual(x.scenarioRefreshes,[false]);strategy.instance.unmount();
 });
