@@ -6,6 +6,6 @@
 - 호환성: `compatibility_date 2026-11-01`, `compatibility_flags ["nodejs_compat"]`, cron `*/5 * * * *`
 - 바인딩(이름만): GATE(DO), MARKET_D1(D1 `myinvest-v2-dev-market`), 비밀값은 Cloudflare에만 있음
 - 27개 모듈 원본 바이트 해시: `DEPLOYED_SHA256SUMS` (최초 스냅샷 기준선. 이후 수정 파일 4개는 시험이 목록으로 고정)
-- 현재 배포본(2026-12-10 재확인): ETag `f75fd61a5905125f…`, live 27개 모듈이 이 폴더 파일과 바이트 단위 일치 (KRX 재시도 + 세션 재사용 + 공유 Gate memo + Server-Timing)
+- 현재 배포본(2026-12-10 밤, 뉴스 GAS 경로 포함): ETag `97ea8edff3f88db1…`, live 27개 모듈이 이 폴더 파일과 바이트 단위 일치 (KRX 재시도 + 세션 재사용 + 공유 Gate memo + Server-Timing)
 
 이 폴더는 인계에서 빠졌던 KRX 수집기 원본을 보존하기 위한 것이다. 배포 도구가 아니다.
