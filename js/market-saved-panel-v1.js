@@ -313,6 +313,7 @@ const durableIndexExchanges=Object.freeze({
  '^GSPC':/^(SNP|SPX|SP)$/i,'^IXIC':/^(NIM|NASDAQ|NMS)$/i,'^DJI':/^(DJI|DJ)$/i,
  '^SOX':/^(NIM|NASDAQ)$/i,'^VIX':/^(WCB|CBOE)$/i
 });
+let lastCloseRestore=null;
 function mountDurableReference(page){
  let active=true,epoch=0,records=new Map(),owner=null,config=null,pending=false,attempted=false,expiryTimer=null;
  const maxAge=30*60000,targets=Object.keys(durableIndexExchanges);
@@ -328,7 +329,31 @@ function mountDurableReference(page){
  const bound=()=>allowed()&&session()===owner&&config===root.MYINVEST_TRANSPORT_CONFIG;
  function valid(row,at){return bound()&&row&&at>=row.receivedAt&&at<row.until&&
   marketDay(row.market,at)===row.tradingDay&&observationScope(row.market,at)===row.scope;}
+ // Owner-approved confirmed-close references for every fixed index (IndexedDB).
+ const CLOSE_SYMBOLS=['^KS11','^KQ11','^GSPC','^IXIC','^DJI','^SOX','^VIX','^RUT','^NDX'],CLOSE_MAX_AGE=4*86400000;
+ let closes={},closeOwner=null,closeAttempted=false,closeShapes=new Map(),closeEpoch=0;
+ function loadCloses(){
+  const store=root.MYInvestFinalPublicSeriesIdbV1;
+  if(!allowed()||closeAttempted||typeof store?.readIndexCloses!=='function')return;
+  closeAttempted=true;closeOwner=session();const generation=closeEpoch,start=Date.now();
+  Promise.resolve().then(()=>store.readIndexCloses(CLOSE_SYMBOLS)).then(out=>{
+   if(!active||closeEpoch!==generation||!allowed()||session()!==closeOwner)return;
+   closes=out&&typeof out==='object'?out:{};closeShapes=new Map();
+   lastCloseRestore={page,requested:CLOSE_SYMBOLS.length,hit:Object.keys(closes).length,readMs:Date.now()-start,at:Date.now()};
+   if(lastCloseRestore.hit)announce();
+  }).catch(()=>{if(closeEpoch===generation)lastCloseRestore={page,requested:CLOSE_SYMBOLS.length,hit:0,readMs:null,at:Date.now(),failed:true};});
+ }
+ function savedClose(symbol,at){
+  const r=closes[symbol];
+  if(!r||!allowed()||session()!==closeOwner||!(r.observedAt<=at)||at-r.observedAt>=CLOSE_MAX_AGE)return null;
+  let shape=closeShapes.get(symbol);
+  if(!shape||shape.observedAt!==r.observedAt)closeShapes.set(symbol,shape=Object.freeze({price:r.price,valid:true,delta:null,stale:true,
+   savedReference:true,savedClose:true,tradingDay:r.tradingDay,observedAt:r.observedAt,receivedAt:r.receivedAt,storedAt:r.storedAt,
+   until:r.observedAt+CLOSE_MAX_AGE,source:(r.source==='Y'?'Yahoo':'네이버')+' 저장 종가 '+r.tradingDay+' · 실시간 아님'}));
+  return shape;
+ }
  function invalidate(){
+  closes={};closeOwner=null;closeAttempted=false;closeShapes=new Map();closeEpoch++;
   epoch++;pending=false;attempted=false;if(expiryTimer!==null)root.clearTimeout(expiryTimer);
   expiryTimer=null;const had=records.size;records.clear();owner=config=null;if(had)announce();
  }
@@ -341,6 +366,7 @@ function mountDurableReference(page){
  }
  function load(){
   const store=root.MYInvestFinalPublicSeriesIdbV1;
+  loadCloses();
   if(!allowed()||typeof store?.readGeneralSector!=='function'||pending||attempted)return;
   owner=session();config=root.MYINVEST_TRANSPORT_CONFIG;pending=true;attempted=true;const generation=++epoch,start=Date.now();
   const current=()=>epoch===generation&&bound();
@@ -391,10 +417,11 @@ function mountDurableReference(page){
  root.addEventListener?.('pagehide',invalidate);
  root.document.addEventListener?.('visibilitychange',onScope);
  load();
- return {get(symbol){const row=records.get(symbol);return valid(row,Date.now())?row:null;},shown(symbol){meter?.shown?.(symbol);},currentShown(){meter?.currentShown?.();},
+ return {get(symbol){const at=Date.now(),row=records.get(symbol),ref=valid(row,at)?row:null,close=savedClose(symbol,at);
+   return ref&&(!close||ref.observedAt>=close.observedAt)?ref:close;},shown(symbol){meter?.shown?.(symbol);},currentShown(){meter?.currentShown?.();},
   destroy(){active=false;invalidate();for(const event of watchers)root.removeEventListener?.(event,onScope);
    root.removeEventListener?.('pagehide',invalidate);root.document.removeEventListener?.('visibilitychange',onScope);}};
 }
-root.MYInvestMarketSavedPanelV1=Object.freeze({mount,mountDurableReference,clearSessionCache(){clearShared();resetStats();},
+root.MYInvestMarketSavedPanelV1=Object.freeze({mount,mountDurableReference,closeRestoreSnapshot:()=>lastCloseRestore?{...lastCloseRestore}:null,clearSessionCache(){clearShared();resetStats();},
  diagnosticSnapshot(){const current=sessionToken();return current&&current===lastVerified&&root.DevelopmentSession?.getStatus()?.state==='VERIFIED'?{...stats}:null;},waitForNativeQuotes:symbols=>nativeOwner?.waitForQuotes(symbols)??null,priorIndexForDisplay:symbol=>nativeOwner?.priorFor(symbol)??null,savedQuoteForDisplay:symbol=>nativeOwner?.displayFor(symbol)??null,useNativeIndex:(symbol,install)=>nativeOwner?.useIndex(symbol,install)===true,useNativeQuote:(symbol,install)=>nativeOwner?.useIndex(symbol,install)===true});
 })(window);

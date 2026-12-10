@@ -188,7 +188,8 @@ DashboardPages.register('diagnostics',()=>{
       backpressureMs:safeCounter(relay.backpressureMs),
       oldestQueuedMs:safeCounter(relay.oldestQueuedMs),oldestActiveMs:safeCounter(relay.oldestActiveMs),
       maxQueueWaitMs:safeCounter(relay.maxQueueWaitMs),maxPhysicalReadMs:safeCounter(relay.maxPhysicalReadMs),
-      salvageStores:safeCounter(relay.salvageStores),salvageReuses:safeCounter(relay.salvageReuses)}:null;
+      salvageStores:safeCounter(relay.salvageStores),salvageReuses:safeCounter(relay.salvageReuses),
+      savedCloseRestore:(()=>{const r=root.MYInvestMarketSavedPanelV1?.closeRestoreSnapshot?.();return r?{page:['home','market'].includes(r.page)?r.page:null,requested:safeCounter(r.requested),hit:safeCounter(r.hit),readMs:safeCounter(r.readMs),failed:r.failed===true}:null})()}:null;
     const data=hub.snapshot();
     const warmAllowed=data.authenticated===true&&sessionEvidence().state==='VERIFIED';
     const warm=warmAllowed?root.MYInvestPublicWarmupStats?.():null;
@@ -242,6 +243,7 @@ DashboardPages.register('diagnostics',()=>{
       ['현재 가장 오래 대기 중인 요청',Number.isFinite(relay.oldestQueuedMs)?relay.oldestQueuedMs+' ms':'미확인'],
       ['현재 가장 오래 처리 중인 요청',Number.isFinite(relay.oldestActiveMs)?relay.oldestActiveMs+' ms':'미확인'],
       ['관측된 최대 중계 대기시간',Number.isFinite(relay.maxQueueWaitMs)?relay.maxQueueWaitMs+' ms':'미확인'],
+      ['저장 종가 복원 (적중/대상 · 읽기)',(()=>{const r=root.MYInvestMarketSavedPanelV1?.closeRestoreSnapshot?.();return r?r.hit+'/'+r.requested+(Number.isFinite(r.readMs)?' · '+r.readMs+' ms':'')+(r.failed?' · 실패':''):'미확인'})()],
       ['이동 후 도착 공용응답 보관/재사용',Number.isFinite(relay.salvageStores)?relay.salvageStores+'건 / '+(relay.salvageReuses??0)+'건':'미확인'],
       ['관측된 최대 실제 읽기 소요',Number.isFinite(relay.maxPhysicalReadMs)?relay.maxPhysicalReadMs+' ms':'미확인']
     ]){const tr=node('tr');tr.append(node('td',name),node('td',value));readBudget.append(tr)}

@@ -237,6 +237,32 @@ async function getTxt(targetUrl,options={}){
 }
 // Original relay receipt for a body reused after route departure; absent means just received.
 const RECEIPT_AT=new WeakMap(),receiptAt=j=>{const at=j&&typeof j==='object'?RECEIPT_AT.get(j):undefined;return Number.isSafeInteger(at)&&at<=Date.now()?at:Date.now()};
+// Confirmed regular-close references for fixed public indices (owner-approved
+// IndexedDB scope). Only a provider observation at/after the local regular close
+// of a weekday qualifies; early-close days are simply not stored.
+const INDEX_CLOSE_SET=new Set(['^KS11','^KQ11','^GSPC','^IXIC','^DJI','^SOX','^VIX','^RUT','^NDX']);
+const INDEX_CLOSE_LAST=new Map();
+function indexCloseDay(symbol,observedAt,now=Date.now()){
+  if(!INDEX_CLOSE_SET.has(symbol)||!Number.isSafeInteger(observedAt)||observedAt<=0||observedAt>now+60000)return null;
+  const market=symbol==='^KS11'||symbol==='^KQ11'?'KR':'US',zone=market==='KR'?'Asia/Seoul':'America/New_York';
+  const f=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(observedAt)).map(x=>[x.type,x.value]));
+  const minute=Number(f.hour)*60+Number(f.minute),close=market==='KR'?930:960;
+  if(['Sat','Sun'].includes(f.weekday)||minute<close||minute>=close+120)return null;
+  return {market,tradingDay:f.year+'-'+f.month+'-'+f.day};
+}
+function rememberIndexClose(symbol,q,source,observedAt,receivedAt){
+  try{
+    const c=window.MYINVEST_TRANSPORT_CONFIG,store=window.MYInvestFinalPublicSeriesIdbV1;
+    if(c?.devSession!==true||c.publicMarket!==true||window.DevelopmentSession?.getStatus?.()?.state!=='VERIFIED'||typeof store?.rememberIndexClose!=='function')return;
+    const day=indexCloseDay(symbol,observedAt);if(!day||!q||!Number.isFinite(q.p)||q.p<=0)return;
+    const prev=Number.isFinite(q.prev)&&q.prev>0?q.prev:null,mark=[day.tradingDay,observedAt,q.p,prev].join('|');
+    if(INDEX_CLOSE_LAST.get(symbol)===mark)return;INDEX_CLOSE_LAST.set(symbol,mark);
+    const now=Date.now();
+    void store.rememberIndexClose({symbol,market:day.market,tradingDay:day.tradingDay,price:q.p,prev,observedAt,
+      receivedAt:Math.max(observedAt,Math.min(receivedAt,now)),storedAt:now,source}).catch(()=>{});
+  }catch{}
+}
+const naverObservedAt=o=>{const t=Date.parse(o?.localTradedAt??'');return Number.isSafeInteger(t)&&/[+-]\d{2}:?\d{2}$|Z$/.test(String(o.localTradedAt))&&!/^OPEN$/i.test(String(o?.marketStatus??''))?t:null};
 async function getJSON(u,options={}){let at;const x=await getTxt(u,{...options,onReceipt:v=>{at=v}});try{const j=JSON.parse(x);if(at!==undefined&&j&&typeof j==='object')RECEIPT_AT.set(j,at);return j}catch(e){options.onReadFailure?.('malformed_response');return null}}
 
 function openDg(){const relay=typeof DashboardTransport!=='undefined'&&DashboardTransport.isRelay();$('dgs').textContent='성공 '+NET.ok+'회 · 실패 '+NET.fail+'회'+(relay?' · 중계 연결':'');$('dgl').textContent=['NH 나무증권: '+NH_STATUS,'출처별 수신: '+srcSummary(Object.keys(Q)),'--- 통신 기록'].concat(NET.log.length?NET.log:['기록 없음']).join('\n');$('dgp').value=relay?window.MYINVEST_TRANSPORT_CONFIG.endpoint:MYP();$('dgp').readOnly=relay;const save=$('saveProxyBtn');if(save)save.disabled=relay;$('dg').classList.add('on')}
@@ -306,7 +332,7 @@ async function fillNaver(want,fr,onQuote=null,{includeFlow=true,forceFlow=false,
     })===true;}catch{}
     if(used){W.delete(k);fr.add(k);n++;if(typeof onQuote==='function')onQuote(k)}
   }
-  const put=(k,o,j)=>{const q=nq(o);if(current()&&q&&W.has(k)){Q[k]=q;SRC[k]='N';QT[k]=receiptAt(j);fr.add(k);n++;if(typeof onQuote==='function')onQuote(k)}};
+  const put=(k,o,j)=>{const q=nq(o);if(current()&&q&&W.has(k)){Q[k]=q;SRC[k]='N';QT[k]=receiptAt(j);rememberIndexClose(k,q,'N',naverObservedAt(o),QT[k]);fr.add(k);n++;if(typeof onQuote==='function')onQuote(k)}};
   [['^KS11','KOSPI'],['^KQ11','KOSDAQ']].forEach(([k,c])=>{if(W.has(k))T.push(read('https://polling.finance.naver.com/api/realtime/domestic/index/'+c).then(j=>put(k,narr(j)[0],j)))});
   const wi={'.INX':'^GSPC','.IXIC':'^IXIC','.DJI':'^DJI','.SOX':'^SOX','.VIX':'^VIX'},wk=Object.keys(wi).filter(c=>W.has(wi[c]));
   if(wk.length)T.push(read('https://stock.naver.com/api/polling/worldstock/index?reutersCodes='+wk.join(',')).then(j=>narr(j).forEach(o=>{const rc=o?.reutersCode??o?.symbolCode;if(Object.hasOwn(wi,rc))put(wi[rc],o,j)})));
@@ -343,7 +369,7 @@ async function fillQuotes(list,onQuote=null,schedule=fn=>fn(),signal,isCurrent){
       if(q){
         const last=Q[c]?.observedAt;
         if(Number.isFinite(last)&&Number.isFinite(q.observedAt)&&q.observedAt<last){if(c.endsWith('=F'))traceFuture('yahoo',c,'older_observation');continue;}
-        const {receivedAt,...value}=q;Q[c]=value;SRC[c]='Y';QT[c]=Number.isSafeInteger(receivedAt)?receivedAt:Date.now();if(c.endsWith('=F'))traceFuture('yahoo',c,'applied_memory');if(typeof onQuote==='function')onQuote(c);
+        const {receivedAt,...value}=q;Q[c]=value;SRC[c]='Y';QT[c]=Number.isSafeInteger(receivedAt)?receivedAt:Date.now();rememberIndexClose(c,value,'Y',value.observedAt,QT[c]);if(c.endsWith('=F'))traceFuture('yahoo',c,'applied_memory');if(typeof onQuote==='function')onQuote(c);
       }else if(Q[c])Q[c].refreshFailed=true;
     }
   }));
