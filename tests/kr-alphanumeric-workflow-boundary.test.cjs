@@ -26,3 +26,14 @@ test('technical and strategy adapters retain market and currency guards',()=>{
  assert.equal(project({...analysis,provider:symbol+'.KS'},{symbol,market:'US'}).code,'INVALID_SELECTION');
  assert.equal(project({...analysis,provider:symbol+'.KQ'},{symbol,market:'KR'}).code,'PROVIDER_EXCHANGE_MISMATCH');
 });
+test('direct search finds KR alphanumeric codes typed in either case',async()=>{
+ const store=new Map(),sessionStorage={getItem:k=>store.get(k)||null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)};
+ const window={addEventListener(){},dispatchEvent(){}};
+ const EXT_MASTER={byCode:new Map([['0007C0',{code:'0007C0',name:'아크릴',market:'KOSDAQ',type:'STOCK'}],['005930',{code:'005930',name:'삼성전자',market:'KOSPI',type:'STOCK'}]])};
+ vm.runInNewContext(fs.readFileSync('js/invest-workflow.js','utf8'),{window,sessionStorage,Event:class{},LS:()=>null,EXT_MASTER});
+ for(const query of ['0007C0','0007c0','7C0','아크릴']){
+  const found=await window.InvestWorkflow.search(query);
+  assert.deepEqual(found.map(r=>[r.symbol,r.market]),[['0007C0','KR']],query);
+ }
+ assert.equal((await window.InvestWorkflow.search('005930'))[0].symbol,'005930');
+});
