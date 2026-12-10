@@ -36,7 +36,7 @@ function cardQuote(id,now){
  const close=(!latest||latest.stale)&&(root.MyInvestKrxSavedClosePanel?.latestDatedCloseForDisplay??root.MyInvestKrxSavedClosePanel?.latestCloseForDisplay)?.(id);
  if(close)return {p:close.price,delta:null,stale:true,staleReason:'실시간 아님',source:'KRX 공식 마감',
   observed:timeLabel(close.closeAt,'관측시각 미확인'),received:'수신시각 미제공',closeReference:close,origin:root.InvestWorkflow?.marketOrigin?.(id)};
- const saved=(!latest||latest.stale)?root.MYInvestMarketSavedPanelV1?.priorIndexForDisplay?.(id):null;
+ const saved=(!latest||latest.stale)?(root.MYInvestMarketSavedPanelV1?.savedQuoteForDisplay??root.MYInvestMarketSavedPanelV1?.priorIndexForDisplay)?.(id):null;
  const observed=typeof Q!=='undefined'?Q[id]?.observedAt:null;
  if(saved&&(!latest||!observed||saved.observedAt>=observed))return {p:saved.price,delta:null,stale:true,staleReason:'실시간 아님',source:saved.source,tradingDay:saved.tradingDay,
   observed:timeLabel(saved.observedAt,'관측시각 미확인'),received:timeLabel(saved.receivedAt,'수신시각 미확인')};
