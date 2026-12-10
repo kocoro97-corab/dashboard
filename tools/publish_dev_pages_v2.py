@@ -5,7 +5,8 @@ Builds the new dev-pages commit from Git objects only (no checkout, no working-t
 writes): every published file that is byte-identical to the previously published
 source commit is replaced by the same path at the new source commit; everything else
 (calendar data, dev-only auth.js, robots, tests, workflows) keeps its exact blob and
-mode. index.html only gets its `&dev=<12>` cache identifiers renamed, the dev metadata
+mode. index.html gets its `&dev=<12>` cache identifiers renamed and local CSS
+links receive the same source identifier, the dev metadata
 only its sourceCommit, and asset-manifest.json is recomputed for the same path set.
 
   check   --pages P --source S --commit C --base B [--ci-run R]   plan + guards, writes nothing
@@ -82,6 +83,29 @@ def ci_ok(run_id, commit):
         raise Stop(f'CI_NOT_SUCCESS: {status}/{conclusion}/{head[:12]}')
 
 
+def version_local_styles(html, commit, manifest):
+    """Add the dev revision to existing local, manifest-listed stylesheet links.
+    Existing revision tags have already been advanced by the caller.
+    Never alter external stylesheets, inline styles, or source index.html.
+    """
+    pattern = re.compile(r'(<link\s+rel="stylesheet"\s+href=")(css/[A-Za-z0-9._/-]+\.css)(\?[^"<>]*?)?(")')
+    tag = '&dev=' + commit[:12]
+
+    def update(match):
+        prefix, path, query, suffix = match.groups()
+        if path not in manifest:
+            raise Stop('CSS_LINK_NOT_IN_MANIFEST: ' + path)
+        query = query or ''
+        if re.search(r'(?:\?|&)dev=', query):
+            if not query.endswith(tag) or query.count('dev=') != 1:
+                raise Stop('CSS_CACHE_IDENTIFIER_UNEXPECTED: ' + path)
+            return match.group(0)
+        # Retain the existing v parameter and other query parameters.
+        return prefix + path + (query or '?v=1') + tag + suffix
+
+    return pattern.sub(update, html)
+
+
 def plan(pages, source, commit, base, remote_head):
     for v, name in ((commit, 'commit'), (base, 'base')):
         if not SHA.match(v or ''):
@@ -131,7 +155,8 @@ def plan(pages, source, commit, base, remote_head):
     count = html.count(tag_old)
     if count == 0 or old[:12] in html.replace(tag_old, ''):
         raise Stop('INDEX_IDENTIFIERS_UNEXPECTED')
-    derived = {INDEX: html.replace(tag_old, tag_new).encode('utf-8')}
+    versioned = version_local_styles(html.replace(tag_old, tag_new), commit, manifest)
+    derived = {INDEX: versioned.encode('utf-8')}
     raw_meta = blob(pages, base, META)
     if json.dumps(meta).encode() != raw_meta:
         raise Stop('META_FORMAT_CHANGED')
