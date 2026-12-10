@@ -25,6 +25,10 @@
 - **배포 완료 12/10 06:02 UTC (Claude 실행, 사용자 지시)**: 새 ETag `52915dad…`, 3파일만 변경 확인. 코덱스는 Cloudflare 인증 미연결로 차단됐었음. PR #50(draft, base fix/pr48-cumulative-integrated-ci) CI 48482366671 SUCCESS @88fcf21.
 - Cloudflare 토큰: Workers Scripts Edit + D1 Read(만료 12/18), Default 환경. D1 쓰기 금지 원칙 유지.
 
+## 배포 결과 (12/10)
+- KRX Worker(06:02 UTC): 12/9 KQ11 4회차 수집·저장 성공(ic5_heads rev1). KS11 12/9은 06:08 UTC 기준 failed/3, 재시도 관찰 중.
+- dev Pages: tools/publish_dev_pages_v2.py로 88fcf21 게시 → dev-pages 2fb5f197 (base bf07f0c9). JS 15 교체, 식별자 114, 보존 9(캘린더5·auth.js 등). Pages 빌드/전달 probe/스모크 3개 success.
+
 ## 차단 / 미해결
 - C: 뉴스 502 실제 원인은 다음 실측 진단의 relay 코드로 확정 필요. 브리핑 생성 실패는 GPT 정기 실행 문제.
 - D: `ORDINARY_HOST_NOT_LINKED` 유지(계정 사용량·예산·영수증 포트 부재).
@@ -33,5 +37,5 @@
 - 개발 Pages 배포(코덱스 보호 경로, 사용자 승인) 후 PC/Fold6 진단: savedCloseRestore 적중, 첫 저장값/첫 현재값 표시 ms, salvageReuses, 최대 큐 대기, 뉴스 실패 코드.
 
 ## 승인 필요
-- 개발 Pages 배포: 승인됨, 미실행. 코덱스 보고: 새 후보용 보호 게시도구 부재 → Claude가 도구 작성 후 dev-pages 푸시 별도 승인 필요.
+- 개발 Pages 배포: 완료(2fb5f197). 다음 게시도 같은 도구 + 게시별 승인.
 - 배포 완료 통보 후 Claude: Worker content/ETag 3파일 변경 확인, 12/9 job 재시도·ic5_heads 확인, 12/11 08:20~ KST 12/10 종가 수집 확인, Pages 진단 수치 분석.
