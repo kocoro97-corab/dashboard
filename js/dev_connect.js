@@ -98,6 +98,16 @@
       void (async()=>{
        if(window.MYINVEST_PRIVATE_BRIEFING_RELAY){
         const stale=()=>probeRun!==privateProbeRun||window.MYINVEST_TRANSPORT_CONFIG!==config||config.endpoint!==endpoint;
+        // Private originals are shown only after VERIFIED. On a provisional reload the
+        // probe would otherwise hold the 4th shared relay lease beside sessionInfo and
+        // two public reads, so leftover requests turn the next read into RELAY_BUSY.
+        const sessionState=()=>window.DevelopmentSession?.getStatus?.()?.state;
+        const waiting=s=>['RESTORING','VERIFYING','RETRYING'].includes(s);
+        if(waiting(sessionState()))await new Promise(resolve=>{
+          const done=()=>{if(stale()||!waiting(sessionState())){window.removeEventListener('myinvest:development-session',done);resolve()}};
+          window.addEventListener('myinvest:development-session',done);
+        });
+        if(stale())return;
         const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
         let privateHttp=null;
         try{
