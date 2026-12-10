@@ -22,7 +22,8 @@
 - **수정 후보(사용자 승인 12/10, 85889e4)**: header 12초, 최대 6회, 5·10·20·40·80분 백오프, due-loader `attempt>=6`. 시험 `tests/krx-retry-backoff.test.cjs` 3/3(node:sqlite 실SQL). 배포 절차 `DEPLOY_KRX_RETRY_KO.md`, `deploy_content.py`(content만 교체, ETag 불일치 시 중단). 점검 모드 실행: ETag 일치.
 - wrangler dry-run에서 상위 폴더 모듈 누락 위험 발견 → wrangler 배포 금지.
 - 배포가 12/11 08:20 KST 전이면 12/9 job(attempt 3<6)이 24시간 창 안에서 자동 재시도 → 수동 D1 복구 불필요할 수 있음.
-- **배포 담당: 코덱스(쓰기 토큰). 미배포.** 배포 후 Claude가 content/ETag·ic5_jobs·ic6_state·ic5_heads 읽기 확인.
+- **배포 완료 12/10 06:02 UTC (Claude 실행, 사용자 지시)**: 새 ETag `52915dad…`, 3파일만 변경 확인. 코덱스는 Cloudflare 인증 미연결로 차단됐었음. PR #50(draft, base fix/pr48-cumulative-integrated-ci) CI 48482366671 SUCCESS @88fcf21.
+- Cloudflare 토큰: Workers Scripts Edit + D1 Read(만료 12/18), Default 환경. D1 쓰기 금지 원칙 유지.
 
 ## 차단 / 미해결
 - C: 뉴스 502 실제 원인은 다음 실측 진단의 relay 코드로 확정 필요. 브리핑 생성 실패는 GPT 정기 실행 문제.
@@ -32,5 +33,5 @@
 - 개발 Pages 배포(코덱스 보호 경로, 사용자 승인) 후 PC/Fold6 진단: savedCloseRestore 적중, 첫 저장값/첫 현재값 표시 ms, salvageReuses, 최대 큐 대기, 뉴스 실패 코드.
 
 ## 승인 필요
-- 12/10 사용자 승인 완료: ① KRX 재시도 Worker 배포 ② 이 브랜치 HEAD 개발 Pages 배포 → 둘 다 코덱스에 위임(실행 대기).
+- 개발 Pages 배포: 승인됨, 미실행. 코덱스 보고: 새 후보용 보호 게시도구 부재 → Claude가 도구 작성 후 dev-pages 푸시 별도 승인 필요.
 - 배포 완료 통보 후 Claude: Worker content/ETag 3파일 변경 확인, 12/9 job 재시도·ic5_heads 확인, 12/11 08:20~ KST 12/10 종가 수집 확인, Pages 진단 수치 분석.

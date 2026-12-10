@@ -23,3 +23,8 @@ CLOUDFLARE_API_TOKEN=<Workers Scripts Edit 토큰> python3 deploy_content.py --a
 - 12/9 작업(attempt 3, failed)이 24시간 창(약 12/11 08:20 KST까지) 안에서 재시도되는지: `ic5_jobs`의 attempt/state, `ic6_state` collectionEvidence, `ic5_heads` revision.
 - 12/10 종가: 12/11 08:20~ KST 수집 결과.
 - 롤백: 이 폴더를 커밋 `5e42cd0`(배포본 원본) 상태로 되돌려 같은 명령으로 재배포.
+
+## 배포 기록
+- 2026-12-10 06:02 UTC (15:02 KST), Claude가 사용자 지시로 실행(코덱스는 Cloudflare 인증 미연결로 차단). 업로드 HTTP 200.
+- 새 ETag `52915dad4ccfc91ee1214c6ccdad4752ed80eeb8096c4b59723b5f898825d813`. 재다운로드 검증: 27개 모듈 = 저장소 후보, 이전 배포 대비 변경 3파일, 진입점·cron `*/5`·바인딩 21개·호환성 동일.
+- 롤백 시 `EXPECTED_ETAG`는 이 값 기준.
