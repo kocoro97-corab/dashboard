@@ -250,23 +250,24 @@ function scenarios(analysis,selection){
 }
 
 const el=(tag,value,cls)=>{const e=document.createElement(tag);if(value!=null)e.textContent=value;if(cls)e.className=cls;return e};
-function selector({ctx,onSelect,searchId='workflowStockSearch'}){const element=el('section',null,'workflow-selector'),tabs=el('div',null,'sva-tabs'),body=el('div'),input=el('input'),results=el('div',null,'dense-search-results');let tab='search',alive=true,seq=0,themeLoading=false,themesTried=false;input.id=searchId;input.placeholder='종목명·회사명·코드·티커';input.setAttribute('aria-label','국내 6자리 코드 또는 미국 티커');input.maxLength=100;
+function preferredThemeMarket(now=Date.now()){const h=Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Seoul',hour:'2-digit',hourCycle:'h23'}).format(now));return h>=7&&h<21?'KR':'US'}
+function selector({ctx,onSelect,searchId='workflowStockSearch'}){const element=el('section',null,'workflow-selector'),tabs=el('div',null,'sva-tabs'),body=el('div'),input=el('input'),results=el('div',null,'dense-search-results');let tab='search',alive=true,seq=0,themeMarket=null;const loading=new Set(),tried=new Set();input.id=searchId;input.placeholder='종목명·회사명·코드·티커';input.setAttribute('aria-label','국내 6자리 코드 또는 미국 티커');input.maxLength=100;
  function pick(stock,options={}){const s=select(stock.symbol,{...options,...stock,name:stock.name||stock.nameKo||stock.nameEn,mode:current()?.mode||'swing',period:options.period||current()?.period});if(s){input.value=s.symbol;results.replaceChildren();onSelect(s)}}
  function choices(matches){results.replaceChildren();for(const r of matches){const b=el('button');b.type='button';b.append(root.InstrumentNames?.lookup(r.symbol)?root.InstrumentNames.node(r.symbol,r.name):document.createTextNode(r.name+' ('+r.symbol+')'));b.append(el('small',' · '+(r.market||'US')+' / '+(r.exchange||'거래소 미확인')+(r.type==='ETF'?' / ETF':'')));b.onclick=()=>pick(r,{source:'search'});results.append(b)}}
  async function lookup(){const version=++seq,value=input.value;const found=await search(value);if(alive&&version===seq&&input.value===value)choices(found.slice(0,12));return found}
  input.addEventListener('input',()=>{void lookup()});const form=el('form',null,'sva-form'),submit=el('button','종목 분석');submit.type='submit';form.append(input,submit);form.onsubmit=async e=>{e.preventDefault();const value=input.value.trim(),found=await lookup();if(!alive||input.value.trim()!==value)return;const owned=holdings(ctx).find(h=>h.code===value.toUpperCase()),exact=found.find(r=>r.symbol===value.toUpperCase())||(owned?{symbol:owned.code,name:owned.name,instrumentId:owned.instrumentId}:null)||found.filter(r=>[r.name,r.nameKo,r.nameEn].some(n=>String(n||'').toLowerCase()===value.toLowerCase())).filter((r,i,list)=>list.length===1)[0];if(exact){pick(exact,{source:'search'});return}if(found.length===1){pick(found[0],{source:'search'});return}if(found.length>1){results.prepend(el('p','회사명이 겹칩니다. 티커·거래소를 확인해 선택하세요.'));return}if(valid(value.toUpperCase())&&!/^\d{6}$/.test(value))pick({symbol:value.toUpperCase(),name:value.toUpperCase()},{source:'search'});else results.append(el('p','검증된 종목 검색 결과가 없습니다.'))};
- async function loadThemes(){
-  if(themeLoading||themesTried)return;
-  themeLoading=true;themesTried=true;
+ async function loadThemes(market){
+  if(loading.has(market)||tried.has(market))return;
+  loading.add(market);tried.add(market);
   const groups=[];
   try{
-   if(typeof THM!=='undefined'&&!THM.length)try{await ctx.sectors()}catch{}
-   if(typeof THM!=='undefined'&&Array.isArray(THM))for(const [i,t] of THM.entries()){
+   if(market==='KR'&&typeof THM!=='undefined'&&!THM.length)try{await ctx.sectors()}catch{}
+   if(market==='KR'&&typeof THM!=='undefined'&&Array.isArray(THM))for(const [i,t] of THM.entries()){
     if(typeof t?.name!=='string'||!Array.isArray(t.rows))continue;
     groups.push({name:t.name,market:'KR',rank:i+1,strength:t.sc,themeReturn:t.rate,dataScope:'kr_theme_daily',benchmark:'^KS11',
       stocks:t.rows.filter(r=>valid(r.code)).map(r=>({symbol:r.code,name:r.name,market:'KR'}))});
    }
-   try{
+   if(market==='US')try{
     const r=await fetch('data/us-theme-instruments.json',{cache:'no-cache'}),d=await r.json();
     if(r.ok&&d.schemaVersion===1&&Array.isArray(d.themes))for(const t of d.themes){
      if(typeof t?.name!=='string'||!Array.isArray(t.instruments))continue;
@@ -275,7 +276,7 @@ function selector({ctx,onSelect,searchId='workflowStockSearch'}){const element=e
     }
    }catch{}
   }finally{
-   themeLoading=false;
+   loading.delete(market);
    if(alive){
     const seen=new Set(themeGroups.map(g=>g.market+':'+(g.kind||'theme')+':'+g.name));
     for(const group of groups){
@@ -284,11 +285,11 @@ function selector({ctx,onSelect,searchId='workflowStockSearch'}){const element=e
      seen.add(key);themeGroups.push(group);
     }
     themeGroups=themeGroups.slice(0,80);
-    draw();
+    if(tab==='themes')draw();
    }
   }
  }
- function draw(){if(!alive)return;if(tab==='themes'&&!themesTried&&!themeLoading)void loadThemes();body.replaceChildren();for(const b of tabs.children)b.setAttribute('aria-pressed',String(b.dataset.tab===tab));if(tab==='search'){body.append(form,results);return}if(tab==='holdings'){const rows=holdings(ctx);if(!rows.length)body.append(el('p','검증된 계좌 자료 미수신 또는 선택 가능 종목 없음 · 미보유를 의미하지 않습니다.'));for(const h of rows){const b=el('button',(h.name||h.code)+' ('+h.code+') · '+h.accountLabel+' · '+h.quantity+'주 · 평단 '+h.avgPrice+' '+h.currency);b.type='button';b.onclick=()=>pick({symbol:h.code,name:h.name,instrumentId:h.instrumentId},{source:'holding'});body.append(b)}return}if(!themeGroups.length){body.append(el('p',themeLoading?'테마 구성종목 조회 중…':'검증된 테마 구성종목 미수신'));if(!themesTried)void loadThemes();else if(!themeLoading){const retry=el('button','테마 다시 조회');retry.type='button';retry.onclick=()=>{themesTried=false;draw()};body.append(retry)}return}for(const group of themeGroups){const box=el('details',null,'dense-details');box.append(el('summary',(group.market==='KR'?'한국':'미국')+(group.kind==='industry'?(group.proxy==='ETF'?' · 산업 ETF':' · 산업'):' · 테마')+' · '+group.name+(group.rank?' · '+group.rank+'위':'')));for(const s of group.stocks){const b=el('button',root.InstrumentNames?.label(s.symbol,s.name)||s.name+' ('+s.symbol+')');b.type='button';b.onclick=()=>pick(s,{source:group.kind==='industry'?'industry':'theme',industry:group.kind==='industry'?group.name:'',theme:group.kind==='industry'?'':group.name,rank:group.rank,strength:group.strength,themeReturn:group.themeReturn,relativeStrength:group.relativeStrength,themeReceivedAt:group.themeReceivedAt,observedAt:group.observedAt,period:group.period,dataScope:group.dataScope,benchmark:group.benchmark,coveragePct:group.coveragePct,stockReturn:s.stockReturn,stockRelativeStrength:s.stockRelativeStrength,contextOrigin:group.contextOrigin});box.append(b)}body.append(box)}}
+ function draw(){if(!alive)return;if(tab==='themes'&&themeMarket===null)themeMarket=preferredThemeMarket();if(tab==='themes'&&!themeGroups.some(g=>g.market===themeMarket)&&!tried.has(themeMarket)&&!loading.has(themeMarket))void loadThemes(themeMarket);body.replaceChildren();for(const b of tabs.children)b.setAttribute('aria-pressed',String(b.dataset.tab===tab));if(tab==='search'){body.append(form,results);return}if(tab==='holdings'){const rows=holdings(ctx);if(!rows.length)body.append(el('p','검증된 계좌 자료 미수신 또는 선택 가능 종목 없음 · 미보유를 의미하지 않습니다.'));const grid=el('div',null,'workflow-holding-grid');grid.style.display='grid';grid.style.gridTemplateColumns='repeat(auto-fit,minmax(min(100%, 150px),1fr))';grid.style.gap='6px';for(const h of rows){const b=el('button',(h.name||h.code)+' ('+h.code+') · '+h.accountLabel+' · '+h.quantity+'주 · 평단 '+h.avgPrice+' '+h.currency);b.type='button';b.onclick=()=>pick({symbol:h.code,name:h.name,instrumentId:h.instrumentId},{source:'holding'});b.style.whiteSpace='normal';b.style.overflowWrap='anywhere';grid.append(b)}body.append(grid);return}const markets=el('div',null,'sva-tabs');for(const [m,label] of [['KR','한국 테마'],['US','미국 테마']]){const b=el('button',label);b.type='button';b.setAttribute('aria-pressed',String(themeMarket===m));b.onclick=()=>{themeMarket=m;draw()};markets.append(b)}body.append(markets);const visible=themeGroups.filter(g=>g.market===themeMarket);if(!visible.length){body.append(el('p',(themeMarket==='KR'?'한국':'미국')+' · '+(loading.has(themeMarket)?'테마 구성종목 조회 중…':'검증된 테마 구성종목 미수신')));if(!loading.has(themeMarket)){const retry=el('button','테마 다시 조회');retry.type='button';retry.onclick=()=>{tried.delete(themeMarket);draw()};body.append(retry)}return}for(const group of visible){const box=el('details',null,'dense-details');box.append(el('summary',(group.market==='KR'?'한국':'미국')+(group.kind==='industry'?(group.proxy==='ETF'?' · 산업 ETF':' · 산업'):' · 테마')+' · '+group.name+(group.rank?' · '+group.rank+'위':'')));for(const s of group.stocks){const b=el('button',root.InstrumentNames?.label(s.symbol,s.name)||s.name+' ('+s.symbol+')');b.type='button';b.onclick=()=>pick(s,{source:group.kind==='industry'?'industry':'theme',industry:group.kind==='industry'?group.name:'',theme:group.kind==='industry'?'':group.name,rank:group.rank,strength:group.strength,themeReturn:group.themeReturn,relativeStrength:group.relativeStrength,themeReceivedAt:group.themeReceivedAt,observedAt:group.observedAt,period:group.period,dataScope:group.dataScope,benchmark:group.benchmark,coveragePct:group.coveragePct,stockReturn:s.stockReturn,stockRelativeStrength:s.stockRelativeStrength,contextOrigin:group.contextOrigin});box.append(b)}body.append(box)}}
  for(const [value,label] of [['themes','테마 종목'],['holdings','내 보유종목'],['search','직접 검색']]){const b=el('button',label);b.type='button';b.dataset.tab=value;b.onclick=()=>{tab=value;draw()};tabs.append(b)}element.append(el('h3','공통 종목 선택'),tabs,body);const off=ctx.subscribe?.(()=>{if(tab!=='search')draw()});const update=()=>{if(tab==='themes')draw()};root.addEventListener('myinvest:workflow-themes',update);draw();return {element,input,results,refresh:draw,destroy(){alive=false;seq++;off?.();root.removeEventListener('myinvest:workflow-themes',update);element.remove()}}}
 root.InvestWorkflow=Object.freeze({select,current,clear,publish,ensure,retained,identityOf,publicOrigin,marketOrigin,compatible,holdings,registerThemes,search,judge,opportunity,scenarios,selector,registerAnalyzer(fn){analyzer=fn}});
 })(window);

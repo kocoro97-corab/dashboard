@@ -403,7 +403,11 @@ async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,homeR
   const partial=()=>({dataState:'degraded'});
   function stop(){releaseHomeBudget();gate?.abort()}
   function cooldownStop(event){
-    if(homeOnly){stop();return;}
+    if(homeOnly){
+      // Preserve the relay deadline; let the existing shell schedule its one bounded retry.
+      if(current()&&typeof window.dispatchEvent==='function')window.dispatchEvent(new Event('myinvest:public-read-deferred'));
+      stop();return;
+    }
     if(devGlobal&&event?.http===429){
       quotaDeferred=true;
       // A quota response defers this attempt and requests exactly one later
@@ -451,7 +455,13 @@ async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,homeR
     const dueFutures=futures.filter(id=>quoteRequest(id)==='revalidate');
     const priorFutures=new Map(dueFutures.map(id=>[id,Q[id]]));
     const cooling=()=>gate?.signal.aborted||homeOnly&&typeof DashboardTransport!=='undefined'&&DashboardTransport.readState?.().pausedMs>0;
-    if(cooling()&&(due.length||dueFutures.length))return {dataState:'degraded'};
+    if(cooling()&&(due.length||dueFutures.length)){
+      // Reentry during a live cooldown may return before making any read,
+      // so the transport itself has no opportunity to notify the shell.
+      if(homeOnly&&current()&&!gate?.signal.aborted&&typeof window.dispatchEvent==='function')
+        window.dispatchEvent(new Event('myinvest:public-read-deferred'));
+      return {dataState:'degraded'};
+    }
     // Paint the first verified quote while the slower sources continue.
     // A route/session change must not update the old screen.
     const visibleLanes=new Set(),received=new Set();
