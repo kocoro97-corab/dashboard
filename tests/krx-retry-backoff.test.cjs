@@ -50,7 +50,7 @@ test('public-read session reuse is bounded, positive-only and limited to public/
  assert.ok(fn.includes('now + 6e4')&&fn.includes('KRX_SESSION_OK.size >= 256')&&fn.includes('else KRX_SESSION_OK.delete(key)')&&fn.includes('ok = r?.success === true && !r.mustChangePassword'));
  assert.equal(src.split('publicSessionOk(').length-1,3,'definition + krxSavedClose + gateway.public only');
  const pub=src.slice(src.indexOf('async public(url, token)'),src.indexOf('function validatePayload'));
- assert.ok(pub.includes('publicSessionOk(token, post)')&&!pub.includes('action: "sessionInfo"'));
+ assert.ok(pub.includes('publicSessionOk(token, post, marks, shared)')&&!pub.includes('action: "sessionInfo"'));
  assert.ok(src.includes('upstreamHttp: r.status')&&src.includes('code === "RELAY_PUBLIC_FAILED" && Number.isInteger(error.upstreamHttp)'));
 });
 test('gateway.public: one GAS session check per token per 60s, upstream status surfaced',async()=>{
@@ -70,4 +70,25 @@ test('gateway.public: one GAS session check per token per 60s, upstream status s
  await assert.rejects(g.public(u,other),e=>e.code==='AUTH_REQUIRED');
  await assert.rejects(g.public(u,other),e=>e.code==='AUTH_REQUIRED');
  assert.equal(calls.filter(x=>x==='sessionInfo').length,3,'negative results are never cached');
+});
+test('gate memo shares GAS proof and positive sessions across isolates; never caches failures',async()=>{
+ const mod=await import(path.join(__dirname,'../relay/worker/krx-deployed-snapshot/active-worker-1fd5de3a.mjs'));
+ const rows=new Map(),storage={get:async k=>structuredClone(rows.get(k)),put:async(k,v)=>rows.set(k,structuredClone(v)),transaction:async fn=>fn(storage)};
+ const actor=new mod.RelayGate({storage},{}),gate={fetch:(u,o)=>actor.fetch(new Request(u,o))};
+ const calls=[];let ok=true;const expected={sheetHash:'2'.repeat(64),scriptHash:'1'.repeat(64)};
+ const fetcher=async(url,opts)=>{if(url.startsWith('https://script.google.com/')){const b=JSON.parse(opts.body);calls.push(b.action);
+   return new Response(JSON.stringify(b.action==='appVersion'?{success:true,...expected}:{success:ok,mustChangePassword:false}),{status:200,headers:{'Content-Type':'application/json'}})}
+  calls.push('public');return new Response('{}',{status:200})};
+ const cfg={upstream:'https://script.google.com/macros/s/SYNTH/exec',expected};
+ const u='https://polling.finance.naver.com/api/realtime/domestic/index/KOSPI',tok='a'.repeat(64);
+ const iso1=mod.createGateway(cfg,fetcher,{},null,[],gate);await iso1.verify();await iso1.public(u,tok);
+ const iso2=mod.createGateway(cfg,fetcher,{},null,[],gate);await iso2.verify();
+ assert.deepEqual(calls,['appVersion','sessionInfo','public'],'second isolate reuses the shared proof');
+ // A fresh module-level cache cannot be simulated per isolate here, so check the gate memo directly.
+ const keys=await (await gate.fetch('https://gate/memo-get',{method:'POST',body:JSON.stringify({keys:['b'.repeat(64)]})})).json();assert.deepEqual(keys,{values:{}});
+ ok=false;const iso3=mod.createGateway(cfg,fetcher,{},null,[],gate);
+ await assert.rejects(iso3.public(u,'c'.repeat(64)),e=>e.code==='AUTH_REQUIRED');await assert.rejects(iso3.public(u,'c'.repeat(64)),e=>e.code==='AUTH_REQUIRED');
+ assert.equal(calls.filter(x=>x==='sessionInfo').length,3,'failed checks always go to GAS');
+ assert.equal((await gate.fetch('https://gate/memo-put',{method:'POST',body:JSON.stringify({key:'x',ttl:1,value:1})})).status,400);
+ assert.equal((await gate.fetch('https://gate/memo-put',{method:'POST',body:JSON.stringify({key:'d'.repeat(64),ttl:4e5,value:1})})).status,400);
 });

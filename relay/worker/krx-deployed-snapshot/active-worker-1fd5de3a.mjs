@@ -47,13 +47,23 @@ import * as node_crypto_star from "node:crypto";
 const KRX_SESSION_OK = new Map();
 // Public market/news/KRX-close reads only: reuse a positive GAS session check for 60s in this
 // isolate (keyed by token SHA-256, bounded). Login, sessionInfo, private and account reads never use it.
-async function publicSessionOk(token, post) {
+const hex64 = async (text) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(text)))), (x) => x.toString(16).padStart(2, "0")).join("");
+async function memoGet(gate, keys) {
+  try { const r = await gate.fetch("https://gate/memo-get", { method: "POST", body: JSON.stringify({ keys }) }); return r.ok ? (await r.json()).values || {} : {}; } catch { return {}; }
+}
+async function memoPut(gate, key, ttl, value) {
+  try { await gate.fetch("https://gate/memo-put", { method: "POST", body: JSON.stringify({ key, ttl, value }) }); } catch {}
+}
+async function publicSessionOk(token, post, marks = null, shared = null) {
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(token)));
   const key = Array.from(new Uint8Array(bytes), (x) => x.toString(16).padStart(2, "0")).join(""), now = Date.now();
-  if ((KRX_SESSION_OK.get(key) || 0) > now) return true;
-  const r = await post({ action: "sessionInfo", token });
+  if ((KRX_SESSION_OK.get(key) || 0) > now) { marks?.push("sess;desc=hit;dur=0"); return true; }
+  const skey = shared ? await hex64("public-session-v1|" + key) : null;
+  if (shared && (await memoGet(shared, [skey]))[skey] === true) { KRX_SESSION_OK.set(key, now + 6e4); marks?.push("sess;desc=shared;dur=" + (Date.now() - now)); return true; }
+  const t0 = Date.now(), r = await post({ action: "sessionInfo", token });
+  marks?.push("sess;desc=gas;dur=" + (Date.now() - t0));
   const ok = r?.success === true && !r.mustChangePassword;
-  if (ok) { if (KRX_SESSION_OK.size >= 256) KRX_SESSION_OK.clear(); KRX_SESSION_OK.set(key, now + 6e4); } else KRX_SESSION_OK.delete(key);
+  if (ok) { if (KRX_SESSION_OK.size >= 256) KRX_SESSION_OK.clear(); KRX_SESSION_OK.set(key, now + 6e4); if (shared) await memoPut(shared, skey, 6e4, true); } else KRX_SESSION_OK.delete(key);
   return ok;
 }
 var init_crypto = __esm({
@@ -836,7 +846,7 @@ async function bounded(response, limit = MAX_RESPONSE) {
     throw failure("RELAY_RESPONSE_INVALID");
   }
 }
-function createGateway(config, fetcher = fetch, proof = {}, readSignal = null) {
+function createGateway(config, fetcher = fetch, proof = {}, readSignal = null, marks = null, shared = null) {
   async function post(payload) {
     let url = config.upstream, options = { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8", "Accept": "application/json" }, body: JSON.stringify({ ...payload, stagingBinding: config.expected.sheetHash }), redirect: "manual", signal: readSignal || AbortSignal.timeout(12e4) };
     for (let hop = 0; hop < 4; hop++) {
@@ -880,12 +890,18 @@ function createGateway(config, fetcher = fetch, proof = {}, readSignal = null) {
     const key = config.upstream + "|" + JSON.stringify(config.expected);
     if (proof.key === key && proof.until > Date.now()) return proof.data;
     if (proof.key === key && proof.pending) return proof.pending;
+    const memoKey = shared ? await hex64("gas-proof-v1|" + key) : null;
+    if (shared) {
+      const hit = (await memoGet(shared, [memoKey]))[memoKey];
+      if (hit && typeof hit === "object" && Object.entries(config.expected).every(([k, v]) => hit[k] === v)) { proof.key = key; proof.data = hit; proof.until = Date.now() + 3e4; return hit; }
+    }
     proof.key = key;
     proof.pending = (async () => {
       const data = await post({ action: "appVersion" });
       if (data.success !== true || Object.entries(config.expected).some(([k, v]) => data[k] !== v)) throw failure("RELAY_TARGET_MISMATCH", 503);
       proof.data = data;
       proof.until = Date.now() + 3e4;
+      if (shared) await memoPut(shared, memoKey, 12e4, data);
       return data;
     })();
     try {
@@ -895,11 +911,13 @@ function createGateway(config, fetcher = fetch, proof = {}, readSignal = null) {
     }
   }, async public(url, token) {
     if (!allowedMarketUrl(url)) throw failure("RELAY_PUBLIC_URL_DENIED", 403);
-    if (!await publicSessionOk(token, post)) throw failure("AUTH_REQUIRED", 401);
+    if (!await publicSessionOk(token, post, marks, shared)) throw failure("AUTH_REQUIRED", 401);
     let r;
     try {
       const host = new URL(url).hostname, referer = host === "news.google.com" ? "https://news.google.com/" : host === "query1.finance.yahoo.com" ? "https://finance.yahoo.com/" : host === "finance.daum.net" ? "https://finance.daum.net/" : "https://stock.naver.com/";
+      const u0 = Date.now();
       r = await fetcher(url, { method: "GET", headers: { Accept: "*/*", "User-Agent": "Mozilla/5.0", "Referer": referer }, redirect: "manual", signal: readSignal ? AbortSignal.any([readSignal, AbortSignal.timeout(2e4)]) : AbortSignal.timeout(2e4) });
+      marks?.push("src;dur=" + (Date.now() - u0));
     } catch {
       throw failure("RELAY_UPSTREAM_NETWORK");
     }
@@ -979,9 +997,11 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
     const headers = { "Content-Type": "application/json;charset=utf-8", "Cache-Control": "no-store", "Pragma": "no-cache", "Vary": "Origin", "X-Content-Type-Options": "nosniff", "Strict-Transport-Security": "max-age=31536000" };
     if (origin) {
       headers["Access-Control-Allow-Origin"] = ORIGIN;
-      headers["Access-Control-Expose-Headers"] = "Retry-After";
+      headers["Access-Control-Expose-Headers"] = "Retry-After, Server-Timing";
     }
-    const reply = (status, value) => new Response(status === 204 ? null : JSON.stringify(value), { status, headers });
+    // Diagnostics: durations only (ms), no identifiers or payload data.
+    const marks = [], started = Date.now();
+    const reply = (status, value) => { if (status !== 204) headers["Server-Timing"] = [...marks, "total;dur=" + (Date.now() - started)].join(", "); return new Response(status === 204 ? null : JSON.stringify(value), { status, headers }); };
     try {
       const url = new URL(request.url);
       if (url.protocol !== "https:") throw failure("RELAY_HTTPS_REQUIRED", 403);
@@ -1029,18 +1049,20 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
       if (!ip) throw failure("RELAY_CONFIG_INVALID", 503);
       const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(config.expected.scriptHash + "|" + ip));
       const ipHash = Array.from(new Uint8Array(digest), (x) => x.toString(16).padStart(2, "0")).join("");
-      const quota = await gate.fetch("https://gate/acquire", { method: "POST", body: JSON.stringify({ ipHash, login: action === "login" }) });
+      const g0 = Date.now(), quota = await gate.fetch("https://gate/acquire", { method: "POST", body: JSON.stringify({ ipHash, login: action === "login" }) });
+      marks.push("gate;dur=" + (Date.now() - g0));
       if (!quota.ok) {
         headers["Retry-After"] = quota.status === 429 ? "60" : "5";
         throw failure(quota.status === 429 ? "RELAY_RATE_LIMIT" : "RELAY_BUSY", quota.status);
       }
       lease = (await quota.json()).lease;
       if (typeof lease !== "string") throw failure("RELAY_CONFIG_INVALID", 503);
-      const readSignal = (action === "publicFetch" || action === "krxSavedClose") ? readDeadline() : null, gateway = gatewayFactory(config, fetcher, proof, readSignal), metadata = await readWithin(() => gateway.verify(), readSignal);
+      const readSignal = (action === "publicFetch" || action === "krxSavedClose") ? readDeadline() : null, gateway = gatewayFactory(config, fetcher, proof, readSignal, marks, gate), v0 = Date.now(), metadata = await readWithin(() => gateway.verify(), readSignal);
+      marks.push("verify;dur=" + (Date.now() - v0));
       let result;
       if (action === "appVersion") result = { ...metadata, relayProfile: "persistent", developmentPublicMarket: config.market, developmentPublicFutures: config.futures, developmentIndustryMarket: config.market, developmentFuturesReadVersion: 2, developmentReadResilienceVersion: 1, developmentFiveMinuteReferenceVersion: config.market ? 1 : 0, developmentAccountReads: config.accounts, developmentExternalStore: config.store, developmentExternalTestStore: false };
       else if (action === "krxSavedClose") {
-        const read = createKrxSavedCloseRead({db:env.MARKET_D1, authorizeSession: (token) => publicSessionOk(token, gateway.post)});
+        const read = createKrxSavedCloseRead({db:env.MARKET_D1, authorizeSession: (token) => publicSessionOk(token, gateway.post, marks, gate)});
         const value = await readWithin(() => read(body.token, body), readSignal);
         if (value.status === "denied") throw failure("AUTH_REQUIRED", 401);
         if (value.status === "invalid") throw failure("RELAY_BAD_REQUEST", 400);
@@ -1074,6 +1096,26 @@ var RelayGate = class {
       input = await request.json();
     } catch {
       return new Response(null, { status: 400 });
+    }
+    const memoPath = new URL(request.url).pathname;
+    if (memoPath === "/memo-get" || memoPath === "/memo-put") {
+      // Shared short-lived memo for all isolates: GAS identity proof and positive public-read
+      // session checks. In-memory only (lost on eviction = safe miss), bounded, hex64 keys.
+      this.memo ??= new Map();
+      const t = Date.now();
+      for (const [k, v] of this.memo) if (v.until <= t) this.memo.delete(k);
+      const json = (v) => new Response(JSON.stringify(v), { headers: { "Content-Type": "application/json" } });
+      if (memoPath === "/memo-get") {
+        if (!Array.isArray(input?.keys) || input.keys.length > 4 || !input.keys.every((k) => /^[a-f0-9]{64}$/.test(k))) return new Response(null, { status: 400 });
+        const values = {};
+        for (const k of input.keys) if (this.memo.has(k)) values[k] = this.memo.get(k).value;
+        return json({ values });
+      }
+      const raw = JSON.stringify(input?.value ?? null);
+      if (!/^[a-f0-9]{64}$/.test(input?.key || "") || !Number.isSafeInteger(input?.ttl) || input.ttl < 1 || input.ttl > 3e5 || raw.length > 8192) return new Response(null, { status: 400 });
+      if (input.forget === true) this.memo.delete(input.key);
+      else { if (this.memo.size >= 512) this.memo.clear(); this.memo.set(input.key, { until: t + input.ttl, value: input.value ?? null }); }
+      return json({});
     }
     const now = Date.now(), release = new URL(request.url).pathname === "/release";
     return this.state.storage.transaction(async (tx) => {
