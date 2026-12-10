@@ -1,5 +1,5 @@
 """Cross-page public workflow. Synthetic authentication, prices and holdings only."""
-import argparse,asyncio,json,sys,tempfile
+import argparse,asyncio,json,shutil,sys,tempfile
 from pathlib import Path
 from playwright.async_api import async_playwright
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT/'tools'))
@@ -8,7 +8,7 @@ from public_integration_support import Harness,synthetic_feeds,history,history_u
 p=argparse.ArgumentParser();p.add_argument('--published',action='store_true');p.add_argument('--output',type=Path,default=Path(tempfile.gettempdir())/'myinvest-invest-workflow');a=p.parse_args();a.output.mkdir(parents=True,exist_ok=True);results=[]
 async def main():
  with tempfile.TemporaryDirectory() as tmp:
-  artifact=Path(tmp)/'public';build(artifact,relay_endpoint=ENDPOINT);feeds=synthetic_feeds()
+  artifact=Path(tmp)/'public';build(artifact,relay_endpoint=ENDPOINT);shutil.copyfile(ROOT/'tests/fixtures/krx-instruments-fixed-clock.json',artifact/'data/krx-instruments.json');feeds=synthetic_feeds()
   for symbol,name,exchange in [('AAPL','Apple Inc.','NMS'),('MSFT','Microsoft Corporation','NMS')]:
    d=history(symbol);d['chart']['result'][0]['meta'].update(longName=name,exchangeName=exchange,instrumentType='EQUITY');feeds[history_url(symbol)]=json.dumps(d)
   async with async_playwright() as pw:

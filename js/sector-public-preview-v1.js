@@ -229,7 +229,7 @@ function krDayShape(value,group){
      !Array.isArray(x.rows)||!x.rows.length||x.rows.length>100)return null;
   const members=[],codes=new Set();
   for(const r of x.rows){
-   if(!r||typeof r.code!=='string'||!/^\d{6}$/.test(r.code)||codes.has(r.code)||!label(r.name)||!rate(r.rate))return null;
+   if(!r||typeof r.code!=='string'||!/^[0-9][0-9A-Z]{5}$/.test(r.code)||codes.has(r.code)||!label(r.name)||!rate(r.rate))return null;
    codes.add(r.code);
    const val=optional(r.val,amount);
    if(Number.isNaN(val))return null;

@@ -193,7 +193,7 @@ async function fillFutures(skip,requested=Object.keys(FUT),{isCurrent,signal}={}
   return{ok:ok,fail:fail};
 }
 
-const isKR=c=>/^\d{6}$/.test(c);
+const isKR=c=>/^[0-9][0-9A-Z]{5}$/.test(c);
 function embed(el,name,cfg,cb){el.innerHTML='';const w=document.createElement('div');w.className='tradingview-widget-container';w.style.height='100%';
 const i=document.createElement('div');i.className='tradingview-widget-container__widget';i.style.height='100%';w.appendChild(i);
 const s=document.createElement('script');s.src='https://s3.tradingview.com/external-embedding/embed-widget-'+name+'.js';s.async=true;s.text=JSON.stringify(cfg);if(cb){s.onload=()=>cb(true);s.onerror=()=>cb(false)}w.appendChild(s);el.appendChild(w)}
@@ -379,7 +379,7 @@ async function fillQuotes(list,onQuote=null,schedule=fn=>fn(),signal,isCurrent){
 // Await each source group independently: a stalled Naver equity read must
 // not block the existing Yahoo FX/global-futures fallback. Keep the same
 // four-slot cap for all Yahoo fallbacks combined.
-const quoteLane=s=>s?.endsWith('=X')||s==='DX-Y.NYB'?'fx':s?.endsWith('=F')?'futures':/^(?:\^KS11|\^KQ11|[0-9]{6}(?:\.(?:KS|KQ))?)$/.test(s)?'krEquity':'equity';
+const quoteLane=s=>s?.endsWith('=X')||s==='DX-Y.NYB'?'fx':s?.endsWith('=F')?'futures':/^(?:\^KS11|\^KQ11|[0-9][0-9A-Z]{5}(?:\.(?:KS|KQ))?)$/.test(s)?'krEquity':'equity';
 async function refreshPublicQuoteLanes(want,onQuote,{includeFlow=true,forceFlow=false,signal,isCurrent,homeRegion,onPriorityStarted,restoreFinal}={}){
  const groups={equity:[],krEquity:[],fx:[],futures:[]};
  for(const symbol of want)groups[quoteLane(symbol)].push(symbol);

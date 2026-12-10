@@ -2,7 +2,7 @@
 'use strict';
 // Read-only strategy planner. Manual inputs are scenarios, never live quotes or orders.
 const KEY='myinvest_strategy_selection_v2';
-const valid=s=>/^(?:[0-9]{6}|[A-Z][A-Z0-9.=-]{0,14})$/.test(s);
+const valid=s=>/^(?:[0-9][0-9A-Z]{5}|[A-Z][A-Z0-9.=-]{0,14})$/.test(s);
 const make=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e};
 const button=(text,fn)=>{const e=make('button',text);e.type='button';e.addEventListener('click',fn);return e};
 const fmt=n=>Number.isFinite(n)?n.toLocaleString('ko-KR',{maximumFractionDigits:2}):'미확인';
@@ -83,7 +83,7 @@ function create(){
   const selection=readSelection();
   let snap;if(selection)try{snap=ctxRef?.snapshot()}catch{}
   const ready=Array.isArray(snap?.details)&&Array.isArray(snap.result?.rows)&&snap.details.length===snap.result.rows.length;
-  const market=/^\d{6}$/.test(selection?.symbol)?'domestic':'overseas',entry=num('entry'),stop=num('stop'),target=num('target');
+  const market=/^[0-9][0-9A-Z]{5}$/.test(selection?.symbol)?'domestic':'overseas',entry=num('entry'),stop=num('stop'),target=num('target');
   const rows=[];let excluded=0;
   if(selection&&ready)for(let i=0;i<snap.details.length;i++){
    const h=snap.details[i],a=snap.result.rows[i];
@@ -111,7 +111,7 @@ function create(){
  }
 
  function renderHeader(){head.replaceChildren();const s=readSelection();if(s){mode=s.mode==='day'?'day':'swing';head.append(make('h3','선택 종목: '+(s.name||s.symbol)+' ('+s.symbol+')'),make('p',(s.industry?'산업 '+s.industry+' → ':s.theme?'테마 '+s.theme+' → ':'')+'AI 종목분석 → 투자전략 · '+(s.mode==='day'?'단타':('스윙 '+({'5d':'5일','20d':'20일','60d':'60일'}[s.period]||'20일')+' 관찰'))+' · 조건부 전략은 별도 20봉 지표 기준','str4-muted'));const back=button('종목분석 보기',()=>root.MYInvestStockSelection?.open(s.symbol,{...s,mode,source:'strategy'}));head.append(back);
- const evidence=root.MYInvestPublicSectorEvidenceV1?.disclosure({market:/^\d{6}$/.test(s.symbol)?'KR':'US',
+ const evidence=root.MYInvestPublicSectorEvidenceV1?.disclosure({market:/^[0-9][0-9A-Z]{5}$/.test(s.symbol)?'KR':'US',
   period:s.mode==='day'?'1d':s.period||'20d',symbol:s.symbol});
  if(evidence)head.append(evidence);
  }else{head.append(make('p','선택된 종목 없음 · 직접 입력한 가격으로도 전략 시나리오를 계산할 수 있습니다.','str4-muted'));head.append(button('섹터·테마에서 종목 선택',()=>root.location.hash='#/sectors'),button('AI 종목분석에서 검색',()=>root.location.hash='#/stocks'))}}

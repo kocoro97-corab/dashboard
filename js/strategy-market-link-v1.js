@@ -8,8 +8,8 @@ const positive=n=>typeof n==='number'&&Number.isFinite(n)&&n>0;
 const validTime=(n,now)=>Number.isSafeInteger(n)&&n>0&&n<=now;
 function project(analysis,selection,{now=Date.now(),scenarios=[]}={}){
  if(!Number.isSafeInteger(now)||!selection||typeof selection.symbol!=='string')return failed('NO_SELECTION');
- const symbol=selection.symbol,kr=/^\d{6}$/.test(symbol),market=kr?'KR':'US',currency=kr?'KRW':'USD';
- if(!/^(?:\d{6}|[A-Z][A-Z0-9.=-]{0,14})$/.test(symbol)||selection.market!==market)return failed('INVALID_SELECTION');
+ const symbol=selection.symbol,kr=/^[0-9][0-9A-Z]{5}$/.test(symbol),market=kr?'KR':'US',currency=kr?'KRW':'USD';
+ if(!/^(?:[0-9][0-9A-Z]{5}|[A-Z][A-Z0-9.=-]{0,14})$/.test(symbol)||selection.market!==market)return failed('INVALID_SELECTION');
  if(!analysis||analysis.symbol!==symbol||analysis.currency!==currency)return failed('ANALYSIS_IDENTITY_MISMATCH');
  const exchange=analysis.exchange;
  const domestic=/^(KSC|KOSPI|KRX|SEOUL)$/.test(exchange)?'.KS':/^(KOE|KOSDAQ)$/.test(exchange)?'.KQ':null;
