@@ -26,7 +26,7 @@
 - Cloudflare 토큰: Workers Scripts Edit + D1 Read(만료 12/18), Default 환경. D1 쓰기 금지 원칙 유지.
 
 ## 배포 결과 (12/10)
-- KRX Worker(06:02 UTC): 12/9 KQ11 4회차 수집·저장 성공(ic5_heads rev1). KS11 12/9은 06:08 UTC 기준 failed/3, 재시도 관찰 중.
+- KRX Worker(06:02 UTC): 12/9 KQ11 4회차 수집·저장 성공(ic5_heads rev1). KS11 12/9도 이후 회차에서 저장(heads rev1). 12/9 KRX 완전 복구.
 - dev Pages: tools/publish_dev_pages_v2.py로 88fcf21 게시 → dev-pages 2fb5f197 (base bf07f0c9). JS 15 교체, 식별자 114, 보존 9(캘린더5·auth.js 등). Pages 빌드/전달 probe/스모크 3개 success.
 
 ## 차단 / 미해결
