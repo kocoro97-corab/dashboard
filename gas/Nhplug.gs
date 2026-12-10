@@ -403,6 +403,16 @@ function nhFutCacheStats(){
   }
   Logger.log('NH_FUT_CACHE_STATS / '+(rows.join(' | ')||'none'));
 }
+// Contract name check. A06 and the long A01 form are unchanged. NH names the KOSPI200 front
+// contract in a short form, e.g. '선물 2703월(kp)' (confirmed by nhFutDiag on TEST GAS,
+// 2026-12-11): it is accepted for A01 only when its YYMM equals the verified expiry's YYMM.
+// The product code (A01, returned code equal) and the expiry/month checks still apply.
+function nhFutNameOk_(prefix,name,expiry){
+  if(prefix==='A06')return /코스닥150|KOSDAQ150/i.test(name);
+  if(/코스피200|KOSPI200/i.test(name))return true;
+  const m=/^선물(\d{4})월[(\[]?kp[)\]]?$/i.exec(name);
+  return !!m&&/^\d{8}$/.test(expiry)&&m[1]===expiry.slice(2,6);
+}
 function nhFutQuoteFresh_(prefix,expectedCode) {
   if(!/^(A01|A06)$/.test(prefix))throw nhFailure_('NH_UNSUPPORTED');
   if(expectedCode!=null&&!new RegExp('^'+prefix+'[0-9][1-9ABC]000$').test(String(expectedCode)))throw nhFailure_('NH_CONTRACT_CODE');
@@ -418,7 +428,7 @@ function nhFutQuoteFresh_(prefix,expectedCode) {
   const nd = nhFutNorm_(o0, r.body.Output_1);
   if (!nd) throw nhFailure_('NH_NO_PRICE');
   const name=String(o0.iem_nm||'').replace(/\s/g,''),expiry=String(o0.last_tr_date||'').trim();
-  const nameOk=(prefix==='A06'?/코스닥150|KOSDAQ150/i:/코스피200|KOSPI200/i).test(name);
+  const nameOk=nhFutNameOk_(prefix,name,expiry);
   // The contract month must agree with the code: year digit at [3], month 1-9/A/B/C at [4].
   const monthOk=/^\d{8}$/.test(expiry)&&expiry.charAt(3)===code.charAt(3)&&'123456789ABC'.charAt(Number(expiry.slice(4,6))-1)===code.charAt(4);
   nhFutDiagRecord_(code,{codeOk:nd.code===code,nameOk:nameOk,monthOk:monthOk,expiry:/^\d{8}$/.test(expiry)?expiry:'',name:name,returnedCode:nd.code});
