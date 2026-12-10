@@ -8,6 +8,12 @@ function isNewsPostedToday(raw,now=Date.now()){
  const stamp=typeof raw==='string'&&raw?Date.parse(raw):NaN;
  return Number.isFinite(stamp)&&stamp>0&&stamp<=now+300000&&kstNewsDay(stamp)===kstNewsDay(now);
 }
+// Exact article identity only: never collapse similar headlines or different publishers.
+function articleIdentity(article){
+ const title=article.querySelector('strong')?.textContent?.trim()||'';
+ const link=article.querySelector('strong a')?.getAttribute('href')||'';
+ return title&&/^https:\/\//i.test(link)?JSON.stringify([link,title]):null;
+}
 const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e};
 const btn=(text,fn)=>{const e=el('button',text);e.type='button';e.addEventListener('click',fn);return e};
 function loadEvents(){try{const x=JSON.parse(localStorage.getItem(EVENT_KEY)||'[]');return Array.isArray(x)?x.filter(v=>v&&typeof v.id==='string'&&typeof v.date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v.date)&&typeof v.title==='string'&&v.title.length<=100&&typeof v.category==='string').slice(0,100):[]}catch{return []}}
@@ -139,7 +145,7 @@ function create(){
   if(!existing)selectedBrief=records[0]?.date||'';
   const head=el('div',undefined,'nev5-brief-row');
   head.append(el('h3','기존 수동 브리핑 입력·보관'),el('small','공개 가능한 수동 등록 자료 · 비공개 원문과 별도'));
-  briefingArea.append(head,el('p','자동 저장된 비공개 원문은 상단 AI 브리핑에서 확인하세요. 이 영역은 기존 공개 가능한 수동 등록 자료 전용입니다. 계좌·토큰·개인정보 입력 금지.','nev5-muted'));
+  briefingArea.append(head,el('p','비공개 원문은 상단 AI 브리핑의 연결·저장 상태에 따라 확인하세요. 이 영역은 기존 공개 가능한 수동 등록 자료 전용입니다. 계좌·토큰·개인정보 입력 금지.','nev5-muted'));
   const controls=el('div',undefined,'nev5-brief-row'),select=el('select');
   select.setAttribute('aria-label','브리핑 날짜 선택');select.disabled=!records.length;
   if(!records.length){const o=el('option','등록된 보고서 없음');o.value='';select.append(o)}
@@ -171,7 +177,7 @@ function create(){
    const stamp=v=>v?new Date(v).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+' KST':'미확인';briefingArea.append(el('p','대상일 '+selected.date+' · 직접 등록 · 생성 '+stamp(selected.generatedAt)+' · 시장 관측 '+stamp(selected.observedAt)+' · 자료 조회 '+stamp(selected.retrievedAt)+' · 저장 '+stamp(selected.at),'nev5-muted'));
    viewer.textContent=selected.text;
    controls.append(btn('선택 보고서 삭제',()=>{try{localStorage.setItem(BRIEF_KEY,JSON.stringify(readBriefs().filter(r=>r.date!==selectedBrief)))}catch{return}selectedBrief='';renderBrief()}));
-  }else viewer.textContent='등록된 AI 브리핑이 없습니다.\n\n기존 공개 수동 등록 자료가 없습니다. 자동 저장된 비공개 원문은 상단 AI 브리핑 영역의 조회 상태를 확인하세요.';
+  }else viewer.textContent='등록된 AI 브리핑이 없습니다.\n\n기존 공개 수동 등록 자료가 없습니다. 비공개 원문은 상단 AI 브리핑 영역의 조회 상태를 확인하세요.';
   const bodyDetails=el('details',undefined,'nev5-brief-body');bodyDetails.open=briefOpen;bodyDetails.append(el('summary','브리핑 본문 접기·펼치기'),viewer);bodyDetails.addEventListener('toggle',()=>{if(bodyDetails.isConnected)briefOpen=bodyDetails.open});briefingArea.append(bodyDetails);sharedPublicFeed?.refreshLocal?.();
  }
  const BRIEF_CSS='.nev5-news-top button[aria-pressed=true]{background:#315b86;border-color:#9bc8ff;font-weight:700}.nev5-news-top button:disabled{opacity:.55;cursor:wait}.nev5-news-search{display:inline-flex;align-items:center;color:#b1d9ff;padding:7px 8px;min-height:38px}.nev5-news-top .news[hidden]{display:none!important}.nev5-news-top{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;align-items:start}.nev5-news-top>*{min-width:0}.nev5-news-top>.page-content{max-height:600px;overflow:auto}.nev5-news-top>.page-content>.page-note{display:none}.nev5-news-top #newsSection{grid-template-columns:1fr}.nev5-brief-body>summary{cursor:pointer;min-height:38px;padding:7px 0}.nev5-brief-editor label{display:grid;gap:3px}.nev5-brief-editor input{min-width:0;max-width:100%;box-sizing:border-box}@media(max-width:900px){.nev5-news-top{grid-template-columns:1fr}.nev5-news-top>.page-content{max-height:480px}}.nev5-brief{margin:8px 0 14px;background:#111c2d;border:1px solid #344158;padding:12px;border-radius:10px}.nev5-brief-row{display:flex;align-items:center;gap:10px;justify-content:space-between;flex-wrap:wrap;margin:8px 0}.nev5-brief-row h3{margin:0}.nev5-brief-row small{color:#b6c5d9}.nev5-brief-row select,.nev5-brief-editor input,.nev5-brief-editor textarea{background:#101a2a;color:#e7eef9;border:1px solid #465775;border-radius:7px;padding:8px}.nev5-brief-editor{flex:1;min-width:180px;border:1px solid #465775;border-radius:7px;padding:8px}.nev5-brief-editor summary{cursor:pointer}.nev5-brief-editor form{display:grid;gap:7px;margin-top:10px}.nev5-brief-editor textarea{width:100%;box-sizing:border-box;resize:vertical}.nev5-brief-row button{padding:7px 10px;color:#fff;background:#264365;border:1px solid #465775;border-radius:7px}.nev5-brief-scroll{height:clamp(350px,39vh,450px);overflow:auto;overscroll-behavior:contain;white-space:pre-wrap;overflow-wrap:anywhere;background:#0c1626;color:#edf3ff;padding:13px;border-radius:8px;border:1px solid #344158;line-height:1.5;font-size:13px}@media(max-width:900px){.nev5-brief-scroll{height:clamp(220px,34vh,320px)}}';
@@ -182,30 +188,36 @@ function create(){
   const articles=[...newsDayHost.querySelectorAll('.news')];
   const today=briefToday();
   const selected=newsScope==='holding'?new Set(holdings().map(x=>x.code)):newsScope==='watch'?new Set(loadWatch()):null;
-  let count=0,visible=0,unclassified=0;
+  let visible=0,unclassified=0,unique=0;const seen=new Set(),todayKeys=new Set(),visibleKeys=new Set();let count=0;
   for(const article of articles){
    const raw=article.getAttribute('data-news-published');
    const current=isNewsPostedToday(raw);
-   if(current)count++;
+   const identity=articleIdentity(article),duplicate=identity!==null&&seen.has(identity);
+   if(!duplicate)unique++;
+   if(current&&(identity===null||!todayKeys.has(identity))){count++;if(identity!==null)todayKeys.add(identity)}
+   if(identity!==null)seen.add(identity);
    const record=articleMatches.get(article),title=article.querySelector('strong')?.textContent||'';
    const classified=record?.title===title;
    if(selected&&!classified)unclassified++;
    const inScope=!selected||(classified&&record.codes.some(code=>selected.has(code)));
-   const hidden=(!!newsTodayOnly&&!current)||!inScope;if(article.hidden!==hidden)article.hidden=hidden;
-   if(!hidden)visible++;
+   const eligible=(!newsTodayOnly||current)&&inScope;
+   const hidden=!eligible||(identity!==null&&visibleKeys.has(identity));
+   if(article.hidden!==hidden)article.hidden=hidden;
+   if(!hidden){visible++;if(identity!==null)visibleKeys.add(identity)}
   }
   if(todayButton?.getAttribute('aria-pressed')!==String(newsTodayOnly))todayButton?.setAttribute('aria-pressed',String(newsTodayOnly));
   if(recentButton?.getAttribute('aria-pressed')!==String(!newsTodayOnly))recentButton?.setAttribute('aria-pressed',String(!newsTodayOnly));
   const mode=newsTodayOnly?'오늘의 뉴스':'최근 수신 뉴스';
   const partial=[...newsDayHost.querySelectorAll('#nst_mk,#nst_hd')].some(n=>/실패|미수신/.test(n.textContent));
   let summary=mode+' · ';
-  if(newsReadState==='loading')summary+='기사 조회 중…'+(articles.length?' · 이전 수신 기사 '+articles.length+'건 표시':'');
-  else if(newsReadState==='partial')summary+='일부 원천 미수신 · '+articles.length+'건 표시 · 다시 조회할 수 있습니다.';
+  if(newsReadState==='loading')summary+='기사 조회 중…'+(articles.length?' · 이전 수신 기사 '+unique+'건 표시':'');
+  else if(newsReadState==='partial')summary+='일부 원천 미수신 · '+unique+'건 표시 · 다시 조회할 수 있습니다.';
   else if(newsReadState==='disabled')summary+='공개 뉴스 연결이 활성화되지 않았습니다.';
   else if(!articles.length)summary+=newsReadState==='failed'?'원천 수신 실패 · 기사 다시 조회로 재시도하세요.':newsReadState==='ready'?'조회 완료 · 수신 기사 0건':'아직 조회된 기사가 없습니다. 버튼을 누르면 조회합니다.';
   else summary+=newsTodayOnly?today+' (한국시간) 게시 확인 '+count+'건'+(!count?' · 최근 수신 뉴스에서 이전 기사를 볼 수 있습니다.':''):
-   '수신 기사 '+articles.length+'건 · 오늘 '+count+'건 · 게시시각은 각 기사에서 확인';
+   '수신 기사 '+unique+'건 · 오늘 '+count+'건 · 게시시각은 각 기사에서 확인';
   if(articles.length&&(newsReadState==='failed'||partial))summary+=' · 원천 수신 실패로 이전 기사가 포함될 수 있습니다.';
+  if(articles.length>unique)summary+=' · 동일 기사 '+(articles.length-unique)+'건 중복 통합';
   if(selected)summary+=' · '+(newsScope==='holding'?'보유':'관심')+'종목 제목 연결 '+visible+'건'+(unclassified?' · 연결 확인 전 '+unclassified+'건':'')+' · 미언급 기사는 제외 (전체 관련뉴스 수집 아님)';
   for(const [scope,button] of scopeButtons)if(button.getAttribute('aria-pressed')!==String(newsScope===scope))button.setAttribute('aria-pressed',String(newsScope===scope));
   if(newsDayHost.getAttribute('aria-busy')!==String(newsReadState==='loading'))newsDayHost.setAttribute('aria-busy',String(newsReadState==='loading'));
