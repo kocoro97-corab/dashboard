@@ -204,9 +204,13 @@ export function createSectorMarketMoversHost({authority,clock,resolveInstrument,
      before.policy.read===true&&before.policy.display===true?before:null;
    };
    if(!permitted())return result('denied');
-   if(!current.explicit&&x.final&&gate.policy.readSaved===true&&limit>0&&typeof store?.readFinal==='function'){
-    const saved=await restoreFinal(x);
-    if(!['missing','expired'].includes(saved.status))return saved;
+   if(x.final){
+    // Even explicit full refresh must consult the durable expiry decision.
+    // A display-expired but lawfully retained payload isn't a deletion.
+    if(!limit||typeof store?.readFinalState!=='function')return result('retention-unverified');
+    const saved=await restoreFinalOnce(x,{inspectOnly:current.explicit});
+    if(!['missing','expired','eligible'].includes(saved.status))return saved;
+    current.recoverUntil=saved.recoverUntil;
    }
    const before=permitted();
    if(!before)return result('denied');
@@ -217,10 +221,12 @@ export function createSectorMarketMoversHost({authority,clock,resolveInstrument,
     (now()<same.validUntil||typeof verifyContinuity==='function')?same.revision:null;
    async function request(previous){
     if(!permitted())return result('denied');
+    if(current.recoverUntil!==undefined&&now()>=current.recoverUntil)return result('retention-expired');
     if(previous===null)current.full=true;
     try{
      const batch=await readBatch(x,{since:previous,full:previous===null});
      if(!permitted())return result('denied');
+     if(current.recoverUntil!==undefined&&now()>=current.recoverUntil)return result('retention-expired');
      if(previous===null&&batch?.kind!=='replace')return result('full-batch-required');
      return accept(x,batch,{generation,started:gate});
     }catch{return result('unavailable')}
@@ -244,7 +250,7 @@ export function createSectorMarketMoversHost({authority,clock,resolveInstrument,
  async function saveFinalOnce(rawRequest){
   if(!requestShape(rawRequest)||!rawRequest.final)return result('invalid-request');
   const x=cleanRequest(rawRequest),gate=auth(x),generation=epoch,key=requestKey(x),entry=working.get(key);
-  if(gate?.policy.saveFinal!==true||!identity(gate,entry?.gate)||typeof store?.commitFinal!=='function'||!limit)return result('denied');
+  if(gate?.policy.saveFinal!==true||!identity(gate,entry?.gate)||(typeof store?.commitFinal!=='function'||typeof store.readFinalState!=='function')||!limit)return result('denied');
   const retainUntil=gate.policy.retainUntil;
   if(!stamp(retainUntil)||retainUntil<=now())return result('retention-denied');
   if(entry.stableKey)return result('already-stored');
@@ -260,28 +266,36 @@ export function createSectorMarketMoversHost({authority,clock,resolveInstrument,
    const receipt=await store.commitFinal(freeze({key:storeKey,sha256:digest,payload,
     revision:entry.snapshot.revision,observedAt:entry.snapshot.observedAt,retainUntil}),{authorize:stillAuthorized});
    if(!stillAuthorized())return result('unconfirmed');
+   if(receipt?.status==='retention-expired')return result('retention-expired');
    if(!['stored','reused'].includes(receipt?.status)||receipt.key!==storeKey||receipt.sha256!==digest||
     receipt.revision!==entry.snapshot.revision||receipt.retainUntil!==retainUntil||!stamp(receipt.storedAt)||receipt.storedAt<entry.snapshot.receivedAt||
     receipt.storedAt>now())return result('unconfirmed');
    entry.stableKey=storeKey;return freeze({status:receipt.status,sha256:digest,revision:receipt.revision,storedAt:receipt.storedAt,retainUntil});
   }catch{return result('unavailable')}
  }
- async function restoreFinalOnce(rawRequest){
+ async function restoreFinalOnce(rawRequest,{inspectOnly=false}={}){
   if(!requestShape(rawRequest)||!rawRequest.final)return result('invalid-request');
   const x=cleanRequest(rawRequest),gate=auth(x),generation=epoch,key=requestKey(x),start=working.get(key);
-  if(gate?.policy.readSaved!==true||gate.policy.display!==true||typeof store?.readFinal!=='function'||!limit)return result('denied');
+  if(gate?.policy.readSaved!==true||gate.policy.display!==true||typeof store?.readFinalState!=='function'||!limit)return result('denied');
   const retainUntil=gate.policy.retainUntil;
   if(!stamp(retainUntil)||now()>=retainUntil)return result('retention-denied');
-  if(identity(gate,start?.gate)&&now()<start.snapshot.validUntil&&
-   (!start.saved||now()<start.retainUntil))return result('already-available');
   const storeKey=secureKey(x,gate.policy.binding),stillAuthorized=()=>{const latest=auth(x);
    return generation===epoch&&working.get(key)===start&&identity(latest,gate)&&
     latest.policy.readSaved===true&&latest.policy.display===true&&
     stamp(latest.policy.retainUntil)&&now()<Math.min(latest.policy.retainUntil,retainUntil)};
   try{
-   const r=await store.readFinal(storeKey,{retainUntil});
-   if(!r)return result('missing');
+   const state=await store.readFinalState(storeKey,{authorize:stillAuthorized});
    if(!stillAuthorized())return result('denied');
+   if(state?.key!==storeKey)return result('retention-unverified');
+   if(state.status==='retention-expired'){
+    if(identity(gate,start?.gate)){working.delete(key);changed(x.market);}
+    return result('retention-expired');
+   }
+   if(state.status==='missing')return stamp(state.recoverUntil)&&state.recoverUntil>now()?
+    freeze({status:'missing',recoverUntil:Math.min(state.recoverUntil,retainUntil,auth(x).policy.retainUntil)}):result('retention-unverified');
+   if(state.status!=='present')return result(state.status==='corrupt'?'integrity-failed':'retention-unverified');
+   const r=state.record;
+   if(!r)return result('integrity-failed');
    if(r.key!==storeKey||!stamp(r.retainUntil))return result('integrity-failed');
    if(now()>=r.retainUntil)return result('retention-expired');
    if(!bounded(r.payload)||!hashText(r.sha256)||
@@ -293,14 +307,18 @@ export function createSectorMarketMoversHost({authority,clock,resolveInstrument,
    if(!requestShape(raw)||!raw.final||laneOf(raw)!==laneOf(x)||r.revision!==raw.revision||
     !stamp(raw.receivedAt)||!stamp(raw.validUntil)||!stamp(r.storedAt)||r.storedAt<raw.receivedAt||
     r.storedAt>at||!safeFinal(x,raw))return result('integrity-failed');
-   if(raw.validUntil<=at)return result('expired');
+   if(!stamp(state.recoverUntil))return result('retention-unverified');
+   const recoverUntil=Math.min(state.recoverUntil,retainUntil,auth(x).policy.retainUntil,record.retainUntil);
+   if(at>=recoverUntil)return result('retention-expired');
+   if(raw.validUntil<=at)return freeze({status:'expired',recoverUntil});
+   if(inspectOnly)return freeze({status:'eligible',recoverUntil});
    const snapshot=normalized(x,{...raw,kind:'replace'},null,resolveInstrument,at);
    const current=auth(x);
    if(!snapshot)return result('integrity-failed');
    if(generation!==epoch||working.get(key)!==start||!identity(current,gate)||
     current.policy.readSaved!==true||current.policy.display!==true||
     !stamp(current.policy.retainUntil)||now()>=Math.min(current.policy.retainUntil,record.retainUntil))return result('denied');
-   publish(x,snapshot,current,true,storeKey,record.retainUntil);return result('restored');
+   publish(x,snapshot,current,true,storeKey,recoverUntil);return result('restored');
   }catch{return result('unavailable')}
  }
  return freeze({peek,clear,accept,refresh,saveFinal,restoreFinal});

@@ -24,7 +24,7 @@ function setup(overrides={}){
   authority:()=>enabled?{...policy,binding,generation,displayUntil:time+600000}:null,
   resolveInstrument,verifyFinal:(x,b)=>x.final&&b?.finalReceipt==='signed-close-ref',sha256,
   readBatch:async x=>{reads++;return batch(x)},
-  store:{maxBytes:262144,readFinal:async key=>disk.get(key)??null,commitFinal:async (record,{authorize})=>{
+  store:{maxBytes:262144,readFinalState:async key=>disk.has(key)?{key,status:'present',record:disk.get(key),recoverUntil:disk.get(key).retainUntil}:{key,status:'missing',recoverUntil:policy.retainUntil},commitFinal:async (record,{authorize})=>{
    if(!authorize())return {status:'denied'};
    const storedAt=now;writes++;disk.set(record.key,{...record,storedAt});
    return {status:'stored',...record,storedAt};
@@ -129,7 +129,7 @@ test('no-change receipt does not extend validity; expired data gets a full reque
 });
 test('storage budget is explicit, checked in UTF-8 before committing',async()=>{
  let writes=0;
- const t=setup({store:{maxBytes:120,readFinal:async()=>null,commitFinal:async()=>{writes++}}});
+ const t=setup({store:{maxBytes:120,readFinalState:async key=>({key,status:'missing'}),commitFinal:async()=>{writes++}}});
  t.stage('closed');assert.equal(t.host.accept(final,batch(final)).status,'accepted');
  assert.equal((await t.host.saveFinal(final)).status,'storage-budget-exceeded');assert.equal(writes,0);
 });
@@ -253,4 +253,15 @@ test('clock reuses KRX completed calendar without granting extended session or f
  assert.equal(clock('KR',Date.parse('2026-12-10T08:00:00Z')).state,'closed');
  assert.equal(clock('KR',Date.parse('2026-12-11T03:00:00Z')).state,'holiday');
  assert.equal(clock('KR',schedule.validUntil),null);
+});
+
+test('explicit full never bypasses the expiry marker or ambiguous legacy storage miss',async()=>{
+ const t=setup();t.stage('closed');
+ const store={...t.ports.store,readFinalState:async key=>({key,status:'retention-expired'})};
+ const host=createSectorMarketMoversHost({...t.ports,store});
+ for(const full of [false,true])assert.equal((await host.refresh(final,{full})).status,'retention-expired');
+ assert.equal(t.reads,0);
+ const legacy=createSectorMarketMoversHost({...t.ports,store:{maxBytes:65536,readFinal:async()=>null}});
+ assert.equal((await legacy.refresh(final)).status,'retention-unverified');
+ assert.equal(t.reads,0);
 });
