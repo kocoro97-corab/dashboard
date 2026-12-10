@@ -35,6 +35,12 @@ async def main():
          metrics=await h.page.evaluate('''()=>{const v=document.getElementById('pageViewport'),box=v.getBoundingClientRect(),visible=e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&r.bottom>box.top&&r.top<box.bottom};return {viewportHeight:Math.round(box.height),documentOverflow:document.documentElement.scrollWidth>innerWidth+1,contentOverflow:v.scrollWidth>v.clientWidth+1,visibleData:[...v.querySelectorAll('.miv-indicator,.stv2-card,.sva-card,.pv-kpi,table tr,.summary-grid>.card,.news')].filter(visible).length,marketCards:v.querySelectorAll('.miv-indicator').length,details:v.querySelectorAll('details').length}}''')
          if not a.capture_only:
           assert not metrics['documentOverflow'],metrics;assert not metrics['contentOverflow'],metrics
+          if page=='stocks':
+           assert await h.page.locator('[data-module="stock-technical-position-v1"]').count()==1
+          if page in ('stocks','strategy'):
+           compact=await h.page.evaluate('''()=>[...document.querySelectorAll('#pageViewport .sva-position-table,#pageViewport .str4-price-table')].map(t=>({width:t.getBoundingClientRect().width,parent:t.parentElement.clientWidth,minWidth:getComputedStyle(t).minWidth,scroll:t.scrollWidth,client:t.clientWidth}))''')
+           assert all(t['minWidth']=='0px' and t['width']<=t['parent']+1 and t['scroll']<=t['client']+1 for t in compact),compact
+
           if page=='market' and width==1440 and scale==1:assert metrics['marketCards']==9;assert await h.page.locator('.miv-grid').evaluate('e=>getComputedStyle(e).gridTemplateColumns.split(" ").length')==3
           if page=='sectors':assert await h.page.get_by_role('heading',name='내 보유·관심종목 연계',exact=True).count()==0;assert await h.page.get_by_placeholder('국내 6자리 코드 / 미국 티커').count()==0
          path=a.output/(str(width)+'-'+str(scale)+'-'+page.replace('/','-')+'.png');await h.page.screenshot(path=str(path))
