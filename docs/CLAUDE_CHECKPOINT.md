@@ -44,6 +44,14 @@
 - 12/10 신규 원문 없음(GPT 예약 웹검색 장애, GPT 담당). 대시보드 표시 "오늘 검증 저장본 없음" 정상.
 - 헤더 시계 KST 오표시(기기 TZ 의존) 수정 커밋(미게시).
 
+## 12/10 저녁: relay 성능·리로딩 진입
+- 위임 규칙(사용자 12/10): 오류·식별 문제 조치는 개발계획 변경 외 무승인 자동 진행. 계획 변경만 문의.
+- dev relay(ETag f75fd61a…, live 27모듈=스냅샷 일치): 양성 세션 60s 재사용 + GAS 신원증명 120s를 Gate DO 메모리 공유 memo로 공유, Server-Timing, upstreamHttp 노출.
+- 실측 전→후: 공개 읽기 6~9s → 0.4~2.1s, krxSavedClose 4.9~7.6s, nhQuotes ~7s(GAS 액션), 리로딩→대시보드 6.5s → 3.6~4.4s(잔여 = sessionInfo ~3.2s).
+- B(승인): 리로딩 시 세션 재검증 전 공개 화면 먼저 표시(dev 전용 auth.js, 게시 도구 변환). 관리자·비공개 원문은 VERIFIED 대기, 거부 시 로그아웃. 합성시험 화면 0.17~0.19s. 브리핑 동시 refresh 복원 경합(재조회 1회) 수정. 커밋 42f3426.
+- Google News: Worker에 429/503 간헐 반환 → Worker 내 해결 불가. 경로 변경(dev GAS UrlFetchApp)은 계획 변경이라 문의 필요.
+- 로컬 기존 실패(수정 전 커밋도 동일, CI 미포함): e_freeze_resume·phase2_closed(Yahoo KS11 신규호출), global_market_review 시간초과, unit_a/b 3종(얕은 복제 옛 커밋 없음), performance_phase1(인자 필요).
+
 ## 차단 / 미해결
 - C: 뉴스 502 실제 원인은 다음 실측 진단의 relay 코드로 확정 필요. 브리핑 생성 실패는 GPT 정기 실행 문제.
 - D: `ORDINARY_HOST_NOT_LINKED` 유지(계정 사용량·예산·영수증 포트 부재).
