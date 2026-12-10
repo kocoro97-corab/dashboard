@@ -179,11 +179,12 @@ function benchmarkEvidence(indexId,market,now){
  if(market.p!==row.price)return {rate:null,verification:'official-close-differs',origin};
  return {rate:fallback.rate,verification:'official-close-agrees',origin};
 }
-function judge(analysis,selection,ctx){
- const favorable=[],unfavorable=[],changes=[],now=Date.now(),m=analysis?.metrics;
+function judge(analysis,selection,ctx){return judgeWithHoldings(analysis,selection,()=>holdings(ctx,selection,analysis),Date.now())}
+function judgeWithHoldings(analysis,selection,getHeld,now){
+ const favorable=[],unfavorable=[],changes=[],m=analysis?.metrics;
  if(!verifiedAnalysis(analysis,selection,now)||![m?.last,m?.ma5,m?.ma20,m?.ma60].every(positive)||!Number.isFinite(m.rsi)||m.rsi<0||m.rsi>100)
   return {label:'판단 불가',favorable,unfavorable:['유효한 최근 일봉 60개와 기준시각 확인 필요 · 핵심 지표 미확인 또는 선택 종목 불일치'],changes:['유효 시계열 수신 후 재분석'],basis:'자료 부족 또는 오래된 관측'};
- const held=holdings(ctx,selection,analysis),benchmark=selection.market==='KR'?'^KS11':'^GSPC',market=typeof Q!=='undefined'?Q[benchmark]:null;
+ const held=getHeld(),benchmark=selection.market==='KR'?'^KS11':'^GSPC',market=typeof Q!=='undefined'?Q[benchmark]:null;
  const benchmarkInput=benchmarkEvidence(benchmark,market,now),marketRate=benchmarkInput.rate;
  const volumeOk=Number.isFinite(m.volumeRatio)&&m.volumeRatio>=1.2,themeRate=recentObservation(selection.observedAt,now)?finite(selection.themeReturn):null;
  if(m.last>m.ma20)favorable.push('종가가 MA20 위');else unfavorable.push('종가가 MA20 아래');
@@ -201,10 +202,11 @@ function judge(analysis,selection,ctx){
   changes,basis:'일봉 기술 조건의 규칙 기반 분류 · AI 확률/주문 신호 아님',marketRate,benchmarkInput,holdingCount:held.length};
 }
 // P3: public-only path evidence; no quote guessing, account persistence or order authority.
-function opportunity(selection,analysis,ctx,now=Date.now()){
+function opportunity(selection,analysis,ctx,now=Date.now()){return opportunityWithHoldings(selection,analysis,()=>holdings(ctx,selection,analysis),now)}
+function opportunityWithHoldings(selection,analysis,getHeld,now){
  const fallback={track:'unverified',status:'insufficient',label:'전략 판단 보류',basis:'선택 종목 및 원천 관측자료 확인 필요',checks:[],warnings:['검증된 시계열이나 산업·테마 맥락을 확인하지 못했습니다.']};
  if(!selection||!valid(selection.symbol))return fallback;
- const held=holdings(ctx,selection,analysis).length>0;
+ const held=getHeld().length>0;
  const track=held?'holding':'candidate_unconfirmed';
  const kind=selection.dataScope,group=selection.industry||selection.theme;
  const scopeLabels={kr_theme_daily:'국내 당일 테마 후보',kr_industry_sample:'국내 산업 구성종목 표본',us_sector_etf:'미국 섹터 ETF 대리지표',us_theme_sample:'미국 일반종목 테마 표본'};
@@ -235,6 +237,14 @@ function opportunity(selection,analysis,ctx,now=Date.now()){
  const label=held?'기존 보유종목 관리':qualified?'스윙 상대강세 관심후보':selection.mode==='day'?'단타 관찰 · 진입 판단 보류':'스윙 검증 보류';
  return {track,status,label,basis:'주도 산업·테마 → 종목 상대강도 → 기술적 일봉 검증의 관찰 경로 · 매수 권유/주문 신호 아님',checks,warnings,origin:identityOf(analysis),contextOrigin:publicOrigin(selection.contextOrigin),
   marketOrigin:marketOrigin(selection.market==='KR'?'^KS11':'^GSPC')};
+}
+// One synchronous view evaluation, one account snapshot. Never retain account
+// rows across a redraw or in the public technical/strategy cache.
+function decisionContext(analysis,selection,ctx,now=Date.now()){
+ let owned;
+ const getHeld=()=>owned??(owned=holdings(ctx,selection,analysis));
+ return {judgment:judgeWithHoldings(analysis,selection,getHeld,now),
+  owned:getHeld(),path:opportunityWithHoldings(selection,analysis,getHeld,now)};
 }
 function scenarios(analysis,selection){
  const now=Date.now(),received=analysis?.receivedAt,ttl=root.MYInvestDataFreshnessPolicyV1?.TTL_MS.strategyAnalysis??300000;
@@ -321,5 +331,5 @@ function selector({ctx,onSelect,searchId='workflowStockSearch'}){const element=e
  }
  function draw(){if(!alive)return;if(tab==='themes'&&themeMarket===null)themeMarket=preferredThemeMarket();const prior=tab==='themes'?restoredGroups():[];if(tab==='themes'&&!prior.length&&!themeGroups.some(g=>g.market===themeMarket)&&!tried.has(themeMarket)&&!loading.has(themeMarket))void loadThemes(themeMarket);body.replaceChildren();for(const b of tabs.children)b.setAttribute('aria-pressed',String(b.dataset.tab===tab));if(tab==='search'){body.append(form,results);return}if(tab==='holdings'){const rows=holdings(ctx);if(!rows.length)body.append(el('p','검증된 계좌 자료 미수신 또는 선택 가능 종목 없음 · 미보유를 의미하지 않습니다.'));const grid=el('div',null,'workflow-holding-grid');grid.style.display='grid';grid.style.gridTemplateColumns='repeat(auto-fit,minmax(min(100%, 150px),1fr))';grid.style.gap='6px';for(const h of rows){const b=el('button',(h.name||h.code)+' ('+h.code+') · '+h.accountLabel+' · '+h.quantity+'주 · 평단 '+h.avgPrice+' '+h.currency);b.type='button';b.onclick=()=>pick({symbol:h.code,name:h.name,instrumentId:h.instrumentId},{source:'holding'});b.style.whiteSpace='normal';b.style.overflowWrap='anywhere';grid.append(b)}body.append(grid);return}const markets=el('div',null,'sva-tabs');for(const [m,label] of [['KR','한국 테마'],['US','미국 테마']]){const b=el('button',label);b.type='button';b.setAttribute('aria-pressed',String(themeMarket===m));b.onclick=()=>{themeMarket=m;draw()};markets.append(b)}body.append(markets);const current=themeGroups.filter(g=>g.market===themeMarket);const visible=current.length?current:prior;if(!current.length&&prior.length)body.append(el('p','저장된 테마 구성종목 · 확정 분석 아님'));if(!visible.length){body.append(el('p',(themeMarket==='KR'?'한국':'미국')+' · '+(loading.has(themeMarket)?'테마 구성종목 조회 중…':'검증된 테마 구성종목 미수신')));if(!loading.has(themeMarket)){const retry=el('button','테마 다시 조회');retry.type='button';retry.onclick=()=>{tried.delete(themeMarket);draw()};body.append(retry)}return}for(const group of visible){const box=el('details',null,'dense-details');box.append(el('summary',(group.market==='KR'?'한국':'미국')+(group.kind==='industry'?(group.proxy==='ETF'?' · 산업 ETF':' · 산업'):' · 테마')+' · '+group.name+(group.rank?' · '+group.rank+'위':'')));for(const s of group.stocks){const b=el('button',root.InstrumentNames?.label(s.symbol,s.name)||s.name+' ('+s.symbol+')');b.type='button';b.onclick=()=>pick(s,{source:group.kind==='industry'?'industry':'theme',industry:group.kind==='industry'?group.name:'',theme:group.kind==='industry'?'':group.name,rank:group.rank,strength:group.strength,themeReturn:group.themeReturn,relativeStrength:group.relativeStrength,themeReceivedAt:group.themeReceivedAt,observedAt:group.observedAt,period:group.period,dataScope:group.dataScope,benchmark:group.benchmark,coveragePct:group.coveragePct,stockReturn:s.stockReturn,stockRelativeStrength:s.stockRelativeStrength,contextOrigin:group.contextOrigin});box.append(b)}body.append(box)}}
  for(const [value,label] of [['themes','테마 종목'],['holdings','내 보유종목'],['search','직접 검색']]){const b=el('button',label);b.type='button';b.dataset.tab=value;b.onclick=()=>{tab=value;draw()};tabs.append(b)}element.append(el('h3','공통 종목 선택'),tabs,body);const off=ctx.subscribe?.(()=>{if(tab!=='search')draw()});const update=()=>{if(tab==='themes')draw()};root.addEventListener('myinvest:workflow-themes',update);draw();return {element,input,results,refresh:draw,destroy(){alive=false;seq++;off?.();root.removeEventListener('myinvest:workflow-themes',update);element.remove()}}}
-root.InvestWorkflow=Object.freeze({select,current,clear,publish,ensure,retained,identityOf,publicOrigin,marketOrigin,compatible,holdings,registerThemes,search,judge,opportunity,scenarios,selector,registerAnalyzer(fn){analyzer=fn}});
+root.InvestWorkflow=Object.freeze({select,current,clear,publish,ensure,retained,identityOf,publicOrigin,marketOrigin,compatible,holdings,registerThemes,search,judge,opportunity,decisionContext,scenarios,selector,registerAnalyzer(fn){analyzer=fn}});
 })(window);
