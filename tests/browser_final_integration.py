@@ -1,7 +1,7 @@
 """Final deltas only: industries, news timestamps/layout, public news links.
 Synthetic sessions/prices/holdings; no actual NH, orders or external-store writes.
 """
-import argparse,asyncio,json,sys,tempfile
+import argparse,asyncio,json,shutil,sys,tempfile
 from pathlib import Path
 from urllib.parse import quote
 from playwright.async_api import async_playwright, expect
@@ -22,7 +22,7 @@ async def choose_industry(page):
 async def main():
  results=[]
  with tempfile.TemporaryDirectory() as tmp:
-  artifact=Path(tmp)/'public';build(artifact,relay_endpoint=ENDPOINT)
+  artifact=Path(tmp)/'public';build(artifact,relay_endpoint=ENDPOINT);shutil.copyfile(ROOT/'tests/fixtures/krx-instruments-fixed-clock.json',artifact/'data/krx-instruments.json')
   async with async_playwright() as pw:
    b=await pw.chromium.launch(headless=True)
    try:
