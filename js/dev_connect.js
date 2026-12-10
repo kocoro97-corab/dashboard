@@ -75,7 +75,19 @@
     notePrivateProbe('NOT_RUN');
     let stage='network',http=null;
     try{
-      const response=await DashboardTransport.post({action:'appVersion'});
+      // A busy shared gate (503 RELAY_BUSY: leases still held by reads abandoned on reload)
+      // clears within seconds. Re-check at most twice after Retry-After (capped at 5s)
+      // instead of leaving the connect panel over the screen. Quota (429) is not retried.
+      let response;
+      for(let attempt=0;;attempt++){
+        response=await DashboardTransport.post({action:'appVersion'});
+        if(attempt>=2||response.status!==503)break;
+        let code=null;try{code=(await response.clone().json())?.code}catch{}
+        if(code!=='RELAY_BUSY')break;
+        const hint=Number(response.headers?.get?.('Retry-After')),wait=Math.min(Number.isFinite(hint)&&hint>0?hint*1000:2000,5000);
+        status.textContent='서버 혼잡 · '+Math.round(wait/1000)+'초 뒤 자동으로 다시 확인합니다…';
+        await new Promise(resolve=>setTimeout(resolve,wait));
+      }
       if(Number.isInteger(response.status)&&response.status>=100&&response.status<=599)http=response.status;
       stage='response';let data;
       try{data=await response.json()}catch(e){reject('DEV_RESPONSE_NOT_JSON')}
@@ -95,7 +107,7 @@
       // The private reader probe (~3s through GAS) runs beside the public start-up: market
       // screens no longer wait for it. Only the run that started it may publish its result.
       const probeRun=++privateProbeRun;
-      void (async()=>{
+      const probeDone=(async()=>{
        if(window.MYINVEST_PRIVATE_BRIEFING_RELAY){
         const stale=()=>probeRun!==privateProbeRun||window.MYINVEST_TRANSPORT_CONFIG!==config||config.endpoint!==endpoint;
         // Private originals are shown only after VERIFIED. On a provisional reload the
@@ -142,6 +154,10 @@
        // Mounted News views may have tried before the isolated server was verified.
        if(probeRun===privateProbeRun)window.dispatchEvent(new Event('myinvest-private-briefing-capability'));
       })();
+      // Login is routed to the owner/inspector-binding server only when this probe has
+      // passed; a login submitted while it runs waits for it (transport caps the wait).
+      config.privateProbePending=probeDone;
+      probeDone.finally(()=>{if(config.privateProbePending===probeDone)config.privateProbePending=null});
       config.externalAccountCatalogVersion=data.externalAccountCatalogVersion===1?1:0;
       stage='storage';
       sessionStorage.setItem(KEY,JSON.stringify(fixed?{endpoint,kind:'persistent'}:{endpoint,code}));
