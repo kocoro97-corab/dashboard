@@ -49,3 +49,10 @@ test('same source and scope joins, while force, login or market-window changes d
  token='fixture-session-B';const newLogin=read(ctx);assert.equal(releases.length,4);
  releases[2]();releases[3]();await assert.rejects(next,/READ_CANCELLED/);await newLogin;
 });
+test('read reports why member rows were left out (alphanumeric new-listing codes, other markets, duplicates)',async()=>{
+ const row=(code,ex='KOSDAQ')=>({itemCode:code,stockName:'Synthetic '+code,stockExchangeType:{nameEng:ex},localTradedAt:'2026-12-10T15:30:00+09:00',closePriceRaw:'1000',accumulatedTradingValueRaw:'1',accumulatedTradingVolumeRaw:'1',fluctuationsRatio:'1'});
+ const doc={groupInfo:{no:'277'},totalCount:6,stocks:[row('100790'),row('0130D0'),row('0165X0'),row('100790'),row('200000','KONEX'),row('300000','KOSPI')]};
+ const api=fixture(),ex=api.exclusions(doc);assert.deepEqual({...ex},{alphanumeric:2,otherMarket:1,duplicate:1});
+ assert.equal(api.members(doc,'277').length,2);
+ const result=await api.read({data:{publicRead:async()=>JSON.stringify(doc)}},'277');assert.deepEqual({...result.excluded},{alphanumeric:2,otherMarket:1,duplicate:1});
+});
