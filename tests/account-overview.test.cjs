@@ -59,3 +59,15 @@ test('individual broker accounts remain separate while verified quantities conso
   assert.equal(out.result.accounts.length,2);assert.equal(out.combined[0].accountCount,2);assert.equal(out.combined[0].quantity,3);assert.equal(out.combined[0].valueKrw,330);
   assert.deepEqual(out.details.map(x=>x.accountLabel),['A','B']);assert.ok(out.details.every(x=>x.broker==='Synthetic Broker'&&x.source==='OCR'&&x.storedAt==='2026-11-15T01:00:00.000Z'));
 });
+
+test('catalog index preserves first matching record, receipt times and independent market totals',()=>{
+  const catalog=[{id:'legacy-ISA',broker:'First',accountName:'A'},{id:'legacy-ISA',broker:'Second',accountName:'B'}];
+  const external=[{accountType:'ISA',code:'123456',quantity:3,avgPrice:100,match:{status:'matched'}}];
+  const original=JSON.stringify({catalog,external});
+  const out=build({...base,catalog,external,nhReceivedAt:'2026-11-15T01:00:00Z',externalUpdatedAt:'2026-11-15T02:00:00Z',prices:{'123456':{price:110}}});
+  assert.equal(out.details[2].accountLabel,'A');assert.equal(out.details[2].broker,'First');
+  assert.equal(out.details[0].receivedAt,out.details[1].receivedAt);
+  assert.equal(out.details[2].storedAt,'2026-11-15T02:00:00.000Z');
+  assert.equal(out.byMarket[0].valueKrw,550);assert.equal(out.byMarket[1].valueKrw,6000);
+  assert.equal(JSON.stringify({catalog,external}),original);
+});
