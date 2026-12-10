@@ -65,4 +65,35 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert page.locator('#devConnect').is_visible()
                 context.close()
                 print('PASS: synthetic safe development diagnostic '+expected)
+            # A busy shared gate is re-checked at most twice after Retry-After; quota is not retried.
+            for label,replies,connected in [('BUSY_THEN_CONNECTED',[503,200],True),('BUSY_THREE_TIMES',[503,503,503],False)]:
+                context=browser.new_context(viewport={'width':344,'height':882},service_workers='block')
+                calls=[]
+                def busy_route(r,_request=None,replies=replies):
+                    u=urlsplit(r.request.url)
+                    if r.request.url==ENDPOINT:
+                        action=json.loads(r.request.post_data or '{}').get('action')
+                        if action!='appVersion':r.abort();return
+                        calls.append(action);status=replies[min(len(calls),len(replies))-1]
+                        r.fulfill(status=status,headers={'Access-Control-Allow-Origin':'https://kocoro97-corab.github.io','Access-Control-Expose-Headers':'Retry-After','Retry-After':'1'},
+                                  content_type='application/json',body=json.dumps(VALID if status==200 else {'success':False,'code':'RELAY_BUSY','layer':'relay'}));return
+                    if u.hostname=='kocoro97-corab.github.io' and u.path.startswith('/dashboard-v2-dev/'):
+                        name=u.path.removeprefix('/dashboard-v2-dev/') or 'index.html';file=artifact/name
+                        if file.is_file() and artifact in file.resolve().parents:
+                            mime='application/javascript' if file.suffix=='.js' else 'text/css' if file.suffix=='.css' else 'text/html'
+                            r.fulfill(status=200,content_type=mime,body=file.read_bytes());return
+                    r.abort()
+                context.route('**/*',busy_route)
+                page=context.new_page();page.goto(PAGE,wait_until='domcontentloaded')
+                page.locator('#devEndpoint').fill(ENDPOINT);page.locator('#devCode').fill(CANARY)
+                page.locator('#devConnectSubmit').click()
+                if connected:
+                    page.wait_for_selector('#devConnect',state='detached',timeout=15000)
+                    assert calls==['appVersion','appVersion'],calls
+                else:
+                    page.wait_for_function("()=>document.getElementById('devConnectStatus').textContent.includes('(RELAY_BUSY')",timeout=15000)
+                    assert calls==['appVersion']*3,calls
+                    assert page.locator('#devConnect').is_visible()
+                context.close()
+                print('PASS: synthetic development connection '+label)
         finally:browser.close()

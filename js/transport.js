@@ -257,6 +257,12 @@
   }
   function post(payload,options){
     const c=config();options=options||{};
+    // A login submitted before the private reader probe settles would skip the
+    // owner/inspector binding server and leave private originals FORBIDDEN all session.
+    if(payload?.action==='login'&&options.privateProbeSettled!==true&&typeof c?.privateProbePending?.then==='function'){
+      const pending=c.privateProbePending;
+      return Promise.race([pending.catch(()=>{}),...(typeof root.setTimeout==='function'?[new Promise(resolve=>root.setTimeout(resolve,15000))]:[])]).then(()=>post(payload,{...options,privateProbeSettled:true}));
+    }
     if(options.sessionAccountRead===true&&!(c.mode==='relay'&&payload.action==='nhAccounts'&&accountSession(c)&&typeof payload.token==='string'&&payload.token===LS('invest_session_token')))throw failure('AUTH_REQUIRED');
     if((payload?.action==='privateMorningBriefing'||options.privateBriefingProbe===true)&&(c.mode!=='relay'||options.privateBriefingProbe===true&&payload.token!=null))throw failure('RELAY_CONFIG_INVALID');
     if(investmentAction(payload?.action)&&(!investmentReadAllowed(c)||Object.keys(payload).sort().join(',')!=='action,token'||typeof payload.token!=='string'||payload.token!==LS('invest_session_token')))throw failure('INVESTMENT_READ_UNAVAILABLE');

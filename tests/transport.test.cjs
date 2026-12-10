@@ -38,6 +38,21 @@ test('private owner auth uses only the pinned reader; market, accounts and OAuth
   assert.equal(options.credentials,'omit');assert.equal(options.redirect,'error');assert.equal(options.cache,'no-store');
  }
 });
+test('login submitted while the private probe runs waits for it and then uses the binding reader',async()=>{
+ const primary='https://myinvest-v2-dev-relay.kocoro97.workers.dev/api',reader='https://myinvest-v2-private-original-preview.kocoro97.workers.dev/api';
+ let settle;const pending=new Promise(resolve=>{settle=resolve});
+ const f=setup({mode:'relay',endpoint:primary,persistentRelay:true,devSession:true,privateBriefings:false,privateProbePending:pending});
+ f.ctx.location=new URL('https://kocoro97-corab.github.io/dashboard-v2-dev/');f.ctx.AppRouter={validHash:()=>true};f.ctx.MYINVEST_PERSISTENT_RELAY={endpoint:primary};
+ f.ctx.MYINVEST_PRIVATE_BRIEFING_RELAY={profile:'isolated-private-original',endpoint:reader};
+ const login=f.api.post({action:'login',user:'SYNTHETIC',pass:'SYNTHETIC_PASSWORD'});
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(f.calls.length,0);
+ f.ctx.MYINVEST_TRANSPORT_CONFIG.privateBriefings=true;settle();await login;
+ assert.equal(f.calls.length,1);assert.equal(f.calls[0][0],reader);
+ // A settled or failed probe leaves login on the primary relay as before.
+ const g=setup({mode:'relay',endpoint:primary,persistentRelay:true,devSession:true,privateBriefings:false,privateProbePending:Promise.reject(Error('synthetic'))});
+ g.ctx.location=new URL('https://kocoro97-corab.github.io/dashboard-v2-dev/');g.ctx.AppRouter={validHash:()=>true};g.ctx.MYINVEST_PERSISTENT_RELAY={endpoint:primary};
+ await g.api.post({action:'login',user:'SYNTHETIC',pass:'SYNTHETIC_PASSWORD'});assert.equal(g.calls[0][0],primary);
+});
 test('private capability probe cannot replay credentials or use a caller-selected endpoint',async()=>{
  const primary='https://myinvest-v2-dev-relay.kocoro97.workers.dev/api',reader='https://myinvest-v2-private-original-preview.kocoro97.workers.dev/api';
  const f=setup({mode:'relay',endpoint:primary,persistentRelay:true,devSession:true,privateBriefings:false});
