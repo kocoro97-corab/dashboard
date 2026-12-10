@@ -1,17 +1,24 @@
 'use strict';
 // Synthetic: the TEST GAS Google News reader. No Google, GAS or network access.
 const {test}=require('node:test'),assert=require('node:assert/strict');
-const fs=require('node:fs'),vm=require('node:vm'),crypto=require('node:crypto');
+const fs=require('node:fs'),vm=require('node:vm'),crypto=require('node:crypto'),zlib=require('node:zlib');
 const code=fs.readFileSync('gas/DevNewsRss.gs','utf8');
 const Q='코스피 OR 증시 OR 나스닥 when:2d',RSS='<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>t</title></channel></rss>';
-function fixture({enabled='true',status=200,body=RSS,throws=false}={}){
- const state={fetches:[],puts:0,store:new Map()};
+const signed=buf=>[...buf].map(n=>n>127?n-256:n),unsigned=bytes=>Buffer.from(bytes.map(n=>n&255));
+// Byte-faithful stand-ins for the Apps Script Blob/Utilities calls used by the reader.
+const blob=buf=>({getBytes:()=>signed(buf),getDataAsString:cs=>{assert.equal(cs,'UTF-8');return buf.toString('utf8')}});
+function fixture({enabled='true',status=200,body=RSS,throws=false,now=1765400000000,gzip=true}={}){
+ const state={fetches:[],puts:0,store:new Map(),now,gzipCalls:0};
  const Utilities={DigestAlgorithm:{SHA_256:'sha256'},Charset:{UTF_8:'utf8'},
-  computeDigest:(_,text)=>[...crypto.createHash('sha256').update(Buffer.from(text,'utf8')).digest()].map(n=>n>127?n-256:n)};
- const cache={get:k=>state.store.get(k)??null,put:(k,v,s)=>{assert.equal(s,300);state.puts++;state.store.set(k,v)}};
+  computeDigest:(_,text)=>signed(crypto.createHash('sha256').update(Buffer.from(text,'utf8')).digest()),
+  newBlob:(data,type)=>{assert.ok(['application/rss+xml','application/x-gzip'].includes(type));return blob(typeof data==='string'?Buffer.from(data,'utf8'):unsigned(data))},
+  gzip:b=>{state.gzipCalls++;if(!gzip)throw new Error('gzip');return blob(zlib.gzipSync(unsigned(b.getBytes())))},
+  ungzip:b=>blob(zlib.gunzipSync(unsigned(b.getBytes()))),
+  base64Encode:bytes=>unsigned(bytes).toString('base64'),base64Decode:text=>signed(Buffer.from(text,'base64'))};
+ const cache={get:k=>state.store.get(k)??null,put:(k,v,s)=>{assert.equal(s,300);assert.ok(v.length<=100000,'CacheService value limit');state.puts++;state.store.set(k,v)}};
  const UrlFetchApp={fetch:(url,opt)=>{state.fetches.push({url,opt});if(throws)throw new Error('net');return {getResponseCode:()=>status,getContentText:()=>body}}};
  const ctx=vm.createContext({});vm.runInContext(code,ctx,{filename:'gas/DevNewsRss.gs'});
- const reader=ctx.createDevNewsRssReader_({properties:()=>({getProperty:k=>k==='MYINVEST_DEV_NEWS_RSS'?enabled:null}),cache:()=>cache,UrlFetchApp,Utilities,now:()=>1765400000000});
+ const reader=ctx.createDevNewsRssReader_({properties:()=>({getProperty:k=>k==='MYINVEST_DEV_NEWS_RSS'?enabled:null}),cache:()=>cache,UrlFetchApp,Utilities,now:()=>state.now});
  return {reader,state};
 }
 const ask=(extra={})=>({action:'devNewsRss',q:Q,token:'a'.repeat(64),...extra});
@@ -45,7 +52,8 @@ test('non-RSS or oversized bodies are refused',()=>{
  assert.equal(fixture({body:'<html>consent</html>'}).reader.read(ask()).code,'DEV_NEWS_NOT_RSS');
  assert.equal(fixture({body:''}).reader.read(ask()).code,'DEV_NEWS_SIZE');
  assert.equal(fixture({body:'<rss>'+'x'.repeat(1500001)}).reader.read(ask()).code,'DEV_NEWS_SIZE');
- const big=fixture({body:'<rss version="2.0">'+'x'.repeat(100000)+'</rss>'});assert.equal(big.reader.read(ask()).success,true);assert.equal(big.state.puts,0,'too large for CacheService');
+ const big=fixture({body:'<rss version="2.0">'+crypto.randomBytes(90000).toString('base64')+'</rss>'});assert.equal(big.reader.read(ask()).success,true);assert.equal(big.state.puts,0,'still too large after compression: not cached');
+ assert.equal(big.reader.read(ask()).cached,false);assert.equal(big.state.fetches.length,2,'falls back to the existing read');
 });
 test('Security.gs routes the action only after the session checks and flags appVersion',()=>{
  const sec=fs.readFileSync('gas/Security.gs','utf8');
@@ -53,4 +61,48 @@ test('Security.gs routes the action only after the session checks and flags appV
  assert.ok(route>session&&route>password&&session>0&&password>0);
  assert.match(sec,/typeof devNewsRssEnabled_==='function'&&devNewsRssEnabled_\(\)\?\{developmentNewsRss:1\}:\{\}/);
  assert.ok(!fs.readFileSync('tools/security_patch.py','utf8').includes('DevNewsRss'),'never in the production bundle');
+});
+
+// ---- Phase 1: compressed cache ----
+const aid=i=>['a','b','c'].map(x=>crypto.createHash('sha512').update(x+i).digest('base64url')).join('');
+const item=i=>`<item><title>코스피 기사 ${i} - 매체${i%7}</title><link>https://news.google.com/rss/articles/CBMi${aid(i)}?oc=5</link><guid isPermaLink="false">CBMi${i}</guid><pubDate>Thu, 10 Dec 2026 0${i%10}:1${i%6}:00 GMT</pubDate><description>&lt;a href="https://news.google.com/rss/articles/CBMi${aid(i)}?oc=5" target="_blank"&gt;코스피 기사 ${i}&lt;/a&gt;&amp;nbsp;&amp;nbsp;&lt;font color="#6f6f6f"&gt;매체${i%7}&lt;/font&gt;</description><source url="https://media${i%7}.example.kr">매체${i%7}</source><media:content url="https://lh3.googleusercontent.com/proxy/${crypto.createHash("sha256").update("m"+i).digest("hex")}" medium="image"/></item>`;
+const FEED='<?xml version="1.0" encoding="UTF-8" standalone="yes"?><rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/"><channel><title>"코스피 OR 증시" - Google 뉴스</title>'+Array.from({length:100},(_,i)=>item(i)).join('')+'</channel></rss>';
+test('a 100-item feed above the old 90k limit is compressed, cached and restored byte-for-byte',()=>{
+ assert.ok(FEED.length>90000,'realistic size: live feeds measured 99,952 and 106,325 chars');
+ const {reader,state}=fixture({body:FEED});
+ const first=reader.read(ask());assert.equal(first.cached,false);assert.equal(state.puts,1);
+ const stored=[...state.store.values()][0];assert.ok(stored.length<FEED.length/2,'compressed entry '+stored.length);
+ state.now+=299000;const second=reader.read(ask());
+ assert.equal(second.cached,true);assert.equal(second.body,FEED,'source, timestamps and text unchanged');assert.equal(second.fetchedAt,1765400000000,'original fetch time kept');
+ assert.equal(state.fetches.length,1);
+});
+test('expired, tampered or undecodable entries are ignored and the feed is fetched again',()=>{
+ const cases=[
+  e=>({...e,fetchedAt:e.fetchedAt-301000}),
+  e=>({...e,sha:'0'.repeat(64)}),
+  e=>({...e,len:e.len+1}),
+  e=>({...e,gz:Buffer.from('not gzip').toString('base64')}),
+  e=>({...e,gz:zlib.gzipSync(Buffer.from('<html>consent</html>')).toString('base64'),len:20}),
+  e=>({body:FEED,fetchedAt:e.fetchedAt}),
+ ];
+ for(const mutate of cases){
+  const {reader,state}=fixture({body:FEED});reader.read(ask());const [k,v]=[...state.store.entries()][0];
+  state.store.set(k,JSON.stringify(mutate(JSON.parse(v))));
+  const r=reader.read(ask());assert.equal(r.cached,false);assert.equal(r.body,FEED);assert.equal(state.fetches.length,2);
+ }
+ const {reader,state}=fixture({body:FEED});reader.read(ask());const k=[...state.store.keys()][0];state.store.set(k,'{broken');
+ assert.equal(reader.read(ask()).cached,false);
+});
+test('compression failure keeps the existing uncached read; cache outage never blocks news',()=>{
+ const {reader,state}=fixture({body:FEED,gzip:false});
+ assert.equal(reader.read(ask()).body,FEED);assert.equal(state.puts,0);assert.equal(reader.read(ask()).cached,false);assert.equal(state.fetches.length,2);
+ const down=fixture({body:FEED});down.state.store={get(){throw new Error('down')},set(){},entries(){return [][Symbol.iterator]()}};
+ assert.equal(down.reader.read(ask()).body,FEED);
+});
+test('old v1 plain entries are not read and the two queries never share an entry',()=>{
+ const {reader,state}=fixture({body:FEED});
+ assert.ok(!code.includes("'dev-news-rss-v1:'"));
+ reader.read(ask());reader.read(ask({q:'(삼성전자 OR SK하이닉스 OR 한미반도체 OR 알테오젠) when:2d'}));
+ assert.equal(state.fetches.length,2);assert.equal(state.store.size,2);
+ for(const k of state.store.keys())assert.match(k,/^dev-news-rss-v2:[0-9a-f]{64}$/);
 });

@@ -205,16 +205,88 @@ function nhFutObserved_(requestCode,quote) {
   return at;
 }
 
-// 선물 1종목 조회 (5초 캐시로 연속 호출 보호)
+// ---------- Public futures shared cache (phase 1, approved 2026-12-11) ----------
+// Holds only the public A01/A06 quote. Never account, holding, user or token data.
+// The key is the contract code; each entry also carries the KST session, expiry and
+// observation, and is re-validated on every read so an old quote is never served as live.
+const NH_FUT_CACHE_V2={LIVE_SECONDS:12,IDLE_SECONDS:60,FINAL_SECONDS:1800,FLIGHT_SECONDS:8,FLIGHT_WAIT_MS:3000,FLIGHT_POLL_MS:250};
+// KST sessions: regular 08:45-15:45 on weekdays, night 18:00-06:00 (weekday start).
+// Exchange holidays have no calendar here; an A06 quote with no trade in the open
+// session is treated as idle (holiday or halt) and kept 60 s, never as a final close.
+function nhFutSession_(ms){
+  const k=new Date(ms+9*3600000),dow=k.getUTCDay(),min=k.getUTCHours()*60+k.getUTCMinutes();
+  const at=(off,minutes)=>Date.UTC(k.getUTCFullYear(),k.getUTCMonth(),k.getUTCDate()+off,0,minutes)-9*3600000;
+  const ymd=t=>new Date(t+9*3600000).toISOString().slice(0,10).replace(/-/g,''),weekday=d=>d>=1&&d<=5;
+  if(weekday(dow)&&min>=525&&min<945)return {kind:'DAY',id:'D'+ymd(at(0,0)),startAt:at(0,525),endAt:at(0,945)};
+  if(weekday(dow)&&min>=1080)return {kind:'NIGHT',id:'N'+ymd(at(0,0)),startAt:at(0,1080),endAt:at(1,360)};
+  if(weekday((dow+6)%7)&&min<360)return {kind:'NIGHT',id:'N'+ymd(at(-1,0)),startAt:at(-1,1080),endAt:at(0,360)};
+  for(let off=0;off<5;off++){
+    const d=(dow+off)%7;if(!weekday(d))continue;
+    for(const m of [525,1080]){const open=at(off,m);if(open>ms)return {kind:'CLOSED',id:'C'+open,startAt:null,endAt:open}}
+  }
+  return {kind:'CLOSED',id:'C?',startAt:null,endAt:ms+NH_FUT_CACHE_V2.FINAL_SECONDS*1000};
+}
+function createNhFutureCacheV2_(deps){
+  const C=NH_FUT_CACHE_V2;
+  const safe=(fn,fallback)=>{try{return fn()}catch(e){return fallback}};
+  const today=ms=>new Date(ms+9*3600000).toISOString().slice(0,10).replace(/-/g,'');
+  function ttlSeconds(session,q,now){
+    if(session.kind==='CLOSED')return Math.max(1,Math.min(C.FINAL_SECONDS,Math.floor((session.endAt-now)/1000)));
+    const idle=Number.isSafeInteger(q.observedAt)&&q.observedAt<session.startAt&&now-session.startAt>600000;
+    return Math.max(1,Math.min(idle?C.IDLE_SECONDS:C.LIVE_SECONDS,Math.floor((session.endAt-now)/1000)));
+  }
+  function valid(entry,code,session,now){
+    const q=entry&&entry.q;
+    return !!(q&&entry.v===2&&entry.code===code&&q.code===code&&q.requestCode==='K'+code&&q.contractVerified===true&&
+      entry.session===session.id&&entry.expiry===q.expiry&&/^\d{8}$/.test(q.expiry)&&q.expiry>=today(now)&&
+      Number.isSafeInteger(entry.cachedAt)&&entry.cachedAt<=now+5000&&now<entry.until&&
+      (q.observedAt==null||Number.isSafeInteger(q.observedAt)&&q.observedAt<=entry.cachedAt+300000));
+  }
+  function load(cache,key,code,session,now){
+    if(!cache)return null;
+    const raw=safe(()=>cache.get(key),null);if(typeof raw!=='string'||!raw)return null;
+    const entry=safe(()=>JSON.parse(raw),null);return valid(entry,code,session,now)?entry:null;
+  }
+  function out(entry,state,now){
+    return Object.assign({},entry.q,{sharedCache:{state:state,ageMs:Math.max(0,now-entry.cachedAt),session:entry.kind,final:entry.kind==='CLOSED'}});
+  }
+  function read(prefix,fetchFresh){
+    const code=deps.code(prefix),key='nhq_shared_v2_'+code,flight='nhq_flight_v2_'+code;
+    const cache=safe(()=>deps.cache(),null);
+    let now=deps.now(),session=nhFutSession_(now),hit=load(cache,key,code,session,now);
+    if(hit)return out(hit,'HIT',now);
+    // Single flight: a request that finds another one fetching waits briefly for its result.
+    if(cache&&safe(()=>cache.get(flight),null)){
+      for(let waited=0;waited<C.FLIGHT_WAIT_MS;waited+=C.FLIGHT_POLL_MS){
+        safe(()=>deps.sleep(C.FLIGHT_POLL_MS));now=deps.now();session=nhFutSession_(now);
+        hit=load(cache,key,code,session,now);if(hit)return out(hit,'SHARED',now);
+        if(!safe(()=>cache.get(flight),null))break;
+      }
+    }
+    if(cache)safe(()=>cache.put(flight,'1',C.FLIGHT_SECONDS));
+    let q;
+    try{q=fetchFresh(prefix)}finally{if(cache)safe(()=>cache.remove(flight))}
+    now=deps.now();session=nhFutSession_(now);
+    const ttl=ttlSeconds(session,q,now);
+    const entry={v:2,q:q,code:code,expiry:q.expiry,session:session.id,kind:session.kind,cachedAt:now,until:now+ttl*1000};
+    // A contract that rolled or failed validation while fetching is returned once but never shared.
+    if(cache&&valid(entry,code,session,now)&&deps.code(prefix)===code)safe(()=>cache.put(key,JSON.stringify(entry),ttl));
+    return out(entry,'MISS',now);
+  }
+  return {read:read,session:nhFutSession_,ttlSeconds:ttlSeconds};
+}
+// 선물 1종목 조회: 공개 시세만 세션·월물별 공유 캐시를 거친다.
 function nhFutQuote_(prefix) {
+  if(!/^(A01|A06)$/.test(prefix))throw nhFailure_('NH_UNSUPPORTED');
+  return createNhFutureCacheV2_({code:p=>nhFutCode_(p),cache:()=>CacheService.getScriptCache(),now:()=>Date.now(),
+    sleep:ms=>Utilities.sleep(ms)}).read(prefix,nhFutQuoteFresh_);
+}
+function nhFutQuoteFresh_(prefix) {
   if(!/^(A01|A06)$/.test(prefix))throw nhFailure_('NH_UNSUPPORTED');
   const code = nhFutCode_(prefix);
   // Official N2 PLUG day spec: 9-character request (e.g. KA0169000),
   // 8-character Output_0.iem_cd. Never mix provider code systems.
   const requestCode='K'+code;
-  const cache = CacheService.getScriptCache();
-  const hit = cache.get('nhq_dated_v1_' + code);
-  if (hit) return JSON.parse(hit);
   const r = nhCall_('/krfuture/quote/v1/day', { iem_cd: requestCode });
   const o0 = r.body && r.body.Output_0;
   if (r.http !== 200 || !o0 || typeof o0 !== 'object' || o0.prpr == null) {
@@ -229,7 +301,6 @@ function nhFutQuote_(prefix) {
   const expiryDate=new Date(Date.UTC(Number(expiry.slice(0,4)),Number(expiry.slice(4,6))-1,Number(expiry.slice(6,8))));
   if(expiryDate.toISOString().slice(0,10).replace(/-/g,'')!==expiry||expiry<Utilities.formatDate(new Date(),'Asia/Seoul','yyyyMMdd'))throw nhFailure_('NH_CONTRACT_EXPIRY');
   nd.expiry=expiry;nd.requestCode=requestCode;nd.product=prefix==='A06'?'KOSDAQ150_FUTURE':'KOSPI200_FUTURE';nd.contractVerified=true;nd.observedAt=null;nd.observationKind=null;nd.marketState='UNVERIFIED';nd.delayStatus='UNVERIFIED';nd.volume=nhNum_(o0.acml_vol);nd.turnover=nhNum_(o0.acml_tr_pbmn);if(prefix==='A06'){nd.observedAt=nhFutObserved_(requestCode,nd);nd.observationKind='trade'}nd.receivedAt=new Date().toISOString();
-  cache.put('nhq_dated_v1_' + code, JSON.stringify(nd), 5);
   return nd;
 }
 
