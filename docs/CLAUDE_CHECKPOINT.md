@@ -54,7 +54,7 @@
 
 ## 12/10 밤: 시세 시작 병렬화·뉴스 GAS 경로
 - dev Pages 374ca639 (src 723a942): 비공개 리더 appVersion(~3s)을 병렬화 → 첫 publicFetch 시작 3.3s→0.5s, 첫 응답 ~4.7s→1.9s, 화면 0.15s. KOSPI 표시 4.8s(요청 동시 2개 순차, 4번째) = 다음 개선 후보.
-- Google News GAS 경유(사용자 승인 12/10): gas/DevNewsRss.gs + Security.gs 라우트(속성 MYINVEST_DEV_NEWS_RSS=true일 때만), relay는 appVersion developmentNewsRss:1일 때만 GAS 사용·실패 시 직접조회 1회. relay 배포 ETag 97ea8edf…(27모듈 일치). TEST GAS 적용은 Google 권한 보유자 몫: docs/DEV_NEWS_RSS_GAS_APPLY_KO.md.
+- Google News GAS 경유(사용자 승인 12/10): gas/DevNewsRss.gs + Security.gs 라우트(속성 MYINVEST_DEV_NEWS_RSS=true일 때만), relay는 appVersion developmentNewsRss:1일 때만 GAS 사용·실패 시 직접조회 1회. relay 배포 ETag 97ea8edf…(27모듈 일치). TEST GAS 적용 완료(API, v8, 배포 AKfycbwzyGEv…): 뉴스 src;desc=gas 약 3.3s·각 100건, 신원값 불변. 후속: RSS가 90KB 초과라 캐시 미적중 → gzip 캐시 검토.
 
 ## 차단 / 미해결
 - C: 뉴스 502 실제 원인은 다음 실측 진단의 relay 코드로 확정 필요. 브리핑 생성 실패는 GPT 정기 실행 문제.

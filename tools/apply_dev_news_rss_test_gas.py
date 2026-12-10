@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -17,7 +18,6 @@ ROOT = Path(__file__).resolve().parents[1]
 API = "https://script.googleapis.com/v1/projects/"
 PRODUCTION_SCRIPT_ID = "1WwqTZuH36L3sYdwmz8POXLmW-1Xw4oC4AGkFPSeueaEVBMB31ua_CkYL"
 PRODUCTION_DEPLOYMENT_ID = "AKfycbxySfUKUai418Ar7C8RI6gwBJpjSZXH4y8EX2JhJZG9nGz7RVB0WCZGl3H1wHxOWGVd"
-FLAG_ANCHOR = "securityVersion:1,features:['nhAccounts','externalHoldings','nhExternalQuotes','changePassword','privateMorningBriefing'],readOnly:true}"
 FLAG = ",typeof devNewsRssEnabled_==='function'&&devNewsRssEnabled_()?{developmentNewsRss:1}:{}"
 ROUTE_ANCHOR = "    if(['nhSnapshotRead','nhSnapshotCapture','nhSnapshotRestore'].includes(action))"
 ROUTE = "    if(action==='devNewsRss')return jsonResponse(typeof devNewsRssRead_==='function'?devNewsRssRead_(body):{success:false,code:'DEV_NEWS_DISABLED'});\n"
@@ -52,10 +52,17 @@ def plan(files):
         raise Stop("SECURITY_FILE_MISSING")
     src = sec["source"]
     changed = False
-    if FLAG_ANCHOR + FLAG not in src:
-        if src.count(FLAG_ANCHOR) != 1:
+    lines = src.split("\n")
+    app = [i for i, l in enumerate(lines) if l.lstrip().startswith("if(action==='appVersion')return jsonResponse(")]
+    if len(app) != 1:
+        raise Stop("APPVERSION_LINE_NOT_UNIQUE")
+    line = lines[app[0]]
+    if FLAG not in line:
+        # The TEST GAS feature list may differ from the repository; anchor on the single readOnly:true}.
+        if line.count("readOnly:true}") != 1 or "features:[" not in line:
             raise Stop("APPVERSION_ANCHOR_NOT_UNIQUE")
-        src = src.replace(FLAG_ANCHOR, FLAG_ANCHOR + FLAG)
+        lines[app[0]] = line.replace("readOnly:true}", "readOnly:true}" + FLAG)
+        src = "\n".join(lines)
         changed = True
     if ROUTE not in src:
         if src.count(ROUTE_ANCHOR) != 1:
@@ -118,10 +125,16 @@ def main():
         if any(check.get(f["name"]) != f["source"] for f in new):
             raise Stop("CONTENT_NOT_CONFIRMED")
         version = call("POST", a.script_id + "/versions", {"description": "MY INVEST dev: Google News via TEST GAS (2026-12-10)"})["versionNumber"]
-        config = {**dep["deploymentConfig"], "versionNumber": version}
-        call("PUT", a.script_id + "/deployments/" + dep["deploymentId"], {"deploymentConfig": config})
-        after = call("GET", a.script_id + "/deployments/" + dep["deploymentId"])
-        if after.get("deploymentConfig", {}).get("versionNumber") != version:
+        config = {"scriptId": a.script_id, "versionNumber": version, "manifestFileName": "appsscript",
+                  "description": "MY INVEST dev: Google News via TEST GAS (2026-12-10)"}
+        # Observed 2026-12-10: the first update can be acknowledged without taking effect; re-send and re-read.
+        for attempt in range(3):
+            reply = call("PUT", a.script_id + "/deployments/" + dep["deploymentId"], {"deploymentConfig": config})
+            after = call("GET", a.script_id + "/deployments/" + dep["deploymentId"])
+            if reply.get("deploymentConfig", {}).get("versionNumber") == version and after.get("deploymentConfig", {}).get("versionNumber") == version:
+                break
+            time.sleep(3)
+        else:
             raise Stop("DEPLOYMENT_NOT_CONFIRMED")
         digest = hashlib.sha256((ROOT / "gas/DevNewsRss.gs").read_bytes()).hexdigest()[:12]
         print(json.dumps({"applied": True, **summary, "newVersion": version, "readerSha256": digest}, ensure_ascii=False))

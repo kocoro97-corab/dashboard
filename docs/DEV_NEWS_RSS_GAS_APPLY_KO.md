@@ -1,5 +1,8 @@
 # dev GAS: Google News를 GAS로 받아오는 기능 적용 절차 (2026-12-10 승인)
 
+> **적용 완료 2026-12-10 (Claude, Apps Script API, 사용자 토큰):** TEST GAS `10nT6L8p…`(relay scriptHash `fde9034a…`와 일치)에 DevNewsRss·DevNewsRssSwitch 추가, Security.gs 2줄, 버전 8, 기존 웹 앱 배포 `AKfycbwzyGEv…` v7→v8. 신원값(script/sheet/sourceDigest) 불변, appVersion `developmentNewsRss:1`. 실측: 뉴스 2건 모두 `src;desc=gas`, 각 100건, 약 3.3초. 끄기: 스크립트 속성 `MYINVEST_DEV_NEWS_RSS=false`. 원본 백업은 Claude 작업 폴더에만 있음.
+> 참고: 문서상 `1Yt2DM0m…`는 relay 대상이 아닌 예전 스테이징 프로젝트였음.
+
 **대상:** 격리된 **TEST GAS**(nh-staging)만 해당합니다.
 - 운영 GAS(스크립트 ID `1WwqTZuH…`)는 절대 수정하지 않습니다.
 - 운영 배포 워크플로(`Deploy verified Nhplug…`)도 실행하지 않습니다.
