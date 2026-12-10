@@ -184,3 +184,28 @@ test('shorter session authorization ends unattended display before the absolute 
  assert.equal(f.view.status().displayed,false);assert.equal(f.view.status().lastVerifiedAt,null);
  assert.equal(f.find('pre').textContent,'');assert.equal(f.calls.length,1);
 });
+
+test('provisional login wait is bounded, coalesced and never calls archive before verification',async()=>{
+ const f=viewFixture();f.ctx.MYINVEST_SESSION_PROVISIONAL=true;f.ctx.DevelopmentSession={getStatus:()=>({state:'RETRYING'})};
+ const a=f.view.refresh(),b=f.view.refresh();
+ assert.equal(a,b);assert.equal(f.calls.length,0);assert.equal(f.timers.size,1);
+ assert.equal(f.view.status().loading,true);assert.match(f.find('mipr1-status').textContent,/로그인 확인 대기/);
+ f.tick(29999);assert.equal(f.calls.length,0);
+ f.tick(1);assert.equal((await a).code,'PRIVATE_BRIEFING_SESSION_TIMEOUT');
+ assert.equal(f.view.status().loading,false);assert.equal(f.timers.size,0);assert.equal(f.calls.length,0);
+ assert.match(f.find('mipr1-status').textContent,/30초/);
+ f.ctx.MYINVEST_SESSION_PROVISIONAL=false;const next=f.view.refresh();assert.equal(f.calls.length,1);
+ f.reply(f.calls[0],receipt());assert.equal((await next).ok,true);
+ f.view.destroy();
+});
+test('destroy cancels provisional wait without archive fetch or orphan timer',async()=>{
+ const f=viewFixture();f.ctx.MYINVEST_SESSION_PROVISIONAL=true;f.ctx.DevelopmentSession={getStatus:()=>({state:'RETRYING'})};
+ const a=f.view.refresh();f.view.destroy();
+ assert.equal(await a,null);assert.equal(f.timers.size,0);assert.equal(f.calls.length,0);
+});
+test('changed session during provisional wait cannot initiate archive request',async()=>{
+ const f=viewFixture();f.ctx.MYINVEST_SESSION_PROVISIONAL=true;f.ctx.DevelopmentSession={getStatus:()=>({state:'RETRYING'})};
+ const a=f.view.refresh();f.setToken('b'.repeat(64));f.tick(30000);
+ assert.equal((await a).code,'SESSION_CHANGED');assert.equal(f.calls.length,0);assert.equal(f.timers.size,0);
+ f.view.destroy();
+});

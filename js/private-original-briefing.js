@@ -72,9 +72,20 @@ async function restoreLatest(token){
  }catch{dropRestore();return false}
 }
 const restoreStats={attempts:0,hits:0,ms:null};
-function verifiedSession(){return new Promise(resolve=>{let done=false;const finish=()=>{if(done)return;done=true;root.removeEventListener?.('myinvest:development-session',check);root.clearTimeout(t);resolve()};
- const check=()=>{const st=root.DevelopmentSession?.getStatus?.().state;if(st==='VERIFIED'||root.MYINVEST_SESSION_PROVISIONAL!==true||['SIGNED_OUT','ENDED','PASSWORD_CHANGE_REQUIRED'].includes(st))finish()};
- const t=root.setTimeout(finish,30000);root.addEventListener?.('myinvest:development-session',check);check()})}
+// A provisional login may never finish. Resolve once, with a distinct result,
+// rather than recursively restarting a new 30-second wait after its deadline.
+function verifiedSession(){
+ let done=false,resolve,t=null;
+ const promise=new Promise(r=>{resolve=r});
+ const finish=code=>{if(done)return;done=true;root.removeEventListener?.('myinvest:development-session',check);if(t!==null)root.clearTimeout(t);resolve(code)};
+ const check=()=>{const st=root.DevelopmentSession?.getStatus?.().state;
+  if(['SIGNED_OUT','ENDED','PASSWORD_CHANGE_REQUIRED'].includes(st))finish('SESSION_CHANGED');
+  else if(st==='VERIFIED'||root.MYINVEST_SESSION_PROVISIONAL!==true)finish('OK');
+ };
+ t=root.setTimeout(()=>finish('PRIVATE_BRIEFING_SESSION_TIMEOUT'),30000);
+ root.addEventListener?.('myinvest:development-session',check);check();
+ return {promise,cancel:()=>finish('READ_CANCELLED')};
+}
 function clearMemory(){shared.clear();sharedDates=[];preferredDate=null;latestCheck=null;sharedScope=null;for(const invalidate of mounted)invalidate()}
 function clearSessionCache(){dropRestore();clearMemory()}
 function authorizedToken(token){return available()&&typeof token==='string'&&/^[a-f0-9]{64}$/i.test(token)&&!(typeof root.sessionLeftMs==='function'&&root.sessionLeftMs()<=0)}
@@ -123,7 +134,7 @@ function mount(host){
  if(!host||typeof host.replaceChildren!=='function')return {refresh:async()=>null,destroy(){}};
  const d=host.ownerDocument||root.document;
  const node=(tag,text,className)=>{const n=d.createElement(tag);if(text!==undefined)n.textContent=text;if(className)n.className=className;return n};
- let closed=false,sequence=0,records=[],current=null,selected='',failureCode='',pending=null,verifiedToken=null,recordsToken=null,lastReadMs=null,renderedReport=null,displayTimer=null,lastVerifiedAt=null;
+ let closed=false,sequence=0,records=[],current=null,selected='',failureCode='',pending=null,verifiedToken=null,recordsToken=null,lastReadMs=null,renderedReport=null,displayTimer=null,lastVerifiedAt=null,authWait=null;
  const clearDisplayTimer=()=>{if(displayTimer!==null){root.clearTimeout(displayTimer);displayTimer=null;}};
  const readable=()=>verifiedToken===sessionToken()&&scopeMatches(sharedScope,sessionToken());
  const fresh=(now)=>displayable(current,now)&&!pending&&!failureCode&&recent(current.observedAt,now);
@@ -147,7 +158,7 @@ function mount(host){
  const sessionToken=()=>typeof LS==='function'?LS('invest_session_token'):null;
  const clock=()=>root.performance?.now?.()??Date.now();
  const elapsed=start=>Math.max(0,Math.round(clock()-start));
- const safeCodes=new Set(['AUTH_REQUIRED','PRIVATE_BRIEFING_FORBIDDEN','PRIVATE_BRIEFING_NOT_FOUND','PRIVATE_BRIEFING_INTEGRITY_FAILED','PRIVATE_BRIEFING_INVALID_RESPONSE','PRIVATE_BRIEFING_DUPLICATE_DATE','PRIVATE_BRIEFING_TOO_LARGE','PRIVATE_BRIEFING_ARCHIVE_UNAVAILABLE','PRIVATE_BRIEFING_ARCHIVE_LIMIT','PRIVATE_BRIEFING_READ_FAILED','PRIVATE_BRIEFING_NOT_CONFIGURED','PRIVATE_BRIEFING_TIMEOUT','PRIVATE_BRIEFING_UNAVAILABLE','READ_QUEUE_FULL','READ_COOLDOWN','READ_CANCELLED','SESSION_CHANGED','RELAY_BUSY','RELAY_RATE_LIMIT','RELAY_UPSTREAM_NETWORK','PRIVATE_BRIEFING_DISPLAY_EXPIRED']);
+ const safeCodes=new Set(['AUTH_REQUIRED','PRIVATE_BRIEFING_FORBIDDEN','PRIVATE_BRIEFING_NOT_FOUND','PRIVATE_BRIEFING_INTEGRITY_FAILED','PRIVATE_BRIEFING_INVALID_RESPONSE','PRIVATE_BRIEFING_DUPLICATE_DATE','PRIVATE_BRIEFING_TOO_LARGE','PRIVATE_BRIEFING_ARCHIVE_UNAVAILABLE','PRIVATE_BRIEFING_ARCHIVE_LIMIT','PRIVATE_BRIEFING_READ_FAILED','PRIVATE_BRIEFING_NOT_CONFIGURED','PRIVATE_BRIEFING_TIMEOUT','PRIVATE_BRIEFING_UNAVAILABLE','READ_QUEUE_FULL','READ_COOLDOWN','READ_CANCELLED','SESSION_CHANGED','RELAY_BUSY','RELAY_RATE_LIMIT','RELAY_UPSTREAM_NETWORK','PRIVATE_BRIEFING_DISPLAY_EXPIRED','PRIVATE_BRIEFING_SESSION_TIMEOUT']);
  // Generic archive/read errors also encode integrity and authorization failures.
  // Only evidence of a known transient leaves a previously verified view visible.
  const transientCodes=new Set(['PRIVATE_BRIEFING_TIMEOUT','READ_QUEUE_FULL','READ_COOLDOWN','RELAY_BUSY','RELAY_RATE_LIMIT','RELAY_UPSTREAM_NETWORK']);
@@ -174,8 +185,8 @@ function mount(host){
    reader.hidden=!current;source.hidden=!current;
    armDisplay(now);
    controls.hidden=!available();
-   choose.hidden=!records.length;refreshBtn.disabled=!!pending;
-   wrap.setAttribute('aria-busy',pending?'true':'false');
+   choose.hidden=!records.length;choose.disabled=!!authWait;refreshBtn.disabled=!!pending||!!authWait;
+   wrap.setAttribute('aria-busy',pending||authWait?'true':'false');
    choose.replaceChildren();
    if(!selected&&records.length){const blank=node('option','보관 날짜 선택');blank.value='';blank.disabled=true;choose.append(blank)}
    for(const day of records){const opt=node('option',day);opt.value=day;choose.append(opt)}
@@ -198,7 +209,9 @@ function mount(host){
    }else{
      renderedReport=null;content.textContent='';reader.replaceChildren();source.open=false;metadata.textContent='';
      status.textContent=!available()?'비공개 원문 자동 조회 연결 미활성화 · 테스트 GAS 및 중계 설정이 필요합니다. 별도 AI 재생성이나 직접 입력은 필요하지 않습니다.':
+       authWait?'로그인 확인 대기 중… (최대 30초)':
        pending?'비공개 원문 조회 대기·서버 응답 중… (최대 25초)':
+       failureCode==='PRIVATE_BRIEFING_SESSION_TIMEOUT'?'로그인 확인 제한시간(30초)에 도달했습니다. 로그인 상태를 확인한 뒤 최신 저장 원문 새로고침을 누르세요.':
        failureCode==='PRIVATE_BRIEFING_DISPLAY_EXPIRED'?'기존 검증 원문 표시 시간이 만료됐습니다. 최신 저장 원문 새로고침 또는 보관 날짜를 선택하세요.':
        failureCode==='PRIVATE_BRIEFING_NOT_FOUND'?(records.length?'검증 완료된 최신 저장본이 없습니다. 날짜 목록에서 기존 보관 원문을 선택할 수 있습니다.':'아직 조회할 수 있는 비공개 저장본이 없습니다.'):
        failureCode==='PRIVATE_BRIEFING_FORBIDDEN'?'이 세션에는 원문 읽기 권한이 없습니다. 상단 로그아웃 후 같은 소유자 ID로 다시 로그인해 인증하세요.':
@@ -213,13 +226,31 @@ function mount(host){
  }
  function invalidate(){
    if(closed)return;
-   clearDisplayTimer();lastVerifiedAt=null;sequence++;const previous=pending;pending=null;previous?.cancel('SESSION_CHANGED');
+   clearDisplayTimer();lastVerifiedAt=null;sequence++;const waiting=authWait;authWait=null;waiting?.cancel();const previous=pending;pending=null;previous?.cancel('SESSION_CHANGED');
    records=[];recordsToken=null;current=null;verifiedToken=null;selected='';failureCode='SESSION_CHANGED';lastReadMs=null;show();
  }
  function refresh(date,{reuse=false}={}){
    if(closed)return Promise.resolve(null);
    // A provisional (not yet server-verified) reload never displays a private original.
-   if(root.MYINVEST_SESSION_PROVISIONAL===true&&root.DevelopmentSession?.getStatus?.().state!=='VERIFIED')return verifiedSession().then(()=>refresh(date,{reuse}));
+   if(root.MYINVEST_SESSION_PROVISIONAL===true&&root.DevelopmentSession?.getStatus?.().state!=='VERIFIED'){
+     const token=sessionToken(),key=date||'latest';
+     if(authWait&&authWait.token===token&&authWait.key===key)return authWait.promise;
+     if(authWait){const old=authWait;authWait=null;old.cancel()}
+     // No provisional session may retain or display a previous private body.
+     const previous=pending;pending=null;previous?.cancel('READ_CANCELLED');
+     sequence++;current=null;verifiedToken=null;records=[];recordsToken=null;selected='';lastVerifiedAt=null;failureCode='';
+     const wait=verifiedSession(),job={token,key,cancel:wait.cancel,promise:null};authWait=job;show();
+     job.promise=wait.promise.then(code=>{
+       if(closed||authWait!==job)return null;
+       authWait=null;
+       if(token!==sessionToken()||!authorizedToken(token))code='SESSION_CHANGED';
+       if(code==='OK'&&root.MYINVEST_SESSION_PROVISIONAL===true&&root.DevelopmentSession?.getStatus?.().state!=='VERIFIED')code='PRIVATE_BRIEFING_SESSION_TIMEOUT';
+       if(code!=='OK'){failureCode=code;show();return {ok:false,code};}
+       return refresh(date,{reuse});
+     });
+     return job.promise;
+   }
+   if(authWait){const old=authWait;authWait=null;old.cancel()}
    // One restore attempt per page load, only before any live state exists in this page.
    // Concurrent callers (e.g. several waiting for VERIFIED) wait for the one attempt in flight.
    if(restoreBusy&&restoreTried)return restoreTried.then(()=>refresh(date,{reuse}));
@@ -296,7 +327,7 @@ function mount(host){
    }).finally(()=>root.clearTimeout(timer));
    return job.promise;
  }
- function destroy(){clearDisplayTimer();root.removeEventListener?.('focus',checkDisplay);d.removeEventListener?.('visibilitychange',checkDisplay);lastVerifiedAt=null;mounted.delete(invalidate);closed=true;sequence++;const previous=pending;pending=null;previous?.cancel('READ_CANCELLED');records=[];recordsToken=null;current=null;verifiedToken=null;selected='';failureCode='';content.textContent='';reader.replaceChildren();source.open=false;metadata.textContent='';host.replaceChildren()}
+ function destroy(){const waiting=authWait;authWait=null;waiting?.cancel();clearDisplayTimer();root.removeEventListener?.('focus',checkDisplay);d.removeEventListener?.('visibilitychange',checkDisplay);lastVerifiedAt=null;mounted.delete(invalidate);closed=true;sequence++;const previous=pending;pending=null;previous?.cancel('READ_CANCELLED');records=[];recordsToken=null;current=null;verifiedToken=null;selected='';failureCode='';content.textContent='';reader.replaceChildren();source.open=false;metadata.textContent='';host.replaceChildren()}
  function statusInfo(){
    if(!scopeMatches(sharedScope,sessionToken())&&(current||pending||lastVerifiedAt!==null))clearSessionCache();
    const now=Date.now();
@@ -304,7 +335,7 @@ function mount(host){
    const displayed=!!current&&readable(),verifiedFresh=displayed&&fresh(now);
    const latest=verifiedFresh&&current.date===preferredDate&&recent(latestCheck?.at,now)&&latestCheck.period===publicationDay(now);
    return {ready:verifiedFresh,latest,fresh:verifiedFresh,displayed,lastVerifiedAt,displayUntil:displayed?effectiveDisplayUntil(current,now):null,
-     connected:available(),private:true,loading:!!pending,lastReadMs};
+     connected:available(),private:true,loading:!!pending||!!authWait,lastReadMs};
  }
 
  mounted.add(invalidate);show();
