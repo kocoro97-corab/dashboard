@@ -32,5 +32,5 @@
 - 개발 Pages 배포(코덱스 보호 경로, 사용자 승인) 후 PC/Fold6 진단: savedCloseRestore 적중, 첫 저장값/첫 현재값 표시 ms, salvageReuses, 최대 큐 대기, 뉴스 실패 코드.
 
 ## 승인 필요
-1. 이 브랜치 HEAD의 개발 Pages 배포(코덱스).
-2. KRX 재시도 Worker 배포 실행(코덱스, 승인 완료).
+- 12/10 사용자 승인 완료: ① KRX 재시도 Worker 배포 ② 이 브랜치 HEAD 개발 Pages 배포 → 둘 다 코덱스에 위임(실행 대기).
+- 배포 완료 통보 후 Claude: Worker content/ETag 3파일 변경 확인, 12/9 job 재시도·ic5_heads 확인, 12/11 08:20~ KST 12/10 종가 수집 확인, Pages 진단 수치 분석.
