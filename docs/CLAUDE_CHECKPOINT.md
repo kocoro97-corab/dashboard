@@ -56,6 +56,13 @@
 - dev Pages 374ca639 (src 723a942): 비공개 리더 appVersion(~3s)을 병렬화 → 첫 publicFetch 시작 3.3s→0.5s, 첫 응답 ~4.7s→1.9s, 화면 0.15s. KOSPI 표시 4.8s(요청 동시 2개 순차, 4번째) = 다음 개선 후보.
 - Google News GAS 경유(사용자 승인 12/10): gas/DevNewsRss.gs + Security.gs 라우트(속성 MYINVEST_DEV_NEWS_RSS=true일 때만), relay는 appVersion developmentNewsRss:1일 때만 GAS 사용·실패 시 직접조회 1회. relay 배포 ETag 97ea8edf…(27모듈 일치). TEST GAS 적용은 Google 권한 보유자 몫: docs/DEV_NEWS_RSS_GAS_APPLY_KO.md.
 
+## 12/11 00시: 최종본 56f666f(게시 49c1ff7) 실검증
+- 결과 문서: docs/GPT_FINAL_VERIFY_2026-12-11_KO.md (브랜치 fix/claude-kr-code-search-20261211, 기준 56f666f).
+- PASS: 빠른 로그인 권한, 정기 원문 해시 f5a628d3 일치·재사용 0, 영문 혼합(아크릴 0007C0) 분석→전략 연결, 테마 완료 19.7s·산업 277 85/85 27~30s, 재진입 중복 0.
+- 수정(미배포): 4237ef8 코드 직접검색 대소문자, 6597729 선물 시험 고정만기(12/10) 만료 → 날짜 기준 생성(모든 브랜치 단위시험 실패 원인).
+- NOT_RUN: 실제 503 자동 재확인(재현 실패), 12/10 종가 저장본 우선(09:05 예약 점검), ArchiveExtra 실탭·잠금 실시험.
+- GAS 캐시: 설계만(4장). 병목 = 모든 인증 요청의 Users 시트 전체 읽기 + 신원증명 메모 만료.
+
 ## 차단 / 미해결
 - C: 뉴스 502 실제 원인은 다음 실측 진단의 relay 코드로 확정 필요. 브리핑 생성 실패는 GPT 정기 실행 문제.
 - D: `ORDINARY_HOST_NOT_LINKED` 유지(계정 사용량·예산·영수증 포트 부재).
