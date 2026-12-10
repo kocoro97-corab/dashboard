@@ -30,7 +30,7 @@ function environment({at=Date.now()}={}){
  const local=new Map(),session=new Map(),listeners=new Map(),pages={};
  const storage=m=>({getItem:k=>m.get(k)||null,setItem:(k,v)=>m.set(k,String(v)),removeItem:k=>m.delete(k)});
  const localStorage=storage(local),sessionStorage=storage(session);
- const document={createElement:t=>new Node(t),createTextNode:t=>{const n=new Node('text');n.textContent=t;return n}};
+ const document={createElement:t=>new Node(t),createElementNS:(ns,t)=>{assert.equal(ns,'http://www.w3.org/2000/svg');return new Node(t)},createTextNode:t=>{const n=new Node('text');n.textContent=t;return n}};
  const searchTimers=new Map();let searchTimerId=0;
  const root={location:{hash:''},setTimeout:(fn,ms)=>{const id=++searchTimerId;if(ms===150)searchTimers.set(id,fn);return id},clearTimeout:id=>searchTimers.delete(id),MYInvestPublicTechnicalIndicatorsV1:indicators.create(),InstrumentNames:{
   lookup:s=>s==='SERV'?{symbol:s,nameEn:'Serve Robotics'}:s==='AAPL'?{symbol:s,nameEn:'Apple Inc.'}:null,
@@ -220,5 +220,20 @@ test('technical position presents existing price references and does not run new
  assert.match(texts(panel),/직전 20봉 고점/);assert.match(texts(panel),/실시간 진입 신호가 아닙니다/);
  assert.equal(x.root.MYInvestPublicTechnicalIndicatorsV1.stats().calls,9);
  x.root.InvestWorkflow.clear();assert.ok(!desc(stock.container).some(n=>n.dataset.module==='stock-technical-position-v1'));
+ stock.instance.unmount();
+});
+
+
+test('price trend uses the same validated daily bars and preserves stock-to-strategy journey',async()=>{
+ const x=environment();x.root.MYInvestStockSelection.open('SERV',{name:'Serve Robotics',mode:'swing'});
+ const stock=x.mount('stocks');await flush();
+ const nodes=desc(stock.container),trace=nodes.find(n=>n.dataset.module==='stock-price-trace-v1'),position=nodes.find(n=>n.dataset.module==='stock-technical-position-v1');
+ assert.ok(trace);assert.ok(position);assert.match(texts(trace),/최근 60봉/);assert.match(texts(trace),/실시간 가격 아님/);
+ const points=desc(trace).find(n=>n.tagName==='POLYLINE').attrs.points.split(' ');
+ assert.equal(points.length,60);assert.ok(points.every(p=>p.split(',').every(v=>Number.isFinite(Number(v)))));
+ assert.ok(nodes.indexOf(trace)<nodes.indexOf(position));
+ assert.equal(nodes.filter(n=>n.tagName==='BUTTON'&&n.textContent==='이 종목 투자전략').length,1);
+ assert.equal(x.root.MYInvestPublicTechnicalIndicatorsV1.stats().calls,9);
+ x.root.InvestWorkflow.clear();assert.ok(!desc(stock.container).some(n=>n.dataset.module==='stock-price-trace-v1'));
  stock.instance.unmount();
 });
