@@ -284,3 +284,17 @@ test('strategy scenario price table replaces duplicate summary prices while pres
  assert.ok(byButton(strategy.container,'이 조건값으로 위험한도 계산'));
  strategy.instance.unmount();
 });
+
+test('basic risk plan reuses identical numeric inputs and recalculates only changed inputs',async()=>{
+ const x=environment();x.root.InvestWorkflow.select('SERV',{name:'Serve Robotics',mode:'swing'});
+ const strategy=x.mount('strategy');await strategy.entry;await flush();
+ const nodes=desc(strategy.container),out=nodes.find(n=>n.dataset.module==='strategy-basic-risk-plan');
+ assert.ok(out);assert.ok(out.children.length);
+ const capital=nodes.find(n=>n.tagName==='LABEL'&&n.children[0]?.textContent==='계획 자본금').children[1];
+ const prior=out.children[0];capital.value=String(Number(capital.value));capital.listeners.input();
+ assert.equal(out.children[0],prior,'unchanged numeric inputs reuse output');
+ capital.value=String(Number(capital.value)*2);capital.listeners.input();
+ assert.notEqual(out.children[0],prior,'changed input recalculates');
+ const changed=out.children[0];capital.listeners.input();assert.equal(out.children[0],changed);
+ strategy.instance.unmount();
+});
