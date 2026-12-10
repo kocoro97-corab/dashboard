@@ -86,7 +86,10 @@ async function loadChartGeneration(i,force,current,signal){
     const saved=await window.MYInvestFinalPublicSeriesIdbV1?.readStockTechnical(QX.y,sy);
     if(!current())return;
     const data=saved?.data;
-    if(chartCacheScope()===scope&&saved?.fresh&&data?.legacyCompatible&&Date.now()-data.receivedAt<30000){
+    const age=Date.now()-data?.receivedAt;
+    // This chart renders verified source bars, not saved indicator math.
+    // A newer indicator method alone must not force another upstream chart.
+    if(chartCacheScope()===scope&&saved?.rawFresh===true&&data?.legacyCompatible&&age>=0&&age<30000){
      QD=data.bars.slice(-QR[i][4]).map(({t,o,h,l,c})=>({t,o,h,l,c}));
      finishQ(i,null,'Yahoo · 같은 원천 수신 자료');return;
     }
