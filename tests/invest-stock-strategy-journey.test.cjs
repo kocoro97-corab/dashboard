@@ -58,12 +58,12 @@ function environment({at=Date.now()}={}){
     async url=>{themeRequests.push(url);return {ok:true,json:async()=>({schemaVersion:1,themes:[{name:'미국 로봇',instruments:[{symbol:'SERV',name:'Serve Robotics'}]}]})}},EXT_MASTER,loadExternalMaster,()=>1,()=>{},clock
   );
  }
- const ctx={
+ const subscribers=new Set();const ctx={
   snapshot:()=>({details:[{code:'SERV',name:'Serve Robotics',market:'overseas',currency:'USD',instrumentId:'NH:XNAS:SERV',draft:false,quantity:172,avgPrice:7.5,broker:'NH',accountLabel:'일반계좌'},{code:'000660',name:'SK하이닉스',market:'domestic',currency:'KRW',draft:false,quantity:12,avgPrice:180000,broker:'NH',accountLabel:'국내계좌'}],result:{rows:[{identity:true,issues:[],returnPct:12.4},{identity:true,issues:[],returnPct:4.2}]}}),
-  subscribe:()=>()=>{},chart:async()=>{},sectors:async()=>{},publicConnected:()=>false,development:()=>true
+  subscribe:fn=>{subscribers.add(fn);return ()=>subscribers.delete(fn)},chart:async()=>{},sectors:async()=>{},publicConnected:()=>false,development:()=>true
  };
  function mount(page){const container=new Node('main'),instance=pages[page]();instance.mount(container,ctx);return{container,instance,entry:page==='strategy'?instance.refresh(ctx,false):Promise.resolve()}}
- return{root,ctx,mount,themeRequests,flushSearchTimers(){const work=[...searchTimers.values()];searchTimers.clear();work.forEach(fn=>fn())}};
+ return{root,ctx,mount,themeRequests,notify(){for(const fn of [...subscribers])fn()},flushSearchTimers(){const work=[...searchTimers.values()];searchTimers.clear();work.forEach(fn=>fn())}};
 }
 
 test('sector stock selection carries the same US symbol through analysis and strategy',async()=>{
@@ -236,4 +236,24 @@ test('price trend uses the same validated daily bars and preserves stock-to-stra
  assert.equal(x.root.MYInvestPublicTechnicalIndicatorsV1.stats().calls,9);
  x.root.InvestWorkflow.clear();assert.ok(!desc(stock.container).some(n=>n.dataset.module==='stock-price-trace-v1'));
  stock.instance.unmount();
+});
+
+
+test('unchanged holdings notification preserves account DOM; changed holdings rebuild and scope clear removes it',async()=>{
+ const x=environment();x.root.MYInvestStockSelection.open('SERV',{name:'Serve Robotics',mode:'swing'});
+ const stock=x.mount('stocks');await flush();
+ const find=()=>desc(stock.container).find(n=>n.tagName==='H4'&&n.textContent.includes('일반계좌'));
+ const first=find();assert.ok(first);x.notify();assert.equal(find(),first);
+ const before=x.ctx.snapshot();before.details[0].quantity=173;x.ctx.snapshot=()=>before;x.notify();
+ assert.notEqual(find(),first);assert.match(texts(stock.container),/173주/);
+ x.root.InvestWorkflow.clear();assert.equal(find(),undefined);stock.instance.unmount();
+});
+test('unchanged notifications preserve comparison DOM and strategy controls precede analysis',async()=>{
+ const x=environment();x.root.InvestWorkflow.select('SERV',{name:'Serve Robotics',mode:'swing'});
+ const strategy=x.mount('strategy');await strategy.entry;await flush();
+ const nodes=desc(strategy.container),panel=nodes.find(n=>n.dataset.module==='strategy-candidate-comparison-v1');
+ assert.ok(panel);const first=panel.children[0];x.notify();assert.equal(panel.children[0],first);
+ const mode=nodes.find(n=>n.className==='str4-modes'),conditional=nodes.find(n=>n.className.includes('workflow-conditional'));
+ assert.ok(mode&&conditional);assert.ok(nodes.indexOf(mode)<nodes.indexOf(conditional));
+ strategy.instance.unmount();
 });
