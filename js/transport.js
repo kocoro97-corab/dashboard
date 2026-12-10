@@ -77,6 +77,28 @@
   const reads=new Set(['publicFetch','krxSavedClose','marketSavedV1','nhQuotes','nhExternalQuotes','nhAccounts','externalHoldings','externalHistory','externalAccounts','googleCalendarStatus','googleCalendarList','googleCalendarEvents','privateMorningBriefing','strategyPerformanceV1','personalCoachV1']);
   const waiting=[],running=new Set(),publicPending=new Map();
   const sharedSavedKey=Symbol('shared-saved-indices'),savedTag='saved-indices';
+  // Public relay bodies that physically completed after their consumer left the
+  // route. Memory only, same login/config/scope, and never older than SALVAGE_MS;
+  // callers receive the original receipt time so no freshness window is extended.
+  const salvaged=new Map(),SALVAGE_MS=15000,SALVAGE_MAX=24,SALVAGE_BYTES=2097152;let scopeEpoch=0,salvageStores=0,salvageReuses=0;
+  const salvageSession=()=>root.document?.hidden!==true&&(config().devSession!==true||root.DevelopmentSession?.getStatus?.()?.state==='VERIFIED');
+  function clearSalvage(){salvaged.clear();}
+  root.addEventListener?.('pagehide',()=>{scopeEpoch++;clearSalvage();});
+  root.document?.addEventListener?.('visibilitychange',()=>{if(root.document.hidden)clearSalvage();});
+  root.addEventListener?.('myinvest:development-session',()=>{if(root.DevelopmentSession?.getStatus?.()?.state!=='VERIFIED'){scopeEpoch++;clearSalvage();}});
+  function storeSalvage(url,text,status,c,token,scope){
+    if(scope!==scopeEpoch||c!==root.MYINVEST_TRANSPORT_CONFIG||typeof token!=='string'||token!==(typeof LS==='function'?LS('invest_session_token'):null)||
+       !salvageSession()||typeof url!=='string'||typeof text!=='string'||!text.trim()||text.length*2>SALVAGE_BYTES)return;
+    salvaged.delete(url);salvaged.set(url,{text,status,c,token,scope,at:readClock(),receivedAt:Date.now()});salvageStores++;
+    while(salvaged.size>SALVAGE_MAX)salvaged.delete(salvaged.keys().next().value);
+  }
+  function takeSalvage(url,c,token){
+    const e=salvaged.get(url);if(!e)return null;
+    if(e.scope!==scopeEpoch||e.c!==c||c!==root.MYINVEST_TRANSPORT_CONFIG||e.token!==token||token!==(typeof LS==='function'?LS('invest_session_token'):null)||
+       !salvageSession()||readClock()-e.at>=SALVAGE_MS||readClock()<e.at){salvaged.delete(url);return null;}
+    salvageReuses++;const text=e.text;
+    return {ok:true,status:e.status,salvaged:true,receivedAt:e.receivedAt,text:async()=>text};
+  }
   const pendingSaved=new Map();let epoch=0,sharedEpoch=0,accountEpoch=0,completed=0,cancelled=0,pauseUntil=0,pauseTimer=null,throttleUntil=0,sharedPromotions=0,sharedJoins=0,maxQueueWaitMs=0,maxPhysicalReadMs=0;
   const readClock=()=>root.performance?.now?.()??Date.now();
   // Anonymous in-memory latency only: no URLs, tokens, account data, or payloads.
@@ -95,6 +117,7 @@
     const needed=j=>keepShared&&j.sharedPublic&&(destination===undefined||
       sharedDestination(j.sharedTag,destination));
     epoch++;if(!keepShared)sharedEpoch++;if(!keepAccount)accountEpoch++;
+    if(destination===undefined){scopeEpoch++;clearSalvage();}
     for(const job of [...waiting,...running])
       if(!needed(job)&&!(keepAccount&&job.accountRead))job.cancel(failure('SESSION_CHANGED'),destination===undefined?'scope_invalidated':'route_change');
     if(destination!==undefined&&(!keepShared||!['home','market'].includes(destination)))pendingSaved.clear();
@@ -186,7 +209,7 @@
       sharedActive:active.filter(j=>j.sharedPublic).length,sharedPromotions,sharedJoins,
       oldestQueuedMs:queue.length?Math.max(...queue.map(j=>elapsed(j.enqueuedAt))):0,
       oldestActiveMs:active.length?Math.max(...active.map(j=>elapsed(j.startedAt))):0,
-      maxQueueWaitMs,maxPhysicalReadMs};
+      maxQueueWaitMs,maxPhysicalReadMs,salvageStores,salvageReuses,salvageHeld:salvaged.size};
   }
   const accountSession=c=>c?.devSession===true&&c?.persistentRelay===true&&c?.accountReads===true&&typeof LS==='function'&&LS('invest_is_admin')==='true'&&LS('invest_password_change')!==true;
   const PRIVATE_ENDPOINT='https://myinvest-v2-private-original-preview.kocoro97.workers.dev/api';
@@ -250,7 +273,7 @@
       if(typeof data.token!=='string'||!/^[a-fA-F0-9]{64}$/.test(data.token))throw failure('AUTH_REQUIRED');
       headers.Authorization='Bearer '+data.token;delete data.token;
     }
-    const queued=reads.has(data.action),primaryEndpoint=c.endpoint,endpoint=requestEndpoint(c,data,options),generation=epoch,sharedGeneration=sharedEpoch,token=payload.token,route=root.location?.hash,access=c.devAccessCode;
+    const queued=reads.has(data.action),primaryEndpoint=c.endpoint,endpoint=requestEndpoint(c,data,options),generation=epoch,sharedGeneration=sharedEpoch,token=payload.token,route=root.location?.hash,access=c.devAccessCode,scopeAt=scopeEpoch;
     const sharedPublic=queued&&data.action==='publicFetch'&&options.sharedPublic===true&&c.devSession===true&&c.publicMarket===true&&['sectors','news',marketTag,dailyTag].includes(options.sharedTag)&& (options.sharedTag!==dailyTag||typeof options[dailyConsumerKey]==='function')&&(options.sharedTag!==marketTag||typeof options[marketConsumerKey]==='function')&&isSharedPublicUrl(data.url,options.sharedTag)&&!options.signal;
     const sharedSaved=options[sharedSavedKey]===true&&c.publicMarket===true&&(savedRead&&data.dataset==='indices'&&data.market==='KR'||data.action==='krxSavedClose');
     if(options.sharedPublic===true&&!sharedPublic||options[sharedSavedKey]===true&&!sharedSaved)throw failure('RELAY_CONFIG_INVALID');
@@ -277,7 +300,14 @@
       if(queued&&[429,503].includes(response.status)&&typeof response.clone==='function'){
         try{noteBusyResponse(response,await response.clone().json())}catch{}
       }
-      if(queued&&!current())throw failure('SESSION_CHANGED');
+      if(queued&&!current()){
+        // Route departure only: keep a successful public body for a returning consumer.
+        if(data.action==='publicFetch'&&response.ok&&typeof response.clone==='function'&&scopeAt===scopeEpoch)try{
+          const body=await response.clone().json();
+          if(body?.success===true&&typeof body.text==='string')storeSalvage(data.url,body.text,response.status,c,token,scopeAt);
+        }catch{}
+        throw failure('SESSION_CHANGED');
+      }
       if(observeBriefing&&current())try{
         const media=response.headers?.get?.('content-type')?.split(';')[0].trim().toLowerCase();
         if(media&&media!=='application/json')reportBriefing({http:observedHttp,response:'NON_JSON'});
@@ -380,6 +410,7 @@
       (mode!=='relay'||started===root.MYINVEST_TRANSPORT_CONFIG)&&mode===config().mode&&access===config().devAccessCode&&endpoint===config().endpoint&&(consumerShared||!options.signal?.aborted)&&token===(typeof LS==='function'?LS('invest_session_token'):null);
     const waitForCooldown=options.waitForCooldown!==false;
     if(options.signal?.aborted)throw abortError();
+    if(mode==='relay'&&options.dailyForce!==true&&options.force!==true){const reused=takeSalvage(url,started,token);if(reused)return reused;}
     if(mode==='relay'&&!waitForCooldown&&readClock()<pauseUntil){
       const error=cooldownError();
       if(started.devSession===true&&current()){

@@ -187,7 +187,8 @@ DashboardPages.register('diagnostics',()=>{
       sharedJoins:safeCounter(relay.sharedJoins),sharedPromotions:safeCounter(relay.sharedPromotions),
       backpressureMs:safeCounter(relay.backpressureMs),
       oldestQueuedMs:safeCounter(relay.oldestQueuedMs),oldestActiveMs:safeCounter(relay.oldestActiveMs),
-      maxQueueWaitMs:safeCounter(relay.maxQueueWaitMs),maxPhysicalReadMs:safeCounter(relay.maxPhysicalReadMs)}:null;
+      maxQueueWaitMs:safeCounter(relay.maxQueueWaitMs),maxPhysicalReadMs:safeCounter(relay.maxPhysicalReadMs),
+      salvageStores:safeCounter(relay.salvageStores),salvageReuses:safeCounter(relay.salvageReuses)}:null;
     const data=hub.snapshot();
     const warmAllowed=data.authenticated===true&&sessionEvidence().state==='VERIFIED';
     const warm=warmAllowed?root.MYInvestPublicWarmupStats?.():null;
@@ -241,6 +242,7 @@ DashboardPages.register('diagnostics',()=>{
       ['현재 가장 오래 대기 중인 요청',Number.isFinite(relay.oldestQueuedMs)?relay.oldestQueuedMs+' ms':'미확인'],
       ['현재 가장 오래 처리 중인 요청',Number.isFinite(relay.oldestActiveMs)?relay.oldestActiveMs+' ms':'미확인'],
       ['관측된 최대 중계 대기시간',Number.isFinite(relay.maxQueueWaitMs)?relay.maxQueueWaitMs+' ms':'미확인'],
+      ['이동 후 도착 공용응답 보관/재사용',Number.isFinite(relay.salvageStores)?relay.salvageStores+'건 / '+(relay.salvageReuses??0)+'건':'미확인'],
       ['관측된 최대 실제 읽기 소요',Number.isFinite(relay.maxPhysicalReadMs)?relay.maxPhysicalReadMs+' ms':'미확인']
     ]){const tr=node('tr');tr.append(node('td',name),node('td',value));readBudget.append(tr)}
     performanceHost.append(node('h3','개발 중계 읽기 요청 혼잡도'),readBudget,node('p','실행·대기 건수는 이 브라우저 탭의 읽기 요청에 한정됩니다. Cloudflare 전체 이용자의 요청량이나 GAS 상태를 직접 측정한 값이 아닙니다. 대기시간은 브라우저 내부 대기열, 실제 읽기 소요는 요청 시작부터 완료까지이며 서버 내부 처리시간만을 뜻하지 않습니다.','dv-muted'))

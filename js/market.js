@@ -218,7 +218,7 @@ async function getTxt(targetUrl,options={}){
     const requestOptions={...(signal?{signal}:options.sharedPublic===true?{sharedPublic:true,sharedTag:options.sharedTag}:{}),waitForCooldown:false,...(options.dailyForce===true?{dailyForce:true}:{})};
     const read=typeof DashboardTransport!=='undefined'?(options.marketCore?DashboardTransport.marketPublicRead??DashboardTransport.publicRead:DashboardTransport.publicRead):null;
     const r=await (read?read(targetUrl,requestOptions):fetch(fullUrl,{signal}));
-    if(r.ok){const x=await r.text();if(typeof x==='string'&&x.trim()){NET.ok++;return x}}
+    if(r.ok){const x=await r.text();if(typeof x==='string'&&x.trim()){NET.ok++;if(Number.isSafeInteger(r.receivedAt))options.onReceipt?.(r.receivedAt);return x}}
     options.onReadFailure?.(r.ok?'missing_payload':futureLinkFailure(null,r.status));
     NET.fail++;
   }catch(e){
@@ -233,7 +233,9 @@ async function getTxt(targetUrl,options={}){
   }finally{if(t!==null)clearTimeout(t)}
   return null;
 }
-async function getJSON(u,options={}){const x=await getTxt(u,options);try{return JSON.parse(x)}catch(e){options.onReadFailure?.('malformed_response');return null}}
+// Original relay receipt for a body reused after route departure; absent means just received.
+const RECEIPT_AT=new WeakMap(),receiptAt=j=>{const at=j&&typeof j==='object'?RECEIPT_AT.get(j):undefined;return Number.isSafeInteger(at)&&at<=Date.now()?at:Date.now()};
+async function getJSON(u,options={}){let at;const x=await getTxt(u,{...options,onReceipt:v=>{at=v}});try{const j=JSON.parse(x);if(at!==undefined&&j&&typeof j==='object')RECEIPT_AT.set(j,at);return j}catch(e){options.onReadFailure?.('malformed_response');return null}}
 
 function openDg(){const relay=typeof DashboardTransport!=='undefined'&&DashboardTransport.isRelay();$('dgs').textContent='성공 '+NET.ok+'회 · 실패 '+NET.fail+'회'+(relay?' · 중계 연결':'');$('dgl').textContent=['NH 나무증권: '+NH_STATUS,'출처별 수신: '+srcSummary(Object.keys(Q)),'--- 통신 기록'].concat(NET.log.length?NET.log:['기록 없음']).join('\n');$('dgp').value=relay?window.MYINVEST_TRANSPORT_CONFIG.endpoint:MYP();$('dgp').readOnly=relay;const save=$('saveProxyBtn');if(save)save.disabled=relay;$('dg').classList.add('on')}
 function closeDg(){$('dg').classList.remove('on')}
@@ -302,14 +304,14 @@ async function fillNaver(want,fr,onQuote=null,{includeFlow=true,forceFlow=false,
     })===true;}catch{}
     if(used){W.delete(k);fr.add(k);n++;if(typeof onQuote==='function')onQuote(k)}
   }
-  const put=(k,o)=>{const q=nq(o);if(current()&&q&&W.has(k)){Q[k]=q;SRC[k]='N';QT[k]=Date.now();fr.add(k);n++;if(typeof onQuote==='function')onQuote(k)}};
-  [['^KS11','KOSPI'],['^KQ11','KOSDAQ']].forEach(([k,c])=>{if(W.has(k))T.push(read('https://polling.finance.naver.com/api/realtime/domestic/index/'+c).then(j=>put(k,narr(j)[0])))});
+  const put=(k,o,j)=>{const q=nq(o);if(current()&&q&&W.has(k)){Q[k]=q;SRC[k]='N';QT[k]=receiptAt(j);fr.add(k);n++;if(typeof onQuote==='function')onQuote(k)}};
+  [['^KS11','KOSPI'],['^KQ11','KOSDAQ']].forEach(([k,c])=>{if(W.has(k))T.push(read('https://polling.finance.naver.com/api/realtime/domestic/index/'+c).then(j=>put(k,narr(j)[0],j)))});
   const wi={'.INX':'^GSPC','.IXIC':'^IXIC','.DJI':'^DJI','.SOX':'^SOX','.VIX':'^VIX'},wk=Object.keys(wi).filter(c=>W.has(wi[c]));
-  if(wk.length)T.push(read('https://stock.naver.com/api/polling/worldstock/index?reutersCodes='+wk.join(',')).then(j=>narr(j).forEach(o=>{const rc=o?.reutersCode??o?.symbolCode;if(Object.hasOwn(wi,rc))put(wi[rc],o)})));
+  if(wk.length)T.push(read('https://stock.naver.com/api/polling/worldstock/index?reutersCodes='+wk.join(',')).then(j=>narr(j).forEach(o=>{const rc=o?.reutersCode??o?.symbolCode;if(Object.hasOwn(wi,rc))put(wi[rc],o,j)})));
   [['majors/rpc',{FX_USDKRW:'KRW=X','.DXY':'DX-Y.NYB'}],['majors/bond',{'US10YT=RR':'^TNX'}],['energy',{CLcv1:'CL=F',LCOcv1:'BZ=F'}]].forEach(([ep,m])=>{
-  if(Object.values(m).some(k=>W.has(k)))T.push(read('https://stock.naver.com/api/securityService/marketindex/'+ep).then(j=>narr(j).forEach(o=>{const k=m[o.reutersCode];if(k)put(k,o)})))});
+  if(Object.values(m).some(k=>W.has(k)))T.push(read('https://stock.naver.com/api/securityService/marketindex/'+ep).then(j=>narr(j).forEach(o=>{const k=m[o.reutersCode];if(k)put(k,o,j)})))});
   const kr=[...W].filter(isKR);for(let i=0;i<kr.length;i+=20){const g=kr.slice(i,i+20);
-  T.push(read('https://polling.finance.naver.com/api/realtime/domestic/stock/'+g.join(',')).then(j=>{const a=narr(j);g.forEach(c=>put(c,a.find(d=>(d?.itemCode??d?.stockCode??d?.symbolCode)===c)))}))}
+  T.push(read('https://polling.finance.naver.com/api/realtime/domestic/stock/'+g.join(',')).then(j=>{const a=narr(j);g.forEach(c=>put(c,a.find(d=>(d?.itemCode??d?.stockCode??d?.symbolCode)===c),j))}))}
   await Promise.all(T.map(t=>t.catch(e=>{})));
   return n;
 }
@@ -323,7 +325,7 @@ async function quote(s,signal,report){
   if(String(m.symbol||'').toUpperCase()!==s.toUpperCase()){report?.('identity_mismatch');return null;}
   if(!Number.isFinite(m.regularMarketPrice)||m.regularMarketPrice<=0){report?.('invalid_quote');return null;}
   report?.('validated');
-  return{p:m.regularMarketPrice,prev:m.chartPreviousClose!=null?m.chartPreviousClose:m.previousClose,observedAt:Number.isFinite(m.regularMarketTime)?m.regularMarketTime*1000:null};
+  return{p:m.regularMarketPrice,prev:m.chartPreviousClose!=null?m.chartPreviousClose:m.previousClose,observedAt:Number.isFinite(m.regularMarketTime)?m.regularMarketTime*1000:null,receivedAt:receiptAt(j)};
 }
 const KY={};
 async function quoteKR(c,signal,current=()=>true){for(const x of['.KS','.KQ']){if(signal?.aborted||!current())return null;const q=await quote(c+x,signal);if(signal?.aborted||!current())return null;if(q){KY[c]=c+x;return q}}return null}
@@ -339,7 +341,7 @@ async function fillQuotes(list,onQuote=null,schedule=fn=>fn(),signal,isCurrent){
       if(q){
         const last=Q[c]?.observedAt;
         if(Number.isFinite(last)&&Number.isFinite(q.observedAt)&&q.observedAt<last){if(c.endsWith('=F'))traceFuture('yahoo',c,'older_observation');continue;}
-        Q[c]=q;SRC[c]='Y';QT[c]=Date.now();if(c.endsWith('=F'))traceFuture('yahoo',c,'applied_memory');if(typeof onQuote==='function')onQuote(c);
+        const {receivedAt,...value}=q;Q[c]=value;SRC[c]='Y';QT[c]=Number.isSafeInteger(receivedAt)?receivedAt:Date.now();if(c.endsWith('=F'))traceFuture('yahoo',c,'applied_memory');if(typeof onQuote==='function')onQuote(c);
       }else if(Q[c])Q[c].refreshFailed=true;
     }
   }));
