@@ -113,7 +113,7 @@
         if(qInterrupted&&QX)return loadQ(qRequested,force);
         return once('chart',()=>{if(force&&QX)return loadQ(qPending?qRequested:qrg,true);if(!QX)return showQ('^KS11','코스피','',1)},force);
       },
-      news(force=false){return publicConnected()?once('news',async()=>{if(await loadNews()===false)throw Error('PUBLIC_NEWS_UNAVAILABLE')},force,3*60*1000):Promise.resolve()},
+      news(force=false){return publicConnected()?once('news',async()=>{const result=await loadNews({detail:true});if(result===false||result?.receivedFeeds===0)throw Error('PUBLIC_NEWS_UNAVAILABLE');return result},force,3*60*1000):Promise.resolve()},
       sectors(force=false,{maxAge,scopeKey}={}){return publicConnected()?once('sectors',async()=>{
         if(await fetchTopThemes({force,maxAge,scopeKey})===false)throw Error('PUBLIC_THEME_UNAVAILABLE');
         return typeof THM_STATUS!=='undefined'?THM_STATUS?.kind:undefined;

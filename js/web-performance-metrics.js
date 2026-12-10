@@ -4,6 +4,23 @@ const FUTURE_TARGETS=Object.freeze({nh:['k3','k4'],daum:['k3'],yahoo:['ES=F','NQ
 const ALLOWED=new Set(['home','market','sectors','stocks','strategy','news','accounts','settings','diagnostics','coach','performance']);
 let now=()=>root.performance?.now?.()??Date.now();
 let serial=0,results=[],pending=new Map(),dataRows=[],marketRows=[],futureRows=[],dataEpoch=0;
+const dataUseKinds=Object.freeze({
+ chart:['restore_hit','refresh_needed'],
+ stock:['restore_hit','raw_restored','refresh_needed','unchanged_analysis','changed_input'],
+ sector:['restore_hit','refresh_needed','unchanged_analysis','dated_reference'],
+ shared:['memory_hit','pending_join']
+});
+const dataUseCounts=new Map();
+function dataUse(kind,outcome){
+ if(!Object.hasOwn(dataUseKinds,kind)||!dataUseKinds[kind].includes(outcome))return false;
+ const key=kind+':'+outcome;
+ dataUseCounts.set(key,Math.min(1000000,(dataUseCounts.get(key)??0)+1));return true;
+}
+function dataUseSnapshot(){
+ return Object.entries(dataUseKinds).flatMap(([kind,outcomes])=>outcomes
+  .filter(outcome=>dataUseCounts.has(kind+':'+outcome))
+  .map(outcome=>({kind,outcome,count:dataUseCounts.get(kind+':'+outcome)})));
+}
 function begin(page,phase='navigation'){
  if(!ALLOWED.has(page)||!['navigation','refresh','mount','saved_lookup'].includes(phase)||(phase==='saved_lookup'&&!['home','market'].includes(page)))return null;
  const token=++serial;
@@ -143,7 +160,7 @@ function reportStart(view,kind){
  }});
 }
 function dataSnapshot(){return dataRows.map(row=>({...row}))}
-function clear(){pending.clear();results=[];dataRows=[];marketRows=[];futureRows=[];dataEpoch++}
-const api=Object.freeze({begin,finish,snapshot,browserSnapshot,dataStart,dataSnapshot,reportStart,marketRead,futureValidation,clear});
+function clear(){pending.clear();results=[];dataRows=[];marketRows=[];futureRows=[];dataUseCounts.clear();dataEpoch++}
+const api=Object.freeze({begin,finish,snapshot,browserSnapshot,dataStart,dataSnapshot,reportStart,marketRead,futureValidation,dataUse,dataUseSnapshot,clear});
 if(typeof module==='object'&&module.exports)module.exports=api;else root.MYInvestWebPerformance=api;
 })(globalThis);

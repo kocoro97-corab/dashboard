@@ -704,7 +704,7 @@ async function fetchNews(q){
 
 const newsFeedMarkup=new WeakMap();
 let newsFeedRun=0;
-async function loadNews(){
+async function loadNews({detail=false}={}){
   const session=LS('invest_session_token'),run=++newsFeedRun;
   const current=()=>!!session&&session===LS('invest_session_token')&&run===newsFeedRun;
   $('nst_mk').textContent='불러오는 중...';$('nst_hd').textContent='불러오는 중...';
@@ -735,7 +735,9 @@ async function loadNews(){
     window.dispatchEvent?.(new Event('myinvest:news-feed'));
     return Array.isArray(result);
   }));
-  return current()&&outcomes.some(outcome=>outcome.status==='fulfilled'&&outcome.value===true);
+  const completed=current()?outcomes.filter(outcome=>outcome.status==='fulfilled'&&outcome.value===true).length:0;
+  if(!detail)return completed>0;
+  return {dataState:completed===feeds.length?'ready':'degraded',receivedFeeds:completed};
 }
 
 function setTick(){

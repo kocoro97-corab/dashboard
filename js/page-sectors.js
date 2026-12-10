@@ -457,7 +457,7 @@ function create(){
       currentObservedAt:quoteFresh?source.currentObservedAt:null});
      if(!SERIES_PENDING.has(symbol)&&current())
       SERIES_CACHE.set(symbol,{at:saved.readAt,value,request:seriesRequest,ordinarySession:session,market,restored:true});
-     inputs.set(symbol,value);inputVersions.set(symbol,EVIDENCE_VERSIONS.get(value)??root.MYInvestPublicSectorEvidenceV1?.version(symbol)??0);readTimes.set(symbol,saved.readAt);restoredCount++;return value;
+     inputs.set(symbol,value);inputVersions.set(symbol,EVIDENCE_VERSIONS.get(value)??root.MYInvestPublicSectorEvidenceV1?.version(symbol)??0);readTimes.set(symbol,saved.readAt);restoredCount++;root.MYInvestWebPerformance?.dataUse?.('sector','restore_hit');return value;
     }
     reasonBySymbol.set(symbol,force?'manual-no-verified-delta':
      (saved||memory||loadedPairs.has(symbol)?'stale-no-verified-delta':'cold-or-unavailable'));
@@ -479,7 +479,7 @@ function create(){
    }
    if(!byBench.has(benchmark)&&pair&&sameAnalysisInput(value,pair.value)&&sameAnalysisInput(benchmark,pair.benchmark)){
     const pack=Object.fromEntries(STANDARD_WINDOWS.map((days,i)=>[days,pair.windows[i]&&Object.freeze(pair.windows[i])]));
-    byBench.set(benchmark,Object.freeze(pack));mathematicsReused++;
+    byBench.set(benchmark,Object.freeze(pack));mathematicsReused++;root.MYInvestWebPerformance?.dataUse?.('sector','unchanged_analysis');
    }
    return alignedWindow(value,benchmark,n);
   };
@@ -497,6 +497,7 @@ function create(){
     if(!current())return;
     if(closedPolicy.matches(displayed,closed)){
      // Deliberately do not register old data as current strategy context.
+     root.MYInvestWebPerformance?.dataUse?.('sector','dated_reference');
      priorPreview={key,record:displayed,deferred:true};scheduledDeferral=true;outcome='stale';
      if(view?.dataset)view.dataset.sectorClosedReuse='dated-existing';
      return;

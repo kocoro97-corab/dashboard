@@ -91,8 +91,10 @@ async function loadChartGeneration(i,force,current,signal){
     // A newer indicator method alone must not force another upstream chart.
     if(chartCacheScope()===scope&&saved?.rawFresh===true&&data?.legacyCompatible&&age>=0&&age<30000){
      QD=data.bars.slice(-QR[i][4]).map(({t,o,h,l,c})=>({t,o,h,l,c}));
+     window.MYInvestWebPerformance?.dataUse?.('chart','restore_hit');
      finishQ(i,null,'Yahoo · 같은 원천 수신 자료');return;
     }
+    window.MYInvestWebPerformance?.dataUse?.('chart','refresh_needed');
    }
    const dailyShare=scope!==null&&i===0&&receipts?.completeDailyUrl?.(url)===true;
    const binding=(indexShare||dailyShare)&&!fresh?receipts.begin():null;

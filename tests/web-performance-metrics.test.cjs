@@ -140,3 +140,13 @@ assert.equal(firstFailure.failureReason,'READ_COOLDOWN');
 assert.equal(firstFailure.analysisCompleteMs,null);
 assert.equal(secondFailure.failureReason,'UNCLASSIFIED_FAILURE');
 assert.ok(!JSON.stringify(P.dataSnapshot()).includes('SECRET-DETAIL'));
+
+assert.equal(P.dataUse('stock','restore_hit'),true);
+assert.equal(P.dataUse('stock','restore_hit'),true);
+assert.equal(P.dataUse('stock','SYNTHETIC_NOT_ALLOWED'),false);
+assert.equal(P.dataUse('private_account','restore_hit'),false);
+assert.equal(P.dataUse('shared','pending_join'),true);
+assert.deepEqual(P.dataUseSnapshot(),[
+ {kind:'stock',outcome:'restore_hit',count:2},{kind:'shared',outcome:'pending_join',count:1}
+]);
+P.clear();assert.deepEqual(P.dataUseSnapshot(),[]);

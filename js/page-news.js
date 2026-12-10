@@ -193,6 +193,7 @@ function create(){
   const partial=[...newsDayHost.querySelectorAll('#nst_mk,#nst_hd')].some(n=>/실패|미수신/.test(n.textContent));
   let summary=mode+' · ';
   if(newsReadState==='loading')summary+='기사 조회 중…'+(articles.length?' · 이전 수신 기사 '+articles.length+'건 표시':'');
+  else if(newsReadState==='partial')summary+='일부 원천 미수신 · '+articles.length+'건 표시 · 다시 조회할 수 있습니다.';
   else if(newsReadState==='disabled')summary+='공개 뉴스 연결이 활성화되지 않았습니다.';
   else if(!articles.length)summary+=newsReadState==='failed'?'원천 수신 실패 · 기사 다시 조회로 재시도하세요.':newsReadState==='ready'?'조회 완료 · 수신 기사 0건':'아직 조회된 기사가 없습니다. 버튼을 누르면 조회합니다.';
   else summary+=newsTodayOnly?today+' (한국시간) 게시 확인 '+count+'건'+(!count?' · 최근 수신 뉴스에서 이전 기사를 볼 수 있습니다.':''):
@@ -212,11 +213,13 @@ function create(){
   if(ctxRef?.publicConnected?.()===false){newsReadState='disabled';filterNewsByDay();return Promise.resolve({dataState:'ready',newsDisabled:true})}
   const epoch=newsEpoch,context=ctxRef,job={promise:null},current=()=>active&&epoch===newsEpoch&&newsReadJob===job;
   newsReadJob=job;newsReadState='loading';filterNewsByDay();
-  job.promise=Promise.resolve().then(()=>current()?legacy.refresh(context,force):undefined).then(()=>{
+  job.promise=Promise.resolve().then(()=>current()?legacy.refresh(context,force):undefined).then(result=>{
    if(!current())return {dataState:'degraded'};
-   newsReadState='ready';status.textContent='뉴스 원천 조회 완료 · 기사 출처·게시시각 확인';
+   const partial=result?.dataState==='degraded';
+   newsReadState=partial?'partial':'ready';
+   status.textContent=partial?'일부 뉴스 원천 미수신 · 비공개 브리핑 조회는 별도':'뉴스 원천 조회 완료 · 기사 출처·게시시각 확인';
    const annotations=annotateNews().catch(()=>{if(active&&epoch===newsEpoch)status.textContent+=' · 종목명 연결 일부 미확인'});
-   return {dataState:'ready',annotations};
+   return {dataState:partial?'degraded':'ready',annotations};
   }).catch(()=>{
    if(current()){newsReadState='failed';status.textContent='실시간 뉴스 원천 수신 실패 · 저장된 브리핑·일정은 계속 이용할 수 있습니다.'}
    return {dataState:'degraded'};

@@ -105,11 +105,13 @@ async function ensure(selection,force=false,{signal,background=false,onReuse}={}
  const same=matches(c,spec);
  const verifiedFinal=same&&expected&&hash&&day&&method&&c.final&&scope.latestCompletedDay===c.tradingDay;
  if(!force&&cached&&now>=cached.value.receivedAt&&(verifiedFinal||retained(selection,now))){
-  onReuse?.();return cached.value;
+  root.MYInvestWebPerformance?.dataUse?.('shared','memory_hit');onReuse?.();return cached.value;
  }
  const key=JSON.stringify([symbol,scope.scope,expected,day,hash,method]),prior=pending.get(key);
  if(prior&&!prior.controller?.signal.aborted){
-  if(!force||prior.force)return consume(prior,signal,onReuse);
+  if(!force||prior.force)return consume(prior,signal,()=>{
+   root.MYInvestWebPerformance?.dataUse?.('shared','pending_join');onReuse?.();
+  });
   const priorEpoch=epoch;
   try{await consume(prior,signal)}catch{}
   if(priorEpoch!==epoch||signal?.aborted)throw Error('READ_CANCELLED');

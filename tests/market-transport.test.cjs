@@ -647,3 +647,15 @@ test('a verified saved close on cold reload admits NH while unrelated public rea
  assert.equal(vm.runInContext("Q['^KS11']",f.ctx),undefined);
  finishOther();await work;assert.deepEqual(order,['quote:^GSPC','nh']);
 });
+
+test('general-news HTTP/parse failure does not turn a verified sibling into failure or claim full readiness',async()=>{
+ for(const [feeds,expected] of [[[null,[]],'degraded'],[[null,null],'degraded'],[[[],[]],'ready']]){
+  const f=setup(),nodes={};let i=0;
+  f.ctx.LS=()=> 'synthetic-session';f.ctx.$=id=>nodes[id]??={textContent:'',firstChild:null,lastChild:null,querySelector:()=>id==='nl_mk'?{}:null};
+  f.ctx.fetchNews=async()=>feeds[i++];
+  const result=await f.ctx.loadNews({detail:true});
+  assert.equal(result.dataState,expected);assert.equal(result.receivedFeeds,feeds.filter(Array.isArray).length);
+  if(!feeds[0])assert.match(nodes.nst_mk.textContent,/이전 기사 유지/);
+  assert.equal(i,2);
+ }
+});

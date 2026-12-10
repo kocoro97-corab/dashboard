@@ -40,17 +40,18 @@ async function publicAnalysis(sym,{signal,force=false}={}){
   session:data.sessionProof.status==='ready'?data.sessionProof.zone+':'+(data.sessionProof.openDates?.length?'forming':'closed'):'unverified'});
  if(saved){
   if(saved.currentMethod!==false)tech?.seed?.(saved.data.bars,key(saved.data),saved.data.metrics);
-  if(!force&&saved.fresh){tech?.note?.('restores');return {...saved.data,sourceRevision:saved.sourceRevision,sourceContentHash:saved.sourceContentHash}}
+  if(!force&&saved.fresh){root.MYInvestWebPerformance?.dataUse?.('stock','restore_hit');tech?.note?.('restores');return {...saved.data,sourceRevision:saved.sourceRevision,sourceContentHash:saved.sourceContentHash}}
   if(!force&&saved.rawFresh&&saved.currentMethod===false&&tech?.VERSION&&typeof tech.detail==='function'){
    const data={...saved.data,analysisVersion:tech.VERSION,sourceRevision:saved.sourceRevision,sourceContentHash:saved.sourceContentHash,
      metrics:tech.detail(saved.data.bars,key(saved.data))};
-   if(current())void store.rememberStockTechnical(data,current).catch(()=>{});
+   if(current()){root.MYInvestWebPerformance?.dataUse?.('stock','raw_restored');void store.rememberStockTechnical(data,current).catch(()=>{});}
    return data;
   }
  }
  const shared=!force&&scope?receipts.readCompleteDaily?.(url,Date.now(),{requireVolume:true}):null;
  let raw=shared?.raw,j;
  if(shared)tech?.note?.('memoryRawHits');
+ else if(store)root.MYInvestWebPerformance?.dataUse?.('stock','refresh_needed');
  if(typeof getTxt==='function'){
   if(!raw)raw=scope&&receipts?.readDailyCoalesced?
    await receipts.readDailyCoalesced(url,scope,{signal,force,loader:requestSignal=>getTxt(url,{signal:requestSignal,dailyForce:force})}):
@@ -82,7 +83,9 @@ async function publicAnalysis(sym,{signal,force=false}={}){
  const sameBytes=data.sourceContentHash&&data.sourceContentHash===saved?.sourceContentHash&&
    saved.currentMethod===true;
  data.metrics=sameBytes?saved.data.metrics:(tech?.detail(bars,key(data))??legacyCalculate(bars));
- if(sameBytes)tech?.note?.('restores');
+ if(sameBytes){tech?.note?.('restores');root.MYInvestWebPerformance?.dataUse?.('stock','unchanged_analysis');}
+ else if(data.sourceContentHash&&saved?.sourceContentHash&&data.sourceContentHash!==saved.sourceContentHash)
+  root.MYInvestWebPerformance?.dataUse?.('stock','changed_input');
  if(current()&&!shared)receipts.remember(url,raw,scope,data.receivedAt);
  if(store)void store.rememberStockTechnical(data,current).catch(()=>{});
  root.InstrumentNames?.ingest(sym,meta);
