@@ -78,9 +78,11 @@ DashboardPages.register('home',()=>{
   const box=node('div'),label=node('strong',model.name),value=node('small');
   box.append(label,value);return {node:box,value};
  }
- function renderSupport(card,{id,observation:m}){
-  setText(card.value,m.valid?num(m.price)+unit(id)+(m.savedReference?' · 저장 참고값':' · '+pct(m.delta)):'미수신');
-  const style=dir(m.delta??null);if(card.value.className!==style)card.value.className=style;
+ function renderSupport(card,{id,observation:m,expired}){
+  const reference=!!(m.closeReference||m.savedReference||m.stale||expired);
+  const note=m.closeReference?' · 공식 마감 참고값':m.savedReference?' · 저장 참고값':reference?' · 이전 자료':' · '+pct(m.delta);
+  setText(card.value,m.valid?num(m.price)+unit(id)+note:'미수신');
+  const style=dir(m.valid&&!reference?(m.delta??null):null);if(card.value.className!==style)card.value.className=style;
  }
  function render(view,ctx){
   savedCloseUnmount?.refresh?.();
