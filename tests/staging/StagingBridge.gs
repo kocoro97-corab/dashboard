@@ -10,10 +10,38 @@ function stagingProjectGuard_(){
   const id=ScriptApp.getScriptId();
   if(id===NH_PRODUCTION_SCRIPT_ID||id!==NH_STAGING_SCRIPT_ID)throw new Error('STAGING_PROJECT_MISMATCH');
 }
-function stagingSheet_(){
+function stagingSheetOpen_(){
   stagingProjectGuard_();const props=PropertiesService.getScriptProperties(),id=props.getProperty('STAGING_SHEET_ID');
   if(props.getProperty('APP_ENV')!=='nh-staging'||!id||stagingHash_(id)===NH_PRODUCTION_SHEET_HASH)throw new Error('STAGING_SHEET_MISMATCH');
   const sheet=SpreadsheetApp.openById(id);if(!sheet.getName().startsWith('NH-STAGING '))throw new Error('STAGING_SHEET_NAME');return sheet;
+}
+// Phase 2: opened (and its guards run) once per doPost; outside a request it opens every time.
+function stagingSheet_(){
+  if(typeof securityRequestMemo_!=='function')return stagingSheetOpen_();
+  return securityRequestMemo_('sheetOpen',function(){return securityTimed_('sheetOpen',stagingSheetOpen_)});
+}
+// TEST GAS only: per-request timing/count samples per action and KST hour (no tokens, users or
+// sheet ids). Not atomic; a lower bound. Read with stagingPerfStats() in the editor.
+function securityEnvironmentPerfRecord_(r){
+  const cache=CacheService.getScriptCache(),hour=new Date(Date.now()+32400000).toISOString().slice(0,13).replace(/[-T]/g,'');
+  const key='perf_v1_'+hour+'_'+(String(r.action||'none').replace(/[^A-Za-z]/g,'').slice(0,24)||'none');
+  let v;try{v=JSON.parse(cache.get(key)||'null')}catch(e){v=null}
+  if(!v||!Array.isArray(v.s))v={c:0,s:[]};
+  const pick=n=>Number(r.n&&r.n[n])||0,ms=n=>Number(r.ms&&r.ms[n])||0;
+  v.c++;v.s.push([r.totalMs,pick('sessionCheck'),ms('sessionCheck'),pick('sessionMemo'),pick('usersRead'),ms('usersRead'),pick('usersMemo'),pick('sheetOpen'),ms('sheetOpen'),pick('sheetOpenMemo')]);
+  if(v.s.length>60)v.s=v.s.slice(-60);
+  cache.put(key,JSON.stringify(v),21600);
+}
+function stagingPerfStats(){
+  const cache=CacheService.getScriptCache(),out=[],actions=['nhQuotes','devNewsRss','sessionInfo','nhAccounts','externalHoldings','externalAccounts','externalHistory','appVersion','login'];
+  const q=(a,p)=>{if(!a.length)return null;const b=a.slice().sort((x,y)=>x-y);return b[Math.min(b.length-1,Math.ceil(p*b.length)-1)]};
+  for(let h=0;h<6;h++){
+    const hour=new Date(Date.now()-h*3600000+32400000).toISOString().slice(0,13).replace(/[-T]/g,'');
+    actions.forEach(a=>{let v;try{v=JSON.parse(cache.get('perf_v1_'+hour+'_'+a)||'null')}catch(e){v=null}
+      if(!v||!v.s||!v.s.length)return;const col=i=>v.s.map(x=>x[i]);const avg=i=>Math.round(col(i).reduce((s,x)=>s+x,0)/v.s.length*10)/10;
+      out.push(hour+' '+a+' n='+v.c+' total p50='+q(col(0),0.5)+' p95='+q(col(0),0.95)+' sessionCheck/req='+avg(1)+' ms='+avg(2)+' sessionMemo='+avg(3)+' usersRead/req='+avg(4)+' ms='+avg(5)+' usersMemo='+avg(6)+' sheetOpen/req='+avg(7)+' ms='+avg(8)+' sheetMemo='+avg(9))});
+  }
+  Logger.log('STAGING_PERF / '+(out.join(' | ')||'none'));
 }
 function securityEnvironmentGuard_(body){
   const sheet=stagingSheet_();
