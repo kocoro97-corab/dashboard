@@ -5,10 +5,10 @@ const local=typeof module==='object'&&module.exports,
  policy=local?require('./data-freshness-policy-v1.js'):root.MYInvestDataFreshnessPolicyV1;
 const FAMILY='public-stock-technical:v1:',MAX_WIRE=65536,RETENTION=86400000;
 const symbolOK=(symbol,provider)=>typeof symbol==='string'&&typeof provider==='string'&&
- (/^\d{6}$/.test(symbol)?provider===symbol+'.KS'||provider===symbol+'.KQ':
+ (/^[0-9][0-9A-Z]{5}$/.test(symbol)?provider===symbol+'.KS'||provider===symbol+'.KQ':
  /^[A-Z][A-Z0-9.=-]{0,14}$/.test(symbol)&&provider===symbol);
 const route=(symbol,provider)=>symbolOK(symbol,provider)?FAMILY+provider:null;
-const market=symbol=>/^\d{6}$/.test(symbol)?'KR':'US';
+const market=symbol=>/^[0-9][0-9A-Z]{5}$/.test(symbol)?'KR':'US';
 const finite=x=>typeof x==='number'&&Number.isFinite(x);
 const at=x=>Number.isSafeInteger(x)&&x>0&&x<8640000000000000;
 const date=x=>typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)&&
