@@ -81,3 +81,13 @@ test('market quotes keep the original relay receipt rather than the reuse time',
  ctx.DashboardTransport.publicRead=async()=>({ok:true,text:async()=>JSON.stringify({chart:{result:[{meta:{symbol:'AAA',regularMarketPrice:11,chartPreviousClose:9,regularMarketTime:2}}]}})});
  const before=Date.now();await ctx.fillQuotes(['AAA']);assert.ok(vm.runInContext('QT.AAA',ctx)>=before);
 });
+test('general news failure shows the relay code and records it for diagnostics',async()=>{
+ const nodes={},notes=[];
+ const ctx=vm.createContext({LS:k=>k==='invest_session_token'?'a'.repeat(64):null,DEF:{KR:[],US:[]},FUT:{},$:id=>nodes[id]??={innerHTML:'',textContent:'',querySelector:()=>null},MYP:()=>'',
+  window:{MYINVEST_TRANSPORT_CONFIG:{publicMarket:true},DevelopmentDiagnostics:{note:x=>notes.push(x)},dispatchEvent:()=>{}},Event,AbortController,setTimeout:()=>1,clearTimeout:()=>{},
+  DashboardTransport:{isRelay:()=>true,publicRead:async()=>{throw Object.assign(Error('x'),{code:'RELAY_PUBLIC_FAILED',http:502,verifiedLayer:'relay'})}}});
+ vm.runInContext(fs.readFileSync('js/market.js','utf8'),ctx);
+ await ctx.loadNews();
+ assert.match(nodes.nst_mk.textContent,/RELAY_PUBLIC_FAILED · HTTP 502/);
+ assert.deepEqual(notes.map(n=>[n.code,n.http,n.layer]),[['RELAY_PUBLIC_FAILED',502,'relay'],['RELAY_PUBLIC_FAILED',502,'relay']]);
+});

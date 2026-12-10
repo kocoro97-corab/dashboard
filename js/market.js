@@ -227,7 +227,9 @@ async function getTxt(targetUrl,options={}){
     if(e?.code!=='READ_COOLDOWN')NET.fail++;
     const family=String(targetUrl).startsWith('https://news.google.com/')?'뉴스':String(targetUrl).startsWith('https://query1.finance.yahoo.com/')?'Yahoo OHLCV':String(targetUrl).startsWith('https://m.stock.naver.com/api/stocks/theme')?'네이버 테마':'공개 시세';
     const safe=new Set(['AUTH_REQUIRED','RELAY_PUBLIC_URL_DENIED','RELAY_PUBLIC_FAILED','RELAY_RATE_LIMIT','RELAY_BUSY','READ_COOLDOWN','RELAY_UPSTREAM_NETWORK','RELAY_REDIRECT_DENIED','RELAY_GAS_ACCESS_REQUIRED','RELAY_TARGET_MISMATCH','RELAY_ACCESS_CLOSED']);
-    NET.log.push(family+' · '+(safe.has(e?.code)?e.code:e?.name==='AbortError'?'TIMEOUT':'NETWORK_OR_RESPONSE')+(Number.isInteger(e?.http)&&e.http>=100&&e.http<=599?' · HTTP '+e.http:''));
+    const safeCode=safe.has(e?.code)?e.code:e?.name==='AbortError'?'TIMEOUT':'NETWORK_OR_RESPONSE',safeHttp=Number.isInteger(e?.http)&&e.http>=100&&e.http<=599?e.http:null;
+    NET.log.push(family+' · '+safeCode+(safeHttp?' · HTTP '+safeHttp:''));
+    options.onReadError?.({code:safeCode,http:safeHttp,layer:['relay','gas','nh'].includes(e?.verifiedLayer)?e.verifiedLayer:null});
     if(NET.log.length>30)NET.log.shift();
     if(options.throwReadError===true)throw e;
   }finally{if(t!==null)clearTimeout(t)}
@@ -698,8 +700,12 @@ const openKR=()=>{const n=new Date(),m=n.getHours()*60+n.getMinutes(),d=n.getDay
 const esc=v=>String(v).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 const ago=d=>{const m=(Date.now()-d)/60000;return m<1?'방금':m<60?Math.floor(m)+'분 전':Math.floor(m/1440)+'일 전'};
 
+// Last relay failure per general news query: code/HTTP/layer only, never a body.
+const NEWS_FAIL=new Map();
 async function fetchNews(q){
-  const x=await getTxt('https://news.google.com/rss/search?q='+encodeURIComponent(q)+'&hl=ko&gl=KR&ceid=KR:ko',{sharedPublic:true,sharedTag:'news'});if(!x)return null;
+  let failure=null;NEWS_FAIL.delete(q);
+  const x=await getTxt('https://news.google.com/rss/search?q='+encodeURIComponent(q)+'&hl=ko&gl=KR&ceid=KR:ko',{sharedPublic:true,sharedTag:'news',onReadError:v=>{failure=v}});
+  if(!x){if(failure){NEWS_FAIL.set(q,failure);try{window.DevelopmentDiagnostics?.note?.({source:'read',page:'news',layer:failure.layer||'browser',code:({TIMEOUT:'READ_TIMEOUT',NETWORK_OR_RESPONSE:'FRONTEND_NETWORK'})[failure.code]??failure.code,http:failure.http})}catch{}}return null;}
   const d=new DOMParser().parseFromString(x,'text/xml');if(d.querySelector('parsererror')||!d.querySelector('rss,feed'))return null;
   return[...d.querySelectorAll('item')].map(i=>{const g=t=>{const e=i.querySelector(t);return e?e.textContent:''};return{t:g('title'),l:g('link'),s:g('source'),d:new Date(g('pubDate')||NaN)}})
 }
@@ -710,10 +716,10 @@ async function loadNews({detail=false}={}){
   const session=LS('invest_session_token'),run=++newsFeedRun;
   const current=()=>!!session&&session===LS('invest_session_token')&&run===newsFeedRun;
   $('nst_mk').textContent='불러오는 중...';$('nst_hd').textContent='불러오는 중...';
-  const renderN=(list,el,stEl)=>{
+  const renderN=(list,el,stEl,q)=>{
     if(!Array.isArray(list)){
-      const previous=$(el).querySelector('.news');
-      $(stEl).textContent=previous?'원천 수신 실패 · 이전 기사 유지 (최신 아님)':'뉴스 원천 미수신 · 외부 검색 이용';
+      const previous=$(el).querySelector('.news'),f=NEWS_FAIL.get(q),why=f?' ('+f.code+(f.http?' · HTTP '+f.http:'')+')':'';
+      $(stEl).textContent=(previous?'원천 수신 실패 · 이전 기사 유지 (최신 아님)':'뉴스 원천 미수신 · 외부 검색 이용')+why;
       return;
     }
     const m={};list.forEach(a=>{const k=a.t.replace(/\s-\s[^-]+$/,'');if(!m[k]||a.d>m[k].d)m[k]={t:k,l:a.l,s:a.s,d:a.d}});
@@ -733,7 +739,7 @@ async function loadNews({detail=false}={}){
   const outcomes=await Promise.allSettled(feeds.map(async([q,target,status])=>{
     let result;try{result=await fetchNews(q)}catch{result=null}
     if(!current())return false;
-    renderN(result,target,status);
+    renderN(result,target,status,q);
     window.dispatchEvent?.(new Event('myinvest:news-feed'));
     return Array.isArray(result);
   }));
