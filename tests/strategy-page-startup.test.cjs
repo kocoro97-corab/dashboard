@@ -15,12 +15,13 @@ class Element {
 }
 function fixture(withScenarios=false,initial={}){
  let chosen={symbol:'AAPL',market:'US',mode:'swing',period:'5d',at:10,...initial},factory,pick;
- const runs=[],requests=[],pending=[],evaluated=[],end=[],timers=new Map(),events=new Map();
+ const runs=[],requests=[],pending=[],evaluated=[],end=[],timers=new Map(),events=new Map(),cached=new Map();
  let now=Date.parse('2026-11-28T02:00:00Z'),serial=0,sub, getEvidence;
  class Clock extends Date {static now(){return now}}
  const sample={name:'fixture',entry:100,stop:95,target1:110,target2:120};
  const workflow={
   current:()=>chosen?{...chosen}:null,
+  retained:selection=>cached.get(selection.symbol)||null,
   selector:({onSelect})=>{pick=onSelect;return {element:new Element('section'),destroy(){}}},
   ensure(selection,force){requests.push([selection.symbol,Boolean(force)]);return new Promise(resolve=>pending.push(resolve))},
   judge(data,s){evaluated.push([data.symbol,s.mode,s.period]);return {label:'fixture',basis:'fixture',favorable:[],unfavorable:[],changes:[]}},
@@ -37,7 +38,7 @@ function fixture(withScenarios=false,initial={}){
  vm.runInNewContext(source,{window:root,Date:Clock,AbortController,document:{createElement:tag=>new Element(tag)},
   DashboardPages:{register:(_,create)=>{factory=create},legacy:()=>({mount(){},refresh:async()=>{},unmount(){}})}});
  const page=factory(),ctx={subscribe:cb=>{sub=cb;return ()=>sub=null},snapshot:()=>null},view=new Element('main');
- const finish=(symbol,receivedAt=now)=>pending.shift()({symbol,observedAt:now-3600000,receivedAt,metrics:{last:1,change:1},currency:'USD',source:'fixture'});
+ const finish=(symbol,receivedAt=now)=>{const data={symbol,observedAt:now-3600000,receivedAt,metrics:{last:1,change:1,rsi:55,ma20:0.9},currency:'USD',source:'fixture',...(initial.comparisonFixture?{analysisContext:{market:'US',tradingDay:'2026-11-27',method:'fixture-v1'}}:{})};cached.set(symbol,data);pending.shift()(data)};
  return {page,ctx,view,runs,requests,evaluated,end,finish,timers,now:()=>now,advance:ms=>now+=ms,emit:()=>sub?.(),event:type=>events.get(type)?.(),evidence:()=>getEvidence(),clearSelection:()=>chosen=null,pick:change=>{chosen={...chosen,...change};pick(chosen)}};
 }
 test('shell mount then refresh starts one analysis and waits for it',async()=>{
@@ -135,4 +136,20 @@ test('price band follows existing scenario lifecycle without another analysis re
  x.emit();assert.equal(bands().length,1);assert.equal(x.requests.length,1);
  x.advance(300000);[...x.timers.values()][0]();assert.equal(bands().length,0);assert.equal(x.requests.length,1);
  x.page.unmount();
+});
+
+test('explicit candidate pins compare already analyzed observations only and clear on scope change',async()=>{
+ const x=fixture(true,{comparisonFixture:true});x.page.mount(x.view,x.ctx);
+ const initial=x.page.refresh(x.ctx);await tick();x.finish('AAPL');await initial;
+ const panel=()=>walk(x.view).find(el=>el.dataset.module==='strategy-candidate-comparison-v1');
+ const pin=()=>walk(x.view).find(el=>el.textContent==='비교에 담기 (최대 5개)').listeners.click();
+ pin();assert.equal(x.requests.length,1);assert.equal(x.evaluated.length,1);
+ assert.ok(walk(panel()).some(el=>el.textContent==='AAPL · 5d'));
+ x.pick({symbol:'MSFT'});await tick();x.finish('MSFT');await tick();pin();
+ assert.equal(x.requests.length,2);assert.equal(x.evaluated.length,2);
+ assert.ok(walk(panel()).some(el=>el.textContent==='AAPL · 5d'));assert.ok(walk(panel()).some(el=>el.textContent==='MSFT · 5d'));
+ x.advance(300000);for(const [id,fn] of [...x.timers]){if(x.timers.delete(id))fn()}assert.ok(walk(panel()).some(el=>el.textContent==='만료·변경된 자료'));
+ assert.ok(!walk(panel()).some(el=>el.textContent?.startsWith('관측 종가 ')));
+ x.event('myinvest:analysis-scope-cleared');assert.ok(!walk(panel()).some(el=>el.textContent==='AAPL · 5d'));
+ x.page.unmount();assert.equal(x.timers.size,0);
 });
