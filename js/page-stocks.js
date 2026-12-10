@@ -59,7 +59,7 @@ function positionPanel(metrics,currency,observedAt,stale){
 }
 function watchRead(){try{const a=JSON.parse(localStorage.getItem(WATCH_KEY));return Array.isArray(a)?a.filter(x=>typeof x==='string'&&valid(x)).slice(0,100):[]}catch{return []}}
 function watchToggle(symbol){const list=watchRead(),i=list.indexOf(symbol);if(i>=0)list.splice(i,1);else list.push(symbol);try{localStorage.setItem(WATCH_KEY,JSON.stringify(list.slice(0,100)));return i<0}catch{return false}}
-async function publicAnalysis(sym,{signal,force=false}={}){
+async function publicAnalysis(sym,{signal,force=false,onPrior}={}){
  let provider=sym;if(isKrCode(sym)){if(typeof loadExternalMaster==='function')await loadExternalMaster();const listing=typeof EXT_MASTER!=='undefined'?EXT_MASTER?.byCode?.get(sym):null;if(!listing||!['KOSPI','KOSDAQ'].includes(listing.market))throw Error('INVALID_SYMBOL');provider=sym+(listing.market==='KOSPI'?'.KS':'.KQ')}
  if(signal?.aborted)throw Error('READ_CANCELLED');
  const receipts=root.MYInvestPublicOhlcvReceiptsV1,tech=root.MYInvestPublicTechnicalIndicatorsV1;
@@ -83,6 +83,15 @@ async function publicAnalysis(sym,{signal,force=false}={}){
    if(current()){root.MYInvestWebPerformance?.dataUse?.('stock','raw_restored');void store.rememberStockTechnical(data,current).catch(()=>{});}
    return data;
   }
+ }
+ // Already-read, checksum-verified ordinary cache: a prior closed-bar
+ // reference only, never an official final revision or a current strategy.
+ if(!force&&saved&&current()&&saved.data.sessionProof?.status==='ready'){
+  const data=saved.data,proof=data.sessionProof,day=proof.closedDates?.at(-1);
+  const index=proof.dates?.indexOf(day),bar=index>=0?data.bars[index]:null;
+  if(day&&bar&&Number.isFinite(bar.c)&&bar.c>0)try{
+   onPrior?.({kind:'saved-closed-reference',symbol:sym,day,currency:data.currency,last:bar.c,receivedAt:data.receivedAt});
+  }catch{}
  }
  const shared=!force&&scope?receipts.readCompleteDaily?.(url,Date.now(),{requireVolume:true}):null;
  let raw=shared?.raw,j;
@@ -169,7 +178,11 @@ function create(){
   const timing=root.MYInvestWebPerformance?.dataStart('stocks',isKrCode(sym)?'KR':'US',mode);
   let outcome='failed';status.textContent=keep?'이전 분석 표시 중 · 최신 자료 확인 중':'실제 일봉 데이터 조회 중 · '+stockLabel(sym);
   try{
-   const work=root.InvestWorkflow.ensure({symbol:sym},force,{signal:controller.signal});
+   const work=root.InvestWorkflow.ensure({symbol:sym},force,{signal:controller.signal,onPrior:prior=>{
+    if(seq!==sequence||!active||symbol!==sym||keep)return;
+    results.replaceChildren(el('p','저장된 완료 일봉 참고 · '+prior.day+' · 종가 '+fmt(prior.last)+' '+prior.currency+
+     ' · 공식 마감 확정자료 아님 · 최신 분석 확인 중','sva-muted'));
+   }});
    prior?.abort();
    const data=await work;if(seq!==sequence||!active)return;
    const known=holdingsFor(sym).rows;
