@@ -4,13 +4,13 @@
  * Never makes a fetch, mutates a stock account, submits orders or guesses
  * the exchange session date from an arbitrary Yahoo timestamp.
  */
-const CODES=/^(?:[0-9]{6}|[A-Z][A-Z0-9.=-]{0,14})$/;
+const CODES=/^(?:[0-9][0-9A-Z]{5}|[A-Z][A-Z0-9.=-]{0,14})$/;
 const validDate=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s+'T00:00:00Z'))&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s;
 function adapt(analysis,{symbol,market,dates,closedDates=null,verifiedSource=false}={}){
  if(!analysis||!CODES.test(symbol||'')||!['KR','US'].includes(market)||
    !verifiedSource||analysis.symbol!==symbol||analysis.currency!==(market==='KR'?'KRW':'USD'))
   return {status:'unavailable',reason:'OHLCV 종목·통화·원천 식별 실패'};
- if(market==='KR'&&!/^\d{6}$/.test(symbol)||market==='US'&&/^\d{6}$/.test(symbol))
+ if(market==='KR'&&!/^[0-9][0-9A-Z]{5}$/.test(symbol)||market==='US'&&/^[0-9][0-9A-Z]{5}$/.test(symbol))
   return {status:'unavailable',reason:'시장·종목코드 형식 불일치'};
  if(typeof analysis.exchange!=='string'||!analysis.exchange.trim())
   return {status:'unavailable',reason:'거래소 출처 미확인'};
