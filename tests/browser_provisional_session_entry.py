@@ -13,9 +13,11 @@ APP_OPEN="()=>getComputedStyle(document.getElementById('appContainer')).display!
 
 class HoldingHarness(PrivateHarness):
  def __init__(self,*args,**kwargs):
-  super().__init__(*args,**kwargs);self.hold=None;self.reject=False;self.session_checks=0
+  super().__init__(*args,**kwargs);self.hold=None;self.reject=False;self.session_checks=0;self.reader_hold=None
  async def _route(self,route):
   request=route.request
+  if request.url==READER and request.method=='POST' and self.reader_hold is not None and json.loads(request.post_data or '{}').get('action')=='appVersion':
+   await self.reader_hold.wait()
   if request.url==self.endpoint and request.method=='POST':
    if json.loads(request.post_data or '{}').get('action')=='sessionInfo':
     self.session_checks+=1
@@ -62,7 +64,16 @@ async def main():
       await p.wait_for_function(SHOWN,timeout=15000)
       assert await p.evaluate("getComputedStyle(document.getElementById('adminBtn')).display")==verified_admin
       assert h.private_requests==reads,('verified reload reuses the tab copy',h.private_requests)
-      # 3) rejected: provisional screen is withdrawn and the session ends
+      # 3) the private reader probe (~3s live) no longer delays the public start-up
+      h.reader_hold=asyncio.Event()
+      await p.reload(wait_until='domcontentloaded')
+      await p.wait_for_function('()=>MYINVEST_TRANSPORT_CONFIG.connectionPending===false&&window.MYINVEST_SESSION_PROVISIONAL===false',timeout=15000)
+      assert await p.evaluate('()=>MYINVEST_TRANSPORT_CONFIG.privateBriefings===false'),'capability stays off until the reader answers'
+      assert not (await provisional_state(p))['privateShown']
+      h.reader_hold.set();h.reader_hold=None
+      await p.wait_for_function('()=>MYINVEST_TRANSPORT_CONFIG.privateBriefings===true',timeout=15000)
+      await p.wait_for_function(SHOWN,timeout=15000)
+      # 4) rejected: provisional screen is withdrawn and the session ends
       h.hold=asyncio.Event();h.reject=True
       await p.reload(wait_until='domcontentloaded')
       await p.wait_for_function(APP_OPEN,timeout=15000)
@@ -75,7 +86,7 @@ async def main():
       assert not await p.evaluate('window.__PRIVILEGE_CANARY===true')
       assert not h.errors,h.errors
       print(json.dumps({'width':width,'status':'PASS','scope':'SYNTHETIC_PROVISIONAL_SESSION_ENTRY','provisionalOpenMs':open_ms,
-                        'adminHiddenUntilVerified':True,'privateWaitsForVerified':True,'rejectedLogsOut':True,'actualGoogleCalls':0}))
+                        'adminHiddenUntilVerified':True,'privateWaitsForVerified':True,'rejectedLogsOut':True,'readerProbeParallel':True,'actualGoogleCalls':0}))
      finally:await h.close()
    finally:await browser.close()
 if __name__=='__main__':asyncio.run(main())

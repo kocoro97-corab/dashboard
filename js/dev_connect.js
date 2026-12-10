@@ -48,6 +48,7 @@
   let saved;try{saved=JSON.parse(sessionStorage.getItem(KEY)||'null')}catch(e){}
   if(fixed&&(saved?.kind!=='persistent'||saved?.endpoint!==persistent.endpoint)){for(let i=sessionStorage.length-1;i>=0;i--){const key=sessionStorage.key(i);if(key?.startsWith('myinvest_v2_dev:'))sessionStorage.removeItem(key)}}
   const config={mode:'relay',endpoint:fixedValid?persistent.endpoint:'',devSession:true,persistentRelay:fixed};
+  let privateProbeRun=0;
   if(!fixed&&saved&&valid(saved.endpoint)&&/^[A-Za-z0-9_-]{16,128}$/.test(saved.code))Object.assign(config,{endpoint:saved.endpoint,devAccessCode:saved.code});
   config.connectionPending=!!(config.endpoint||fixed);
   Object.defineProperty(config,'privateBriefingProbeEvidence',{get:()=>privateProbe});
@@ -70,7 +71,7 @@
       for(let i=sessionStorage.length-1;i>=0;i--){const k=sessionStorage.key(i);if(k&&k.startsWith('myinvest_v2_dev:'))sessionStorage.removeItem(k)}
     }
     config.endpoint=endpoint;if(!fixed)config.devAccessCode=code;
-    config.connectionPending=true;panel.querySelector('button').disabled=true;status.textContent='격리 환경 확인 중…';
+    config.connectionPending=true;privateProbeRun++;panel.querySelector('button').disabled=true;status.textContent='격리 환경 확인 중…';
     notePrivateProbe('NOT_RUN');
     let stage='network',http=null;
     try{
@@ -91,13 +92,19 @@
       config.googleCalendarReadOnly=fixed&&data.developmentGoogleCalendarReadOnly===true;
       // No credential is replayed on a fallback route, and primary capabilities stay intact.
       config.privateBriefings=false;config.privateBriefingsV2=false;config.privateBriefingRevision=null;
-      if(window.MYINVEST_PRIVATE_BRIEFING_RELAY){
+      // The private reader probe (~3s through GAS) runs beside the public start-up: market
+      // screens no longer wait for it. Only the run that started it may publish its result.
+      const probeRun=++privateProbeRun;
+      void (async()=>{
+       if(window.MYINVEST_PRIVATE_BRIEFING_RELAY){
+        const stale=()=>probeRun!==privateProbeRun||window.MYINVEST_TRANSPORT_CONFIG!==config||config.endpoint!==endpoint;
         const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
         let privateHttp=null;
         try{
           const privateResponse=await DashboardTransport.post({action:'appVersion'},{privateBriefingProbe:true,signal:controller.signal});
           privateHttp=privateResponse.status;
           const reader=await privateResponse.json();
+          if(stale())return;
           if(!reader||typeof reader!=='object'||Array.isArray(reader)){
             notePrivateProbe('INVALID_ENVELOPE',privateHttp);
           }else if(!privateResponse.ok||reader.success!==true){
@@ -115,14 +122,16 @@
           config.privateBriefingRevision=config.privateBriefings?reader.developmentPrivateBriefingRevision:null;
           if(config.privateBriefings)notePrivateProbe('PASS',privateHttp);
         }catch(error){
+          if(stale())return;
           const localConfig=privateHttp===null&&['RELAY_CONFIG_INVALID','PRIVATE_BRIEFING_UNAVAILABLE'].includes(error?.code);
           notePrivateProbe(controller.signal.aborted?'TIMED_OUT':localConfig?'CLIENT_CONFIG_REJECTED':
             privateHttp===403&&error?.name==='SyntaxError'?'HTTP_403_NON_JSON':privateHttp!==null&&error?.name==='SyntaxError'?'NON_JSON':
             privateHttp!==null?'RESPONSE_UNREADABLE':'NO_EXPOSED_RESPONSE',privateHttp,localConfig?error.code:null);
         }finally{clearTimeout(timer)}
-      }
-      // Mounted News views may have tried before the isolated server was verified.
-      window.dispatchEvent(new Event('myinvest-private-briefing-capability'));
+       }
+       // Mounted News views may have tried before the isolated server was verified.
+       if(probeRun===privateProbeRun)window.dispatchEvent(new Event('myinvest-private-briefing-capability'));
+      })();
       config.externalAccountCatalogVersion=data.externalAccountCatalogVersion===1?1:0;
       stage='storage';
       sessionStorage.setItem(KEY,JSON.stringify(fixed?{endpoint,kind:'persistent'}:{endpoint,code}));
