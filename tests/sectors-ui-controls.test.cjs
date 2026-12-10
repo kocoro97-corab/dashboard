@@ -90,3 +90,31 @@ test('unrelated notifications preserve sector controls; mode changes still paint
  h.button('스윙').click();assert.notEqual(h.button('한국'),tab);
  assert.equal(h.app.getStatus().mode,'swing');
 });
+
+test('map switches periods and metrics without changing analysis controls or manufacturing turnover',()=>{
+ const fixture=setup();fixture.themes[0].rows=[
+  {code:'005930',name:'검증용 A',rate:2.3,val:120},
+  {code:'000660',name:'검증용 B',rate:-1,val:80}
+ ];
+ fixture.themes.push({name:'거래대금 누락 테마',rate:0.9,sc:80,rows:[
+  {code:'035720',name:'검증용 C',rate:1.5,val:null}
+ ]});
+ let reads=0;
+ fixture.ctx.sectors=async()=>{reads++;};
+ const h=fixture.mount();
+ h.button('한국').click();
+ const group=label=>h.nodes().find(x=>x.attrs['aria-label']===label);
+ const filter=(label,text)=>group(label).children.find(x=>x.textContent===text);
+ const values=()=>h.nodes().filter(x=>x.className==='stv2-map-tile')
+  .map(x=>[x.children[0].textContent,x.children[1].textContent,x.attrs['data-tone']]);
+ filter('지도 지표','거래대금').click();
+ assert.deepEqual(values(),[
+  ['검증용 국내 테마','200','amount-strong'],['거래대금 누락 테마','미확인','unknown']
+ ]);
+ filter('지도 기간','60일').click();
+ assert.deepEqual(values(),[]);
+ assert.equal(h.app.getStatus().period,'1d');
+ assert.equal(h.app.getStatus().mode,'day');
+ assert.equal(reads,0);
+ h.app.unmount();
+});

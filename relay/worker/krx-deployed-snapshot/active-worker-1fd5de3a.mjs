@@ -805,7 +805,9 @@ function allowedMarketUrl(value) {
       if (/^\/api\/domestic\/market\/theme\/[0-9]{1,6}\/stocklist$/.test(p)) return shape({ marketType: "ALL", orderType: "priceTop", startIdx: "0", pageSize: "100" });
     }
     if (host === "m.stock.naver.com") {
-      if (["/api/stocks/theme", "/api/stocks/industry"].includes(p)) return shape({ page: "1", pageSize: "100" });
+      // The theme list has more than 100 entries (263 on 2026-12-10): pages 1..5 of 100.
+      if (p === "/api/stocks/theme") return equalKeys(q, ["page", "pageSize"]) && q.pageSize === "100" && /^[1-5]$/.test(q.page);
+      if (p === "/api/stocks/industry") return shape({ page: "1", pageSize: "100" });
       if (/^\/api\/(?:stock\/[0-9]{6}|index\/(?:KOSPI|KOSDAQ))\/price$/.test(p)) return equalKeys(q, ["pageSize", "page"]) && q.pageSize === "60" && /^(?:[1-9]|1[0-2])$/.test(q.page);
       if (/^\/api\/stocks\/(?:theme|industry)\/[0-9]{1,6}$/.test(p)) return shape({ page: "1", pageSize: "100" });
     }

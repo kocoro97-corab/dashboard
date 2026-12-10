@@ -21,12 +21,13 @@ class Node{
 }
 function descendants(n){return [n,...n.children.flatMap(x=>x instanceof Node?descendants(x):[])]}
 const text=n=>descendants(n).map(x=>x.textContent||'').join(' | ');
-function setup(savedState={}){
+function setup(savedState={},quoteOverrides={}){
  const store=new Map(Object.entries(savedState));
  const localStorage={getItem:k=>store.has(k)?store.get(k):null,setItem:(k,v)=>store.set(k,String(v))};
  const root={location:{hash:''}},pages={};
  new Function('window',policy)(root);
  const Q={'^KS11':{p:102,prev:100},'^KQ11':{p:103,prev:100},'^GSPC':{p:104,prev:100},'^IXIC':{p:105,prev:100},'^DJI':{p:106,prev:100},'^SOX':{p:107,prev:100},'KRW=X':{p:1336,prev:1338},'^VIX':{p:28.52,prev:27},'k3':{p:1100,prev:1080,contractVerified:true}},SRC={},QT={};
+ Object.assign(Q,quoteOverrides);
  for(const k of Object.keys(Q)){SRC[k]='N';QT[k]=Date.now()}
  const node=(tag,t,cls)=>{const n=new Node(tag);if(t!=null)n.textContent=t;if(cls)n.className=cls;return n};
  new Function('globalThis',adapter)(root);
@@ -114,4 +115,14 @@ test('home editor cancellation never saves and corrupted symbol IDs are ignored'
  x.findButton('취소').click();
  assert.deepEqual(x.find('homev4-main').children.map(r=>r.children[0].textContent),['VIX','KOSDAQ 150 선물']);
  assert.equal(JSON.parse(x.store.get(x.policy.STORAGE_KEY)).KR[0],'BAD<script>');
+});
+
+test('home support cards preserve missing and unknown-delta observations across market switches',()=>{
+ const supportValue=(x,label)=>x.find('homev4-support').children.find(n=>n.children[0]?.textContent===label).children[1];
+ const missing=setup();
+ for(const region of ['한국','미국']){missing.findButton(region).click();const value=supportValue(missing,'미국 10년물');assert.equal(value.textContent,'미수신');assert.equal(value.className,'market-flat');}
+ missing.instance.unmount();
+ const unknown=setup({}, {'^TNX':{p:4.1}});
+ for(const region of ['한국','미국']){unknown.findButton(region).click();const value=supportValue(unknown,'미국 10년물');assert.match(value.textContent,/4\.1.*등락률 미확인/);assert.equal(value.className,'market-flat');}
+ unknown.instance.unmount();
 });

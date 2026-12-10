@@ -87,6 +87,21 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as pw:
       def loaded():
        page.wait_for_function('()=>!THM_BUSY&&THM.length===2');assert sum(r['url']==LIST for r in requests)==1;assert page.locator('.stv2-ranks .stv2-card').count()==2
       check('FIRST_ENTRY_LOADS_DOMESTIC_THEMES_ONCE',loaded)
+      def heatmap_data_boundary():
+       panel=page.get_by_role('region',name='산업·테마 시장 지도')
+       panel.wait_for()
+       assert panel.locator('.stv2-map-tile').count()==2
+       before=page.evaluate('JSON.stringify(THM)')
+       theme_reads=lambda:sum(isinstance(r['url'],str) and '/api/stocks/theme' in r['url'] for r in requests)
+       count=theme_reads()
+       controls=panel.get_by_role('group',name='지도 지표')
+       controls.get_by_role('button',name='거래대금',exact=True).click()
+       assert panel.locator('.stv2-map-tile').count()==2
+       controls.get_by_role('button',name='등락률',exact=True).click()
+       assert panel.locator('.stv2-map-tile').count()==2
+       assert page.evaluate('JSON.stringify(THM)')==before
+       assert theme_reads()==count
+      check('HEATMAP_REUSES_LOADED_THEME_DATA_WITHOUT_EXTRA_THEME_READS',heatmap_data_boundary)
       def metrics():
        for name,text in [('합성테마 A','상승 1 / 하락 1 / 보합 1'),('합성테마 B','상승 2 / 하락 1 / 보합 0')]:
         card=page.locator('.stv2-ranks .stv2-card').filter(has=page.locator('strong',has_text=name));assert text in card.inner_text();assert ('33.3%' if name.endswith('A') else '66.7%') in card.inner_text()
@@ -100,10 +115,33 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as pw:
       check('EXPLICIT_REFRESH_FETCHES_ONCE',refresh)
       def modes():
        page.locator('.stv2-toolbar .stv2-tabs').first.get_by_role('button',name='미국',exact=True).click();page.wait_for_function('()=>document.querySelector(".stv2").textContent.includes("미국 11개 섹터 ETF 상대강도")');assert '개별 미국 테마' in page.locator('.stv2').text_content();assert page.locator('.stv2-overview').count()==0
-       page.locator('.stv2-toolbar .stv2-tabs').first.get_by_role('button',name='한국',exact=True).click();page.locator('.stv2-tabs button',has_text='스윙').click();page.locator('.stv2-tabs button',has_text='5일').click();page.wait_for_function('()=>document.querySelector(".stv2").textContent.includes("국내 상위 테마 구성종목 표본 분석")');assert '전체 테마 수익률' in page.locator('.stv2').inner_text();assert page.locator('.stv2-overview').count()==0
-       page.wait_for_function('()=>document.querySelector(".stv2").textContent.includes("매수 추천이 아닙니다")');page.locator('.stv2-tabs button',has_text='단타').click()
+       page.locator('.stv2-toolbar .stv2-tabs').first.get_by_role('button',name='한국',exact=True).click();page.locator('.stv2-mode-line').get_by_role('button',name='스윙',exact=True).click();page.locator('.stv2-swing-periods').get_by_role('button',name='5일',exact=True).click();page.wait_for_function('()=>document.querySelector(".stv2").textContent.includes("국내 상위 테마 구성종목 표본 분석")');assert '전체 테마 수익률' in page.locator('.stv2').inner_text();assert page.locator('.stv2-overview').count()==0
+       page.wait_for_function('()=>document.querySelector(".stv2").textContent.includes("매수 추천이 아닙니다")');page.locator('.stv2-mode-line').get_by_role('button',name='단타',exact=True).click()
       check('US_AND_KR_HISTORY_SCOPES_AND_SWING_DISCLOSURES',modes)
+      def independent_periods():
+       page.locator('.stv2-mode-line').get_by_role('button',name='스윙',exact=True).click()
+       periods=page.locator('.stv2-swing-periods')
+       periods.get_by_role('button',name='5일',exact=True).click()
+       page.wait_for_function('()=>document.querySelector(".stv2").textContent.includes("국내 상위 테마 구성종목 표본 분석")')
+       panel=page.get_by_role('region',name='산업·테마 시장 지도')
+       days=panel.get_by_role('group',name='지도 기간')
+       days.get_by_role('button',name='지도 60일',exact=True).click()
+       assert periods.get_by_role('button',name='5일',exact=True).get_attribute('aria-pressed')=='true'
+       periods.get_by_role('button',name='20일',exact=True).click()
+       page.wait_for_function('()=>document.querySelector(".stv2-swing-periods button[aria-pressed=true]")?.textContent==="20일"')
+       assert days.get_by_role('button',name='지도 60일',exact=True).get_attribute('aria-pressed')=='true'
+       page.wait_for_function('()=>document.querySelector(".stv2").textContent.includes("기간 20거래일")&&!document.querySelector(".stv2").textContent.includes("검증된 일부 표본 먼저 표시")')
+       assert days.get_by_role('button',name='지도 60일',exact=True).get_attribute('aria-pressed')=='true'
+      check('MAP_AND_ANALYSIS_PERIODS_INDEPENDENT_BOTH_DIRECTIONS',independent_periods)
       def selection():
+       # Establish independent KR theme/day state even if the previous case fails.
+       kr=page.locator('.stv2-toolbar .stv2-tabs').first.get_by_role('button',name='한국',exact=True)
+       if kr.get_attribute('aria-pressed')!='true':kr.click()
+       scope=page.get_by_role('button',name='분석 범위 전환: 현재 산업',exact=True)
+       if scope.count():scope.click()
+       day=page.locator('.stv2-mode-line').get_by_role('button',name='단타',exact=True)
+       if day.get_attribute('aria-pressed')!='true':day.click()
+       page.wait_for_function('()=>!THM_BUSY&&THM.length===2')
        page.locator('.stv2-overview table tr').nth(1).get_by_role('button',name='종목분석',exact=True).click();page.wait_for_function('()=>DashboardShell.getStatus().page==="stocks"');assert page.locator('#stockSearch').input_value()=='344820';page.wait_for_function('()=>document.querySelector(".sva")?.textContent.includes("분석 완료")');assert 'KCC글라스 (344820)' in page.locator('.sva').inner_text();assert any(r['url'] and '344820.KS' in r['url'] for r in requests);go('sectors')
       check('LEADER_CLICK_TO_VERIFIED_STOCK_ANALYSIS',selection)
       def layout():

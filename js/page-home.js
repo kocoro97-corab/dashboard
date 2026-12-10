@@ -9,7 +9,7 @@ let kstFormat=null;
 const numberFormats=new Map();
 const time=t=>{const date=new Date(t);return (Number.isNaN(date.getTime())?date.toLocaleString('ko-KR'):(kstFormat??=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'})).format(date))+' KST'};
 const num=(v,d=2)=>{if(!Number.isFinite(v))return '미수신';if(d!==0&&d!==2)return v.toLocaleString('ko-KR',{maximumFractionDigits:d});if(!numberFormats.has(d))numberFormats.set(d,new Intl.NumberFormat('ko-KR',{maximumFractionDigits:d}));return numberFormats.get(d).format(v)};
-const pct=v=>v===null?'등락률 미확인':(v>0?'+':'')+v.toFixed(2)+'%';
+const pct=v=>!Number.isFinite(v)?'등락률 미확인':(v>0?'+':'')+v.toFixed(2)+'%';
 const dir=v=>v===null?'market-flat':v>0?'market-up':v<0?'market-down':'market-flat';
 const unit=id=>id==='KRW=X'?' 원/USD':id==='^TNX'?' %':'';
 const act=(label,path)=>{const b=node('button',label);b.type='button';b.addEventListener('click',()=>{root.location.hash='#/'+path});return b};
@@ -80,7 +80,7 @@ DashboardPages.register('home',()=>{
  }
  function renderSupport(card,{id,observation:m,expired}){
   const reference=!!(m.closeReference||m.savedReference||m.stale||expired);
-  const note=m.closeReference?' · 공식 마감 참고값':m.savedReference?' · 저장 참고값':reference?' · 이전 자료':' · '+pct(m.delta);
+  const note=!m.valid?'':m.closeReference?' · 공식 마감 참고값':m.savedReference?' · 저장 참고값':reference?' · 이전 자료':' · '+pct(m.delta);
   setText(card.value,m.valid?num(m.price)+unit(id)+note:'미수신');
   const style=dir(m.valid&&!reference?(m.delta??null):null);if(card.value.className!==style)card.value.className=style;
  }

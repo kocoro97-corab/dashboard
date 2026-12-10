@@ -11,7 +11,7 @@ from pathlib import Path
 NAME = 'myinvest-v2-dev-relay'
 ENTRY = 'myinvest-index-close-worker-local/worker/krx-pilot-entry-candidate.mjs'
 # Live after the 2026-12-10 06:02 UTC KRX retry deploy (previous: 3184c0e2…, snapshot 5e42cd0).
-EXPECTED_ETAG = '97ea8edff3f88db19bc9725cb4b05a142c3077302a5a73f75f610765d83e0a5f'
+EXPECTED_ETAG = 'cde80e990073386738c1189b3a267ceb6e07e6ba0195a3e7eb12716673492ebe'
 ROOT = Path(__file__).resolve().parent
 API = 'https://api.cloudflare.com/client/v4'
 
