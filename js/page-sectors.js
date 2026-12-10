@@ -64,6 +64,7 @@ const SECTOR_MOVERS=(()=>{
    const type=Object.hasOwn(types,x.type)&&x.type!=='all'?x.type:'unknown';
    rows.push({symbol:x.symbol,venue:x.venue,name,currency,type,price:positive(x.price)?x.price:null,
     change:safeNumber(x.change),volume:nonnegative(x.volume)?x.volume:null,
+    observedAt:stamp(x.observedAt)&&x.observedAt<=s.observedAt&&localDay(market,x.observedAt)===s.tradingDay?x.observedAt:null,
     turnover:nonnegative(x.turnover)?x.turnover:null,
     relativeVolume:s.rvolBasis===rvolBasis&&nonnegative(x.relativeVolume)?x.relativeVolume:null,
     industry:text(x.industry),themes:Array.isArray(x.themes)?[...new Set(x.themes.slice(0,5).map(t=>text(t,64)).filter(Boolean))]:[]});
@@ -74,7 +75,7 @@ const SECTOR_MOVERS=(()=>{
    c.universeSize===s.rows.length&&selected.length===s.rows.length;
   return {rows:selected,coverage,kind:c.kind,venues:[...c.venues],total:s.rows.length,source:sourceNames[s.source],
    observedAt:s.observedAt,receivedAt:s.receivedAt,tradingDay:s.tradingDay,state:states[p.state],session:states[s.session],final,saved:s.saved===true,until,
-   rvolBasis:s.rvolBasis===rvolBasis?rvolBasis:null};
+   rvolBasis:s.rvolBasis===rvolBasis?rvolBasis:null,delayMinutes:nonnegative(s.delayMinutes)?s.delayMinutes:null};
  }
  function scoreMap(rows,metric){
   const sorted=rows.slice().sort((a,b)=>b[metric]-a[metric]),scores=new Map();
@@ -105,7 +106,13 @@ const SECTOR_MOVERS=(()=>{
   return {rows:candidates.slice(0,20),full:model.coverage&&eligible===model.rows.length&&
    (filter==='all'||model.rows.every(r=>r.type!=='unknown')),available:candidates.length,eligible};
  }
- return Object.freeze({prepare,rank,labels,types,formatters,num});
+ function preferredMetric(model){
+  if(!model)return 'combined';
+  return ['combined','change','turnover','relativeVolume'].find(key=>rank(model,key).eligible>0)??'combined';
+ }
+ const compact=new Intl.NumberFormat('ko-KR',{notation:'compact',maximumFractionDigits:2});
+ return Object.freeze({prepare,rank,preferredMetric,labels,types,formatters,num,compact:v=>v===null?'—':compact.format(v)});
+
 })();
 root.MYInvestSectorMoversV1=SECTOR_MOVERS;
 
@@ -123,14 +130,22 @@ const moversCss=`
 .stv2-movers-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;margin:7px 0}
 .stv2-movers-fields dt{color:#b6c5d9;font-size:11px}.stv2-movers-fields dd{margin:0;font-variant-numeric:tabular-nums}
 .stv2-movers-actions{display:flex;flex-wrap:wrap;gap:5px}.stv2-movers-actions a{display:inline-flex;align-items:center}
+.stv2-movers-table{table-layout:fixed;width:100%;border-collapse:collapse;margin:8px 0;text-align:left;font-variant-numeric:tabular-nums}
+.stv2-movers-table :is(th,td){border-bottom:1px solid #465775;padding:5px 4px;overflow-wrap:anywhere;vertical-align:top}
+.stv2-movers-table th:first-child{width:48%}.stv2-movers-table th:nth-child(2){width:20%}
+.stv2-movers-table .stv2-movers-name{text-align:left;width:100%;overflow-wrap:anywhere}
+.stv2-movers-table small{display:block;color:#b6c5d9}.stv2-movers-table summary{cursor:pointer;padding:7px 0}
+.stv2-movers-table .stv2-movers-fields{grid-template-columns:1fr}
+@media(max-width:420px){.stv2-movers-table{font-size:12px}.stv2-movers-table .stv2-movers-name{padding-inline:4px}}
+
 @media(max-width:900px){.stv2-movers-list{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:420px){.stv2-movers-list{grid-template-columns:1fr}.stv2-movers-controls label{flex:1 0 42%}.stv2-movers-actions button{flex:1 0 auto}}
 `;
 function mountSectorMovers(view,ctx,readMarket,selectionMode){
  const section=make('details',undefined,'stv2-movers'),controls=make('div',undefined,'stv2-movers-controls'),
   status=make('p',undefined,'stv2-muted stv2-movers-status'),explanation=make('p',undefined,'stv2-muted'),
-  output=make('ol',undefined,'stv2-movers-list'),links=make('div',undefined,'stv2-movers-actions');
- let active=true,market=readMarket()==='US'?'US':'KR',metric='combined',filter='all',last=null,renderKey=null,expiry=null;
+  output=make('div',undefined,'stv2-movers-output'),links=make('div',undefined,'stv2-movers-actions');
+ let active=true,market=readMarket()==='US'?'US':'KR',metric='auto',filter='all',layout='cards',last=null,renderKey=null,expiry=null;
  const format=SECTOR_MOVERS;
  const options=(label,entries,initial,change)=>{
   const wrap=make('label',label),select=make('select');select.setAttribute('aria-label',label);
@@ -139,8 +154,9 @@ function mountSectorMovers(view,ctx,readMarket,selectionMode){
   return select;
  };
  options('주도종목 시장',{KR:'한국',US:'미국'},market,v=>{market=v;last=null});
- options('주도종목 순위',format.labels,metric,v=>{metric=v});
+ options('주도종목 순위',{auto:'자동 선택',...format.labels},metric,v=>{metric=v});
  options('주도종목 유형',format.types,filter,v=>{filter=v});
+ options('주도종목 보기',{cards:'카드형',table:'압축 표형'},layout,v=>{layout=v});
  status.setAttribute('role','status');
  output.setAttribute('aria-label','주도종목 목록');
  section.append(make('summary','시장 주도종목 TOP 20'),controls,status,explanation,output,links);
@@ -167,7 +183,8 @@ function mountSectorMovers(view,ctx,readMarket,selectionMode){
   if(expiry!==null)clearTimeout(expiry);expiry=null;
   const input=current(),now=Date.now(),newData=!last||last.input!==input||now>=(last.model?.until??Infinity);
   if(newData)last={input,model:format.prepare(input,market,now),ranked:new Map()};
-  const model=last.model,key=market+':'+metric+':'+filter;
+  const model=last.model,chosen=metric==='auto'?format.preferredMetric(model):metric,
+   rankKey=chosen+':'+filter,key=market+':'+rankKey+':'+layout+':'+metric;
   if(model)expiry=setTimeout(draw,Math.min(2147483647,Math.max(1,model.until-now+1)));
   if(!newData&&renderKey===key)return;
   if(renderKey?.split(':')[0]!==market)external();
@@ -177,26 +194,36 @@ function mountSectorMovers(view,ctx,readMarket,selectionMode){
    explanation.textContent='아래 링크는 별도 원본 화면입니다. 기존 테마 구성종목을 시장 순위로 대체하지 않습니다.';
    return;
   }
-  if(!last.ranked.has(key))last.ranked.set(key,format.rank(model,metric,filter));
-  const result=last.ranked.get(key);
+  if(!last.ranked.has(rankKey))last.ranked.set(rankKey,format.rank(model,chosen,filter));
+  const result=last.ranked.get(rankKey);
   const basis=result.full?'전체 수록 범위 순위':'수신 표본 내 순위 · 전체 시장 아님';
   const reference=(model.saved?'저장 확정 참고 · ':model.final?'확정 마감 참고 · ':'')+model.session;
-  status.textContent=basis+' · '+model.venues.join(' / ')+' · '+model.source+' · '+model.state+
+  status.textContent=format.labels[chosen]+' · '+basis+' · '+model.venues.join(' / ')+' · '+model.source+' · '+model.state+
    ' · 자료 '+reference+' · '+model.tradingDay+' · 관측 '+format.formatters[market].format(model.observedAt)+
-   ' · 수신 '+format.formatters[market].format(model.receivedAt)+(market==='KR'?' KST':' 뉴욕 현지')+' · '+result.rows.length+'/'+result.available+'개';
+   ' · 수신 '+format.formatters[market].format(model.receivedAt)+(market==='KR'?' KST':' 뉴욕 현지')+' · '+(model.delayMinutes===null?'지연 여부 미확인':model.delayMinutes===0?'원천 지연 0분 표기':model.delayMinutes+'분 지연')+' · '+result.rows.length+'/'+result.available+'개';
   explanation.textContent='수신 '+model.total+'개 · 검증 '+model.rows.length+'개 · 해당 지표 확인 '+result.eligible+
-   '개. '+(metric==='combined'?'등락률·거래대금·상대거래량 백분위 동일 가중, 세 지표가 확인된 상승 종목만 표시. ':
-    metric==='relativeVolume'?'기준 대비 1배 초과 종목만 표시. ':'')+
+   '개. '+(metric==='auto'&&chosen!=='combined'?'종합 지표 부족으로 수신 가능한 '+format.labels[chosen]+' 우선 표시. ':'')+(chosen==='combined'?'등락률·거래대금·상대거래량 백분위 동일 가중, 세 지표가 확인된 상승 종목만 표시. ':
+    chosen==='relativeVolume'?'기준 대비 1배 초과 종목만 표시. ':'')+
    (model.rvolBasis==='closed-vs-20d'?'상대거래량: 완결 20거래일 평균 대비.':
     model.rvolBasis==='same-slot-vs-20d'?'상대거래량: 동일 세션·경과시간의 20거래일 평균 대비.':'비교 가능한 상대거래량 미확인.');
-  if(!result.rows.length){output.append(make('li','선택 조건에 맞는 검증 자료 없음 · 누락 지표를 추정하지 않습니다.','stv2-muted'));return}
+  if(!result.rows.length){output.append(make('p','선택 조건에 맞는 검증 자료 없음 · 누락 지표를 추정하지 않습니다.','stv2-muted'));return}
+  const isTable=layout==='table',container=make(isTable?'table':'ol',undefined,isTable?'stv2-movers-table':'stv2-movers-list');
+  const prominent=chosen==='relativeVolume'?'상대거래량':'거래대금';
+  let rows=container;
+  if(isTable){
+   const top=make('thead'),head=make('tr');rows=make('tbody');
+   for(const label of ['순위·종목','등락률',prominent]){const col=make('th',label);col.scope='col';head.append(col)}
+   top.append(head);container.append(top,rows);
+  }
   for(const [i,r] of result.rows.entries()){
-   const row=make('li',undefined,'stv2-movers-row'),fields=make('dl',undefined,'stv2-movers-fields'),actions=make('div',undefined,'stv2-movers-actions');
-   const heading=make('h4');
-   row.append(heading,make('p',r.venue+' · '+format.types[r.type],'stv2-muted'));
+   const fields=make('dl',undefined,'stv2-movers-fields'),actions=make('div',undefined,'stv2-movers-actions');
+   const amount=r.turnover===null?'—':format.num(r.turnover)+' '+r.currency;
+   const rvol=r.relativeVolume===null?'—':format.num(r.relativeVolume)+'배';
    for(const [label,value] of [['기준 가격',r.price===null?'—':format.num(r.price)+' '+r.currency],['등락률',pct(r.change)],
-    ['거래량',r.volume===null?'—':format.num(r.volume)+' 주'],['거래대금',r.turnover===null?'—':format.num(r.turnover)+' '+r.currency],
-    ['상대거래량',r.relativeVolume===null?'—':format.num(r.relativeVolume)+'배'],['산업·테마',[r.industry,...r.themes].filter(Boolean).join(' · ')||'미확인']]){
+    ['거래량',r.volume===null?'—':format.num(r.volume)+' 주'],['거래대금',amount],['상대거래량',rvol],
+    ['종목 관측',r.observedAt===null?'—':format.formatters[market].format(r.observedAt)],
+    ['산업·테마',[r.industry,...r.themes].filter(Boolean).join(' · ')||'미확인']]){
+    if(isTable&&(label==='등락률'||label===prominent))continue;
     const cell=make('div');cell.append(make('dt',label),make('dd',value));fields.append(cell);
    }
    const select=(strategy)=>{
@@ -205,11 +232,23 @@ function mountSectorMovers(view,ctx,readMarket,selectionMode){
     if(strategy){if(root.InvestWorkflow?.select?.(r.symbol,opts))root.location.hash='#/strategy'}
     else root.MYInvestStockSelection?.open?.(r.symbol,opts);
    };
-   const stock=button((i+1)+'. '+r.name+' ('+r.symbol+')',()=>select(false));
-   stock.setAttribute('aria-label','AI 종목분석 · '+r.name+' ('+r.symbol+')');heading.append(stock);
+   const stock=button((i+1)+'. '+r.name+' ('+r.symbol+')',()=>select(false));stock.className='stv2-movers-name';
+   stock.setAttribute('aria-label','AI 종목분석 · '+r.name+' ('+r.symbol+')');
    actions.append(button('투자전략',()=>select(true)));
-   row.append(fields,actions);output.append(row);
+   const venueType=r.venue+' · '+format.types[r.type];
+   if(isTable){
+    const row=make('tr',undefined,'stv2-movers-compact-row'),nameCell=make('td'),details=make('details');
+    details.append(make('summary','세부·투자전략'),fields,actions);
+    nameCell.append(stock,make('small',venueType),details);
+    const value=chosen==='relativeVolume'?rvol:(r.turnover===null?'—':format.compact(r.turnover)+' '+r.currency);
+    const valueCell=make('td',value);valueCell.title=chosen==='relativeVolume'?rvol:amount;
+    row.append(nameCell,make('td',pct(r.change)),valueCell);rows.append(row);
+   }else{
+    const row=make('li',undefined,'stv2-movers-row'),heading=make('h4');heading.append(stock);
+    row.append(heading,make('p',venueType,'stv2-muted'),fields,actions);rows.append(row);
+   }
   }
+  output.append(container);
  }
  const scopeChanged=()=>{wipe();draw()};
  const show=()=>{if(section.open)scopeChanged()};
@@ -219,9 +258,9 @@ function mountSectorMovers(view,ctx,readMarket,selectionMode){
  root.addEventListener?.('myinvest:development-session',scopeChanged);
  root.addEventListener?.('pagehide',pageHidden);root.addEventListener?.('pageshow',show);
  document.addEventListener?.('visibilitychange',scopeChanged);
- return ()=>{active=false;wipe();root.removeEventListener?.('myinvest:sector-movers-ready',draw);
+ return {draw,dispose(){active=false;wipe();root.removeEventListener?.('myinvest:sector-movers-ready',draw);
   root.removeEventListener?.('myinvest:development-session',scopeChanged);root.removeEventListener?.('pagehide',pageHidden);root.removeEventListener?.('pageshow',show);
-  document.removeEventListener?.('visibilitychange',scopeChanged)};
+  document.removeEventListener?.('visibilitychange',scopeChanged)}};
 }
 
 // ETF sector proxies are not complete US industry/theme constituent rankings.
@@ -1694,9 +1733,9 @@ function create(){
   }
  const owned=holdings();
  items.forEach((t,i)=>{const card=button('',()=>detail(t));card.className='stv2-card';card.style.textAlign='left';card.append(make('strong',(i+1)+'위 · '+t.name),make('p','당일 테마 강도 '+Math.round(t.sc)+'/100 · 등락률 '+pct(t.rate)),make('p','구성종목 '+themeRows(t).length+'개 · '+(safeNumber(t.val)===null?'거래대금 미확인':'거래대금 집계 가능'),'stv2-muted'));const m=metrics(t);card.append(make('p','상승 '+m.up+' / 하락 '+m.down+' / 보합 '+m.flat+' · 상승비율 '+(m.breadth===null?'미확인':m.breadth.toFixed(1)+'%'),'stv2-muted'));const matches=themeRows(t).filter(r=>owned.has(r.code)||watch.includes(r.code));if(matches.length)card.append(make('p','내 종목 연계: '+matches.map(r=>displayName(r.code)).join(', '),'stv2-muted'));cards.append(card)});list.append(cards,make('p','순위는 기존 수신 후보 내 상대점수이며 전체 시장의 확정 순위가 아닙니다. 순매수액·기관/외국인 수급·뉴스는 미반영입니다.','stv2-muted'))}
- let disposeMovers=null;
+ let moversPanel=null;
  function mount(container,ctx){active=true;ctxRef=ctx;headerView=overviewView=lastNoticeError=null;detailSelection=null;manualMarket=false;market=defaultMarketAt();period='1d';mode='day';category='theme';restoreDisplay();mapPeriod=period;mapMetric='change';mapSelection=null;mapLayout='equal';mapIndustryProof.clear();unsubscribe=ctx.subscribe?.(()=>{if(active)draw()});root.addEventListener?.('myinvest:theme-preview',previewReady);root.addEventListener?.('pageshow',resumeKrDay);document.addEventListener?.('visibilitychange',resumeKrDay);view=make('section',undefined,'stv2');const style=make('style');style.textContent=css+moversCss;view.append(style);summary=make('div');list=make('div');notice=make('p',undefined,'stv2-muted');watchArea=make('div');view.append(summary,notice);
- disposeMovers=mountSectorMovers(view,ctx,()=>market,()=>({mode,period}));
+ moversPanel=mountSectorMovers(view,ctx,()=>market,()=>({mode,period}));
  view.append(list);
  const evidenceDetails=make('details');evidenceDetails.className='stv2-event-evidence';evidenceDetails.style.margin='12px 0';
  evidenceDetails.append(make('summary','시장·산업 분석에 활용할 주요 공식 발표일 근거 펼치기'));
@@ -1716,7 +1755,7 @@ function create(){
   if(!evidenceDetails.open)return;renderEvidence();
   root.MYInvestEventContext?.refreshAll().then(()=>{if(active&&evidenceDetails.isConnected&&evidenceDetails.open)renderEvidence()}).catch(()=>{});
  });
- legacy.mount(container,ctx);const content=container.querySelector(':scope > .page-content');if(content){legacyHolder=make('div');legacyHolder.hidden=true;content.replaceWith(legacyHolder);legacyHolder.append(content)}container.prepend(view);draw();if((market==='KR'||market==='MIX')&&category==='theme'&&!data().length&&!loading&&ctx.publicConnected?.()&&!themeDayCache())void reload();if(!themeDayCache())void loadAnalytics();const checkMarket=()=>{if(!active)return;const next=defaultMarketAt();if(!manualMarket&&next!==market){supersedeAnalytics();market=next;draw();if(market==='KR'&&!data().length&&ctxRef?.publicConnected?.())void reload();scheduleAnalytics()}marketTimer=setTimeout(checkMarket,60000-Date.now()%60000+5)};marketTimer=setTimeout(checkMarket,60000-Date.now()%60000+5)}
+ legacy.mount(container,ctx);const content=container.querySelector(':scope > .page-content');if(content){legacyHolder=make('div');legacyHolder.hidden=true;content.replaceWith(legacyHolder);legacyHolder.append(content)}container.prepend(view);draw();if((market==='KR'||market==='MIX')&&category==='theme'&&!data().length&&!loading&&ctx.publicConnected?.()&&!themeDayCache())void reload();if(!themeDayCache())void loadAnalytics();const checkMarket=()=>{if(!active)return;moversPanel?.draw();const next=defaultMarketAt();if(!manualMarket&&next!==market){supersedeAnalytics();market=next;draw();if(market==='KR'&&!data().length&&ctxRef?.publicConnected?.())void reload();scheduleAnalytics()}marketTimer=setTimeout(checkMarket,60000-Date.now()%60000+5)};marketTimer=setTimeout(checkMarket,60000-Date.now()%60000+5)}
  async function resumeSwing(){
   if(!active||mode!=='swing'||detailSelection!==null||!ctxRef?.publicConnected?.())return;
   const p=root.MYInvestDataFreshnessPolicyV1;
@@ -1746,7 +1785,7 @@ function create(){
    if(themeDayCache()){await reload({force:!!force,resume:false});return}
    await legacy.refresh(ctx,force);
    if(active){draw();void loadAnalytics(force)}
-  },unmount:()=>{active=false;disposeMovers?.();disposeMovers=null;mapIndustryProof.clear();headerView=overviewView=null;if(savedIndustryDay){industryRows=[];industryReceived=null;industryRead=null}savedIndustryDay=savedThemeDay=null;detailController?.abort();detailController=null;supersedeAnalytics();if(marketTimer!==null){clearTimeout(marketTimer);marketTimer=null}manualMarket=false;analysisVersion++;detailVersion++;analysisBusy=false;root.removeEventListener?.('myinvest:theme-preview',previewReady);root.removeEventListener?.('pageshow',resumeKrDay);document.removeEventListener?.('visibilitychange',resumeKrDay);unsubscribe?.();unsubscribe=null;ctxRef=null;view?.remove();legacy.unmount();legacyHolder?.remove();legacyHolder=null},getStatus:()=>({status:active?'ready':'unmounted',market,period,mode,category})};
+  },unmount:()=>{active=false;moversPanel?.dispose();moversPanel=null;mapIndustryProof.clear();headerView=overviewView=null;if(savedIndustryDay){industryRows=[];industryReceived=null;industryRead=null}savedIndustryDay=savedThemeDay=null;detailController?.abort();detailController=null;supersedeAnalytics();if(marketTimer!==null){clearTimeout(marketTimer);marketTimer=null}manualMarket=false;analysisVersion++;detailVersion++;analysisBusy=false;root.removeEventListener?.('myinvest:theme-preview',previewReady);root.removeEventListener?.('pageshow',resumeKrDay);document.removeEventListener?.('visibilitychange',resumeKrDay);unsubscribe?.();unsubscribe=null;ctxRef=null;view?.remove();legacy.unmount();legacyHolder?.remove();legacyHolder=null},getStatus:()=>({status:active?'ready':'unmounted',market,period,mode,category})};
 }
 DashboardPages.register('sectors',create);
 root.MYInvestSectorWarm=Object.freeze({

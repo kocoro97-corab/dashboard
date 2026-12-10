@@ -1,0 +1,246 @@
+/* Host adapter only. No routes, network, scheduler, store or authority by default.
+   Compose with the existing entitled batch, listing master and metered atomic storage. */
+const SOURCES=new Set(['NH','NAVER','DAUM','YAHOO']);
+const MK={KR:{venues:['KOSPI','KOSDAQ'],currency:'KRW',zone:'Asia/Seoul'},
+ US:{venues:['NYSE','NASDAQ','NYSE_AMERICAN'],currency:'USD',zone:'America/New_York'}};
+const TYPES=new Set(['stock','etf','leveraged','inverse','unknown']);
+const PHASES=new Set(['regular','afterhours','preopen','closed','holiday']);
+const MAX=30000, MAX_PAYLOAD=12*1024*1024, encoder=new TextEncoder();
+const bytes=s=>encoder.encode(s).byteLength;
+const stamp=n=>Number.isSafeInteger(n)&&n>0&&n<8640000000000000;
+const day=s=>typeof s==='string'&&/^\d{4}-\d\d-\d\d$/.test(s);
+const rev=s=>typeof s==='string'&&/^[a-zA-Z0-9:_-]{1,96}$/.test(s);
+const hashText=s=>typeof s==='string'&&/^[0-9a-f]{64}$/.test(s);
+const text=(s,n)=>typeof s==='string'?s.trim().slice(0,n):'';
+const numeric=(n,min=-Infinity)=>typeof n==='number'&&Number.isFinite(n)&&n>=min?n:null;
+const freeze=x=>Object.freeze(x);
+const isMarket=m=>Object.hasOwn(MK,m);
+const name=(m,s)=>typeof s==='string'&&(m==='KR'?/^[0-9][0-9A-Z]{5}$/.test(s):/^[A-Z][A-Z0-9]{0,9}(?:[.-][A-Z0-9]{1,5})?$/.test(s));
+const fmt=Object.fromEntries(Object.entries(MK).map(([m,o])=>[m,new Intl.DateTimeFormat('en-CA',
+ {timeZone:o.zone,year:'numeric',month:'2-digit',day:'2-digit'})]));
+const local=(market,t)=>{const a=fmt[market].formatToParts(t),v=k=>a.find(p=>p.type===k)?.value;return v('year')+'-'+v('month')+'-'+v('day')};
+const result=status=>freeze({status});
+const laneOf=x=>JSON.stringify([x.market,x.source,x.session,x.tradingDay]);
+const requestKey=x=>JSON.stringify([x.market,x.source,x.session,x.tradingDay,x.final]);
+const requestShape=x=>!!x&&isMarket(x.market)&&SOURCES.has(x.source)&&
+ ['regular','afterhours'].includes(x.session)&&day(x.tradingDay)&&typeof x.final==='boolean'&&(!x.final||x.session==='regular');
+const secureKey=(x,owner)=>JSON.stringify(['sector-movers-v1',owner,x.market,x.source,x.tradingDay,'regular']);
+const equalArray=(a,b)=>a.length===b.length&&a.every((x,i)=>x===b[i]);
+const orderRows=(a,b)=>a.symbol<b.symbol?-1:a.symbol>b.symbol?1:0;
+const hex=async s=>Array.from(new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256',encoder.encode(s))),x=>x.toString(16).padStart(2,'0')).join('');
+function proofFor({clock,authority},x,at){
+ let policy,calendar;
+ try{policy=authority(x,at);calendar=clock(x.market,at)}catch{return null}
+ if(!policy||!rev(policy.binding)||!rev(policy.generation)||!stamp(policy.displayUntil)||at>=policy.displayUntil||
+  !calendar||!PHASES.has(calendar.state)||!stamp(at)||(calendar.nextTransitionAt!=null&&
+   (!stamp(calendar.nextTransitionAt)||calendar.nextTransitionAt<=at)))return null;
+ const same=x.final?calendar.latestCompletedDay===x.tradingDay:
+  calendar.activeTradingDay===x.tradingDay&&calendar.state===x.session;
+ if(!same)return null;
+ return {policy,calendar};
+}
+function rowFor(market,row,resolve,observedAt){
+ if(!row||!name(market,row.symbol)||!MK[market].venues.includes(row.venue)||
+  row.currency!==MK[market].currency||!stamp(row.observedAt)||row.observedAt>observedAt||local(market,row.observedAt)!==local(market,observedAt))return null;
+ let master;
+ try{master=resolve({market,venue:row.venue,symbol:row.symbol})}catch{return null}
+ if(!master||master.verified!==true||master.market!==market||master.venue!==row.venue||
+  master.symbol!==row.symbol||master.currency!==row.currency||!text(master.name,96))return null;
+ return freeze({symbol:row.symbol,venue:row.venue,currency:row.currency,identityVerified:true,
+  type:TYPES.has(master.type)?master.type:'unknown',name:text(master.name,96),observedAt:row.observedAt,
+  price:numeric(row.price,Number.MIN_VALUE),change:numeric(row.change,-100),volume:numeric(row.volume,0),turnover:numeric(row.turnover,0),
+  relativeVolume:numeric(row.relativeVolume,0),industry:text(master.industry,96),
+  themes:freeze(Array.isArray(master.themes)?[...new Set(master.themes.slice(0,5).map(s=>text(s,64)).filter(Boolean))]:[])});
+}
+function sanitizeCoverage(c,market){
+ if(!c||!['census','ranked-prefix','partial'].includes(c.kind)||!Array.isArray(c.venues)||!c.venues.length||
+  new Set(c.venues).size!==c.venues.length||!c.venues.every(v=>MK[market].venues.includes(v)))return null;
+ if(c.kind==='census'&&(!Number.isSafeInteger(c.universeSize)||c.universeSize<1||c.universeSize>MAX))return null;
+ return freeze({kind:c.kind,venues:freeze(c.venues.slice().sort()),universeSize:c.kind==='census'?c.universeSize:null});
+}
+function normalized(x,b,prior,resolve,at){
+ if(!b||!requestShape(b)||laneOf(x)!==laneOf(b)||b.final!==x.final||!rev(b.revision)||!stamp(b.observedAt)||
+  !stamp(b.receivedAt)||!stamp(b.validUntil)||b.validUntil<=at||b.observedAt>b.receivedAt||b.receivedAt>at||local(x.market,b.observedAt)!==x.tradingDay||
+  (b.final&&!rev(b.finalReceipt))||!Array.isArray(b.rows)||b.rows.length>MAX||!['replace','delta'].includes(b.kind))return null;
+ const coverage=sanitizeCoverage(b.coverage,x.market);
+ if(!coverage)return null;
+ const rvolBasis=b.rvolBasis===(b.final?'closed-vs-20d':'same-slot-vs-20d')?b.rvolBasis:null;
+ const delayMinutes=numeric(b.delayMinutes,0);
+ if(prior&&(b.observedAt<prior.observedAt||b.receivedAt<prior.receivedAt))return null;
+ const next=new Map(),seen=new Set(),removed=new Set();
+ if(b.kind==='delta'){
+  // Never cross snapshot identity; a gap asks the caller for a full batch.
+  if(b.final||!prior||prior.final||b.baseRevision!==prior.revision||b.revision===prior.revision||
+   !equalArray(coverage.venues,prior.coverage.venues)||rvolBasis!==prior.rvolBasis||
+   !Array.isArray(b.removed)||b.removed.length>MAX)return null;
+  for(const r of prior.rows)next.set(r.symbol,r);
+  for(const key of b.removed){
+   if(!name(b.market,key)||removed.has(key)||!next.has(key))return null;
+   removed.add(key);next.delete(key);
+  }
+ }
+ for(const raw of b.rows){
+  const r=rowFor(x.market,raw,resolve,b.observedAt);
+  if(!r||!coverage.venues.includes(r.venue)||seen.has(r.symbol)||removed.has(r.symbol))return null;
+  const before=next.get(r.symbol);
+  if(before&&(r.observedAt<before.observedAt||r.venue!==before.venue))return null;
+  seen.add(r.symbol);next.set(r.symbol,r);
+ }
+ if(next.size>MAX)return null;
+ const full=coverage.kind==='census'&&next.size===coverage.universeSize&&
+  (b.kind==='replace'||prior.coverage.kind==='census')&&next.size>0;
+ return freeze({market:x.market,source:x.source,session:x.session,tradingDay:x.tradingDay,
+  final:b.final,finalReceipt:b.final?b.finalReceipt:null,revision:b.revision,observedAt:b.observedAt,receivedAt:b.receivedAt,validUntil:b.validUntil,rvolBasis,delayMinutes,
+  coverage:full||coverage.kind!=='census'?coverage:freeze({...coverage,kind:'partial',universeSize:null}),
+  rows:freeze([...next.values()].sort(orderRows))});
+}
+const identity=(a,b)=>a&&b&&a.policy.binding===b.policy.binding&&a.policy.generation===b.policy.generation;
+const cleanRequest=x=>freeze({market:x.market,source:x.source,session:x.session,tradingDay:x.tradingDay,final:x.final});
+export function createSectorMarketMoversHost({authority,clock,resolveInstrument,readBatch,store,verifyFinal,
+ now=Date.now,sha256=hex,onChange=()=>{}}={}){
+ if(![authority,clock,resolveInstrument,now,sha256].every(fn=>typeof fn==='function'))throw new TypeError('MOVERS_TRUSTED_PORTS_REQUIRED');
+ const policies={authority,clock},working=new Map(),jobs=new Map(),finalJobs=new Map(),views=new Map();
+ let epoch=0;
+ const auth=x=>proofFor(policies,x,now());
+ const limit=Number.isSafeInteger(store?.maxBytes)&&store.maxBytes>0&&store.maxBytes<=MAX_PAYLOAD?store.maxBytes:0;
+ const bounded=payload=>typeof payload==='string'&&limit>0&&payload.length<=limit&&bytes(payload)<=limit;
+ function changed(market){views.delete(market);try{onChange(market)}catch{}}
+ function publish(x,s,gate,saved=false,stableKey=null){
+  const key=requestKey(x);
+  working.set(key,{request:x,snapshot:s,gate,saved,stableKey});
+  while(working.size>16)working.delete(working.keys().next().value);
+  changed(x.market);
+ }
+ function choose(market){
+  const list=[];
+  for(const e of working.values()){
+   if(e.request.market!==market)continue;
+   const gate=auth(e.request);
+   if(!identity(gate,e.gate)||gate.policy.display!==true||now()>=e.snapshot.validUntil)continue;
+   list.push({e,gate});
+  }
+  return list.sort((a,b)=>Number(a.e.snapshot.final)-Number(b.e.snapshot.final)||
+   b.e.snapshot.observedAt-a.e.snapshot.observedAt)[0];
+ }
+ function peek(market){
+  if(!isMarket(market))return null;
+  const selected=choose(market);if(!selected){views.delete(market);return null}
+  const {e,gate}=selected,p=gate.policy,c=gate.calendar,old=views.get(market);
+  const displayUntil=Math.min(p.displayUntil,e.snapshot.validUntil,stamp(c.nextTransitionAt)&&c.nextTransitionAt>now()?c.nextTransitionAt:Infinity);
+  const key=JSON.stringify([displayUntil,c.state,c.activeTradingDay,c.latestCompletedDay]);
+  if(old?.entry===e&&old.key===key)return old.value;
+  const value=freeze({proof:freeze({market,displayAuthorized:true,displayUntil,state:c.state,
+   activeTradingDay:c.activeTradingDay,latestCompletedDay:c.latestCompletedDay}),
+   snapshot:e.saved?freeze({...e.snapshot,saved:true}):e.snapshot});
+  views.set(market,{entry:e,key,value});return value;
+ }
+ function clear(){epoch++;working.clear();views.clear();jobs.clear();finalJobs.clear();for(const m of Object.keys(MK))changed(m)}
+ function accept(rawRequest,b,{generation=epoch,started=null}={}){
+  if(!requestShape(rawRequest))return result('invalid-request');
+  const x=cleanRequest(rawRequest),gate=auth(x);
+  if(generation!==epoch||gate?.policy.read!==true||gate.policy.display!==true||started&&!identity(gate,started))return result('denied');
+  if(x.final&&!(typeof verifyFinal==='function'&&safeFinal(x,b)))return result('unconfirmed-final');
+  const old=working.get(requestKey(x)),live=working.get(requestKey({...x,final:false}));
+  const entry=identity(gate,old?.gate)?old:null;
+  const prior=entry?.snapshot??(identity(gate,live?.gate)?live.snapshot:null);
+  if(b?.kind==='unchanged'){
+   return result(!x.final&&requestShape(b)&&laneOf(x)===laneOf(b)&&!b.final&&
+    entry&&entry.snapshot.revision===b.revision&&now()<entry.snapshot.validUntil?'unchanged':'full-batch-required');
+  }
+  const parsed=normalized(x,b,prior,resolveInstrument,now());
+  if(!parsed)return result(b?.kind==='delta'?'full-batch-required':'invalid-batch');
+  if(entry?.snapshot.revision===parsed.revision){
+   return result(JSON.stringify(entry.snapshot)===JSON.stringify(parsed)?'unchanged':'revision-conflict');
+  }
+  const lastGate=auth(x);
+  if(generation!==epoch||!identity(lastGate,gate)||lastGate.policy.read!==true||lastGate.policy.display!==true)return result('denied');
+  publish(x,parsed,lastGate);
+  return result('accepted');
+ }
+ function safeFinal(x,b){try{return verifyFinal(x,b)===true}catch{return false}}
+ async function refresh(rawRequest,{full=false}={}){
+  if(!requestShape(rawRequest))return result('invalid-request');
+  const x=cleanRequest(rawRequest),gate=auth(x),generation=epoch;
+  if(gate?.policy.read!==true||gate.policy.display!==true||typeof readBatch!=='function')return result('denied');
+  const key=requestKey(x),active=jobs.get(key);
+  if(active&&identity(gate,active.gate))return active.promise;
+  const old=working.get(key);
+  const since=identity(gate,old?.gate)?old.snapshot.revision:null;
+  const job={gate,promise:null};
+  job.promise=Promise.resolve().then(async()=>{
+   if(x.final&&gate.policy.readSaved===true&&limit>0&&typeof store?.readFinal==='function'){
+    const saved=await restoreFinal(x);
+    if(!['missing','expired'].includes(saved.status))return saved;
+   }
+   const before=auth(x);
+   if(generation!==epoch||!identity(gate,before)||before.policy.read!==true||before.policy.display!==true)return result('denied');
+   try{
+    const batch=await readBatch(x,{since:x.final||full?null:since});
+    return accept(x,batch,{generation,started:gate});
+   }catch{return result('unavailable')}
+  }).finally(()=>{if(jobs.get(key)===job)jobs.delete(key)});
+  jobs.set(key,job);return job.promise;
+ }
+ function finalOperation(name,raw,fn){
+  if(!requestShape(raw)||!raw.final)return Promise.resolve(result('invalid-request'));
+  const x=cleanRequest(raw),gate=auth(x);
+  if(!gate)return Promise.resolve(result('denied'));
+  const k=JSON.stringify([name,requestKey(x),gate.policy.binding,gate.policy.generation]);
+  if(finalJobs.has(k))return finalJobs.get(k);
+  const job=fn(x).finally(()=>{if(finalJobs.get(k)===job)finalJobs.delete(k)});
+  finalJobs.set(k,job);return job;
+ }
+ const saveFinal=x=>finalOperation('save',x,saveFinalOnce);
+ const restoreFinal=x=>finalOperation('restore',x,restoreFinalOnce);
+ async function saveFinalOnce(rawRequest){
+  if(!requestShape(rawRequest)||!rawRequest.final)return result('invalid-request');
+  const x=cleanRequest(rawRequest),gate=auth(x),generation=epoch,key=requestKey(x),entry=working.get(key);
+  if(gate?.policy.saveFinal!==true||!identity(gate,entry?.gate)||typeof store?.commitFinal!=='function'||!limit)return result('denied');
+  if(entry.stableKey)return result('already-stored');
+  const stillAuthorized=()=>{const latest=auth(x);return generation===epoch&&working.get(key)===entry&&
+   identity(latest,gate)&&latest.policy.saveFinal===true&&latest.policy.display===true&&now()<entry.snapshot.validUntil};
+  try{
+   const payload=JSON.stringify(entry.snapshot);
+   if(!bounded(payload))return result('storage-budget-exceeded');
+   const digest=await sha256(payload);
+   if(!hashText(digest)||!stillAuthorized())return result('denied');
+   const storeKey=secureKey(x,gate.policy.binding);
+   const receipt=await store.commitFinal(freeze({key:storeKey,sha256:digest,payload,
+    revision:entry.snapshot.revision,observedAt:entry.snapshot.observedAt}),{authorize:stillAuthorized});
+   if(!stillAuthorized())return result('unconfirmed');
+   if(!['stored','reused'].includes(receipt?.status)||receipt.key!==storeKey||receipt.sha256!==digest||
+    receipt.revision!==entry.snapshot.revision||!stamp(receipt.storedAt)||receipt.storedAt<entry.snapshot.receivedAt||
+    receipt.storedAt>now())return result('unconfirmed');
+   entry.stableKey=storeKey;return freeze({status:receipt.status,sha256:digest,revision:receipt.revision,storedAt:receipt.storedAt});
+  }catch{return result('unavailable')}
+ }
+ async function restoreFinalOnce(rawRequest){
+  if(!requestShape(rawRequest)||!rawRequest.final)return result('invalid-request');
+  const x=cleanRequest(rawRequest),gate=auth(x),generation=epoch,key=requestKey(x),start=working.get(key);
+  if(gate?.policy.readSaved!==true||gate.policy.display!==true||typeof store?.readFinal!=='function'||!limit)return result('denied');
+  if(identity(gate,start?.gate)&&now()<start.snapshot.validUntil)return result('already-available');
+  const storeKey=secureKey(x,gate.policy.binding),stillAuthorized=()=>{const latest=auth(x);
+   return generation===epoch&&working.get(key)===start&&identity(latest,gate)&&
+    latest.policy.readSaved===true&&latest.policy.display===true};
+  try{
+   const r=await store.readFinal(storeKey);
+   if(!r)return result('missing');
+   if(!stillAuthorized())return result('denied');
+   if(r.key!==storeKey||!bounded(r.payload)||!hashText(r.sha256)||
+    await sha256(r.payload)!==r.sha256)return result('integrity-failed');
+   if(!stillAuthorized())return result('denied');
+   const raw=JSON.parse(r.payload),at=now();
+   if(!requestShape(raw)||!raw.final||laneOf(raw)!==laneOf(x)||r.revision!==raw.revision||
+    !stamp(raw.receivedAt)||!stamp(raw.validUntil)||!stamp(r.storedAt)||r.storedAt<raw.receivedAt||
+    r.storedAt>at||!safeFinal(x,raw))return result('integrity-failed');
+   if(raw.validUntil<=at)return result('expired');
+   const snapshot=normalized(x,{...raw,kind:'replace'},null,resolveInstrument,at);
+   const current=auth(x);
+   if(!snapshot)return result('integrity-failed');
+   if(generation!==epoch||working.get(key)!==start||!identity(current,gate)||
+    current.policy.readSaved!==true||current.policy.display!==true)return result('denied');
+   publish(x,snapshot,current,true,storeKey);return result('restored');
+  }catch{return result('unavailable')}
+ }
+ return freeze({peek,clear,accept,refresh,saveFinal,restoreFinal});
+}
