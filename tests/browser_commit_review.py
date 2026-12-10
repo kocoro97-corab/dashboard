@@ -100,7 +100,11 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as pw:
    for mode in ['wrong-symbol','wrong-currency','missing-currency','missing-meta','missing-close','missing-time']:
     case('STOCK_REJECT_'+mode.upper().replace('-','_'),lambda m=mode:rejected('035720',m))
    case('STOCK_UNHELD_DOMESTIC_USD_REJECTED',lambda:rejected('005930','wrong-currency'))
-   def valid_foreign():search('TEST','valid');assert stock_heading(page,'TEST').count()==1;assert '차트 마지막 종가 기준' in page.locator('.sva details.sva-alert').filter(has_text='내 보유종목 · 계좌별 매입단가 분석').inner_text()
+   def valid_foreign():
+    search('TEST','valid');assert stock_heading(page,'TEST').count()==1
+    page.get_by_text('계좌별 보유현황 및 매입단가 분석',exact=True).click()
+    detail=page.locator('.sva details.sva-alert').filter(has=page.get_by_role('heading',name='내 보유종목 · 계좌별 매입단가 분석',exact=True))
+    assert '차트 마지막 종가 기준' in detail.inner_text(),detail.inner_text()
    case('STOCK_FOREIGN_MATCHED_CURRENCY',valid_foreign)
    case('STOCK_FUTURE_TIMESTAMPS_REJECTED',lambda:rejected('GOOG','future'))
    if args.extended:
