@@ -26,6 +26,40 @@ function plan({capital,riskPct,entry,stop,target,allocation}){
   return {error:'수량을 안전하게 계산할 수 없습니다. 입력 규모를 확인하세요.'};
  return {risk,perShare,units,invested,loss,gain,rr,breakEven:null,unitByRisk:Number(riskUnits),unitByCapital:Number(capitalUnits)};
 }
+// Pure presentation: only existing scenario prices, never live prices or another fetch.
+function priceBand({stop,entry,target1,target2}={},currency){
+ const prices=[stop,entry,target1,target2];
+ if(!['KRW','USD'].includes(currency)||!prices.every(n=>Number.isFinite(n)&&n>0)||!(stop<entry&&entry<target1&&target1<target2))return null;
+ const spans=[entry-stop,target1-entry,target2-target1],total=target2-stop,risk=spans[0];
+ const rows=prices.map((price,i)=>({label:['손절','조건 진입','1차 목표','2차 목표'][i],price,pct:(price-entry)/entry*100,r:(price-entry)/risk}));
+ const widths=spans.map(n=>n/total*100);
+ if(![...widths,...rows.flatMap(r=>[r.pct,r.r])].every(Number.isFinite)||widths.some(n=>n<=0))return null;
+ return {currency,rows,widths};
+}
+function drawPriceBand(scenario,currency){
+ const model=priceBand(scenario,currency);if(!model)return null;
+ const section=make('section',undefined,'str4-price-band');
+ section.dataset.module='strategy-price-band-v1';
+ section.setAttribute('aria-label','조건부 가격 구간');
+ section.append(make('strong','조건부 가격 구간 · '+currency));
+ const strip=make('div',undefined,'str4-price-strip');strip.setAttribute('aria-hidden','true');
+ for(let i=0;i<3;i++){
+  const segment=make('span',undefined,'str4-price-segment str4-price-segment-'+i);
+  segment.setAttribute('style','flex:0 0 '+model.widths[i]+'%');
+  strip.append(segment);
+ }
+ section.append(strip);
+ const table=make('table',undefined,'str4-price-table'),thead=make('thead'),header=make('tr');
+ for(const label of ['가격 구간','가격','진입 대비','R']){const th=make('th',label);th.setAttribute('scope','col');header.append(th)}
+ thead.append(header);table.append(thead);const tbody=make('tbody');
+ const signed=(n,d)=>n===0?'0':(n>0?'+':'−')+(Math.abs(n)<Math.pow(10,-d)?'<'+Math.pow(10,-d).toFixed(d):Math.abs(n).toFixed(d));
+ for(const row of model.rows){
+  const tr=make('tr'),th=make('th',row.label);th.setAttribute('scope','row');
+  tr.append(th,make('td',row.price.toLocaleString('ko-KR',{maximumSignificantDigits:16})),make('td',signed(row.pct,2)+'%'),make('td',signed(row.r,2)+'R'));tbody.append(tr);
+ }
+ table.append(tbody);section.append(table,make('p','구간 길이는 가격 차이에 비례합니다. 목표는 조건부 시나리오이며 실제 시세·예측·주문가격이 아닙니다. 1R은 진입가와 손절가 차이입니다.','str4-muted'));
+ return section;
+}
 function create(){
  const legacy=DashboardPages.legacy({ids:['strategySection'],intro:'기존 규칙 기반 시장 시나리오 · 실제 주문 없음',refresh(){generateScenario()}});
  let view,head,output,holdingPanel,conditional,selector=null,unsubscribe=null,requestVersion=0,latestData=null,lastSelectionKey='',inputs={},mode='swing',active=false,ctxRef=null,earningsRedraw=()=>{};
@@ -125,7 +159,7 @@ function create(){
  if(lastConditional===key)return;
  lastConditional=key;conditional.replaceChildren();conditional.append(make('h3',(owned.length?'기존 보유종목 관리':'신규 투자 후보 관찰')+' · '+name),make('p','주도 산업·테마 → 종목 → 전략: '+path.label+' · '+(path.track==='holding'?'보유종목 경로':'신규 후보 경로 (실제 미보유 확정 아님)'), 'str4-muted'),make('p','근거: '+(path.checks.join(' · ')||'검증된 상대강도 없음'),'str4-muted'),make('p','추가 검증: '+(path.warnings.join(' · ')||'연결된 데이터 범위에서 추가 확인 항목 없음'),'str4-muted'),make('p','관측 종가 '+fmt(data.metrics.last)+' '+data.currency+' · 직전 봉 대비 '+fmt(data.metrics.change)+'%'),make('p','현재 판단: '+judgment.label+' · '+judgment.basis),make('p','유리: '+(judgment.favorable.join(' · ')||'확인 자료 없음')),make('p','불리: '+(judgment.unfavorable.join(' · ')||'확인 자료 없음')),make('p','변경 조건: '+judgment.changes.join(' · ')),make('p','출처 '+data.source+' · 기준 '+new Date(data.observedAt).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+' KST · 수신 '+new Date(data.receivedAt).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'}),'str4-muted'));
  if(!cases.length)conditional.append(make('p',selection.mode==='day'?'일봉만 수신: 실시간 단타 진입·손절·목표 신호는 생성하지 않습니다. 분봉·호가·체결 수신 필요.':'자료 부족: 유효한 조건부 진입·손절 구간을 만들 수 없습니다.','str4-muted'));
- for(const scenario of cases){const card=make('section',undefined,'str4-field');card.append(make('strong',scenario.name),make('p',scenario.condition),make('p','조건 진입 '+fmt(scenario.entry)+' · 손절 '+fmt(scenario.stop)+' · 1차 목표 '+fmt(scenario.target1)+' · 2차 목표 '+fmt(scenario.target2)+' '+data.currency),make('p','무효 조건: '+scenario.invalid),make('p',scenario.basis,'str4-muted'));card.append(button('이 조건값으로 위험한도 계산',()=>{if(!active||latestData!==data||signature(readSelection())!==signature(selection))return;if(!fresh(data,readSelection())){invalidateExpired();return}fillProposal({entry:scenario.entry,stop:scenario.stop,target:scenario.target2})}));conditional.append(card)}
+ for(const scenario of cases){const card=make('section',undefined,'str4-field');card.append(make('strong',scenario.name),make('p',scenario.condition),make('p','조건 진입 '+fmt(scenario.entry)+' · 손절 '+fmt(scenario.stop)+' · 1차 목표 '+fmt(scenario.target1)+' · 2차 목표 '+fmt(scenario.target2)+' '+data.currency),make('p','무효 조건: '+scenario.invalid),make('p',scenario.basis,'str4-muted'));const band=drawPriceBand(scenario,data.currency);if(band)card.append(band);card.append(button('이 조건값으로 위험한도 계산',()=>{if(!active||latestData!==data||signature(readSelection())!==signature(selection))return;if(!fresh(data,readSelection())){invalidateExpired();return}fillProposal({entry:scenario.entry,stop:scenario.stop,target:scenario.target2})}));conditional.append(card)}
  if(owned.length)conditional.append(make('p','보유 관리: 각 계좌 평단을 유지합니다. 추세 유지 시 보유 조건 관찰, 지지 이탈 시 비중 축소/손절 기준 재검토, 목표 도달 시 분할익절 검토. 추가매수·확대는 시장/테마·위험한도 확인 전 확정하지 않습니다.','str4-muted'));else conditional.append(make('p','보유 자료가 없거나 미조회일 수 있습니다. 후보 조건은 실제 매수 권유·주문이 아니며 자금유입·실적·뉴스 검증이 필요합니다.','str4-muted'));
  conditional.append(button('보유종목 관리 보기',()=>{root.location.hash='#/accounts/holdings'}));
  }
@@ -237,7 +271,7 @@ function create(){
    compareHost.replaceChildren(make('p','비교 계산기 연결 실패 · 기존 투자전략 기능은 계속 사용할 수 있습니다.','str4-muted'));
   }
  }
- function mount(container,ctx){const epoch=++viewEpoch;lastHolding=lastConditional=null;active=true;ctxRef=ctx;view=make('section',undefined,'str4');const style=make('style');style.textContent=css+'.str4-compare-disclosure{margin-top:14px;border:1px solid #465775;border-radius:10px;padding:10px;background:#112039;min-width:0}.str4-compare-disclosure>summary{font-size:14px;font-weight:700;cursor:pointer;padding:6px;min-height:32px}.str4-compare-disclosure[open]>summary{margin-bottom:12px}.str4-compare-host{min-width:0;max-width:100%}';view.append(style,make('h2','단타·스윙 투자전략 V2'),make('p','검증된 일봉의 조건부 시나리오와 직접 입력한 매매계획의 위험한도를 구분합니다.','str4-muted'));const performanceLink=make('a','과거 전략 성과 보기','strategy-performance-link');performanceLink.href='#/performance';const coachLink=make('a','MY AI 투자코치','strategy-performance-link');coachLink.href='#/coach';view.append(performanceLink,coachLink);const briefingHost=make('div');briefingHost.dataset.strategyBlock='private-original';view.append(briefingHost);strategyBriefing=(root.MYInvestPrivateBriefingHost||root.MYInvestPrivateOriginalBriefing)?.mount(briefingHost)||null;root.addEventListener?.('myinvest-private-briefing-capability',refreshBriefing);const earningsPanel=make('section',undefined,'str4-output');
+ function mount(container,ctx){const epoch=++viewEpoch;lastHolding=lastConditional=null;active=true;ctxRef=ctx;view=make('section',undefined,'str4');const style=make('style');style.textContent=css+'.str4-price-band{min-width:0;padding:8px 0}.str4-price-strip{display:flex;overflow:hidden;height:12px;border-radius:4px;background:#52637c;margin:8px 0}.str4-price-segment-0{background:#dc7279}.str4-price-segment-1{background:#74c7a0}.str4-price-segment-2{background:#369b80}.str4-price-table{width:100%;table-layout:fixed;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}.str4-price-table th,.str4-price-table td{padding:4px 2px;text-align:right;overflow-wrap:anywhere}.str4-price-table th:first-child{text-align:left}.str4-price-table thead{color:#b6c5d9}.str4-compare-disclosure{margin-top:14px;border:1px solid #465775;border-radius:10px;padding:10px;background:#112039;min-width:0}.str4-compare-disclosure>summary{font-size:14px;font-weight:700;cursor:pointer;padding:6px;min-height:32px}.str4-compare-disclosure[open]>summary{margin-bottom:12px}.str4-compare-host{min-width:0;max-width:100%}';view.append(style,make('h2','단타·스윙 투자전략 V2'),make('p','검증된 일봉의 조건부 시나리오와 직접 입력한 매매계획의 위험한도를 구분합니다.','str4-muted'));const performanceLink=make('a','과거 전략 성과 보기','strategy-performance-link');performanceLink.href='#/performance';const coachLink=make('a','MY AI 투자코치','strategy-performance-link');coachLink.href='#/coach';view.append(performanceLink,coachLink);const briefingHost=make('div');briefingHost.dataset.strategyBlock='private-original';view.append(briefingHost);strategyBriefing=(root.MYInvestPrivateBriefingHost||root.MYInvestPrivateOriginalBriefing)?.mount(briefingHost)||null;root.addEventListener?.('myinvest-private-briefing-capability',refreshBriefing);const earningsPanel=make('section',undefined,'str4-output');
   root.addEventListener?.('myinvest:analysis-scope-cleared',onScopeClear);
   root.addEventListener?.('myinvest:krx-close-reference',onKrxCloseReference);
 earningsPanel.setAttribute('aria-label','보유·관심종목 실적 발표 위험 점검');view.append(earningsPanel);
@@ -358,5 +392,5 @@ head=make('div',undefined,'str4-nav');view.append(head);renderHeader();selector=
  },refresh:async(ctx,force)=>{const epoch=viewEpoch;if(force===true)void strategyBriefing?.refresh();else refreshBriefing();await legacy.refresh(ctx,force);if(!active||epoch!==viewEpoch)return;renderHeader();renderHolding();return loadStrategy(force)},unmount(){active=false;root.removeEventListener?.('myinvest:analysis-scope-cleared',onScopeClear);root.removeEventListener?.('myinvest:krx-close-reference',onKrxCloseReference);analysisController?.abort();analysisController=null;latestSignature=null;root.removeEventListener?.('myinvest-private-briefing-capability',refreshBriefing);strategyBriefing?.destroy();strategyBriefing=null;cancelExpiry();expiredSignature=null;proposed.clear();viewEpoch++;activeAnalysis=null;lastHolding=lastConditional=null;requestVersion++;latestData=null;readinessPanel?.destroy?.();readinessPanel=null;compareDisclosure?.removeEventListener('toggle',toggleComparison);cleanupComparison();compareDisclosure=null;compareHost=null;selector?.destroy();selector=null;unsubscribe?.();unsubscribe=null;view?.remove();view=head=output=holdingPanel=conditional=ctxRef=null;inputs={};earningsRedraw=()=>{};legacy.unmount()},getStatus:()=>({status:active?'ready':'unmounted',mode})};
 }
 DashboardPages.register('strategy',create);
-root.MYInvestStrategyMath=Object.freeze({plan});
+root.MYInvestStrategyMath=Object.freeze({plan,priceBand});
 })(window);

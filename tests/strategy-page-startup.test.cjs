@@ -114,3 +114,25 @@ test('KRX close event updates only the Korean strategy benchmark context without
  x.page.unmount();x.event('myinvest:krx-close-reference');
  assert.equal(x.evaluated.length,2);
 });
+
+test('price band uses existing scenario only; price spans, returns and risk multiples agree',()=>{
+ const window={};vm.runInNewContext(source,{window,DashboardPages:{register(){}}});
+ const project=window.MYInvestStrategyMath.priceBand;
+ const result=project({stop:45000,entry:50000,target1:55000,target2:60000},'KRW');
+ assert.deepEqual(JSON.parse(JSON.stringify(result.rows.map(r=>[r.price,r.pct,r.r]))),[[45000,-10,-1],[50000,0,0],[55000,10,1],[60000,20,2]]);
+ assert.ok(result.widths.every(n=>Math.abs(n-100/3)<1e-10));
+ const asymmetric=project({stop:90,entry:100,target1:105,target2:130},'USD');
+ assert.deepEqual(JSON.parse(JSON.stringify(asymmetric.widths)),[25,12.5,62.5]);
+ for(const scenario of [{stop:100,entry:100,target1:110,target2:120},{stop:90,entry:100,target1:120,target2:110},{stop:90,entry:100,target1:NaN,target2:120},{stop:0,entry:100,target1:110,target2:120}])assert.equal(project(scenario,'KRW'),null);
+ assert.equal(project({stop:90,entry:100,target1:110,target2:120},'UNKNOWN'),null);
+});
+test('price band follows existing scenario lifecycle without another analysis request',async()=>{
+ const x=fixture(true);x.page.mount(x.view,x.ctx);
+ const run=x.page.refresh(x.ctx);await tick();x.finish('AAPL');await run;
+ const bands=()=>walk(x.view).filter(el=>el.dataset.module==='strategy-price-band-v1');
+ assert.equal(bands().length,1);assert.equal(x.requests.length,1);assert.equal(x.evaluated.length,1);
+ assert.ok(walk(bands()[0]).some(el=>el.textContent==='+4.00R'));
+ x.emit();assert.equal(bands().length,1);assert.equal(x.requests.length,1);
+ x.advance(300000);[...x.timers.values()][0]();assert.equal(bands().length,0);assert.equal(x.requests.length,1);
+ x.page.unmount();
+});
