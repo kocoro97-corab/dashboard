@@ -218,7 +218,11 @@
           }catch{if(session===LS('invest_session_token'))connection.textContent='합성 검증자료를 준비하지 못했습니다. 기존 자료는 변경하지 않았습니다.'}
         });loadTest.id='loadAccountTestData';actions.append(loadTest);diagnostic.append(node('h2','계좌 API 연결 진단'),actions,connection);view.append(diagnostic);
         const nav=node('nav',null,'account-nav');nav.setAttribute('aria-label','계좌관리 하위 메뉴');nav.dataset.shellControl='true';for(const [key,title] of tabs){const link=node('a',title);link.href='#/accounts/'+key;link.dataset.accountTab=key;nav.append(link)}
-        const progress=node('p','계좌 자료 연결 상태 확인 중…','mini');progress.id='accountFetchProgress';progress.setAttribute('role','status');view.append(nav,progress,node('div',null,'account-report'));attach('nhAccountSection');attach('externalAssetSection');
+        const progress=node('p','계좌 자료 연결 상태 확인 중…','mini');progress.id='accountFetchProgress';progress.setAttribute('role','status');const coachNav=node('section',null,'card');
+        coachNav.dataset.module='account-trade-review-link';
+        const coachLink=node('a','거래 패턴·실현손익·보유종목 투자코치');coachLink.href='#/coach';
+        coachNav.append(coachLink,note('체결내역 기반 투자코치와 현재 계좌 평가손익은 별개입니다. 검증된 거래원장과 기초잔고가 연결된 범위에서만 실현손익·매매 습관을 분석합니다.'));
+        view.append(nav,progress,coachNav,node('div',null,'account-report'));attach('nhAccountSection');attach('externalAssetSection');
       },
       refresh:async(ctx,force)=>{
         const progress=document.getElementById('accountFetchProgress');
