@@ -62,8 +62,9 @@ async def main():
       await check('INDUSTRY_BREADTH_RAW_AMOUNTS_ANALYSIS_LINK_AND_MOMENTUM',industries)
       async def briefing():
        await h.go('news');assert await h.page.locator('.nev5-brief').count()==1;assert await h.page.locator('.nev5-news-top #newsSection').count()==1
-       # Shared briefing precedes live news; manual history starts collapsed.
-       shared=await h.page.locator('.mifv1').bounding_box();news=await h.page.locator('[data-news-block=live-news]').bounding_box();assert news['y']>=shared['y']+shared['height']
+       # Private original block precedes live news; the legacy public file stays collapsed (0a374fb layout).
+       private=await h.page.locator('[data-news-block=private-original]').bounding_box();news=await h.page.locator('[data-news-block=live-news]').bounding_box();assert news['y']>=private['y']+private['height']
+       assert await h.page.locator('.nev5-legacy-public').get_attribute('open') is None;assert await h.page.locator('.nev5-legacy-public .mifv1').count()==1
        assert await h.page.locator('.nev5-management').get_attribute('open') is None
        await h.page.locator('.nev5-management > summary').click()
        scroll=await h.page.locator('.nev5-brief-scroll').bounding_box();assert (350<=scroll['height']<=480) if width==1440 else (220<=scroll['height']<=350)
