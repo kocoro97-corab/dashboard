@@ -529,7 +529,12 @@ async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,homeR
       return symbols.filter(id=>{
         if(id!=='^KS11'&&id!=='^KQ11')return true;
         decisions.delete(id);
-        return quoteRequest(id)==='revalidate';
+        const decision=quoteRequest(id);
+        // A verified, visible market close unblocks the NH lane on reload,
+        // even while slower unrelated public sources continue. It is not a
+        // live-price receipt and must not update Q, QT or completion counts.
+        if(reloadWait&&decision==='reuse-final'&&current()&&!gate?.signal.aborted)letNhStart();
+        return decision==='revalidate';
       });
     }:null;
     const publicJob=refreshPublicQuoteLanes(due,firstQuote,{restoreFinal,includeFlow:!resumeOnly&&!homeOnly&&(force||krState!=='closed'),forceFlow:force,signal:gate?.signal,isCurrent:current,homeRegion:homeOnly&&!resumeOnly?homeRegion:null,onPriorityStarted:early&&!reloadWait?startFutures:null});
