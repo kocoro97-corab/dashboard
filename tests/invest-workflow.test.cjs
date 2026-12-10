@@ -200,3 +200,24 @@ test('strategy judges the existing benchmark against authenticated same-day KRX 
  assert.equal(evaluate().benchmarkInput.origin,null);
  assert.equal(quote.p,105,'ordinary quote is never overwritten by saved correction');
 });
+
+test('shared decision context reads one account snapshot and keeps stock and path judgments aligned',()=>{
+ const {api}=setup(),d=data(),s={symbol:'AAPL',market:'US',mode:'swing'};
+ let reads=0,owned=true;
+ const ctx={snapshot(){reads++;return {details:owned?[{code:'AAPL',market:'overseas',currency:'USD',instrumentId:'US:XNAS:AAPL',quantity:2,avgPrice:90}]:[],result:{rows:owned?[{identity:true}]:[]}}}};
+ const first=api.decisionContext(d,s,ctx);
+ assert.equal(reads,1);assert.equal(first.owned.length,1);assert.equal(first.judgment.holdingCount,1);assert.equal(first.path.track,'holding');
+ owned=false;
+ const second=api.decisionContext(d,s,ctx);
+ assert.equal(reads,2);assert.equal(second.owned.length,0);assert.equal(second.judgment.holdingCount,0);assert.equal(second.path.track,'candidate_unconfirmed');
+ const third=api.decisionContext(d,{...s,mode:'day'},ctx);
+ assert.equal(reads,3);assert.equal(third.judgment.label,'판단 불가');
+});
+test('shared decision context never reuses another account session or a failed snapshot',()=>{
+ const {api}=setup(),d=data(),s={symbol:'AAPL',market:'US',mode:'swing'};
+ let calls=0;
+ const ctx={snapshot(){calls++;throw Error('unavailable')}};
+ const result=api.decisionContext(d,s,ctx);
+ assert.equal(calls,1);assert.equal(result.owned.length,0);assert.equal(result.judgment.holdingCount,0);assert.equal(result.path.track,'candidate_unconfirmed');
+ assert.equal(api.decisionContext(d,s,ctx).owned.length,0);assert.equal(calls,2);
+});
