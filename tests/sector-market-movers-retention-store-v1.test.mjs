@@ -34,6 +34,7 @@ function setup(testContext){
   resolveInstrument:x=>({...x,verified:true,currency:'KRW',name:'Fixture',type:'stock'}),
   readBatch:async()=>{reads++;return input},verifyFinal:(x,b)=>b.finalReceipt===input.finalReceipt,sha256:async s=>sha(s)};
  return {book:()=>createMoversRetentionStore(sqliteDb,options),
+  hostWithRead:(readBatch=ports.readBatch,sha256=ports.sha256)=>createSectorMarketMoversHost({...ports,readBatch,sha256,store:createMoversRetentionStore(sqliteDb,options)}),
   host:()=>createSectorMarketMoversHost({...ports,store:createMoversRetentionStore(sqliteDb,options)}),
   db:()=>sqliteDb,input,setNow:x=>{at=x},erase:()=>{eraseApproved=true},changeWindow:x=>{retainUntil=x},
   revokeWrite:()=>{allowedWrites=false},hook:fn=>{beforeAuthorize=fn},reads:()=>reads,
@@ -86,4 +87,37 @@ test('real SQLite: corrupt marker and denied write fail closed',async ctx=>{
  await t.db().transaction(tx=>tx.put(markerKey,{expiredAt:t0,seal:'wrong'}));
  assert.equal((await t.host().refresh(request)).status,'integrity-failed');
  assert.equal(t.reads(),1);
+});
+
+test('direct final accept and async refresh lose to a committed deletion; new final display honors retention',async ctx=>{
+ const t=setup(ctx);await save(t);
+ const oldCutoff=t0+10000;
+ const h=t.host();
+ const direct=await h.accept(request,{...t.input,validUntil:t0+30000});
+ assert.equal(direct.status,'accepted');
+ assert.equal(h.peek('KR').proof.displayUntil,oldCutoff);
+ let release,started;
+ const ready=new Promise(r=>{started=r}), wait=new Promise(r=>{release=r});
+ const active=t.hostWithRead(async()=>{started();await wait;return {...t.input,validUntil:t0+30000}});
+ const pending=active.refresh(request,{full:true});
+ await ready;
+ t.setNow(oldCutoff+1);t.erase();
+ assert.equal((await t.book().expireFinal(key)).status,'retention-expired');
+ t.changeWindow(t0+60000);release();
+ assert.equal((await pending).status,'retention-expired');
+ assert.equal((await h.accept(request,{...t.input,validUntil:t0+30000})).status,'retention-expired');
+ assert.equal(h.peek('KR'),null);
+ assert.equal(active.peek('KR'),null);
+});
+test('restore rechecks durable data after asynchronous digest; deletion wins even if a later policy allows longer retention',async ctx=>{
+ const t=setup(ctx);await save(t);
+ let release,seen;
+ const entered=new Promise(r=>{seen=r}), wait=new Promise(r=>{release=r});
+ const h=t.hostWithRead(undefined,async payload=>{seen();await wait;return sha(payload)});
+ const pending=h.restoreFinal(request);await entered;
+ t.setNow(t0+10001);t.erase();
+ assert.equal((await t.book().expireFinal(key)).status,'retention-expired');
+ t.changeWindow(t0+60000);release();
+ assert.ok(['denied','retention-expired','expired'].includes((await pending).status));
+ assert.equal(h.peek('KR'),null);
 });

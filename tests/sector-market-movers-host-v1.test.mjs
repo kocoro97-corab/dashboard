@@ -30,6 +30,7 @@ function setup(overrides={}){
    return {status:'stored',...record,storedAt};
   }},
   onChange:m=>events.push(m),...overrides};
+ if(ports.store?.readFinalState&&!ports.store.withFinalState)ports.store.withFinalState=async(key,o,fn)=>fn(await ports.store.readFinalState(key,o));
  return {host:createSectorMarketMoversHost(ports),ports,policy,events,disk,get reads(){return reads},get writes(){return writes},
   setTime:x=>{now=x},stage:x=>{stage=x},revoke:()=>{enabled=false},scope:()=>{binding='other-scope';generation='rev-2'}};
 }
@@ -109,7 +110,7 @@ test('prior-session display and post-digest write revocation block pending effec
  const wait=new Promise(r=>{release=r});
  const t=setup({sha256:async s=>{await wait;return sha256(s)}});
  t.host.accept(live,batch());t.stage('afterhours');assert.equal(t.host.peek('KR'),null);
- t.stage('closed');assert.equal(t.host.accept(final,batch(final)).status,'accepted');
+ t.stage('closed');assert.equal((await t.host.accept(final,batch(final))).status,'accepted');
  const p=t.host.saveFinal(final);t.revoke();release();
  assert.equal((await p).status,'denied');assert.equal(t.writes,0);assert.equal(t.host.peek('KR'),null);
 });
@@ -129,15 +130,15 @@ test('no-change receipt does not extend validity; expired data gets a full reque
 });
 test('storage budget is explicit, checked in UTF-8 before committing',async()=>{
  let writes=0;
- const t=setup({store:{maxBytes:120,readFinalState:async key=>({key,status:'missing'}),commitFinal:async()=>{writes++}}});
- t.stage('closed');assert.equal(t.host.accept(final,batch(final)).status,'accepted');
+ const t=setup({store:{maxBytes:120,readFinalState:async key=>({key,status:'missing',recoverUntil:time+300000}),commitFinal:async()=>{writes++}}});
+ t.stage('closed');assert.equal((await t.host.accept(final,batch(final))).status,'accepted');
  assert.equal((await t.host.saveFinal(final)).status,'storage-budget-exceeded');assert.equal(writes,0);
 });
 
 
 test('verified but expired stored bytes allow only the already-authorized normal refresh',async()=>{
  const t=setup();t.stage('closed');
- t.host.accept(final,batch(final));assert.equal((await t.host.saveFinal(final)).status,'stored');
+ await t.host.accept(final,batch(final));assert.equal((await t.host.saveFinal(final)).status,'stored');
  t.setTime(time+30000);
  const next=createSectorMarketMoversHost({...t.ports,readBatch:async x=>batch(x,{revision:'v2',validUntil:time+60000})});
  assert.equal((await next.restoreFinal(final)).status,'expired');
@@ -206,7 +207,7 @@ test('independently verified retention of all unchanged symbols may renew a delt
 test('freshness and retention are independent; retained rows stop displaying at the earlier bound',async()=>{
  const t=setup();
  t.stage('closed');t.policy.retainUntil=time+10000;
- t.host.accept(final,batch(final));const receipt=await t.host.saveFinal(final);
+ await t.host.accept(final,batch(final));const receipt=await t.host.saveFinal(final);
  assert.equal(receipt.retainUntil,time+10000);
  const next=createSectorMarketMoversHost(t.ports);
  assert.equal((await next.restoreFinal(final)).status,'restored');

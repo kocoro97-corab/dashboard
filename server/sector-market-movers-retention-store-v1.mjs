@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 const hash=x=>createHash('sha256').update(x).digest('hex');
 const stamp=x=>Number.isSafeInteger(x)&&x>0;
 const rev=x=>typeof x==='string'&&/^[\w:-]{1,96}$/.test(x);
-const validKey=k=>typeof k==='string'&&k.length<=512&&/^\["sector-movers-v1","[\w:-]{1,96}","(?:KR|US)","(?:NH|NAVER|DAUM|YAHOO)","\d{4}-\d\d-\d\d","regular"\]$/.test(k);
+const validKey=k=>typeof k==='string'&&k.length<=512&&/^\["sector-movers-v1","[\w:-]{1,96}","(?:KR|US)","(?:NH|NAVER|DAUM|YAHOO|KRX)","\d{4}-\d\d-\d\d","regular"\]$/.test(k);
 const seal=(markerKey,expiredAt,version)=>hash(JSON.stringify([markerKey,'retention-expired',expiredAt,version]));
 const checked=(record,key,t,maxBytes)=>{
  if(record?.key!==key||!stamp(record.retainUntil)||!stamp(record.storedAt)||!stamp(record.observedAt)||
@@ -20,8 +20,9 @@ const checked=(record,key,t,maxBytes)=>{
 export function createMoversRetentionStore(storage,{authorize,now=Date.now,maxBytes=65536}={}){
  if(typeof storage?.transaction!=='function'||typeof authorize!=='function'||typeof now!=='function'||
     !Number.isSafeInteger(maxBytes)||maxBytes<1||maxBytes>12*1024*1024)throw new TypeError('MOVERS_RETENTION_CONFIG');
- async function perform(op,key,{authorize:guard}={},incoming){
+ async function perform(op,key,{authorize:guard}={},incoming,visit){
   const status=s=>({key,status:s});
+  const read=state=>visit?visit(state):state;
   if(!validKey(key))return status('denied');
   const suffix=hash(key),payloadKey='sector-movers-close-v1:'+suffix,markerKey='sector-movers-expiry-v1:'+suffix;
   const rollback=Symbol();
@@ -44,7 +45,7 @@ export function createMoversRetentionStore(storage,{authorize,now=Date.now,maxBy
    if(marker!==undefined){
     if(old!==undefined||marker?.schemaVersion!==1||!stamp(marker.expiredAt)||marker.expiredAt>t||!rev(marker.policyVersion)||
      marker.seal!==seal(markerKey,marker.expiredAt,marker.policyVersion))stop('corrupt');
-    return status('retention-expired');
+    return op==='read'?read(status('retention-expired')):status('retention-expired');
    }
    if(old!==undefined&&!checked(old,key,t,maxBytes))stop('corrupt');
    if(op==='expire'){
@@ -54,10 +55,10 @@ export function createMoversRetentionStore(storage,{authorize,now=Date.now,maxBy
     await tx.delete(payloadKey);
     const final=await gate();
     if(final.p.version!==p.version||final.t<Math.min(old.retainUntil,final.p.retainUntil))stop('denied');
-    return status('retention-expired');
+    return op==='read'?read(status('retention-expired')):status('retention-expired');
    }
-   if(t>=Math.min(p.retainUntil,old?.retainUntil??Infinity))return status('retention-expired');
-   if(op==='read')return {...status(old===undefined?'missing':'present'),recoverUntil:Math.min(p.retainUntil,old?.retainUntil??Infinity),...(old===undefined?{}:{record:old})};
+   if(t>=Math.min(p.retainUntil,old?.retainUntil??Infinity))return op==='read'?read(status('retention-expired')):status('retention-expired');
+   if(op==='read')return read({...status(old===undefined?'missing':'present'),recoverUntil:Math.min(p.retainUntil,old?.retainUntil??Infinity),...(old===undefined?{}:{record:old})});
    const record={...incoming,storedAt:t};
    if(record.retainUntil>p.retainUntil||!checked(record,key,t,maxBytes))stop('denied');
    if(old!==undefined){
@@ -72,6 +73,7 @@ export function createMoversRetentionStore(storage,{authorize,now=Date.now,maxBy
  }
  return Object.freeze({maxBytes,
   readFinalState:(key,options)=>perform('read',key,options),
+  withFinalState:(key,options,visit)=>typeof visit==='function'?perform('read',key,options,undefined,visit):Promise.resolve({key,status:'denied'}),
   commitFinal:(record,options)=>perform('write',record?.key,options,record),
   expireFinal:(key,options)=>perform('expire',key,options)});
 }

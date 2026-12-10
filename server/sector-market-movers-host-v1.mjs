@@ -1,6 +1,6 @@
 /* Host adapter only. No routes, network, scheduler, store or authority by default.
    Compose with the existing entitled batch, listing master and metered atomic storage. */
-const SOURCES=new Set(['NH','NAVER','DAUM','YAHOO']);
+const SOURCES=new Set(['NH','NAVER','DAUM','YAHOO','KRX']);
 const MK={KR:{venues:['KOSPI','KOSDAQ'],currency:'KRW',zone:'Asia/Seoul'},
  US:{venues:['NYSE','NASDAQ','NYSE_AMERICAN'],currency:'USD',zone:'America/New_York'}};
 const TYPES=new Set(['stock','etf','leveraged','inverse','unknown']);
@@ -23,7 +23,7 @@ const result=status=>freeze({status});
 const laneOf=x=>JSON.stringify([x.market,x.source,x.session,x.tradingDay]);
 const requestKey=x=>JSON.stringify([x.market,x.source,x.session,x.tradingDay,x.final]);
 const requestShape=x=>!!x&&isMarket(x.market)&&SOURCES.has(x.source)&&
- ['regular','afterhours'].includes(x.session)&&day(x.tradingDay)&&typeof x.final==='boolean'&&(!x.final||x.session==='regular');
+ ['regular','afterhours'].includes(x.session)&&day(x.tradingDay)&&typeof x.final==='boolean'&&(!x.final||x.session==='regular')&&(x.source!=='KRX'||x.market==='KR'&&x.final);
 const secureKey=(x,owner)=>JSON.stringify(['sector-movers-v1',owner,x.market,x.source,x.tradingDay,'regular']);
 const equalArray=(a,b)=>a.length===b.length&&a.every((x,i)=>x===b[i]);
 const orderRows=(a,b)=>a.symbol<b.symbol?-1:a.symbol>b.symbol?1:0;
@@ -56,14 +56,16 @@ function sanitizeCoverage(c,market){
  if(!c||!['census','ranked-prefix','partial'].includes(c.kind)||!Array.isArray(c.venues)||!c.venues.length||
   new Set(c.venues).size!==c.venues.length||!c.venues.every(v=>MK[market].venues.includes(v)))return null;
  if(c.kind==='census'&&(!Number.isSafeInteger(c.universeSize)||c.universeSize<1||c.universeSize>MAX))return null;
- return freeze({kind:c.kind,venues:freeze(c.venues.slice().sort()),universeSize:c.kind==='census'?c.universeSize:null});
+ return freeze({kind:c.kind,venues:freeze(c.venues.slice().sort()),universeSize:c.kind==='census'?c.universeSize:null,
+  ...(market==='KR'&&c.productScope==='krx-equities-ex-etf-etn'?{productScope:c.productScope,inputCount:Number.isSafeInteger(c.inputCount)&&c.inputCount>0&&c.inputCount<=MAX?c.inputCount:null}:{})});
 }
 function normalized(x,b,prior,resolve,at){
  if(!b||!requestShape(b)||laneOf(x)!==laneOf(b)||b.final!==x.final||!rev(b.revision)||!stamp(b.observedAt)||
   !stamp(b.receivedAt)||!stamp(b.validUntil)||b.validUntil<=at||b.observedAt>b.receivedAt||b.receivedAt>at||local(x.market,b.observedAt)!==x.tradingDay||
   (b.final&&!rev(b.finalReceipt))||!Array.isArray(b.rows)||b.rows.length>MAX||!['replace','delta'].includes(b.kind))return null;
  const coverage=sanitizeCoverage(b.coverage,x.market);
- if(!coverage)return null;
+ if(!coverage||((b.source==='KRX')!==(coverage.productScope==='krx-equities-ex-etf-etn'))||
+  b.source==='KRX'&&(coverage.kind!=='ranked-prefix'||coverage.inputCount<b.rows.length||b.rows.length>40))return null;
  const rvolBasis=b.rvolBasis===(b.final?'closed-vs-20d':'same-slot-vs-20d')?b.rvolBasis:null;
  const delayMinutes=numeric(b.delayMinutes,0);
  if(prior&&(b.observedAt<prior.observedAt||b.receivedAt<prior.receivedAt))return null;
@@ -117,7 +119,7 @@ export function createSectorMarketMoversHost({authority,clock,resolveInstrument,
    if(e.request.market!==market)continue;
    const gate=auth(e.request);
    if(!identity(gate,e.gate)||gate.policy.display!==true||now()>=e.snapshot.validUntil||
-    e.saved&&(!stamp(gate.policy.retainUntil)||now()>=Math.min(e.retainUntil,gate.policy.retainUntil)))continue;
+    e.request.final&&(!stamp(gate.policy.retainUntil)||now()>=Math.min(e.retainUntil,gate.policy.retainUntil)))continue;
    list.push({e,gate});
   }
   return list.sort((a,b)=>Number(a.e.snapshot.final)-Number(b.e.snapshot.final)||
@@ -128,7 +130,7 @@ export function createSectorMarketMoversHost({authority,clock,resolveInstrument,
   const selected=choose(market);if(!selected){views.delete(market);return null}
   const {e,gate}=selected,p=gate.policy,c=gate.calendar,old=views.get(market);
   const displayUntil=Math.min(p.displayUntil,e.snapshot.validUntil,c.nextTransitionAt??Infinity,
-   e.saved?Math.min(e.retainUntil,p.retainUntil):Infinity);
+   e.request.final?Math.min(e.retainUntil,p.retainUntil):Infinity);
   const key=JSON.stringify([displayUntil,c.state,c.activeTradingDay,c.latestCompletedDay]);
   if(old?.entry===e&&old.key===key)return old.value;
   const value=freeze({proof:freeze({market,displayAuthorized:true,displayUntil,state:c.state,
@@ -137,6 +139,25 @@ export function createSectorMarketMoversHost({authority,clock,resolveInstrument,
   views.set(market,{entry:e,key,value});return value;
  }
  function clear(){epoch++;working.clear();views.clear();jobs.clear();finalJobs.clear();for(const m of Object.keys(MK))changed(m)}
+ function expireMemory(x,gate){
+  const key=requestKey(x),entry=working.get(key);
+  if(identity(gate,entry?.gate)){working.delete(key);changed(x.market);}
+ }
+ async function checkFinal(x,gate,guard,visit){
+  if(!limit||typeof store?.withFinalState!=='function')return result('retention-unverified');
+  const k=secureKey(x,gate.policy.binding);
+  try{
+   return await store.withFinalState(k,{authorize:guard},state=>{
+    if(!guard())return result('denied');
+    if(state?.key!==k)return result('retention-unverified');
+    if(state.status==='retention-expired'){expireMemory(x,gate);return result('retention-expired');}
+    if(!['missing','present'].includes(state.status)||!stamp(state.recoverUntil))return result('retention-unverified');
+    const bound=Math.min(auth(x).policy.retainUntil,state.recoverUntil);
+    if(!stamp(bound)||now()>=bound){expireMemory(x,gate);return result('retention-expired');}
+    return visit(state,bound);
+   });
+  }catch{return result('unavailable')}
+ }
  function accept(rawRequest,b,{generation=epoch,started=null}={}){
   if(!requestShape(rawRequest))return result('invalid-request');
   const x=cleanRequest(rawRequest),gate=auth(x);
@@ -163,13 +184,23 @@ export function createSectorMarketMoversHost({authority,clock,resolveInstrument,
   }
   const parsed=normalized(x,b,prior,resolveInstrument,now());
   if(!parsed)return result(b?.kind==='delta'?'full-batch-required':'invalid-batch');
-  if(entry?.snapshot.revision===parsed.revision){
+  if(!x.final&&entry?.snapshot.revision===parsed.revision){
    return result(JSON.stringify(entry.snapshot)===JSON.stringify(parsed)?'unchanged':'revision-conflict');
   }
   const lastGate=auth(x);
   if(generation!==epoch||!identity(lastGate,gate)||lastGate.policy.read!==true||lastGate.policy.display!==true)return result('denied');
-  publish(x,parsed,lastGate);
-  return result('accepted');
+  if(!x.final){publish(x,parsed,lastGate);return result('accepted');}
+  const guard=()=>{const g=auth(x);return generation===epoch&&working.get(requestKey(x))===old&&
+   identity(g,lastGate)&&g.policy.read===true&&g.policy.readSaved===true&&g.policy.display===true&&stamp(g.policy.retainUntil);};
+  return checkFinal(x,lastGate,guard,(_state,bound)=>{
+   if(now()>=parsed.validUntil)return result('expired');
+   if(entry?.snapshot.revision===parsed.revision){
+    const content=z=>JSON.stringify([z.market,z.source,z.tradingDay,z.session,z.observedAt,z.coverage,z.rows,z.rvolBasis,z.delayMinutes]);
+    return result(content(entry.snapshot)===content(parsed)?'unchanged':'revision-conflict');
+   }
+   if(entry?.snapshot.observedAt>parsed.observedAt)return result('invalid-batch');
+   publish(x,parsed,auth(x),false,null,bound);return result('accepted');
+  });
  }
  function safeFinal(x,b){try{return verifyFinal(x,b)===true}catch{return false}}
  async function refresh(rawRequest,{full=false}={}){
@@ -251,8 +282,8 @@ export function createSectorMarketMoversHost({authority,clock,resolveInstrument,
   if(!requestShape(rawRequest)||!rawRequest.final)return result('invalid-request');
   const x=cleanRequest(rawRequest),gate=auth(x),generation=epoch,key=requestKey(x),entry=working.get(key);
   if(gate?.policy.saveFinal!==true||!identity(gate,entry?.gate)||(typeof store?.commitFinal!=='function'||typeof store.readFinalState!=='function')||!limit)return result('denied');
-  const retainUntil=gate.policy.retainUntil;
-  if(!stamp(retainUntil)||retainUntil<=now())return result('retention-denied');
+  const retainUntil=Math.min(gate.policy.retainUntil,entry.retainUntil);
+  if(!stamp(retainUntil)||retainUntil<=now()||now()>=entry.retainUntil)return result('retention-denied');
   if(entry.stableKey)return result('already-stored');
   const stillAuthorized=()=>{const latest=auth(x);return generation===epoch&&working.get(key)===entry&&
    identity(latest,gate)&&latest.policy.saveFinal===true&&latest.policy.display===true&&now()<entry.snapshot.validUntil&&
@@ -318,7 +349,12 @@ export function createSectorMarketMoversHost({authority,clock,resolveInstrument,
    if(generation!==epoch||working.get(key)!==start||!identity(current,gate)||
     current.policy.readSaved!==true||current.policy.display!==true||
     !stamp(current.policy.retainUntil)||now()>=Math.min(current.policy.retainUntil,record.retainUntil))return result('denied');
-   publish(x,snapshot,current,true,storeKey,recoverUntil);return result('restored');
+   return checkFinal(x,current,stillAuthorized,(latest,bound)=>{
+    if(latest.status!=='present'||latest.record?.sha256!==r.sha256||
+       latest.record?.storedAt!==r.storedAt)return result('snapshot-changed');
+    if(now()>=snapshot.validUntil)return result('expired');
+    publish(x,snapshot,auth(x),true,storeKey,Math.min(recoverUntil,bound));return result('restored');
+   });
   }catch{return result('unavailable')}
  }
  return freeze({peek,clear,accept,refresh,saveFinal,restoreFinal});

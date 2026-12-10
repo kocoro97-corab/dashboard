@@ -16,7 +16,7 @@ const pct=v=>safeNumber(v)===null?'—':(v>=0?'+':'')+v.toFixed(2)+'%';
 // Separate from theme/industry samples. This is a consumer of policy-verified
 // in-memory snapshots, not an external rank fetcher, provider allowlist or writer.
 const SECTOR_MOVERS=(()=>{
- const sourceNames={NH:'NH PLUG',NAVER:'Npay 증권',DAUM:'다음 금융',YAHOO:'Yahoo Finance'};
+ const sourceNames={NH:'NH PLUG',NAVER:'Npay 증권',DAUM:'다음 금융',YAHOO:'Yahoo Finance',KRX:'한국거래소(KRX)'};
  const venues={KR:['KOSPI','KOSDAQ'],US:['NYSE','NASDAQ','NYSE_AMERICAN']};
  const labels={combined:'종합순위',change:'상승률',turnover:'거래대금',relativeVolume:'거래량 급증'};
  const types={all:'전체',stock:'일반주식',etf:'ETF',leveraged:'레버리지',inverse:'인버스',unknown:'유형 미확인'};
@@ -47,6 +47,8 @@ const SECTOR_MOVERS=(()=>{
   if(final?s.session!=='regular'||!date(p.latestCompletedDay)||s.tradingDay!==p.latestCompletedDay:
     !['regular','afterhours'].includes(s.session)||s.session!==p.state||s.tradingDay!==p.activeTradingDay)return null;
   if(s.saved===true&&!final)return null;
+  if(s.source==='KRX'&&(market!=='KR'||!final||c.kind!=='ranked-prefix'||c.productScope!=='krx-equities-ex-etf-etn'||
+   !Number.isSafeInteger(c.inputCount)||c.inputCount<s.rows.length||c.inputCount>30000||s.rows.length>40))return null;
   return {s,p,c,allowed,final,until:p.displayUntil};
  }
  function prepare(input,market,now=Date.now()){
@@ -73,7 +75,8 @@ const SECTOR_MOVERS=(()=>{
   const coverage=c.kind==='census'&&allowed.every(x=>c.venues.includes(x))&&
    Number.isSafeInteger(c.universeSize)&&c.universeSize>0&&
    c.universeSize===s.rows.length&&selected.length===s.rows.length;
-  return {rows:selected,coverage,kind:c.kind,venues:[...c.venues],total:s.rows.length,source:sourceNames[s.source],
+  return {rows:selected,coverage,productScope:s.source==='KRX'?'코스피·코스닥 주권 · ETF·ETN 제외':null,
+   sourceCount:s.source==='KRX'?c.inputCount:null,kind:c.kind,venues:[...c.venues],total:s.rows.length,source:sourceNames[s.source],
    observedAt:s.observedAt,receivedAt:s.receivedAt,tradingDay:s.tradingDay,state:states[p.state],session:states[s.session],final,saved:s.saved===true,until,
    rvolBasis:s.rvolBasis===rvolBasis?rvolBasis:null,delayMinutes:nonnegative(s.delayMinutes)?s.delayMinutes:null};
  }
@@ -196,12 +199,12 @@ function mountSectorMovers(view,ctx,readMarket,selectionMode){
   }
   if(!last.ranked.has(rankKey))last.ranked.set(rankKey,format.rank(model,chosen,filter));
   const result=last.ranked.get(rankKey);
-  const basis=result.full?'전체 수록 범위 순위':'수신 표본 내 순위 · 전체 시장 아님';
+  const basis=model.productScope?('확정 주권 범위 TOP 20 · '+model.productScope):result.full?'전체 수록 범위 순위':'수신 표본 내 순위 · 전체 시장 아님';
   const reference=(model.saved?'저장 확정 참고 · ':model.final?'확정 마감 참고 · ':'')+model.session;
   status.textContent=format.labels[chosen]+' · '+basis+' · '+model.venues.join(' / ')+' · '+model.source+' · '+model.state+
    ' · 자료 '+reference+' · '+model.tradingDay+' · 관측 '+format.formatters[market].format(model.observedAt)+
    ' · 수신 '+format.formatters[market].format(model.receivedAt)+(market==='KR'?' KST':' 뉴욕 현지')+' · '+(model.delayMinutes===null?'지연 여부 미확인':model.delayMinutes===0?'원천 지연 0분 표기':model.delayMinutes+'분 지연')+' · '+result.rows.length+'/'+result.available+'개';
-  explanation.textContent='수신 '+model.total+'개 · 검증 '+model.rows.length+'개 · 해당 지표 확인 '+result.eligible+
+  explanation.textContent=(model.productScope?'원천 검증 '+model.sourceCount+'개 · 순위 표시용 압축본 ':'수신 ')+model.total+'개 · 검증 '+model.rows.length+'개 · 해당 지표 확인 '+result.eligible+
    '개. '+(metric==='auto'&&chosen!=='combined'?'종합 지표 부족으로 수신 가능한 '+format.labels[chosen]+' 우선 표시. ':'')+(chosen==='combined'?'등락률·거래대금·상대거래량 백분위 동일 가중, 세 지표가 확인된 상승 종목만 표시. ':
     chosen==='relativeVolume'?'기준 대비 1배 초과 종목만 표시. ':'')+
    (model.rvolBasis==='closed-vs-20d'?'상대거래량: 완결 20거래일 평균 대비.':
