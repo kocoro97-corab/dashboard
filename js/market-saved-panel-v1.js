@@ -75,7 +75,7 @@ function projectHistoricalIndex(symbol,row,config,now){
     new Date(d.tradingDay).toISOString().slice(0,10)!==d.tradingDay||
     !positive(d.price)||!instant(d.observedAt)||!instant(d.receivedAt)||d.observedAt>d.receivedAt||d.receivedAt>now||
     !instant(d.displayUntil)||d.displayUntil<=now||d.displayUntil>now+30000)return null;
- return {valid:true,price:d.price,delta:null,stale:true,tradingDay:d.tradingDay,observedAt:d.observedAt,receivedAt:d.receivedAt,
+ return {valid:true,price:d.price,delta:null,stale:true,savedReference:true,tradingDay:d.tradingDay,observedAt:d.observedAt,receivedAt:d.receivedAt,
      source:({N:'Naver',Y:'Yahoo'}[b.providers[d.provider]]??d.provider)+' · '+d.tradingDay+' 저장값 · 실시간 아님'};
 }
 const text=(v)=>typeof v==='string'?v.slice(0,300):typeof v==='number'&&Number.isFinite(v)?String(v):'미확인';
@@ -105,6 +105,7 @@ function mount(host,page,{config=()=>root.MYINVEST_MARKET_SAVED_CONFIG,relay=()=
  const market=n('select'),period=n('select'),button=n('button','저장자료 조회'),status=n('p','저장자료 확인 중'),body=n('div');button.type='button';status.setAttribute('role','status');market.setAttribute('aria-label','저장자료 시장');period.setAttribute('aria-label','분석기간');for(const v of ['KR','US']){const o=n('option',v);o.value=v;market.append(o);}for(const v of [1,5,20,60]){const o=n('option',v+'일');o.value=String(v);period.append(o);}const hour=Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Seoul',hour:'2-digit',hourCycle:'h23'}).format(now()));market.value=krOnly||hour>=7&&hour<21?'KR':'US';if(krOnly)market.hidden=true;period.value='5';
  host.append(n('h2','서버 저장자료 · 참고용'),n('p','공개 저장자료 · 검증된 지수·환율·선물은 설정 시 기존 화면에서 재사용 · 관찰 후보는 매수 신호가 아닙니다.'),market);if(page==='strategy')host.append(period);host.append(button,status,body);
  let active=true,run=null,expiry=null,deadline=null,epoch=0,owner=session(),sessionReady=false,scope=null;
+ let resumeAfterHide=false,deniedOwner=null;
  const views=new Map(), recheck=new Map();
  const quoteKinds=new Set(['indices','fxFutures','quotes']);
  const ttl=k=>k==='quotes'?30000:quoteKinds.has(k)?60000:300000;
@@ -141,7 +142,16 @@ function mount(host,page,{config=()=>root.MYINVEST_MARKET_SAVED_CONFIG,relay=()=
   if(!displayedPrior.has(symbol)){displayedPrior.add(symbol);statsFor(owner).priorIndexDisplays++;}
   return matched[0];
  }
- const ownerApi={useIndex,waitForQuotes,priorFor};if(['home','market'].includes(page)){nativeOwner=ownerApi;}
+ function displayFor(symbol){
+  // A late saved response can arrive after the bounded initial quote wait.
+  // Display from the verified slot; do not touch live Q/QT or start a fetch.
+  const value=(Object.hasOwn(indexMarkets,symbol)||Object.hasOwn(macroSymbols,symbol))?nativeFor(symbol):null;
+  if(value)return {valid:true,price:value.quote.p,delta:null,stale:true,savedReference:true,
+   observedAt:value.quote.observedAt,receivedAt:value.receivedAt,
+   source:({N:'Naver',Y:'Yahoo'}[value.source])+' · 저장값 · 실시간 아님'};
+  return priorFor(symbol);
+ }
+ const ownerApi={useIndex,waitForQuotes,priorFor,displayFor};if(['home','market'].includes(page)){nativeOwner=ownerApi;}
  function refreshIfNeeded(){
   if(scope&&!inScope())clear();
   const due=datasets.filter(k=>(recheck.get(k)??0)<=now());if(due.length)return read(true,due);
@@ -250,7 +260,7 @@ function mount(host,page,{config=()=>root.MYINVEST_MARKET_SAVED_CONFIG,relay=()=
    recheck.set(k,started+10000);
    const entry={ep,until:started+150,waiters:new Set()};pending.set(k,entry);
    try{
-    const q={action:'marketSavedV1',token,dataset:k,market:m,...(periodic.has(k)?{period:p}:{})};const key=cacheKey(k,m,p);let v;const cached=reuse===true?shared.get(key):null;if(cached&&cached.until>now()){v=cached.v;}else{if(shared.delete(key))armShared(now);const r=await (fetcher?fetcher(ep,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(q),signal:c.signal,credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'}):reuse===true&&k==='indices'&&m==='KR'&&['home','market'].includes(page)&&relay()?.profile==='isolated'&&root.MYINVEST_TRANSPORT_CONFIG?.publicMarket===true?root.DashboardTransport.savedIndicesRead(q,{signal:c.signal}):root.DashboardTransport.post(q,{signal:c.signal,waitForCooldown:false}));if(!current())return;if(r.status===401||r.status===403){clearShared();cancel();return;}if(!r.ok)throw Error();v=await r.json();if(!current())return;}if(v?.success!==true||v.canonical!==false||v.dataset!==k||v.market!==m||(periodic.has(k)&&v.period!==p)||!['saved-reference','not-ready'].includes(v.status))throw Error();if(v.data?.expiresAt!==undefined&&(!Number.isSafeInteger(v.data.expiresAt)||v.data.expiresAt<=now()))throw Error();if(v.reuseUntil!==undefined&&lease(v,now)===null||v.referenceReuseUntil!==undefined&&referenceLease(v,now,config())===null)throw Error();
+    const q={action:'marketSavedV1',token,dataset:k,market:m,...(periodic.has(k)?{period:p}:{})};const key=cacheKey(k,m,p);let v;const cached=reuse===true?shared.get(key):null;if(cached&&cached.until>now()){v=cached.v;}else{if(shared.delete(key))armShared(now);const r=await (fetcher?fetcher(ep,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(q),signal:c.signal,credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'}):reuse===true&&k==='indices'&&m==='KR'&&['home','market'].includes(page)&&relay()?.profile==='isolated'&&root.MYINVEST_TRANSPORT_CONFIG?.publicMarket===true?root.DashboardTransport.savedIndicesRead(q,{signal:c.signal}):root.DashboardTransport.post(q,{signal:c.signal,waitForCooldown:false}));if(!current())return;if(r.status===401||r.status===403){deniedOwner=token;clearShared();cancel();return;}if(!r.ok)throw Error();v=await r.json();if(!current())return;}if(v?.success!==true||v.canonical!==false||v.dataset!==k||v.market!==m||(periodic.has(k)&&v.period!==p)||!['saved-reference','not-ready'].includes(v.status))throw Error();if(v.data?.expiresAt!==undefined&&(!Number.isSafeInteger(v.data.expiresAt)||v.data.expiresAt<=now()))throw Error();if(v.reuseUntil!==undefined&&lease(v,now)===null||v.referenceReuseUntil!==undefined&&referenceLease(v,now,config())===null)throw Error();
     const d=v.data,time=now();
     if(v.status==='saved-reference'&&(!d||!Array.isArray(k==='sectors'?d.groups:d.items)))throw Error();
     prune();if(!current())return;
@@ -270,16 +280,30 @@ function mount(host,page,{config=()=>root.MYINVEST_MARKET_SAVED_CONFIG,relay=()=
   }));if(current())status.textContent='저장자료 조회 완료 · 각 항목의 상태 확인';
   }finally{root.clearTimeout(timeout);if(active&&epoch===id){if(!current())cancel();else{deadline=null;run=null;button.disabled=false;}}}
  }
- function change(){clear();void read(true);}function visibility(){if(root.document.hidden){clearShared();cancel();}}function sessionChange(){
+ function change(){clear();void read(true);}
+ function visibility(){
+  if(root.document.hidden){
+   resumeAfterHide=!!(active&&nativeOwner===ownerApi&&scope&&session()===scope.token&&verified());
+   clearShared();cancel();return;
+  }
+  if(!resumeAfterHide)return;
+  resumeAfterHide=false;
+  if(active&&nativeOwner===ownerApi&&verified()&&session()===owner&&deniedOwner!==owner)
+   void refreshIfNeeded();
+ }
+ function sessionChange(){
   if(!verified()||session()!==owner){
-   sessionReady=false;resetStats();clearShared();cancel();return;
+   resumeAfterHide=false;sessionReady=false;resetStats();clearShared();cancel();return;
   }
   // Initial mount can precede verification. Read once on the transition,
   // not on every event, after 401/403, or before the user logs in.
-  if(krOnly&&!sessionReady&&owner){sessionReady=true;void read(true);}
+  if(nativeOwner===ownerApi&&!sessionReady&&owner&&deniedOwner!==owner){
+   if(root.document.hidden){resumeAfterHide=true;return;}
+   void read(true);
+  }
  }
  button.addEventListener('click',read);market.addEventListener('change',change);period.addEventListener('change',change);root.addEventListener('myinvest:development-session',sessionChange);root.addEventListener('myinvest:cancel-reads',cancel);root.addEventListener('pagehide',cancel);root.document.addEventListener?.('visibilitychange',visibility);void read(true);return {refresh:read,refreshIfNeeded,destroy(){active=false;if(nativeOwner===ownerApi)nativeOwner=null;clear();button.removeEventListener('click',read);market.removeEventListener('change',change);period.removeEventListener('change',change);root.removeEventListener('myinvest:development-session',sessionChange);root.removeEventListener('myinvest:cancel-reads',cancel);root.removeEventListener('pagehide',cancel);root.document.removeEventListener?.('visibilitychange',visibility);host.replaceChildren();host.remove?.();}};
 }
 root.MYInvestMarketSavedPanelV1=Object.freeze({mount,clearSessionCache(){clearShared();resetStats();},
- diagnosticSnapshot(){const current=sessionToken();return current&&current===lastVerified&&root.DevelopmentSession?.getStatus()?.state==='VERIFIED'?{...stats}:null;},waitForNativeQuotes:symbols=>nativeOwner?.waitForQuotes(symbols)??null,priorIndexForDisplay:symbol=>nativeOwner?.priorFor(symbol)??null,useNativeIndex:(symbol,install)=>nativeOwner?.useIndex(symbol,install)===true,useNativeQuote:(symbol,install)=>nativeOwner?.useIndex(symbol,install)===true});
+ diagnosticSnapshot(){const current=sessionToken();return current&&current===lastVerified&&root.DevelopmentSession?.getStatus()?.state==='VERIFIED'?{...stats}:null;},waitForNativeQuotes:symbols=>nativeOwner?.waitForQuotes(symbols)??null,priorIndexForDisplay:symbol=>nativeOwner?.priorFor(symbol)??null,savedQuoteForDisplay:symbol=>nativeOwner?.displayFor(symbol)??null,useNativeIndex:(symbol,install)=>nativeOwner?.useIndex(symbol,install)===true,useNativeQuote:(symbol,install)=>nativeOwner?.useIndex(symbol,install)===true});
 })(window);

@@ -3,7 +3,7 @@ const test=require('node:test'),assert=require('node:assert/strict'),vm=require(
 const source=fs.readFileSync('js/market-saved-panel-v1.js','utf8'),endpoint='https://relay.example/api/market-saved-v1';
 class Element{constructor(tag){this.tag=tag;this.children=[];this.textContent='';this.listeners={};}append(...a){this.children.push(...a)}replaceChildren(...a){this.children=a}setAttribute(){}addEventListener(k,fn){this.listeners[k]=fn}removeEventListener(k){delete this.listeners[k]}get text(){return [this.textContent,...this.children.map(x=>x.text)].join(' ');}}
 function response(q,data={items:[],partial:true}){return {ok:true,status:200,json:async()=>({success:true,canonical:false,status:'saved-reference',dataset:q.dataset,market:q.market,...(q.period?{period:q.period}:{}),data})};}
-function setup(page='market',opts={}){let token='session-fixture',verified=opts.initialVerified??true,enabled=opts.enabled??true,time=Date.parse('2026-11-27T02:00Z');const calls=[],listeners=new Map(),handlers=new Map(),timers=new Map();let seq=0;const document={createElement:t=>new Element(t),hidden:false};const window={document,DevelopmentSession:{getStatus:()=>({state:verified?'VERIFIED':'EXPIRED'})},setTimeout:(f,ms)=>{timers.set(++seq,{f,ms});return seq;},clearTimeout:id=>timers.delete(id),addEventListener:(k,f)=>{if(!handlers.has(k))handlers.set(k,new Set());handlers.get(k).add(f);listeners.set(k,()=>{for(const fn of [...(handlers.get(k)??[])])fn({type:k});});},removeEventListener:(k,f)=>{handlers.get(k)?.delete(f);if(!handlers.get(k)?.size){handlers.delete(k);listeners.delete(k);}}};vm.runInNewContext(source,{window,URL,AbortController,Intl,Date,LS:()=>token});const mount=p=>{const host=new Element('section');const panel=window.MYInvestMarketSavedPanelV1.mount(host,p,{config:()=>({enabled,profile:opts.profile,endpoint:opts.endpoint??endpoint,nativeHeadStart:opts.nativeHeadStart,nativeIndexReuse:opts.nativeIndexReuse,nativeMacroReuse:opts.nativeMacroReuse,nativeEquityReuse:opts.nativeEquityReuse}),relay:()=>({profile:'isolated',endpoint:'https://relay.example/api'}),session:()=>token,verified:()=>verified,now:()=>time,fetcher:async(u,o)=>{const q=JSON.parse(o.body);calls.push({u,o,q});return opts.fetcher?opts.fetcher(q):response(q);}});return {host,panel,market:host.children[2]};};return {...mount(page),mount,calls,listeners,timers,api:window.MYInvestMarketSavedPanelV1,advance(ms){time+=ms;},verify(){verified=true;listeners.get('myinvest:development-session')?.();},logout(){token=null;verified=false;listeners.get('myinvest:development-session')?.();},switchToken(){token='new-session';},disable(){enabled=false;}};}
+function setup(page='market',opts={}){let token='session-fixture',verified=opts.initialVerified??true,enabled=opts.enabled??true,time=Date.parse('2026-11-27T02:00Z');const calls=[],listeners=new Map(),handlers=new Map(),timers=new Map();let seq=0;const document=new EventTarget();Object.assign(document,{createElement:t=>new Element(t),hidden:false});const window={document,DevelopmentSession:{getStatus:()=>({state:verified?'VERIFIED':'EXPIRED'})},setTimeout:(f,ms)=>{timers.set(++seq,{f,ms});return seq;},clearTimeout:id=>timers.delete(id),addEventListener:(k,f)=>{if(!handlers.has(k))handlers.set(k,new Set());handlers.get(k).add(f);listeners.set(k,()=>{for(const fn of [...(handlers.get(k)??[])])fn({type:k});});},removeEventListener:(k,f)=>{handlers.get(k)?.delete(f);if(!handlers.get(k)?.size){handlers.delete(k);listeners.delete(k);}}};vm.runInNewContext(source,{window,URL,AbortController,Intl,Date,Event,LS:()=>token});const mount=p=>{const host=new Element('section');const panel=window.MYInvestMarketSavedPanelV1.mount(host,p,{config:()=>({enabled,profile:opts.profile,endpoint:opts.endpoint??endpoint,nativeHeadStart:opts.nativeHeadStart,nativeIndexReuse:opts.nativeIndexReuse,nativeMacroReuse:opts.nativeMacroReuse,nativeEquityReuse:opts.nativeEquityReuse}),relay:()=>({profile:'isolated',endpoint:'https://relay.example/api'}),session:()=>token,verified:()=>verified,now:()=>time,fetcher:async(u,o)=>{const q=JSON.parse(o.body);calls.push({u,o,q});return opts.fetcher?opts.fetcher(q):response(q);}});return {host,panel,market:host.children[2]};};return {...mount(page),mount,calls,listeners,timers,visibility(hidden){document.hidden=hidden;document.dispatchEvent(new Event('visibilitychange'));},api:window.MYInvestMarketSavedPanelV1,advance(ms){time+=ms;},verify(){verified=true;listeners.get('myinvest:development-session')?.();},logout(){token=null;verified=false;listeners.get('myinvest:development-session')?.();},switchToken(){token='new-session';},disable(){enabled=false;}};}
 const flush=()=>new Promise(r=>setImmediate(r));
 test('disabled, wrong origin, wrong path, and settings never call gateway',()=>{for(const [page,opts] of [['home',{enabled:false}],['home',{endpoint:'https://bad.example/api/market-saved-v1'}],['home',{endpoint:'https://relay.example/api/order'}],['settings',{}]]){const b=setup(page,opts);assert.equal(b.panel,null);assert.equal(b.calls.length,0);}});
 test('all seven mapped routes use only public datasets with strict request shape',async()=>{for(const [page,expected] of Object.entries({home:['indices'],market:['indices','fxFutures'],sectors:['sectors'],stocks:['quotes'],news:['news','newsLinks'],strategy:['candidates','strategies'],accounts:['quotes']})){const b=setup(page);await flush();assert.deepEqual(b.calls.map(v=>v.q.dataset),expected);for(const {u,o,q} of b.calls){assert.equal(u,endpoint);assert.equal(o.credentials,'omit');assert.equal(o.redirect,'error');assert.equal(o.cache,'no-store');assert.deepEqual(Object.keys(q).sort(),['action','dataset','market','token',...(['candidates','strategies'].includes(q.dataset)?['period']:[])].sort());}assert.ok(!b.host.text.includes('session-fixture'));b.panel.destroy();assert.equal(b.listeners.size,0);assert.equal(b.timers.size,0);}});
@@ -142,4 +142,43 @@ test('configuration disable during refresh blocks retained values and rejects a 
  assert.equal(b.api.priorIndexForDisplay('^KS11'),null);assert.doesNotMatch(b.host.text,/1101/);
  finish();await old;assert.doesNotMatch(b.host.text,/1101/);
  assert.equal(b.calls.length,2);b.panel.destroy();
+});
+
+test('late saved index/future values reach cards through display read without installing a live quote',async()=>{
+ let resolveFx;
+ const b=setup('market',{nativeIndexReuse:{...nativeConfig,targets:{'^GSPC':{venue:'SP',listing:'SPX',basis:'INDEX:price'}}},
+  nativeMacroReuse:macroConfig,fetcher:q=>q.dataset==='fxFutures'?new Promise(r=>{resolveFx=()=>r(response(q,{items:[macroRow(futureBinding)]}));}):
+   response(q,{items:[{...nativeRow(),target:{...nativeRow().target,market:'US',venue:'SP',listing:'SPX',currency:'USD'}}]})});
+ b.market.value='US';b.market.listeners.change();await flush();
+ assert.equal(b.api.savedQuoteForDisplay('^GSPC').price,100);
+ assert.equal(b.api.savedQuoteForDisplay('NQ=F'),null);
+ resolveFx();await flush();
+ const quote=b.api.savedQuoteForDisplay('NQ=F');
+ assert.equal(quote.price,100);assert.equal(quote.delta,null);assert.equal(quote.stale,true);assert.match(quote.source,/실시간 아님/);
+ assert.equal(b.api.diagnosticSnapshot().nativeQuoteInstalls,0);
+ assert.equal(b.api.savedQuoteForDisplay('k4'),null,'continuous future is never a domestic month contract');
+ const count=b.calls.length;b.advance(60001);
+ assert.equal(b.api.savedQuoteForDisplay('NQ=F'),null);assert.equal(b.calls.length,count);
+ b.panel.destroy();
+});
+
+test('the same authorized home tab restores once after hiding, but a denied read never self-retries',async()=>{
+ let denied=false;
+ const b=setup('home',{nativeIndexReuse:nativeConfig,fetcher:q=>denied?{status:403,ok:false}:leased(q)});
+ await flush();assert.equal(b.calls.length,1);
+ b.visibility(true);assert.equal(b.api.savedQuoteForDisplay('^KS11'),null);
+ b.visibility(false);b.visibility(false);await flush();
+ assert.equal(b.calls.length,2);assert.equal(b.api.savedQuoteForDisplay('^KS11').price,100);
+ denied=true;await b.panel.refresh();
+ b.visibility(true);b.visibility(false);await flush();
+ assert.equal(b.calls.length,3);assert.equal(b.api.savedQuoteForDisplay('^KS11'),null);b.panel.destroy();
+});
+
+test('enabled broader saved view waits for verification, with no repeated calls on session notifications',async()=>{
+ const b=setup('market',{initialVerified:false,nativeIndexReuse:nativeConfig});
+ assert.equal(b.calls.length,0);
+ b.visibility(true);b.verify();await flush();assert.equal(b.calls.length,0);
+ b.visibility(false);b.verify();await flush();assert.equal(b.calls.length,2);
+ b.verify();await flush();assert.equal(b.calls.length,2);
+ b.panel.destroy();
 });

@@ -364,12 +364,21 @@ async function refreshPublicQuoteLanes(want,onQuote,{includeFlow=true,forceFlow=
  // Home submits its displayed market and FX before the supporting market.
  // Same requests, same adapters and queue; the global market order is unchanged.
  const tasks=homeRegion==='KR'?[kr,fx,world,futures]:homeRegion==='US'?[world,fx,kr,futures]:[kr,world,fx,futures];
- const start=async([symbols,flow])=>{
-  if(restoreFinal&&symbols.some(id=>id==='^KS11'||id==='^KQ11'))symbols=await restoreFinal(symbols);
+ const fetchGroup=async(symbols,flow)=>{
   if(!current()||signal?.aborted||!symbols.length&&!flow)return;
   const found=new Set();
   await fillNaver(symbols,found,onQuote,{includeFlow:flow,forceFlow,signal,isCurrent:current});
   if(current()&&!signal?.aborted)await fillQuotes(symbols.filter(s=>!found.has(s)),onQuote,schedule,signal,current);
+ };
+ const start=([symbols,flow])=>{
+  if(!restoreFinal)return fetchGroup(symbols,flow);
+  const isOfficial=id=>id==='^KS11'||id==='^KQ11';
+  const candidates=symbols.filter(isOfficial);
+  if(!candidates.length)return fetchGroup(symbols,flow);
+  // The authenticated official close read is relevant to these two indices
+  // only. A slow archive must not make other domestic symbols wait.
+  return Promise.all([fetchGroup(symbols.filter(id=>!isOfficial(id)),flow),
+   Promise.resolve().then(()=>restoreFinal(candidates)).catch(()=>candidates).then(ids=>fetchGroup(ids,false))]);
  };
  const launched=[];
  tasks.forEach((task,i)=>{
@@ -403,7 +412,11 @@ async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,homeR
   const partial=()=>({dataState:'degraded'});
   function stop(){releaseHomeBudget();gate?.abort()}
   function cooldownStop(event){
-    if(homeOnly){stop();return;}
+    if(homeOnly){
+      // Preserve the relay deadline; let the existing shell schedule its one bounded retry.
+      if(current()&&typeof window.dispatchEvent==='function')window.dispatchEvent(new Event('myinvest:public-read-deferred'));
+      stop();return;
+    }
     if(devGlobal&&event?.http===429){
       quotaDeferred=true;
       // A quota response defers this attempt and requests exactly one later
@@ -451,10 +464,18 @@ async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,homeR
     const dueFutures=futures.filter(id=>quoteRequest(id)==='revalidate');
     const priorFutures=new Map(dueFutures.map(id=>[id,Q[id]]));
     const cooling=()=>gate?.signal.aborted||homeOnly&&typeof DashboardTransport!=='undefined'&&DashboardTransport.readState?.().pausedMs>0;
-    if(cooling()&&(due.length||dueFutures.length))return {dataState:'degraded'};
+    if(cooling()&&(due.length||dueFutures.length)){
+      // Reentry during a live cooldown may return before making any read,
+      // so the transport itself has no opportunity to notify the shell.
+      if(homeOnly&&current()&&!gate?.signal.aborted&&typeof window.dispatchEvent==='function')
+        window.dispatchEvent(new Event('myinvest:public-read-deferred'));
+      return {dataState:'degraded'};
+    }
     // Paint the first verified quote while the slower sources continue.
     // A route/session change must not update the old screen.
     const visibleLanes=new Set(),received=new Set();
+    let letNhStart;
+    const priorityReceipt=new Promise(resolve=>{letNhStart=resolve});
     function markUnreceived(){
       for(const id of due)if(decisions.get(id)==='revalidate'&&!received.has(id)&&Q[id]&&Q[id].refreshFailed!==true)Q[id]={...Q[id],refreshFailed:true};
       for(const id of dueFutures)if(Q[id]&&Q[id]===priorFutures.get(id))Q[id]={...Q[id],refreshFailed:true};
@@ -467,7 +488,10 @@ async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,homeR
       return partial();
     }
     const firstQuote=symbol=>{
-     if(symbol)received.add(symbol);
+     if(symbol){
+      received.add(symbol);
+      if(due.includes(symbol))letNhStart();
+     }
      const lane=quoteLane(symbol);
      if((!homeOnly&&visibleLanes.has(lane))||!current())return;
      visibleLanes.add(lane);
@@ -493,6 +517,11 @@ async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,homeR
     // transport budget. Enqueue the existing NH lane after the first public
     // group starts; a stalled unrelated equity feed must not prevent admission.
     const early=(homeOnly||devGlobal)&&!resumeOnly&&dueFutures.length>0;
+    // On a cold reload, don't consume a second relay slot with a potentially
+    // expensive NH token path before a public quote can reach the screen.
+    // Do not add an independent timeout, provider call, or retry.
+    const reloadWait=early&&hasNH&&due.length>0&&!force&&!due.some(usable)&&
+      window.performance?.getEntriesByType?.('navigation')?.[0]?.type==='reload';
     let futureJob;
     const startFutures=()=>{futureJob??=Promise.allSettled([readFutures()]);};
     const restoreFinal=!force&&krState==='closed'?async symbols=>{
@@ -500,10 +529,16 @@ async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,homeR
       return symbols.filter(id=>{
         if(id!=='^KS11'&&id!=='^KQ11')return true;
         decisions.delete(id);
-        return quoteRequest(id)==='revalidate';
+        const decision=quoteRequest(id);
+        // A verified, visible market close unblocks the NH lane on reload,
+        // even while slower unrelated public sources continue. It is not a
+        // live-price receipt and must not update Q, QT or completion counts.
+        if(reloadWait&&decision==='reuse-final'&&current()&&!gate?.signal.aborted)letNhStart();
+        return decision==='revalidate';
       });
     }:null;
-    const publicJob=refreshPublicQuoteLanes(due,firstQuote,{restoreFinal,includeFlow:!resumeOnly&&!homeOnly&&(force||krState!=='closed'),forceFlow:force,signal:gate?.signal,isCurrent:current,homeRegion:homeOnly&&!resumeOnly?homeRegion:null,onPriorityStarted:early?startFutures:null});
+    const publicJob=refreshPublicQuoteLanes(due,firstQuote,{restoreFinal,includeFlow:!resumeOnly&&!homeOnly&&(force||krState!=='closed'),forceFlow:force,signal:gate?.signal,isCurrent:current,homeRegion:homeOnly&&!resumeOnly?homeRegion:null,onPriorityStarted:early&&!reloadWait?startFutures:null});
+    if(reloadWait)futureJob=Promise.race([priorityReceipt,publicJob,...(stopSignal?[stopSignal]:[])]).then(()=>Promise.allSettled([readFutures()]));
     let nh=none,fu=none;
     if(early){
       const lanes=await bounded(Promise.all([publicJob,futureJob]));

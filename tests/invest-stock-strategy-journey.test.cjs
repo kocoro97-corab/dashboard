@@ -24,7 +24,9 @@ function desc(n){return [n,...n.children.flatMap(c=>c instanceof Node?desc(c):[]
 function texts(n){return desc(n).map(x=>x.textContent||'').join(' ')}
 function byButton(n,value){return desc(n).find(x=>x.tagName==='BUTTON'&&x.textContent===value)}
 async function flush(){for(let i=0;i<25;i++)await Promise.resolve()}
-function environment(){
+function environment({at=Date.now()}={}){
+ const clock=class extends Date{static now(){return at}};
+ const themeRequests=[];
  const local=new Map(),session=new Map(),listeners=new Map(),pages={};
  const storage=m=>({getItem:k=>m.get(k)||null,setItem:(k,v)=>m.set(k,String(v)),removeItem:k=>m.delete(k)});
  const localStorage=storage(local),sessionStorage=storage(session);
@@ -42,7 +44,7 @@ function environment(){
  const DashboardPages={register:(id,create)=>{pages[id]=create},legacy:()=>({mount(){},unmount(){},refresh:async()=>{}})};
  const getJSON=async url=>{
   const symbol=decodeURIComponent(url.split('/chart/')[1].split('?')[0]);
-  const kr=/^000660\.(KS|KQ)$/.test(symbol),base=kr?200000:symbol==='AAPL'?200:10,now=Math.floor(Date.now()/1000),timestamp=[],open=[],high=[],low=[],close=[],volume=[];
+  const kr=/^000660\.(KS|KQ)$/.test(symbol),base=kr?200000:symbol==='AAPL'?200:10,now=Math.floor(clock.now()/1000),timestamp=[],open=[],high=[],low=[],close=[],volume=[];
   for(let i=0;i<85;i++){const c=base+i*.11,t=now-(86-i)*86400;timestamp.push(t);open.push(c-.05);high.push(c+.8);low.push(c-.8);close.push(c);volume.push(100000+i*400)}
   return{chart:{result:[{timestamp,meta:{symbol,currency:kr?'KRW':'USD',exchangeName:kr?'KSC':'NMS',instrumentType:'EQUITY',longName:kr?'SK hynix':symbol==='AAPL'?'Apple Inc.':'Serve Robotics'},indicators:{quote:[{open,high,low,close,volume}]}}]}};
  };
@@ -50,9 +52,9 @@ function environment(){
  const EXT_MASTER={byCode:new Map([['000660',{code:'000660',market:'KOSPI',name:'SK하이닉스'}]])};
  const loadExternalMaster=async()=>{};
  for(const src of [sources.workflow,sources.stocks,sources.strategy,sources.sectors]){
-  new Function('window','document','sessionStorage','localStorage','Event','DashboardPages','getJSON','showQ','THM','fetch','EXT_MASTER','loadExternalMaster','setTimeout','clearTimeout',src)(
+  new Function('window','document','sessionStorage','localStorage','Event','DashboardPages','getJSON','showQ','THM','fetch','EXT_MASTER','loadExternalMaster','setTimeout','clearTimeout','Date',src)(
     root,document,sessionStorage,localStorage,Event,DashboardPages,getJSON,()=>{},THM,
-    async()=>({ok:true,json:async()=>({schemaVersion:1,themes:[{name:'미국 로봇',instruments:[{symbol:'SERV',name:'Serve Robotics'}]}]})}),EXT_MASTER,loadExternalMaster,()=>1,()=>{}
+    async url=>{themeRequests.push(url);return {ok:true,json:async()=>({schemaVersion:1,themes:[{name:'미국 로봇',instruments:[{symbol:'SERV',name:'Serve Robotics'}]}]})}},EXT_MASTER,loadExternalMaster,()=>1,()=>{},clock
   );
  }
  const ctx={
@@ -60,7 +62,7 @@ function environment(){
   subscribe:()=>()=>{},chart:async()=>{},sectors:async()=>{},publicConnected:()=>false,development:()=>true
  };
  function mount(page){const container=new Node('main'),instance=pages[page]();instance.mount(container,ctx);return{container,instance,entry:page==='strategy'?instance.refresh(ctx,false):Promise.resolve()}}
- return{root,ctx,mount};
+ return{root,ctx,mount,themeRequests};
 }
 
 test('sector stock selection carries the same US symbol through analysis and strategy',async()=>{
@@ -101,21 +103,39 @@ test('strategy symbol switch removes old company and requests the new analysis',
  assert.ok(!texts(strategy.container).includes('선택 종목: Serve Robotics'));
  strategy.instance.unmount();
 });
-test('theme selector loads both US and Korean groups even if KR was already registered',async()=>{
- const x=environment();
+test('theme selector keeps both market journeys reachable, one selected market at a time',async()=>{
+ const x=environment({at:Date.parse('2026-12-10T10:30:00+09:00')});
  x.root.InvestWorkflow.registerThemes([{name:'기존 한국 테마',market:'KR',stocks:[{symbol:'000660',name:'SK하이닉스'}]}]);
- const selected=[];
- const picker=x.root.InvestWorkflow.selector({ctx:x.ctx,onSelect:s=>selected.push(s)});
- byButton(picker.element,'테마 종목').click();await flush();
- const all=texts(picker.element);
- assert.match(all,/기존 한국 테마/);
- assert.match(all,/미국 로봇/);
- const group=desc(picker.element).find(n=>n.tagName==='SUMMARY'&&n.textContent.includes('미국 로봇'));
- assert.ok(group);
- const button=desc(picker.element).find(n=>n.tagName==='BUTTON'&&n.textContent.includes('Serve Robotics (SERV)'));
- assert.ok(button);button.click();
- assert.equal(selected.at(-1).symbol,'SERV');assert.equal(selected.at(-1).theme,'미국 로봇');
- picker.destroy();
+ assert.equal(x.root.MYInvestStockSelection.open('000660',{name:'SK하이닉스',mode:'swing',period:'20d'}),true);
+ const stock=x.mount('stocks');await flush();
+ async function openThemes(){byButton(stock.container,'테마 종목').click();await flush();}
+ async function chooseMarket(market){const b=byButton(stock.container,market);assert.ok(b);b.click();await flush();
+  assert.equal(byButton(stock.container,market).attrs['aria-pressed'],'true');}
+ function only(visible,hidden){assert.match(texts(stock.container),visible);assert.doesNotMatch(texts(stock.container),hidden);}
+ await openThemes();
+ assert.equal(byButton(stock.container,'한국 테마').attrs['aria-pressed'],'true');
+ only(/기존 한국 테마/,/미국 로봇/);
+ assert.deepEqual(x.themeRequests,[],'Korean default does not fetch US groups');
+ byButton(stock.container,'SK하이닉스 (000660)').click();await flush();
+ assert.equal(x.root.InvestWorkflow.current().theme,'기존 한국 테마');
+ assert.equal(stock.instance.getStatus().symbol,'000660');
+ await chooseMarket('미국 테마');only(/미국 · 테마 · 미국 로봇/,/한국 · 테마 · 기존 한국 테마/);
+ const button=byButton(stock.container,'Serve Robotics (SERV)');assert.ok(button);button.click();await flush();
+ assert.equal(stock.instance.getStatus().symbol,'SERV');
+ assert.equal(x.root.InvestWorkflow.current().theme,'미국 로봇');
+ assert.equal(x.root.InvestWorkflow.current().market,'US');
+ assert.equal(x.root.InvestWorkflow.current().source,'theme');
+ await chooseMarket('한국 테마');only(/기존 한국 테마/,/미국 · 테마 · 미국 로봇/);
+ await chooseMarket('미국 테마');
+ assert.deepEqual(x.themeRequests,['data/us-theme-instruments.json'],'returning to US reuses loaded theme groups');
+ const calls=x.root.MYInvestPublicTechnicalIndicatorsV1.stats().calls;
+ byButton(stock.container,'이 종목 투자전략').click();assert.equal(x.root.location.hash,'#/strategy');
+ stock.instance.unmount();
+ const strategy=x.mount('strategy');await strategy.entry;await flush();
+ assert.match(texts(strategy.container),/선택 종목: Serve Robotics \(SERV\)/);
+ assert.equal(x.root.InvestWorkflow.current().theme,'미국 로봇');
+ assert.equal(x.root.MYInvestPublicTechnicalIndicatorsV1.stats().calls,calls,'strategy reuses the selected stock analysis');
+ strategy.instance.unmount();
 });
 
 test('domestic industry stock keeps its 5-day sector context and verified holdings through strategy',async()=>{

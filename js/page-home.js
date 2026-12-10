@@ -72,14 +72,14 @@ DashboardPages.register('home',()=>{
   setText(card.change,m.valid?pct(m.delta):'등락률 미확인');
   const style='homev4-percent '+dir(m.delta??null);
   if(card.change.className!==style)card.change.className=style;
-  setText(card.source,m.valid?m.source+(m.tradingDay?' · '+m.tradingDay+' · 실시간 아님':'')+' · '+(m.observedAt?'원천 '+time(m.observedAt):'원천 관측시각 미제공')+' · '+(m.receivedAt?'수신 '+time(m.receivedAt):'수신시각 미확인')+(m.stale||expired?' · 수신 유효시간 지남 또는 미확인':''):'조회된 시세 없음'+(id==='k4'?' · NH 코스닥150 선물 계약/시세 확인 필요':id==='k3'?' · NH/Daum 선물 시세 미수신':''));
+  setText(card.source,m.valid?m.source+(m.tradingDay?' · '+m.tradingDay:'')+' · '+(m.observedAt?'원천 '+time(m.observedAt):'원천 관측시각 미제공')+' · '+(m.receivedAt?'수신 '+time(m.receivedAt):'수신시각 미확인')+(!m.savedReference&&(m.stale||expired)?' · 수신 유효시간 지남 또는 미확인':''):'조회된 시세 없음'+(id==='k4'?' · NH 코스닥150 선물 계약/시세 확인 필요':id==='k3'?' · NH/Daum 선물 시세 미수신':''));
  }
  function createSupport(model){
   const box=node('div'),label=node('strong',model.name),value=node('small');
   box.append(label,value);return {node:box,value};
  }
  function renderSupport(card,{id,observation:m}){
-  setText(card.value,m.valid?num(m.price)+unit(id)+' · '+pct(m.delta):'미수신');
+  setText(card.value,m.valid?num(m.price)+unit(id)+(m.savedReference?' · 저장 참고값':' · '+pct(m.delta)):'미수신');
   const style=dir(m.delta??null);if(card.value.className!==style)card.value.className=style;
  }
  function render(view,ctx){
@@ -93,7 +93,7 @@ DashboardPages.register('home',()=>{
    const fresh=marketPolicy.quote(id,Q,SRC,QT,now);
    const previous=!fresh.valid&&(id==='k3'||id==='k4')&&typeof previousNhFutureForDisplay==='function'?previousNhFutureForDisplay(id,now):null;
    const close=(!fresh.valid||fresh.stale)&&['^KS11','^KQ11'].includes(id)?(root.MyInvestKrxSavedClosePanel?.latestDatedCloseForDisplay??root.MyInvestKrxSavedClosePanel?.latestCloseForDisplay)?.(id):null;
-   const archived=(!fresh.valid||fresh.stale)?root.MYInvestMarketSavedPanelV1?.priorIndexForDisplay?.(id):null;
+   const archived=(!fresh.valid||fresh.stale)?(root.MYInvestMarketSavedPanelV1?.savedQuoteForDisplay??root.MYInvestMarketSavedPanelV1?.priorIndexForDisplay)?.(id):null;
    const saved=archived&&(!fresh.valid||!fresh.observedAt||archived.observedAt>=fresh.observedAt)?archived:null;
    const observation=close?{valid:true,price:close.price,delta:null,closeReference:close,origin:root.InvestWorkflow?.marketOrigin?.(id)}:previous?{...previous,valid:true,delta:null,source:previous.referenceOnly?previous.source+' · '+previous.contractCode+' · 만기 '+previous.expiry+' · 이전 자료(실시간 아님)':'NH · 마지막 정상값',stale:true}:saved??fresh;
    return {id,name,observation,expired:root.MYInvestDataFreshnessPolicyV1?.ageExpired(observation.receivedAt,60000,now)};

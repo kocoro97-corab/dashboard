@@ -600,3 +600,50 @@ test('parallel development lane still stops its consumer at the existing overall
  resolvePublic();resolveFutures({ok:1,fail:0});
  await new Promise(r=>setImmediate(r));assert.equal(count,1);
 });
+
+test('cold reload holds NH until the first requested public value, then launches only once',async()=>{
+ const f=setup(),order=[];let first,finish;
+ const w=f.ctx.window;
+ Object.assign(w,{location:{hash:'#/home'},performance:{getEntriesByType:()=>[{type:'reload'}]}});
+ Object.assign(f.ctx,{NHF:{k4:'A06'},hms:()=>'',renderCards(){},updateTickGauge(){},generateScenario(){},
+  refreshPublicQuoteLanes:async(_want,onQuote,{onPriorityStarted})=>{
+   assert.equal(onPriorityStarted,null);order.push('public');first=onQuote;
+   await new Promise(r=>{finish=r});
+  },
+  async fillNH(){order.push('nh');return {ok:0,fail:0}}
+ });
+ const job=f.ctx.refreshMarket(['^GSPC','k4'],{homeOnly:true});
+ assert.deepEqual(order,['public']);
+ first('unexpected');await new Promise(setImmediate);assert.deepEqual(order,['public']);
+ first('^GSPC');await new Promise(setImmediate);assert.deepEqual(order,['public','nh']);
+ first('^GSPC');finish();await job;assert.deepEqual(order,['public','nh']);
+});
+
+test('close restore does not wait-gate a different domestic quote; failure falls back normally',async()=>{
+ const f=setup(),calls=[];let reject;
+ const pending=new Promise((_,fail)=>{reject=fail});
+ Object.assign(f.ctx,{fillNaver:async()=>{},quote:async id=>{calls.push(id);return {p:100,prev:99}}});
+ const job=f.ctx.refreshPublicQuoteLanes(['^KS11','035720'],null,{includeFlow:false,restoreFinal:()=>pending});
+ await new Promise(setImmediate);assert.deepEqual(calls,['035720.KS']);
+ reject(Error('archive unavailable'));await job;assert.deepEqual(calls,['035720.KS','^KS11']);
+});
+
+test('a verified saved close on cold reload admits NH while unrelated public reads remain pending',async()=>{
+ const f=setup(),now=Date.parse('2026-12-07T08:40:00+09:00'),order=[];
+ let finishArchive,finishOther,verified=false,resolveNh;
+ const archive=new Promise(r=>finishArchive=r);
+ const startedNh=new Promise(r=>resolveNh=r);
+ Object.assign(f.ctx,{Date:class extends Date{static now(){return now}},NHF:{k4:'A06'},hms:()=>'',renderCards(){},updateTickGauge(){},generateScenario(){},
+  fillNaver:async()=>{},quote:async id=>{order.push('quote:'+id);if(id==='^GSPC')await new Promise(r=>finishOther=r);return {p:100,prev:99}},
+  fillNH:async()=>{order.push('nh');resolveNh();return {ok:0,fail:0}}});
+ Object.assign(f.ctx.window,{location:{hash:'#/home'},performance:{getEntriesByType:()=>[{type:'reload'}]},
+  MYInvestDataFreshnessPolicyV1:require('../js/data-freshness-policy-v1.js'),MyInvestKrxSavedClosePanel:{sessionState:()=> 'closed',pendingFinalRead:()=>archive,
+   finalReuseProof:id=>verified&&id==='^KS11'?{until:now+60000,verifiedAt:now,closeAt:now-2*86400000,
+    tradingDay:'2026-12-04',expectedTradingDay:'2026-12-04',revision:1,expectedRevision:1,integrity:true,scopeMatches:true,displayAuthorized:true}:null}});
+ const work=f.ctx.refreshMarket(['^KS11','^GSPC','k4'],{homeOnly:true});
+ await new Promise(setImmediate);assert.deepEqual(order,['quote:^GSPC']);
+ verified=true;finishArchive();await startedNh;
+ assert.deepEqual(order,['quote:^GSPC','nh']);
+ assert.equal(vm.runInContext("Q['^KS11']",f.ctx),undefined);
+ finishOther();await work;assert.deepEqual(order,['quote:^GSPC','nh']);
+});
