@@ -126,3 +126,12 @@ test('relay allows theme list pages 1..5 only; industry list and details stay pa
  for(const u of ['theme?page=6&pageSize=100','theme?page=0&pageSize=100','theme?page=2&pageSize=50','theme?page=2','industry?page=2&pageSize=100','theme/45?page=2&pageSize=100'])
   await assert.rejects(g.public(base+u,tok),e=>e.code==='RELAY_PUBLIC_URL_DENIED',u);
 });
+test('relay accepts KRX alphanumeric short codes (e.g. 0130D0) for per-stock Naver reads, rejects malformed ones',async()=>{
+ const {createGateway}=await import(path.join(__dirname,'../relay/worker/krx-deployed-snapshot/active-worker-1fd5de3a.mjs'));
+ const g=createGateway({upstream:'https://script.google.com/macros/s/SYNTH/exec',expected:{sheetHash:'2'.repeat(64)}},async(url)=>url.startsWith('https://script.google.com/')?
+  new Response(JSON.stringify({success:true,mustChangePassword:false}),{status:200,headers:{'Content-Type':'application/json'}}):new Response('{}',{status:200}));
+ const tok='e'.repeat(64);
+ for(const u of ['https://polling.finance.naver.com/api/realtime/domestic/stock/0130D0','https://polling.finance.naver.com/api/realtime/domestic/stock/005930,0130D0','https://m.stock.naver.com/api/stock/0205H0/price?pageSize=60&page=1'])assert.equal(await g.public(u,tok),'{}');
+ for(const u of ['https://polling.finance.naver.com/api/realtime/domestic/stock/A130D0','https://polling.finance.naver.com/api/realtime/domestic/stock/0130d0','https://m.stock.naver.com/api/stock/0130D/price?pageSize=60&page=1'])
+  await assert.rejects(g.public(u,tok),e=>e.code==='RELAY_PUBLIC_URL_DENIED',u);
+});

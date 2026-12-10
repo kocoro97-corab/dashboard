@@ -27,6 +27,7 @@
     'https://stock.naver.com/api/securityService/marketindex/majors/rpc',
     'https://stock.naver.com/api/securityService/marketindex/majors/bond'
   ]);
+  const headlineIndexUrls=new Set(['https://polling.finance.naver.com/api/realtime/domestic/index/KOSPI','https://polling.finance.naver.com/api/realtime/domestic/index/KOSDAQ']);
   function sharedDestination(tag,destination){if(tag===dailyTag)return dailyPages.has(destination);return tag===savedTag||tag===marketTag?marketPages.includes(destination):tag===destination;}
   // Exact one-day display reads already routed by the existing relay.
   // No arbitrary ticker, long history, account route or change of host.
@@ -187,14 +188,17 @@
         .finally(()=>{maxPhysicalReadMs=Math.max(maxPhysicalReadMs,elapsed(job.startedAt));job.detach();running.delete(job);completed++;pump();root.dispatchEvent?.(new Event('myinvest:read-capacity'))});
     }
   }
-  function enqueueRead(run,current,signal,limit,sharedTag=null,accountRead=false,waitForCooldown=true,privateRead=false,metric=null){
+  function enqueueRead(run,current,signal,limit,sharedTag=null,accountRead=false,waitForCooldown=true,privateRead=false,metric=null,priority=false){
     if(waiting.length>=128)return Promise.reject(failure('READ_QUEUE_FULL'));
     return new Promise((resolve,reject)=>{
-      const job={run,current,resolve,reject,limit,sharedPublic:sharedTag!==null,sharedTag,accountRead,waitForCooldown,privateRead,metric,cancelled:false,started:false,enqueuedAt:readClock(),startedAt:null,detach(){signal?.removeEventListener('abort',onAbort)},cancel(error,reason='scope_invalidated'){if(this.cancelled)return;this.cancelled=true;this.cancelReason=reason;this.metric?.consumeCancel?.();if(!this.started)this.metric?.finish(error.code==='READ_COOLDOWN'?'deferred':'cancelled',reason);cancelled++;this.detach();reject(error)}};
+      const job={run,current,resolve,reject,limit,priority,sharedPublic:sharedTag!==null,sharedTag,accountRead,waitForCooldown,privateRead,metric,cancelled:false,started:false,enqueuedAt:readClock(),startedAt:null,detach(){signal?.removeEventListener('abort',onAbort)},cancel(error,reason='scope_invalidated'){if(this.cancelled)return;this.cancelled=true;this.cancelReason=reason;this.metric?.consumeCancel?.();if(!this.started)this.metric?.finish(error.code==='READ_COOLDOWN'?'deferred':'cancelled',reason);cancelled++;this.detach();reject(error)}};
       const onAbort=()=>{job.cancel(abortError(),'consumer_abort');pump()};
       if(signal?.aborted){job.cancel(abortError(),'consumer_abort');return}
       signal?.addEventListener('abort',onAbort,{once:true});
-      if(sharedTag===null&&!accountRead){const position=waiting.findIndex(x=>x.sharedPublic||x.accountRead);if(position>=0)waiting.splice(position,0,job);else waiting.push(job)}
+      // KR headline indices (KOSPI/KOSDAQ realtime) are enqueued after an async saved-close
+      // decision; let them pass queued, not-yet-started reads instead of trailing every lane.
+      if(priority){const position=waiting.findIndex(x=>!x.priority);if(position>=0)waiting.splice(position,0,job);else waiting.push(job)}
+      else if(sharedTag===null&&!accountRead){const position=waiting.findIndex(x=>x.sharedPublic||x.accountRead);if(position>=0)waiting.splice(position,0,job);else waiting.push(job)}
       else waiting.push(job);
       pump();
     });
@@ -345,7 +349,7 @@
     const metricKind=data.action==='publicFetch'?'public_read':data.action==='nhQuotes'?'nh_quote':data.action==='krxSavedClose'?'krx_saved_close':null;
     const metric=c.devSession===true&&queued&&metricRoute&&metricKind&&(!sharedPublic||options.sharedTag===marketTag)&&!accountRead
       ?root.MYInvestWebPerformance?.marketRead?.(metricRoute,metricKind,options.savedSampleId,futureMeta(data)):null;
-    return queued?enqueueRead(send,current,options.signal,c.persistentRelay===true?2:1,sharedSaved?savedTag:sharedPublic?options.sharedTag:null,accountRead,investmentAction(data.action)?false:['publicFetch','privateMorningBriefing','krxSavedClose','marketSavedV1'].includes(data.action)?options.waitForCooldown!==false:true,data.action==='privateMorningBriefing',metric):send();
+    return queued?enqueueRead(send,current,options.signal,c.persistentRelay===true?2:1,sharedSaved?savedTag:sharedPublic?options.sharedTag:null,accountRead,investmentAction(data.action)?false:['publicFetch','privateMorningBriefing','krxSavedClose','marketSavedV1'].includes(data.action)?options.waitForCooldown!==false:true,data.action==='privateMorningBriefing',metric,data.action==='publicFetch'&&headlineIndexUrls.has(data.url)):send();
   }
 
   // Reuse a physical read only for compatible Home/Market subscribers.
