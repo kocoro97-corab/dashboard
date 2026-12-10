@@ -62,17 +62,19 @@ function publish(analysis){
  analyses.set(analysis.symbol,{value:Object.freeze({...analysis,receivedAt,analysisContext:context}),context});
  while(analyses.size>64)analyses.delete(analyses.keys().next().value);return true;
 }
-function consume(p,signal,onReuse){
+function consume(p,signal,onReuse,onPrior){
  if(signal?.aborted)return Promise.reject(Error('READ_CANCELLED'));
  p.users++;
  return new Promise((resolve,reject)=>{
   let done=false;
+  const preview=value=>{if(!done&&!signal?.aborted)try{onPrior?.(value)}catch{}};
   const finish=(fn,value)=>{
-   if(done)return;done=true;signal?.removeEventListener?.('abort',cancel);
+   if(done)return;done=true;p.previewListeners?.delete(preview);signal?.removeEventListener?.('abort',cancel);
    p.users--;if(!p.users&&!p.settled)p.controller?.abort();fn(value);
   };
   const cancel=()=>finish(reject,Error('READ_CANCELLED'));
   signal?.addEventListener?.('abort',cancel,{once:true});
+  if(typeof onPrior==='function'){p.previewListeners?.add(preview);if(p.preview)preview(p.preview)}
   p.job.then(value=>{if(!done){finish(resolve,value);try{onReuse?.();}catch{}}},error=>finish(reject,error));
  });
 }
@@ -96,7 +98,7 @@ function retained(selection,now=Date.now()){
  const c=entry.context,ttl=root.MYInvestDataFreshnessPolicyV1?.TTL_MS.strategyAnalysis??300000;
  return c.scope===scope.scope&&now-entry.value.receivedAt<ttl?entry.value:null;
 }
-async function ensure(selection,force=false,{signal,background=false,onReuse}={}){
+async function ensure(selection,force=false,{signal,background=false,onReuse,onPrior}={}){
  synchronizeAuth();
  if(!selection||!valid(selection.symbol)||!analyzer)throw Error('ANALYSIS_UNAVAILABLE');
  if(signal?.aborted)throw Error('READ_CANCELLED');
@@ -111,7 +113,7 @@ async function ensure(selection,force=false,{signal,background=false,onReuse}={}
  if(prior&&!prior.controller?.signal.aborted){
   if(!force||prior.force)return consume(prior,signal,()=>{
    root.MYInvestWebPerformance?.dataUse?.('shared','pending_join');onReuse?.();
-  });
+  },force?undefined:onPrior);
   const priorEpoch=epoch;
   try{await consume(prior,signal)}catch{}
   if(priorEpoch!==epoch||signal?.aborted)throw Error('READ_CANCELLED');
@@ -119,10 +121,20 @@ async function ensure(selection,force=false,{signal,background=false,onReuse}={}
  }
  const generation=epoch,diagnosticRoute=root.location?.hash,ticket=Symbol();
  const controller=typeof AbortController==='function'?new AbortController():null;
- const p={job:null,controller,force,users:0,settled:false};
+ const p={job:null,controller,force,users:0,settled:false,preview:null,previewListeners:new Set()};
  latest.set(symbol,ticket);
+ const priorDisplay=value=>{
+  synchronizeAuth();
+  if(force||expected||day||hash||generation!==epoch||controller?.signal.aborted||latest.get(symbol)!==ticket||
+     windowFor(symbol,Date.now()).scope!==scope.scope||value?.symbol!==symbol||value.kind!=='saved-closed-reference'||
+     value.currency!==(scope.market==='KR'?'KRW':'USD')||!dateId(value.day)||!Number.isFinite(value.last)||value.last<=0||
+     !Number.isSafeInteger(value.receivedAt)||value.receivedAt<=0||value.receivedAt>Date.now()||
+     Date.now()-value.receivedAt>=86400000||p.settled)return;
+  p.preview=Object.freeze({kind:value.kind,symbol,day:value.day,currency:value.currency,last:value.last,receivedAt:value.receivedAt});
+  for(const listener of p.previewListeners)listener(p.preview);
+ };
  let lookup;
- try{lookup=analyzer(symbol,{signal:controller?.signal,force,sourceRevision:expected,tradingDay:day,sourceContentHash:hash,analysisVersion:method});}
+ try{lookup=analyzer(symbol,{signal:controller?.signal,force,sourceRevision:expected,tradingDay:day,sourceContentHash:hash,analysisVersion:method,onPrior:priorDisplay});}
  catch(error){lookup=Promise.reject(error);}
  p.job=Promise.resolve(lookup).then(data=>{
   synchronizeAuth();
@@ -142,11 +154,11 @@ async function ensure(selection,force=false,{signal,background=false,onReuse}={}
      !['SESSION_CHANGED','READ_CANCELLED'].includes(error?.code||error?.message))root.DevelopmentDiagnostics?.note({source:'analysis',code:error?.code||error?.message});
   throw error;
  }).finally(()=>{
-  p.settled=true;
+  p.settled=true;p.preview=null;p.previewListeners.clear();
   if(pending.get(key)===p)pending.delete(key);
   if(latest.get(symbol)===ticket)latest.delete(symbol);
  });
- pending.set(key,p);return consume(p,signal);
+ pending.set(key,p);return consume(p,signal,undefined,force?undefined:onPrior);
 }
 function compatible(h,exchange){if(h.market==='domestic')return h.currency==='KRW';const id=String(h.instrumentId||''),e={NMS:'XNAS',NGM:'XNAS',NCM:'XNAS',NYQ:'XNYS',PCX:'ARCX',ASE:'XASE',BTS:'BATS'}[exchange];return h.currency==='USD'&&!!e&&id.split(':')[1]===e}
 function holdings(ctx,selection,analysis){let snap;try{snap=ctx?.snapshot()}catch{return []}if(!Array.isArray(snap?.details)||!Array.isArray(snap?.result?.rows))return [];if(snap.details.length!==snap.result.rows.length)return [];return snap.details.filter((h,i)=>{const a=snap.result.rows[i];return valid(h?.code)&&!h.draft&&a?.identity&&!a.issues?.includes('IDENTITY_UNKNOWN')&&Number.isFinite(h.quantity)&&h.quantity>0&&Number.isFinite(h.avgPrice)&&h.avgPrice>0&&(!selection||h.code===selection.symbol)&&(!analysis||compatible(h,analysis.exchange))})}
