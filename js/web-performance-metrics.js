@@ -16,6 +16,27 @@ function dataUse(kind,outcome){
  const key=kind+':'+outcome;
  dataUseCounts.set(key,Math.min(1000000,(dataUseCounts.get(key)??0)+1));return true;
 }
+let marketRestores=[],marketMounts=0;
+function marketRestore(page){
+ if(!['home','market'].includes(page))return null;
+ const boot=root.performance?.getEntriesByType?.('navigation')?.[0]?.type;
+ const entry=marketMounts++>0?'menu_reentry':boot==='reload'?'reload':boot==='navigate'?'first_entry':'unknown_document_entry';
+ const start=now(),epoch=dataEpoch;
+ let sample=null;
+ const elapsed=()=>Math.max(0,Math.min(86400000,Math.round(now()-start)));
+ function obtain(){
+  if(epoch!==dataEpoch)return null;
+  if(!sample){sample={page,entry,outcome:'not_observed',restoredMs:null,firstStoredDisplayMs:null,firstCurrentCardMs:null};
+   marketRestores.push(sample);if(marketRestores.length>24)marketRestores.shift();}
+  return sample;
+ }
+ return Object.freeze({
+  finish(outcome){if(!['hit','miss'].includes(outcome))return;const row=obtain();if(row?.outcome==='not_observed'){row.outcome=outcome;row.restoredMs=elapsed();}},
+  shown(){if(epoch===dataEpoch&&sample?.outcome==='hit'&&sample.firstStoredDisplayMs===null)sample.firstStoredDisplayMs=elapsed();},
+  currentShown(){const row=obtain();if(row&&row.firstCurrentCardMs===null)row.firstCurrentCardMs=elapsed();}
+ });
+}
+function marketRestoreSnapshot(){return marketRestores.map(row=>({...row}));}
 function dataUseSnapshot(){
  return Object.entries(dataUseKinds).flatMap(([kind,outcomes])=>outcomes
   .filter(outcome=>dataUseCounts.has(kind+':'+outcome))
@@ -160,7 +181,7 @@ function reportStart(view,kind){
  }});
 }
 function dataSnapshot(){return dataRows.map(row=>({...row}))}
-function clear(){pending.clear();results=[];dataRows=[];marketRows=[];futureRows=[];dataUseCounts.clear();dataEpoch++}
-const api=Object.freeze({begin,finish,snapshot,browserSnapshot,dataStart,dataSnapshot,reportStart,marketRead,futureValidation,dataUse,dataUseSnapshot,clear});
+function clear(){pending.clear();results=[];dataRows=[];marketRows=[];futureRows=[];dataUseCounts.clear();marketRestores=[];marketMounts=0;dataEpoch++}
+const api=Object.freeze({begin,finish,snapshot,browserSnapshot,dataStart,dataSnapshot,reportStart,marketRead,futureValidation,dataUse,dataUseSnapshot,marketRestore,marketRestoreSnapshot,clear});
 if(typeof module==='object'&&module.exports)module.exports=api;else root.MYInvestWebPerformance=api;
 })(globalThis);

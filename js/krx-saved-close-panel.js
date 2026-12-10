@@ -62,6 +62,26 @@
  for(const e of authEvents)root.addEventListener?.(e,scope);
  root.addEventListener?.('pagehide',()=>{dropSaved();dropDisplayClose();readback=null;});
  root.document?.addEventListener?.('visibilitychange',scope);
+ // Preserve only bounded, allowlisted evidence from the already authorized reply.
+ function readbackItem(i,raw,day){
+  const responseStatus=['stored','missing','invalid'].includes(raw?.status)?raw.status:null;
+  const reason=i.reason??(i.status==='stored'?'DISPLAY_ACCEPTED':i.status==='missing'?'SERVER_MISSING_UNRESOLVED':'SERVER_INVALID');
+  const out={indexId:i.indexId,status:i.status,revision:i.revision??null,responseStatus,reason};
+  const c=raw?.collection;
+  const count=n=>Number.isSafeInteger(n)&&n>=0&&n<=10000?n:null;
+  const attempts=count(c?.attempts),transportErrors=count(c?.transportErrors);
+  if(c?.schemaVersion===1&&c.tradingDay===day&&attempts!==null&&transportErrors!==null&&transportErrors<=attempts){
+   const pick=(value,allowed)=>allowed.includes(value)?value:null;
+   out.collection={attempts,transportErrors,
+    lastTransportStage:pick(c.lastTransportStage,['signal-setup','http-5xx','deadline','cancelled','body-read','fetch-type-error','fetch-rejected','adapter-error']),
+    phase:pick(c.phase,['preflight','awaiting-headers','response','reading-body','validating']),
+    timeout:typeof c.timeout==='boolean'?c.timeout:null,
+    httpStatus:Number.isInteger(c.httpStatus)&&c.httpStatus>=100&&c.httpStatus<=599?c.httpStatus:null,
+    lastBlockStage:pick(c.lastBlock?.stage,['provider-cooldown','router-deadline','local-breaker','shared-breaker','budget-unverified','budget-gate','platform-gate','ledger-gate']),
+    storedCount:count(c.stored)};
+  }
+  return out;
+ }
  function mount(view){
   if(!view||!eligible()||typeof root.DashboardTransport?.post!=='function')return ()=>{};
   const el=(tag,text)=>{const n=document.createElement(tag);if(text)n.textContent=text;return n;};
@@ -97,7 +117,7 @@
    const at=Date.now(),next=items.filter(i=>Number.isSafeInteger(i.displayUntil)&&i.displayUntil>at).map(i=>i.displayUntil);
    state.replaceChildren(...items.map(i=>el('span',i.status==='stored'&&(i.displayUntil===null||i.displayUntil>at)?
     names[i.indexId]+' '+Number(i.closeValue).toLocaleString('ko-KR',{maximumFractionDigits:4})+' · '+day+' KRX 마감 ':
-    names[i.indexId]+(i.status==='missing'?' 저장자료 없음 ':' 저장자료 미확인 '))));
+    names[i.indexId]+((i.reason==='CLIENT_DISPLAY_EXPIRED'||i.status==='stored'&&Number.isSafeInteger(i.displayUntil)&&i.displayUntil<=at)?' 표시 허용기한 만료 ':i.status==='missing'?' 서버 저장자료 미반환 ':' 저장자료 미확인 '))));
    if(next.length)paintExpiry=root.setTimeout(()=>{
     paintExpiry=null;
     if(alive&&scope()&&input.value===day){draw(items,day);announce();}
@@ -178,8 +198,8 @@
      if(i.market!=='KR'||i.tradingDay!==day||i.session!=='REGULAR_CLOSE'||i.provider!=='KRX'||i.unit!=='INDEX_POINTS'||
        !Number.isSafeInteger(i.revision)||i.revision<1||!Number.isSafeInteger(i.closeAt)||i.closeAt<1||i.closeAt>Date.now()||kst(i.closeAt)!==day||
        typeof i.closeValue!=='string'||!/^\d{1,12}(?:\.\d{1,12})?$/.test(i.closeValue)||Number(i.closeValue)<=0)throw Error();
-     if(Number.isSafeInteger(i.displayUntil)&&i.displayUntil<=Date.now())return {indexId:i.indexId,status:'missing'};
-     if(i.integrityVerified===true&&!Number.isSafeInteger(i.displayUntil))return {indexId:i.indexId,status:'invalid'};
+     if(Number.isSafeInteger(i.displayUntil)&&i.displayUntil<=Date.now())return {indexId:i.indexId,status:'missing',reason:'CLIENT_DISPLAY_EXPIRED'};
+     if(i.integrityVerified===true&&!Number.isSafeInteger(i.displayUntil))return {indexId:i.indexId,status:'invalid',reason:'CLIENT_DISPLAY_PERMISSION_UNVERIFIED'};
      return {indexId:i.indexId,status:'stored',closeValue:i.closeValue,closeAt:i.closeAt,revision:i.revision,integrityVerified:i.integrityVerified===true,
       displayUntil:Number.isSafeInteger(i.displayUntil)&&i.displayUntil>0?i.displayUntil:null,
       sourceContentHash:typeof i.sourceContentHash==='string'&&/^[a-f0-9]{64}$/.test(i.sourceContentHash)?i.sourceContentHash:null};
@@ -188,7 +208,7 @@
     // Reuse the already authenticated reply; never log any price, credential,
     // upstream timestamp, or claim Cron started it. Missing is not a D1 absence proof.
     readback={scope:'EXISTING_AUTHENTICATED_KRX_READBACK',tradingDay:day,observedAt:Date.now(),
-      items:items.map(i=>({indexId:i.indexId,status:i.status,revision:i.revision??null})),cron:null,d1Write:null};
+      items:items.map(i=>readbackItem(i,data.items.find(raw=>raw.indexId===i.indexId),day)),cron:null,d1Write:null};
     const count=items.filter(i=>i.status==='stored').length;
     const invalid=items.some(i=>i.status==='invalid');
     if(count){saved={day,items,verifiedAt:readback.observedAt,until:readback.observedAt+(count===2?60000:15000)};announce();}
@@ -267,7 +287,7 @@
  }
  function evidence(){
   if(!scope()||stage()!=='VERIFIED'||!readback)return null;
-  return {...readback,items:readback.items.map(i=>({...i}))};
+  return {...readback,items:readback.items.map(i=>({...i,...(i.collection?{collection:{...i.collection}}:{})}))};
  }
  function sessionCalendar(now){
   return root.MYInvestKrCompletedSessionCalendarV1?.build?.({now,schedule,requiredFrom:schedule.from,closeDelayMinutes:0})?.calendar??null;
