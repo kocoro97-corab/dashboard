@@ -79,12 +79,28 @@ function retainNhFutureOnFailure(id,error,http){
  const row=lastNhFuture.get(id);
  if(row)row.failed=true;
 }
+const k4FallbackSources=Object.freeze({NH_PLUG_WS:'W',NH_FUTURES:'F',KIS:'K',KOSCOM:'C'});
+const futuresSourceName=Object.freeze({W:'NH PLUG',F:'NH',K:'KIS',C:'KOSCOM'});
+function retainPendingK4(q,source,receivedAt,now=Date.now()){
+ if(!syncNhFutureDisplay())return;
+ const expiry=q?.expiry,code=q?.contractCode, observedAt=q?.observedAt;
+ // The accepted provider record keeps its own expiry, code and timestamps. Never rebase to the selected contract.
+ if(!Object.hasOwn(futuresSourceName,source)||q?.contractVerified!==true||!/^[A-Z0-9_-]{6,28}$/.test(code||'')||
+   !Number.isFinite(q.p)||q.p<=0||!Number.isSafeInteger(receivedAt)||!Number.isSafeInteger(observedAt)||
+   observedAt<=0||observedAt>receivedAt||receivedAt>now||now-observedAt>7*86400000||!k4RetainedExpiry(expiry,now))return;
+ lastNhFuture.set('k4',{p:q.p,code,expiry,observedAt,receivedAt,source,failed:true,retainedFallback:true});
+}
+function k4RetainedExpiry(expiry,now){
+ if(!/^\d{8}$/.test(expiry||''))return false;
+ const t=new Date(Date.UTC(+expiry.slice(0,4),+expiry.slice(4,6)-1,+expiry.slice(6,8)));
+ return t.toISOString().slice(0,10).replace(/-/g,'')===expiry&&expiry>=new Date(now+9*3600000).toISOString().slice(0,10).replace(/-/g,'');
+}
 function previousNhFutureForDisplay(id,now=Date.now()){
  if(!syncNhFutureDisplay())return null;
  const r=lastNhFuture.get(id),ttl=window.MYInvestDataFreshnessPolicyV1?.marketQuoteTtl(id);
  if(!r?.failed||!Number.isFinite(ttl)||ttl<=0)return null;
- if(r.receivedAt>now||now-r.receivedAt>=Math.min(120000,ttl*2)||!validNhFutureContract(r,now)){lastNhFuture.delete(id);return null;}
- return {price:r.p,observedAt:r.observedAt,receivedAt:r.receivedAt};
+ if(r.receivedAt>now||now-r.receivedAt>=Math.min(120000,ttl*2)||!(r.retainedFallback?k4RetainedExpiry(r.expiry,now):validNhFutureContract(r,now))){lastNhFuture.delete(id);return null;}
+ return {price:r.p,observedAt:r.observedAt,receivedAt:r.receivedAt,...(r.retainedFallback?{contractCode:r.code,expiry:r.expiry,source:futuresSourceName[r.source],referenceOnly:true}:{})};
 }
 function traceFuture(source,target,outcome){
  if(window.MYINVEST_TRANSPORT_CONFIG?.devSession!==true)return;
@@ -118,22 +134,34 @@ async function fillNH(requested=Object.keys(NHF),{isCurrent,signal}={}){
 // Read-only fallback priority: only adapters backed by approved provider credentials are attempted.
 // NH PLUG remains the primary futures source. No quote is copied from a visual iframe.
 let MARKET_SOURCE_ATTEMPTS={futures:[],tick:[]};
+let authorizedFuturesGeneration=0;
 async function fillAuthorizedMarketSources(needFuture=true,isCurrent,signal){
- const current=publicReadScope(isCurrent),scope=LS('invest_session_token'),resolver=window.MyInvestMarketSourcePriority;
- if(!resolver)return;
- if(needFuture){
-  if(['W','F','K','C'].includes(SRC.k4)){delete Q.k4;delete SRC.k4;delete QT.k4}
-  if(!Q.k4){
-  const r=await resolver.resolve('futures',{signal});if(scope!==LS('invest_session_token')||!current())return;
-  MARKET_SOURCE_ATTEMPTS.futures=r.attempts;
-  if(r.quote){
-   const d=r.quote;Q.k4={p:d.p,prev:d.prev,observedAt:d.observedAt,contractCode:d.contractCode,expiry:d.expiry,contractVerified:true,delayed:d.delayed,stale:d.stale};
-   SRC.k4=({NH_PLUG_WS:'W',NH_FUTURES:'F',KIS:'K',KOSCOM:'C'})[d.provider];QT.k4=Date.now();rootFutureStatus('k4',null);
+ const scope=LS('invest_session_token'),guard=publicReadScope(isCurrent),config=window.MYINVEST_TRANSPORT_CONFIG;
+ const resolver=window.MyInvestMarketSourcePriority;
+ const current=()=>!signal?.aborted&&scope===LS('invest_session_token')&&config===window.MYINVEST_TRANSPORT_CONFIG&&guard();
+ if(!resolver||!current())return;
+ if(needFuture&&(!Q.k4||Object.hasOwn(futuresSourceName,SRC.k4))){
+  const generation=++authorizedFuturesGeneration;
+  if(Object.hasOwn(futuresSourceName,SRC.k4)){
+   retainPendingK4(Q.k4,SRC.k4,QT.k4);
+   delete Q.k4;delete SRC.k4;delete QT.k4;
   }
+  const r=await resolver.resolve('futures',{signal});
+  // Reject superseded/cancelled completions before any quote, reference or diagnostic mutation.
+  if(generation!==authorizedFuturesGeneration||!current())return;
+  // A different lane may have installed a verified quote while this fallback was pending.
+  if(!Q.k4){
+   const denied=(r.attempts.length>0&&r.attempts.every(a=>a.status==='NOT_CONFIGURED'))||r.attempts.some(a=>a.status==='INVALID_OR_STALE'||/^(?:AUTH_REQUIRED|ACCESS_DENIED|DEV_ACCESS_REQUIRED|HTTP_40[13]|NH_AUTH_MISSING|NH_TOKEN|RELAY_AUTH_REQUIRED|RELAY_SCOPE_BLOCKED|PROVIDER_ERROR)$/.test(a.code||''));
+   if((denied||r.quote)&&lastNhFuture.get('k4')?.retainedFallback)lastNhFuture.delete('k4');
+   MARKET_SOURCE_ATTEMPTS.futures=r.attempts;
+   if(r.quote){
+    const d=r.quote;Q.k4={p:d.p,prev:d.prev,observedAt:d.observedAt,contractCode:d.contractCode,expiry:d.expiry,contractVerified:true,delayed:d.delayed,stale:d.stale};
+    SRC.k4=k4FallbackSources[d.provider];QT.k4=Date.now();rootFutureStatus('k4',null);
+   }
   }
  }
  if(!current())return;
- const tick=await resolver.resolve('tick',{signal});if(scope!==LS('invest_session_token')||!current())return;
+ const tick=await resolver.resolve('tick',{signal});if(!current())return;
  MARKET_SOURCE_ATTEMPTS.tick=tick.attempts;
  if(tick.quote&&!tick.quote.stale){
   Q.TICK={p:tick.quote.p,observedAt:tick.quote.observedAt,delayed:tick.quote.delayed};

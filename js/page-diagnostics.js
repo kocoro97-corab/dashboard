@@ -196,7 +196,10 @@ DashboardPages.register('diagnostics',()=>{
     const savedMarketUse=native?Object.fromEntries(['responses','noData','errors','leasedResponses','nativeQuoteInstalls'].map(k=>[k,safeCounter(native[k])])):null;
     const collection=data.authenticated===true?(resourcePanel?.collectionSnapshot?.()??null):null;
     const comparison=root.MYInvestDiagnosticSummaryV2.comparison({authenticated:data.authenticated,verified:warmAllowed,routes:meter?.snapshot?.(),data:meter?.dataSnapshot?.(),relay,collection});
-    const text=JSON.stringify({...data,session:sessionEvidence(),integrated:integrated(data),comparison,krxSavedReadback:krxReadback(data),serverCollectionEvidence:collection,publicBackground,savedMarketUse,serverEvidenceStatus:collection?'EVIDENCE_ATTACHED_CHECK_EACH_LANE':'UNVERIFIED',
+    // Fixed-shape startup evidence: no raw body, credential, URL, or exception.
+    const evidence=root.MYINVEST_TRANSPORT_CONFIG?.privateBriefingProbeEvidence;
+    const privateBriefingBootstrap=evidence?{stage:evidence.stage,outcome:evidence.outcome,http:evidence.http,code:evidence.code}:null;
+    const text=JSON.stringify({...data,privateBriefingBootstrap,session:sessionEvidence(),integrated:integrated(data),comparison,krxSavedReadback:krxReadback(data),serverCollectionEvidence:collection,publicBackground,savedMarketUse,serverEvidenceStatus:collection?'EVIDENCE_ATTACHED_CHECK_EACH_LANE':'UNVERIFIED',
       performance:{browser:meter?.browserSnapshot?.(),routes:meter?.snapshot?.(),data:data.authenticated===true?(meter?.dataSnapshot?.()??[]):[],relay:relaySummary}});try{await navigator.clipboard.writeText(text);if(active)copyStatus.textContent='인증정보·계좌자료를 제외한 검증 결과를 복사했습니다.'}catch{if(active){copyText.value=text;copyText.hidden=false;copyText.select();copyStatus.textContent='아래 결과를 선택해 복사하세요.'}}}
  async function copyPerformance(){
   const meter=root.MYInvestWebPerformance;

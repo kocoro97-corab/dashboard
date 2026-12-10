@@ -42,7 +42,7 @@ function cardQuote(id,now){
   observed:timeLabel(saved.observedAt,'관측시각 미확인'),received:timeLabel(saved.receivedAt,'수신시각 미확인')};
  if(latest||(id!=='k3'&&id!=='k4')||typeof previousNhFutureForDisplay!=='function')return latest;
  const p=previousNhFutureForDisplay(id,now);
- return p?{p:p.price,delta:null,stale:true,staleReason:'NH 최근 갱신 실패',source:'NH · 마지막 정상값',
+ return p?{p:p.price,delta:null,stale:true,staleReason:p.referenceOnly?'실시간 아님':'NH 최근 갱신 실패',source:p.referenceOnly?p.source+' · '+p.contractCode+' · 만기 '+p.expiry:'NH · 마지막 정상값',contractReference:p.referenceOnly===true,
   observed:timeLabel(p.observedAt,'관측시각 미확인'),received:timeLabel(p.receivedAt,'수신시각 미확인')}:null;
 }
 function format(v){return Number.isFinite(v)?v.toLocaleString('ko-KR',{maximumFractionDigits:3}):'미연결'}
@@ -95,7 +95,7 @@ function create(){
   const full=q?q.source+(q.stale?' · 이전 자료 · '+q.staleReason:'')+' · 관측 '+q.observed+' · 수신 '+q.received:'시세 미연결 · 상세 화면에서 연결 상태 확인';
   setAttr(c.node,'title',name+' · '+full);setAttr(c.node,'aria-label',name+' · '+(q?format(q.p):'미연결'));
   const time=q?.received.match(/\d{2}:\d{2}:\d{2}/)?.[0];
-  setText(c.provenance,q?.closeReference?'KRX 공식 마감 · '+q.closeReference.tradingDay+(q.origin?' · 리비전 '+q.origin.finalRevision:'')+' · 실시간 아님':q?.tradingDay?q.source+' · '+q.tradingDay+' · 실시간 아님':q?(q.stale?'이전 자료':q.source)+(time?' · '+time:''):'수신 없음');
+  setText(c.provenance,q?.closeReference?'KRX 공식 마감 · '+q.closeReference.tradingDay+(q.origin?' · 리비전 '+q.origin.finalRevision:'')+' · 실시간 아님':q?.tradingDay?q.source+' · '+q.tradingDay+' · 실시간 아님':q?(q.contractReference?q.source+' · 실시간 아님':q.stale?'이전 자료':q.source)+(time?' · '+time:''):'수신 없음');
  }
  function draw(){
   savedCloseUnmount?.refresh?.();
