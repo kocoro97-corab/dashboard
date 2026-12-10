@@ -55,6 +55,16 @@ async def main():
       await live.get_by_role('button',name='최근 수신 뉴스',exact=True).click()
       assert await live.locator('.news:visible').count()==6;assert h.news_calls==4
       assert '오늘 2건' in await state.inner_text()
+      # Scope filters operate only on already received articles, not a fresh
+      # provider query or a private briefing request.
+      for label in ('보유종목 언급','관심종목 언급'):
+       await live.get_by_role('button',name=label,exact=True).click()
+       assert await live.locator('.news:visible').count()==0
+       assert await live.get_by_role('button',name=label,exact=True).get_attribute('aria-pressed')=='true'
+       assert h.news_calls==4
+      await live.get_by_role('button',name='전체 기사',exact=True).click()
+      assert await live.locator('.news:visible').count()==6
+      assert h.news_calls==4
       assert len(h.private_requests)==private_reads,'article filters must not reread private AI originals'
       h.news_state='failed';h.news_delay=0
       await live.get_by_role('button',name='기사 다시 조회').click()
