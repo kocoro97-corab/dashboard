@@ -912,6 +912,22 @@ function createGateway(config, fetcher = fetch, proof = {}, readSignal = null, m
   }, async public(url, token) {
     if (!allowedMarketUrl(url)) throw failure("RELAY_PUBLIC_URL_DENIED", 403);
     if (!await publicSessionOk(token, post, marks, shared)) throw failure("AUTH_REQUIRED", 401);
+    // Approved 2026-12-10: Google News answers Cloudflare with intermittent 429/503, so a TEST GAS
+    // that advertises developmentNewsRss fetches it (UrlFetchApp). Any GAS-side failure falls back
+    // to the direct read once; the query was already checked by allowedMarketUrl.
+    const target = new URL(url);
+    if (target.hostname === "news.google.com" && proof.data?.developmentNewsRss === 1) {
+      const g0 = Date.now();
+      let viaGas = null;
+      try {
+        viaGas = await post({ action: "devNewsRss", token, q: target.searchParams.get("q") });
+      } catch {
+        viaGas = null;
+      }
+      marks?.push("src;desc=gas;dur=" + (Date.now() - g0));
+      if (viaGas?.success === true && typeof viaGas.body === "string" && viaGas.body.length > 0 && viaGas.body.length <= MAX_RESPONSE) return viaGas.body;
+      if (viaGas?.code === "DEV_NEWS_UPSTREAM_HTTP") marks?.push("gasnews;desc=http" + (Number.isInteger(viaGas.upstreamHttp) ? viaGas.upstreamHttp : 0));
+    }
     let r;
     try {
       const host = new URL(url).hostname, referer = host === "news.google.com" ? "https://news.google.com/" : host === "query1.finance.yahoo.com" ? "https://finance.yahoo.com/" : host === "finance.daum.net" ? "https://finance.daum.net/" : "https://stock.naver.com/";

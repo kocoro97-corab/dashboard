@@ -92,3 +92,28 @@ test('gate memo shares GAS proof and positive sessions across isolates; never ca
  assert.equal((await gate.fetch('https://gate/memo-put',{method:'POST',body:JSON.stringify({key:'x',ttl:1,value:1})})).status,400);
  assert.equal((await gate.fetch('https://gate/memo-put',{method:'POST',body:JSON.stringify({key:'d'.repeat(64),ttl:4e5,value:1})})).status,400);
 });
+test('gateway.public: Google News goes through a TEST GAS that advertises developmentNewsRss, falls back once',async()=>{
+ const {createGateway}=await import(path.join(__dirname,'../relay/worker/krx-deployed-snapshot/active-worker-1fd5de3a.mjs'));
+ const Q='코스피 OR 증시 OR 나스닥 when:2d',u='https://news.google.com/rss/search?q='+encodeURIComponent(Q)+'&hl=ko&gl=KR&ceid=KR:ko',tok='e'.repeat(64);
+ const run=async(advertise,gasReply)=>{
+  const calls=[],marks=[];
+  const fetcher=async(url,opts)=>{
+   if(url.startsWith('https://script.google.com/')){const b=JSON.parse(opts.body);calls.push(b.action);
+    if(b.action==='devNewsRss'){assert.deepEqual(Object.keys(b).sort(),['action','q','stagingBinding','token']);assert.equal(b.q,Q);assert.equal(b.token,tok)}
+    const v=b.action==='appVersion'?{success:true,sheetHash:'2'.repeat(64),...(advertise?{developmentNewsRss:1}:{})}:b.action==='devNewsRss'?gasReply:{success:true,mustChangePassword:false};
+    return new Response(JSON.stringify(v),{status:200,headers:{'Content-Type':'application/json'}})}
+   calls.push('direct');return new Response('<rss>direct</rss>',{status:200});
+  };
+  const g=createGateway({upstream:'https://script.google.com/macros/s/SYNTH/exec',expected:{sheetHash:'2'.repeat(64)}},fetcher,{},null,marks);
+  await g.verify();const text=await g.public(u,tok);return {text,calls,marks};
+ };
+ let r=await run(false,null);assert.equal(r.text,'<rss>direct</rss>');assert.ok(!r.calls.includes('devNewsRss'),'not advertised: direct only');
+ r=await run(true,{success:true,body:'<rss>gas</rss>'});assert.equal(r.text,'<rss>gas</rss>');assert.ok(!r.calls.includes('direct'));assert.ok(r.marks.some(m=>m.startsWith('src;desc=gas;dur=')));
+ r=await run(true,{success:false,code:'DEV_NEWS_UPSTREAM_HTTP',upstreamHttp:429});assert.equal(r.text,'<rss>direct</rss>');assert.ok(r.marks.includes('gasnews;desc=http429'));
+ r=await run(true,{success:false,code:'DEV_NEWS_DISABLED'});assert.equal(r.text,'<rss>direct</rss>');
+ // other hosts never use the GAS route
+ const calls=[];const g=createGateway({upstream:'https://script.google.com/macros/s/SYNTH/exec',expected:{sheetHash:'2'.repeat(64)}},async(url,opts)=>{
+  if(url.startsWith('https://script.google.com/')){const b=JSON.parse(opts.body);calls.push(b.action);return new Response(JSON.stringify(b.action==='appVersion'?{success:true,sheetHash:'2'.repeat(64),developmentNewsRss:1}:{success:true}),{status:200,headers:{'Content-Type':'application/json'}})}
+  calls.push('direct');return new Response('{}',{status:200})});
+ await g.verify();await g.public('https://polling.finance.naver.com/api/realtime/domestic/index/KOSPI',tok);assert.ok(!calls.includes('devNewsRss'));
+});
