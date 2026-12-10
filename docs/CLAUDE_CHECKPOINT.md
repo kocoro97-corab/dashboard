@@ -73,3 +73,9 @@
 - 선물(GPT 보완, `a352427`): v3. 확정 마감=A06 관측이 직전 세션 안+종료 2분 후 조회일 때만(별도 키, 다음 개장까지, 30분 재검증, 오류 시 확정본). 미확정 60초, 장중 12초(관측)/10초(A01)/60초(무체결). 조회 중 월물 전환→폐기 후 재조회, 세션 경계→미저장. 계측 `nhFutCacheStats()`.
 - 최종 오류 보완 `7d5f848`: 장후 검증 관측(officialClose:false), 실패 후 재검증·2분 재시도, 대기 중 월물·만료 검증, 계측 read/http 분리(하한). 뉴스는 PR #63 분리.
 - 시험: 선물 28, Node 전체 2,790 실패 0. 실환경 NOT_RUN. PR #56~59 미변경.
+
+## 12/11 TEST GAS 적용 (PR #65 c4f3196, 사용자 승인)
+- TEST GAS 10nT6L8p… 배포 AKfycbwzyGEv… v8→v9(Nhplug 승인본)→v10(DevNewsRss 승인본: developmentNewsRss 소실)→v11(DevNewsRss v8판 복구). 현재 v11.
+- 원인: 승인본은 속성 MYINVEST_DEV_NEWS_RSS=true만 인정, TEST GAS는 속성 없이 Switch 파일로 동작. 사용자 속성 설정 후 재적용 대기.
+- 실측: A06 미적중 8.55s→적중 중앙 3.05s(검증 제외 약 −2.0s). A01은 기존 NH_CONTRACT_NAME 오류(v8도 동일). 보고 `docs/GPT_TEST_GAS_APPLY_PHASE1_2026-12-11_KO.md`.
+- 백업: scratchpad gasbk(600). 인계 ZIP(잠금 조회 어댑터) 35/35 로컬 확인, Sheets 인증 없음 → 실환경 NOT_RUN.
