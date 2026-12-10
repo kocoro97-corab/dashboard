@@ -23,13 +23,14 @@ const REGULAR_ROW=[today,'VERIFIED',savedAt,...c.encodeBody('SYNTHETIC_REGULAR_O
 const EXTRA_ROW=[RUN,today,'intraday',genAt,'VERIFIED',extraSaved,...c.encodeBody('SYNTHETIC_INTRADAY_ORIGINAL')];
 
 const V2_ENV={MYINVEST_NEWS_SHEETS_ENABLED:'true',MYINVEST_NEWS_ARCHIVE_SHEET_ID:spreadsheetId,MYINVEST_NEWS_MULTI_ENABLED:'true',MYINVEST_NEWS_EXTRA_SHEET_ID:String(EXTRA_ID)};
-function fixture({extraEnv=V2_ENV,extraRows=[EXTRA_ROW],regularRows=[REGULAR_ROW],extraGrid={id:EXTRA_ID,rows:181,cols:21}}={}){
+function fixture({extraEnv=V2_ENV,extraRows=[EXTRA_ROW],regularRows=[REGULAR_ROW],extraGrid={id:EXTRA_ID,rows:181,cols:21},faults={}}={}){
  const rows=new Map(),sessions=new Map(),calls=[],google=[];let serial=0,legacyReads=0,tokenMints=0,revoked=false;
  const storage={get:async k=>structuredClone(rows.get(k)),put:async(k,v)=>rows.set(k,structuredClone(v)),transaction:async fn=>fn(storage)};
  const actor=new RelayGate({storage}),gate={fetch:async(u,o)=>actor.fetch(new Request(u,o))};
  const env={MYINVEST_ENABLED:'true',MYINVEST_GAS_URL:'https://script.google.com/macros/s/SYNTHETIC_ISOLATED/exec',MYINVEST_PUBLIC_HOST:host,MYINVEST_EXPECTED_METADATA:JSON.stringify(expected),MYINVEST_PUBLIC_MARKET:'false',MYINVEST_ACCOUNT_READS:'false',MYINVEST_EXTERNAL_STORE:'false',MYINVEST_PRIVATE_BRIEFINGS:'true',MYINVEST_PRIVATE_BRIEFING_PROVIDER:'dedicated-drive',MYINVEST_NEWS_AUTHORITY:'gas-login-owner-v1',MYINVEST_NEWS_OWNER_USER:owner,MYINVEST_NEWS_INSPECTOR_USER:inspector,MYINVEST_NEWS_DEPLOYMENT_MARKER:'7'.repeat(32),MYINVEST_NEWS_READER_EMAIL:'fixture-reader@synthetic-project.iam.gserviceaccount.com',MYINVEST_NEWS_READER_PEM:'-----BEGIN PRIVATE KEY-----\nYWJj\n-----END PRIVATE KEY-----',MYINVEST_NEWS_FOLDER_ID:folderId,GATE:{idFromName:()=>1,get:()=>gate},...extraEnv};
  const gateway={verify:async()=>({...expected,success:true,features:['changePassword']}),post:async body=>{
   calls.push(body.action);
+  if(faults.gas&&body.action==='sessionInfo'){faults.gas--;throw Error('SYNTHETIC_GAS_TIMEOUT')}
   if(body.action==='login'){const token=String(++serial).padStart(64,'a');sessions.set(token,body.user);return {success:true,token,isAdmin:![inspector,'member'].includes(body.user),mustChangePassword:false}}
   if(body.action==='logout'){sessions.delete(body.token);return {success:true}}
   if(body.action==='sessionInfo')return {success:sessions.has(body.token)&&!revoked,isAdmin:![inspector,'member'].includes(sessions.get(body.token)),mustChangePassword:false};
@@ -38,6 +39,7 @@ function fixture({extraEnv=V2_ENV,extraRows=[EXTRA_ROW],regularRows=[REGULAR_ROW
  const cell=x=>({values:x.map(stringValue=>({userEnteredValue:{stringValue}}))});
  const fetcher=async(url,init)=>{
   url=new URL(url);assert.equal(init.headers.Authorization,'Bearer fixture-sa-token');
+  if(faults.sheet&&url.hostname==='sheets.googleapis.com'&&url.searchParams.getAll('ranges')[0].startsWith('ArchiveExtra')){faults.sheet--;google.push('ArchiveExtra:fail');return new Response(JSON.stringify({error:{code:500,message:'SYNTHETIC_SECRET_DETAIL'}}),{status:500})}
   if(url.hostname==='www.googleapis.com'){google.push('drive');return Response.json({id:spreadsheetId,mimeType:'application/vnd.google-apps.spreadsheet',trashed:false,parents:[folderId]})}
   assert.equal(url.hostname,'sheets.googleapis.com');
   const ranges=url.searchParams.getAll('ranges'),tab=ranges[0].split('!')[0],isExtra=tab==='ArchiveExtra';
@@ -48,7 +50,7 @@ function fixture({extraEnv=V2_ENV,extraRows=[EXTRA_ROW],regularRows=[REGULAR_ROW
   else{const n=Number(ranges[0].match(/!A(\d+)/)[1]);data=[{startRow:n-1,rowData:[cell(all[n-2])]}]}
   return Response.json({spreadsheetId,sheets:[{properties:isExtra?{sheetId:extraGrid.id,title:tab,gridProperties:{rowCount:extraGrid.rows,columnCount:extraGrid.cols}}:{sheetId:0,title:tab,gridProperties:{rowCount:91,columnCount:18}},data}]});
  };
- const handler=createHandler({gatewayFactory:()=>gateway,fetcher,serviceTokenFactory:()=>async()=>{tokenMints++;return 'fixture-sa-token'},
+ const handler=createHandler({gatewayFactory:()=>gateway,fetcher,serviceTokenFactory:()=>async()=>{tokenMints++;if(faults.token){faults.token--;throw Error('SYNTHETIC_TOKEN_FAIL')}return 'fixture-sa-token'},
   privateArchiveFactory:()=>async req=>{legacyReads++;return req?.mode==='list'?{success:true,dates:[]}:{success:true,private:true,cacheable:false,report:{content:'SYNTHETIC_LEGACY_DRIVE'}}}});
  const request=(body,token)=>new Request('https://'+host+'/api',{method:'POST',headers:{Origin:'https://kocoro97-corab.github.io','X-MyInvest-Dev-Client':'dashboard-v2-dev','Content-Type':'application/json','CF-Connecting-IP':'192.0.2.1',...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify(body)});
  const send=async(body,token)=>{const r=await handler(request(body,token),env);return {status:r.status,...(await r.json())}};
@@ -133,4 +135,45 @@ test('existing V1 regressions (inspector and owner-login suites) pass unchanged 
    assert.match(run.stdout,/# fail 0/);
   }
  }finally{rmSync(dir,{recursive:true,force:true})}
+});
+
+// ---- Failure recovery and auth races (added 2026-12-11) ----
+const noLeak=r=>{const j=JSON.stringify(r);assert.ok(!/SYNTHETIC_(SECRET_DETAIL|GAS_TIMEOUT|TOKEN_FAIL|INTRADAY_ORIGINAL|REGULAR_ORIGINAL)/.test(j),j.slice(0,200))};
+test('GAS sessionInfo failure: V2 fails closed with no Google call, and the very next request recovers (no cached failure)',async()=>{
+ const faults={};const f=fixture({faults});const o=await f.login();
+ faults.gas=1;f.google.length=0;const mints=f.tokenMints;
+ const r=await f.v2(o,'latest');assert.equal(r.success,false);noLeak(r);assert.equal(f.google.length,0);assert.equal(f.tokenMints,mints);
+ assert.equal((await f.v2(o,'latest')).report.content,'SYNTHETIC_INTRADAY_ORIGINAL');
+ assert.equal((await f.v1(o)).report.content,'SYNTHETIC_REGULAR_ORIGINAL');
+});
+test('service-account token failure: V2 fails with a safe code and recovers on the next request',async()=>{
+ const faults={};const f=fixture({faults});const o=await f.login();
+ faults.token=1;const r=await f.v2(o,'list');assert.equal(r.success,false);assert.match(r.code,/^PRIVATE_BRIEFING_/);noLeak(r);
+ assert.equal((await f.v2(o,'list')).success,true);
+});
+test('ArchiveExtra read failure (Sheets 500): V2 fails closed without upstream detail; V1 still reads the regular original',async()=>{
+ const faults={};const f=fixture({faults});const o=await f.login();
+ faults.sheet=1;const r=await f.v2(o,'list');assert.equal(r.success,false);assert.match(r.code,/^PRIVATE_BRIEFING_/);noLeak(r);
+ assert.equal((await f.v1(o)).report.content,'SYNTHETIC_REGULAR_ORIGINAL');
+ assert.equal((await f.v2(o,'latest')).report.content,'SYNTHETIC_INTRADAY_ORIGINAL','recovers after the upstream error');
+});
+test('every V2 read re-checks the GAS session: no auth result is reused across requests',async()=>{
+ const f=fixture();const o=await f.login();f.calls.length=0;
+ const per=[];for(let i=0;i<3;i++){const n=f.calls.length;await f.v2(o,'list');per.push(f.calls.slice(n).filter(a=>a==='sessionInfo').length)}
+ assert.ok(per.every(n=>n>=1&&n===per[0]),JSON.stringify(per));
+});
+test('race: parallel V2 reads with a logout in between — everything after the logout is refused',async()=>{
+ const f=fixture();const o=await f.login();
+ const first=await Promise.all([f.v2(o,'list'),f.v2(o,'latest'),f.v2(o,'id','regular:'+today)]);
+ assert.ok(first.every(r=>r.success===true));
+ await f.send({action:'logout'},o);f.google.length=0;
+ const after=await Promise.all([f.v2(o,'list'),f.v2(o,'latest'),f.v1(o)]);
+ assert.ok(after.slice(0,2).every(r=>r.success===false&&r.code==='PRIVATE_BRIEFING_AUTH_REQUIRED'),JSON.stringify(after.map(r=>r.code)));
+ assert.equal(after[2].success,false);assert.match(after[2].code,/^PRIVATE_BRIEFING_(AUTH_REQUIRED|FORBIDDEN)$/,'V1 is refused too');
+ assert.equal(f.google.length,0);after.forEach(noLeak);
+});
+test('race: a session revoked in GAS while V2 reads are in flight is refused on the next request',async()=>{
+ const f=fixture();const o=await f.login();
+ const inflight=f.v2(o,'latest');f.revoked=true;await inflight;
+ const r=await f.v2(o,'list');assert.equal(r.code,'PRIVATE_BRIEFING_AUTH_REQUIRED');noLeak(r);
 });
