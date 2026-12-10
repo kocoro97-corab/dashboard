@@ -31,7 +31,8 @@ function environment({at=Date.now()}={}){
  const storage=m=>({getItem:k=>m.get(k)||null,setItem:(k,v)=>m.set(k,String(v)),removeItem:k=>m.delete(k)});
  const localStorage=storage(local),sessionStorage=storage(session);
  const document={createElement:t=>new Node(t),createTextNode:t=>{const n=new Node('text');n.textContent=t;return n}};
- const root={location:{hash:''},setTimeout:()=>1,clearTimeout:()=>{},MYInvestPublicTechnicalIndicatorsV1:indicators.create(),InstrumentNames:{
+ const searchTimers=new Map();let searchTimerId=0;
+ const root={location:{hash:''},setTimeout:(fn,ms)=>{const id=++searchTimerId;if(ms===150)searchTimers.set(id,fn);return id},clearTimeout:id=>searchTimers.delete(id),MYInvestPublicTechnicalIndicatorsV1:indicators.create(),InstrumentNames:{
   lookup:s=>s==='SERV'?{symbol:s,nameEn:'Serve Robotics'}:s==='AAPL'?{symbol:s,nameEn:'Apple Inc.'}:null,
   node:(s,n)=>{const t=new Node('span');t.textContent=n+' ('+s+')';return t},
   label:(s,n)=>n+' ('+s+')',ingest:()=>true,load:async()=>{},
@@ -62,7 +63,7 @@ function environment({at=Date.now()}={}){
   subscribe:()=>()=>{},chart:async()=>{},sectors:async()=>{},publicConnected:()=>false,development:()=>true
  };
  function mount(page){const container=new Node('main'),instance=pages[page]();instance.mount(container,ctx);return{container,instance,entry:page==='strategy'?instance.refresh(ctx,false):Promise.resolve()}}
- return{root,ctx,mount,themeRequests};
+ return{root,ctx,mount,themeRequests,flushSearchTimers(){const work=[...searchTimers.values()];searchTimers.clear();work.forEach(fn=>fn())}};
 }
 
 test('sector stock selection carries the same US symbol through analysis and strategy',async()=>{
@@ -93,7 +94,7 @@ test('strategy symbol switch removes old company and requests the new analysis',
  const strategy=x.mount('strategy');await strategy.entry;await flush();
  const search=desc(strategy.container).find(x=>x.tagName==='INPUT'&&x.attrs['aria-label']==='국내 6자리 코드 또는 미국 티커');
  assert.ok(search);search.value='Apple';
- search.listeners.input?.({});await flush();
+ search.listeners.input?.({});x.flushSearchTimers();await flush();
  const choice=desc(strategy.container).find(n=>n.tagName==='BUTTON'&&texts(n).includes('Apple Inc. (AAPL)'));
  assert.ok(choice,'verified company search result');
  choice.click();await flush();
