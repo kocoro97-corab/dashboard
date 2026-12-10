@@ -7,7 +7,7 @@ const UI_KEY='myinvest_sectors_display_v3';
 const make=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n};
 const button=(text,fn)=>{const b=make('button',text);b.type='button';b.addEventListener('click',fn);return b};
 const tableScroll=table=>{const box=make('div',undefined,'stv2-table-scroll');box.setAttribute('tabindex','0');box.setAttribute('role','region');box.setAttribute('aria-label','데이터 표 가로 스크롤');box.append(table);return box};
-const valid=s=>/^(?:[0-9]{6}|[A-Z][A-Z0-9.=-]{0,14})$/.test(s);
+const valid=s=>/^(?:[0-9][0-9A-Z]{5}|[A-Z][A-Z0-9.=-]{0,14})$/.test(s);
 const saved=()=>{try{const a=JSON.parse(localStorage.getItem(KEY));return Array.isArray(a)?a.filter(x=>typeof x==='string'&&valid(x)).slice(0,100):[]}catch{return []}};
 const safeNumber=v=>typeof v==='number'&&Number.isFinite(v)?v:null;
 const pct=v=>safeNumber(v)===null?'—':(v>=0?'+':'')+v.toFixed(2)+'%';
@@ -309,8 +309,8 @@ function create(){
    if(active&&market==='KR'&&category==='theme'&&period==='1d'&&mode==='day'){draw()}
  }
  function data(){if(themeSaved())return savedThemeDay.rows;return typeof THM!=='undefined'&&Array.isArray(THM)?THM:[]}
- function holdings(){const codes=new Set();let snap;try{snap=ctxRef?.snapshot()}catch{return codes}if(!snap||!Array.isArray(snap.details)||!Array.isArray(snap.result?.rows)||snap.details.length!==snap.result.rows.length)return codes;for(let i=0;i<snap.details.length;i++){const d=snap.details[i],a=snap.result.rows[i],code=String(d?.code||'').trim();if(!/^\d{6}$/.test(code)||d.market!=='domestic'||d.currency!=='KRW'||d.draft||!a?.identity||a.issues?.includes('IDENTITY_UNKNOWN')||!Number.isFinite(d.quantity)||d.quantity<=0)continue;codes.add(code)}return codes}
- function themeRows(t){const reuse=root.MYInvestKrThemePresentationV1;if(reuse)return reuse.rows(t);return Array.isArray(t.rows)?t.rows.filter(r=>r&&/^\d{6}$/.test(String(r.code))):[]}
+ function holdings(){const codes=new Set();let snap;try{snap=ctxRef?.snapshot()}catch{return codes}if(!snap||!Array.isArray(snap.details)||!Array.isArray(snap.result?.rows)||snap.details.length!==snap.result.rows.length)return codes;for(let i=0;i<snap.details.length;i++){const d=snap.details[i],a=snap.result.rows[i],code=String(d?.code||'').trim();if(!/^[0-9][0-9A-Z]{5}$/.test(code)||d.market!=='domestic'||d.currency!=='KRW'||d.draft||!a?.identity||a.issues?.includes('IDENTITY_UNKNOWN')||!Number.isFinite(d.quantity)||d.quantity<=0)continue;codes.add(code)}return codes}
+ function themeRows(t){const reuse=root.MYInvestKrThemePresentationV1;if(reuse)return reuse.rows(t);return Array.isArray(t.rows)?t.rows.filter(r=>r&&/^[0-9][0-9A-Z]{5}$/.test(String(r.code))):[]}
  function themeSelectionStamp(list){
   return JSON.stringify(list.slice(0,6).map(t=>[String(t.no),themeRows(t).slice()
    .sort((a,b)=>(safeNumber(b.val)||0)-(safeNumber(a.val)||0)).slice(0,5).map(r=>r.code)]));
@@ -1050,7 +1050,7 @@ function create(){
   if(!/^\d{1,6}$/.test(id)||result.source!==expected||result.fullyParsed!==true||
    !Array.isArray(rows)||!rows.length||rows.length!==result.total||rows.length!==group.count||
    !within(result.receivedAt,dayTTL(),now)||new Set(rows.map(r=>r.code)).size!==rows.length||
-   rows.some(r=>!/^\d{6}$/.test(r.code)||!['KOSPI','KOSDAQ'].includes(r.market)||
+   rows.some(r=>!/^[0-9][0-9A-Z]{5}$/.test(r.code)||!['KOSPI','KOSDAQ'].includes(r.market)||
     !Number.isSafeInteger(r.val)||r.val<0||!r.observedAt))return;
   const receivedAt=result.receivedAt,scope=ordinaryScope('KR',receivedAt),skew=mapObservationSkew();
   // Receipt time is not a proxy for the source observation. Offset-free
@@ -1396,7 +1396,7 @@ function create(){
    timing?.end(!current()?'cancelled':outcome);
   }}
  function renderIndustryRanks(){const head=make('div',undefined,'stv2-industry-head'),refresh=button(industryBusy?'갱신 중…':'국내 섹터 갱신',()=>{leaveDetail();void loadIndustries(true)});refresh.disabled=industryBusy;head.append(make('h3','국내 산업 · 네이버 업종 분류'),refresh);list.append(head,make('p','공식 업종별 당일 등락과 상승비율 · 관측시각 미확인 · 수신 '+(industryReceived?new Date(industryReceived).toLocaleString('ko-KR'):'미수신'),'stv2-muted'));if(industryError)list.append(make('p',industryError,'stv2-status'));if(industryBusy)list.append(make('p','산업 자료 조회 중…'));if(!industryRows.length){if(!industryBusy&&!industryError)void loadIndustries();return}const table=make('table',undefined,'stv2-table stv2-industries'),header=make('tr');['산업','등락률','상승/하락','상승비율','구성종목'].forEach(x=>header.append(make('th',x)));table.append(header);for(const group of industryRows){const tr=make('tr'),cell=make('td');cell.append(button(group.name,()=>void industryDetail(group)));tr.append(cell,make('td',pct(group.rate)),make('td',(group.up??'미확인')+' / '+(group.down??'미확인')),make('td',pct(group.breadth)),make('td',String(group.count??'미확인')));table.append(tr)}list.append(table)}
- async function industryDetail(group){leaveDetail();detailSelection=keyFor();overviewView=null;const version=++detailVersion;list.replaceChildren(make('p','산업 구성종목 조회 중…'));try{const result=await root.IndustryData.read(ctxRef,group.no);if(!active||version!==detailVersion||category!=='industry')return;rememberMapIndustry(group,result);detail({...group,rows:result.rows,receivedAt:result.receivedAt});const ex=result.excluded,why=ex?[ex.alphanumeric?'영문 혼합 신규 코드 '+ex.alphanumeric+'종목(스팩·신규상장 등, 현재 미지원)':'',ex.otherMarket?'코스피·코스닥 외 '+ex.otherMarket+'종목':'',ex.duplicate?'중복 '+ex.duplicate+'행':''].filter(Boolean):[];list.append(make('p','구성종목 '+result.rows.length+'/'+result.total+(why.length?' · 제외: '+why.join(', '):'')+' · 거래대금: 원천 Raw 원 단위 · 기간 수익률은 검증된 상장 종목만 사용','stv2-muted'));if(!savedIndustryDay)root.InvestWorkflow?.registerThemes([{kind:'industry',market:'KR',name:group.name,themeReturn:group.rate,themeReceivedAt:result.receivedAt,stocks:result.rows.map(r=>({symbol:r.code,name:r.name,market:'KR'}))}])}catch{if(active&&version===detailVersion)list.replaceChildren(button('← 산업 목록',showOverview),make('p','산업 구성종목 미수신 · 오류 식별 정보 확인'))}}
+ async function industryDetail(group){leaveDetail();detailSelection=keyFor();overviewView=null;const version=++detailVersion;list.replaceChildren(make('p','산업 구성종목 조회 중…'));try{const result=await root.IndustryData.read(ctxRef,group.no);if(!active||version!==detailVersion||category!=='industry')return;rememberMapIndustry(group,result);detail({...group,rows:result.rows,receivedAt:result.receivedAt});const ex=result.excluded,why=ex?[ex.otherMarket?'코스피·코스닥 외 '+ex.otherMarket+'종목':'',ex.duplicate?'중복 '+ex.duplicate+'행':''].filter(Boolean):[];list.append(make('p','구성종목 '+result.rows.length+'/'+result.total+(why.length?' · 제외: '+why.join(', '):'')+' · 거래대금: 원천 Raw 원 단위 · 기간 수익률은 검증된 상장 종목만 사용','stv2-muted'));if(!savedIndustryDay)root.InvestWorkflow?.registerThemes([{kind:'industry',market:'KR',name:group.name,themeReturn:group.rate,themeReceivedAt:result.receivedAt,stocks:result.rows.map(r=>({symbol:r.code,name:r.name,market:'KR'}))}])}catch{if(active&&version===detailVersion)list.replaceChildren(button('← 산업 목록',showOverview),make('p','산업 구성종목 미수신 · 오류 식별 정보 확인'))}}
  const industryBaskets=new WeakMap(),industryAggregates=new WeakMap();
  function insightSeries(row){
   if(row.v)return row.v;

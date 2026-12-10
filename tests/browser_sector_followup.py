@@ -1,7 +1,7 @@
 """Owner-reported sector follow-up: toolbar, common dates, US equities and KST.
 Synthetic authentication only. Public issuer membership is never owner holdings.
 """
-import argparse,asyncio,json,re,sys,tempfile,time
+import argparse,asyncio,json,re,shutil,sys,tempfile,time
 from datetime import datetime,timezone
 from pathlib import Path
 from playwright.async_api import async_playwright
@@ -130,7 +130,7 @@ async def public_equities(browser,artifact,tmp,width):
  finally:await h.close()
 async def main():
  with tempfile.TemporaryDirectory() as tmp:
-  artifact=Path(tmp)/'public';build(artifact,relay_endpoint=ENDPOINT)
+  artifact=Path(tmp)/'public';build(artifact,relay_endpoint=ENDPOINT);shutil.copyfile(ROOT/'tests/fixtures/krx-instruments-fixed-clock.json',artifact/'data/krx-instruments.json')
   async with async_playwright() as pw:
    browser=await pw.chromium.launch(headless=True)
    try:

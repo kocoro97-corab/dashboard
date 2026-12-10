@@ -86,7 +86,7 @@
 
     async function quote(symbol) {
       if (typeof symbol !== 'string' || !/^[A-Z0-9][A-Z0-9=.-]{0,31}$/.test(symbol)) return null;
-      if (!/^\d{6}$/.test(symbol)) return yahooQuote(symbol);
+      if (!/^[0-9][0-9A-Z]{5}$/.test(symbol)) return yahooQuote(symbol);
       const result = await fromNaver('https://polling.finance.naver.com/api/realtime/domestic/stock/' + symbol,
         row => row?.itemCode ?? row?.stockCode ?? row?.symbolCode, symbol);
       return result ? { ...result, source: 'N' } : null;

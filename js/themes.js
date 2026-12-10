@@ -67,7 +67,7 @@ async function themeStocks(no,logIt){
   for(let k=0;k<urls.length;k++){
     const i=(TH_URL_IDX+k)%urls.length;
     const data=await getJSON(urls[i],{sharedPublic:true,sharedTag:'sectors'}),raw=rowsOf(data);
-    const rows=raw.map(parseStock).filter(r=>/^\d{6}$/.test(r.code)&&r.name&&r.rate!=null);
+    const rows=raw.map(parseStock).filter(r=>/^[0-9][0-9A-Z]{5}$/.test(r.code)&&r.name&&r.rate!=null);
     if(logIt){
       if(raw[0])dbg('테마종목(주소'+(i+1)+')',raw[0]);
       NET.log.push('테마종목 주소'+(i+1)+': 원본 '+raw.length+'행 · 사용 '+rows.length+'행');
