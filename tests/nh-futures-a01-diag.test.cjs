@@ -48,7 +48,7 @@ test('editor function nhFutDiag logs the stored diagnostics',()=>{
 });
 test('A01 short NH name (선물 YYMM월(kp)) is accepted only when YYMM equals the verified expiry',()=>{
   for(const name of ['선물 2703월(kp)','선물2703월kp','선물 2703월(KP)','선물 2703월[kp]']){const e=setup();assert.equal(fresh(e,{iem_nm:name}).contractVerified,true,name);assert.equal(diag(e).nameOk,true)}
-  for(const name of ['선물 2706월(kp)','선물 2603월(kp)','선물 2703월(kq)','선물 2703월','미니선물 2703월(kp)','선물 2703월(kp) 야간','옵션 2703월(kp)','2703월(kp)']){
+  for(const name of ['선물 2706월(kp)','선물 2603월(kp)','선물 2703월(kq)','선물 2703월','미니선물 2703월(kp)','선물 2703월(kp) 야간','옵션 2703월(kp)','2703월(kp)','선물 2703월(kp','선물 2703월kp)','선물 2703월[kp','선물 2703월kp]','선물 2703월(kp]','선물 2703월[kp)','선물 2703월((kp))','선물 2703월{kp}']){
     const e=setup();assert.throws(()=>fresh(e,{iem_nm:name}),/NH_CONTRACT_NAME/,name);assert.equal(diag(e).nameOk,false);
   }
   // A06 never accepts the short KOSPI form; A01 short form still needs the A01 code and month checks.

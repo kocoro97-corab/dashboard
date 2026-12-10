@@ -410,7 +410,7 @@ function nhFutCacheStats(){
 function nhFutNameOk_(prefix,name,expiry){
   if(prefix==='A06')return /코스닥150|KOSDAQ150/i.test(name);
   if(/코스피200|KOSPI200/i.test(name))return true;
-  const m=/^선물(\d{4})월[(\[]?kp[)\]]?$/i.exec(name);
+  const m=/^선물(\d{4})월(?:kp|\(kp\)|\[kp\])$/i.exec(name);
   return !!m&&/^\d{8}$/.test(expiry)&&m[1]===expiry.slice(2,6);
 }
 function nhFutQuoteFresh_(prefix,expectedCode) {
