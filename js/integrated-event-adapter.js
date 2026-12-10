@@ -19,7 +19,7 @@ function eventsFromPublicContext(report,{symbol,market,asOf,mode='swing'}={}){
    !/^https:\/\//.test(item.sourceUrl)||!['macro','policy','earnings'].includes(item.category)||
    !(item.category==='earnings'?['EARNINGS',''].includes(item.publisher):['BLS','BEA','BOK','FED'].includes(item.publisher)))continue;
   if(item.dateStatus==='estimated'||item.category==='earnings'&&item.dateStatus!=='confirmed')continue;
-  if(item.category==='earnings'&&(item.symbol!==symbol||(/^[0-9]{6}$/.test(item.symbol)?'KR':'US')!==market||item.market&&item.market!==market))continue;
+  if(item.category==='earnings'&&(item.symbol!==symbol||(/^[0-9][0-9A-Z]{5}$/.test(item.symbol)?'KR':'US')!==market||item.market&&item.market!==market))continue;
   const kind=item.category==='earnings'?'earnings':'economic';
   // MYInvestEventContext.collect() already discards unverified rows, but
   // intentionally strips 'verified' and earnings 'market' from its DTO.
