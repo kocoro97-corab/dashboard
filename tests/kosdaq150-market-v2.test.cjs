@@ -1,4 +1,6 @@
 'use strict';
+const FUTURE_EXPIRY=(()=>{const d=new Date(Date.now()+40*864e5);return d.toISOString().slice(0,10).replace(/-/g,'')})(); // fixtures must not expire with the calendar
+const FUTURE_CODE=prefix=>prefix+FUTURE_EXPIRY[3]+'123456789ABC'[Number(FUTURE_EXPIRY.slice(4,6))-1]+'000';
 /* Regression coverage for read-only KOSDAQ150 futures transport and V2 presentation.
  * No API keys, network requests, account actions, or orders are executed. */
 const test=require('node:test');
@@ -32,11 +34,11 @@ test('k4 default is automatic, including migrated saved configurations',()=>{
  assert.match(market,/else if\(x.id==='k4'\)\{delete x.y;delete x.m/);
 });
 test('verified NH A06 contract reaches shared V2 quote store',async()=>{
- const r=await simulate({ok:true,data:{k4:{p:1200,prev:1190,observedAt:Date.now()-30000,code:'A066C000',contractVerified:true,expiry:'20261210'}}});
- assert.equal(r.out.ok,1);assert.equal(r.q.p,1200);assert.equal(r.q.contractCode,'A066C000');assert.equal(r.src,'H');
+ const r=await simulate({ok:true,data:{k4:{p:1200,prev:1190,observedAt:Date.now()-30000,code:FUTURE_CODE('A06'),contractVerified:true,expiry:FUTURE_EXPIRY}}});
+ assert.equal(r.out.ok,1);assert.equal(r.q.p,1200);assert.equal(r.q.contractCode,FUTURE_CODE('A06'));assert.equal(r.src,'H');
 });
 test('a mismatched KOSPI contract must never render as KOSDAQ150',async()=>{
- const r=await simulate({ok:true,data:{k4:{p:1200,prev:1190,code:'A016C000',contractVerified:true}}});
+ const r=await simulate({ok:true,data:{k4:{p:1200,prev:1190,code:FUTURE_CODE('A01'),contractVerified:true}}});
  assert.equal(r.out.ok,0);assert.equal(r.q,undefined);
 });
 test('NH timeout clears stale quote and source metadata',async()=>{
