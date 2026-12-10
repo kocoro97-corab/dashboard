@@ -24,3 +24,5 @@
 .spv1 .spv1-paging{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px}
 @media(max-width:450px){.spv1 .spv1-filters,.spv1 .spv1-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:330px){.spv1 .spv1-filters{grid-template-columns:minmax(0,1fr)}}
+
+.spv1 [data-module="strategy-outcomes-v1"] h3{font-size:.95rem;margin:12px 0 8px}.spv1-outcome-row{display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;font-size:.88rem;margin-top:7px;font-variant-numeric:tabular-nums}.spv1-outcome-track{height:10px;border-radius:4px;background:var(--panel2);overflow:hidden;margin:3px 0 8px}.spv1-outcome-fill{display:block;height:100%;background:#85a9cf}.spv1-outcome-fill.win{background:#67c6a4}.spv1-outcome-fill.loss{background:#e58b8b}.spv1-outcome-fill.flat,.spv1-outcome-fill.rejected{background:#9ba8b8}
