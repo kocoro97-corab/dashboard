@@ -4,6 +4,51 @@ const FUTURE_TARGETS=Object.freeze({nh:['k3','k4'],daum:['k3'],yahoo:['ES=F','NQ
 const ALLOWED=new Set(['home','market','sectors','stocks','strategy','news','accounts','settings','diagnostics','coach','performance']);
 let now=()=>root.performance?.now?.()??Date.now();
 let serial=0,results=[],pending=new Map(),dataRows=[],marketRows=[],futureRows=[],dataEpoch=0;
+const dataUseKinds=Object.freeze({
+ chart:['restore_hit','refresh_needed'],
+ stock:['restore_hit','raw_restored','refresh_needed','unchanged_analysis','changed_input'],
+ sector:['restore_hit','refresh_needed','unchanged_analysis','dated_reference'],
+ shared:['memory_hit','pending_join']
+});
+const dataUseCounts=new Map();
+function dataUse(kind,outcome){
+ if(!Object.hasOwn(dataUseKinds,kind)||!dataUseKinds[kind].includes(outcome))return false;
+ const key=kind+':'+outcome;
+ dataUseCounts.set(key,Math.min(1000000,(dataUseCounts.get(key)??0)+1));return true;
+}
+const durableIndexIds=['^KS11','^KQ11','^GSPC','^IXIC','^DJI','^SOX','^VIX'];
+let marketRestores=[],marketMounts=0;
+function marketRestore(page){
+ if(!['home','market'].includes(page))return null;
+ const boot=root.performance?.getEntriesByType?.('navigation')?.[0]?.type;
+ const entry=marketMounts++>0?'menu_reentry':boot==='reload'?'reload':boot==='navigate'?'first_entry':'unknown_document_entry';
+ const start=now(),epoch=dataEpoch;
+ let sample=null;
+ const elapsed=()=>Math.max(0,Math.min(86400000,Math.round(now()-start)));
+ function obtain(){
+  if(epoch!==dataEpoch)return null;
+  if(!sample){sample={page,entry,outcome:'not_observed',restoredMs:null,firstStoredDisplayMs:null,firstCurrentCardMs:null};
+   marketRestores.push(sample);if(marketRestores.length>24)marketRestores.shift();}
+  return sample;
+ }
+ return Object.freeze({
+  finish(outcome,targets=[],hits=[]){if(!['hit','miss'].includes(outcome))return;
+   const row=obtain();if(row?.outcome==='not_observed'){row.outcome=outcome;row.restoredMs=elapsed();
+    if(Array.isArray(targets)&&Array.isArray(hits))row.targets=durableIndexIds.filter(id=>targets.includes(id))
+     .map(id=>({id,outcome:hits.includes(id)?'hit':'miss',firstDisplayMs:null}));}},
+  shown(id){if(epoch!==dataEpoch||sample?.outcome!=='hit')return;
+   const at=elapsed();if(sample.firstStoredDisplayMs===null)sample.firstStoredDisplayMs=at;
+   const target=sample.targets?.find(t=>t.id===id&&t.outcome==='hit');
+   if(target?.firstDisplayMs===null)target.firstDisplayMs=at;},
+  currentShown(){const row=obtain();if(row&&row.firstCurrentCardMs===null)row.firstCurrentCardMs=elapsed();}
+ });
+}
+function marketRestoreSnapshot(){return marketRestores.map(row=>({...row,...(row.targets?{targets:row.targets.map(t=>({...t}))}:{})}));}
+function dataUseSnapshot(){
+ return Object.entries(dataUseKinds).flatMap(([kind,outcomes])=>outcomes
+  .filter(outcome=>dataUseCounts.has(kind+':'+outcome))
+  .map(outcome=>({kind,outcome,count:dataUseCounts.get(kind+':'+outcome)})));
+}
 function begin(page,phase='navigation'){
  if(!ALLOWED.has(page)||!['navigation','refresh','mount','saved_lookup'].includes(phase)||(phase==='saved_lookup'&&!['home','market'].includes(page)))return null;
  const token=++serial;
@@ -143,7 +188,7 @@ function reportStart(view,kind){
  }});
 }
 function dataSnapshot(){return dataRows.map(row=>({...row}))}
-function clear(){pending.clear();results=[];dataRows=[];marketRows=[];futureRows=[];dataEpoch++}
-const api=Object.freeze({begin,finish,snapshot,browserSnapshot,dataStart,dataSnapshot,reportStart,marketRead,futureValidation,clear});
+function clear(){pending.clear();results=[];dataRows=[];marketRows=[];futureRows=[];dataUseCounts.clear();marketRestores=[];marketMounts=0;dataEpoch++}
+const api=Object.freeze({begin,finish,snapshot,browserSnapshot,dataStart,dataSnapshot,reportStart,marketRead,futureValidation,dataUse,dataUseSnapshot,marketRestore,marketRestoreSnapshot,clear});
 if(typeof module==='object'&&module.exports)module.exports=api;else root.MYInvestWebPerformance=api;
 })(globalThis);

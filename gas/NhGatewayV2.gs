@@ -45,12 +45,16 @@ function createNhGatewayV2_(io) {
     if(http>=300&&http<400)fail('NH_HTTP',http); // No Location/body read and no redirect retry.
     return response;
   }
-  function token(force){
+  function token(force,rejectedBearer){
     const p=io.properties();
     function cached(){const t=p.getProperty('NHPLUG_TOKEN'),exp=Number(p.getProperty('NHPLUG_TOKEN_EXP'));return t&&Number.isFinite(exp)&&io.now()<exp-600000?t:null}
     if(!force){const t=cached();if(t)return t}
     return io.withLock(function(){
-      if(!force){const t=cached();if(t)return t}
+      // A concurrent request may already have replaced the rejected bearer
+      // while this request waited for the existing script lock. The token
+      // stays inside the gateway; it never crosses the diagnostic boundary.
+      const t=cached();
+      if(t&&(!force||typeof rejectedBearer==='string'&&rejectedBearer&&t!==rejectedBearer))return t;
       const r=request(api,'/oauth2/token','post','token',{key:p.getProperty('NHPLUG_APP_KEY'),secret:p.getProperty('NHPLUG_APP_SECRET')});
       let b;try{b=JSON.parse(r.getContentText())}catch(e){fail('NH_TOKEN',r.getResponseCode())}
       if(r.getResponseCode()!==200||!b||typeof b.access_token!=='string'||!b.access_token||/[\r\n]/.test(b.access_token))fail('NH_TOKEN',r.getResponseCode());
@@ -65,7 +69,7 @@ function createNhGatewayV2_(io) {
     for(let attempt=0;attempt<2;attempt++){
       const r=request(api,path,'post','inquiry',{token:bearer,input:input,cts:continuation&&continuation.cts,cts_flag:continuation&&continuation.cts_flag});
       const http=r.getResponseCode();
-      if(http===401&&attempt===0){bearer=loadToken(true);continue}
+      if(http===401&&attempt===0){bearer=loadToken(true,bearer);continue}
       io.sleep(220);
       let body;try{body=JSON.parse(r.getContentText())}catch(e){body={rsp_cd:'PARSE'}}
       if(!body||typeof body!=='object'||Array.isArray(body))body={rsp_cd:'PARSE'};

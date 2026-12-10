@@ -6,7 +6,9 @@ const STRATEGY_KEY='myinvest_strategy_selection_v2';
 const SELECT_KEY='myinvest_stock_selection_v2';
 const readSelection=()=>{const shared=root.InvestWorkflow?.current();if(shared)return shared;try{const x=JSON.parse(sessionStorage.getItem(SELECT_KEY));return x&&valid(x.symbol)&&Date.now()-x.at<3600000?x:null}catch{return null}};
 const clearSelection=()=>{try{sessionStorage.removeItem(SELECT_KEY)}catch{}};
-const valid=s=>/^(?:[0-9]{6}|[A-Z][A-Z0-9.=-]{0,14})$/.test(s);
+const valid=s=>/^(?:[0-9][0-9A-Z]{5}|[A-Z][A-Z0-9.=-]{0,14})$/.test(s);
+// Korean listings: six digits, or KRX alphanumeric short codes for new listings (e.g. 0130D0).
+const isKrCode=s=>/^[0-9][0-9A-Z]{5}$/.test(s);
 const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e};
 const btn=(text,fn)=>{const b=el('button',text);b.type='button';b.addEventListener('click',fn);return b};
 const fmt=n=>typeof n==='number'&&Number.isFinite(n)?n.toLocaleString('ko-KR',{maximumFractionDigits:2}):'미확인';
@@ -24,7 +26,7 @@ function legacyCalculate(bars){
 function watchRead(){try{const a=JSON.parse(localStorage.getItem(WATCH_KEY));return Array.isArray(a)?a.filter(x=>typeof x==='string'&&valid(x)).slice(0,100):[]}catch{return []}}
 function watchToggle(symbol){const list=watchRead(),i=list.indexOf(symbol);if(i>=0)list.splice(i,1);else list.push(symbol);try{localStorage.setItem(WATCH_KEY,JSON.stringify(list.slice(0,100)));return i<0}catch{return false}}
 async function publicAnalysis(sym,{signal,force=false}={}){
- let provider=sym;if(/^\d{6}$/.test(sym)){if(typeof loadExternalMaster==='function')await loadExternalMaster();const listing=typeof EXT_MASTER!=='undefined'?EXT_MASTER?.byCode?.get(sym):null;if(!listing||!['KOSPI','KOSDAQ'].includes(listing.market))throw Error('INVALID_SYMBOL');provider=sym+(listing.market==='KOSPI'?'.KS':'.KQ')}
+ let provider=sym;if(isKrCode(sym)){if(typeof loadExternalMaster==='function')await loadExternalMaster();const listing=typeof EXT_MASTER!=='undefined'?EXT_MASTER?.byCode?.get(sym):null;if(!listing||!['KOSPI','KOSDAQ'].includes(listing.market))throw Error('INVALID_SYMBOL');provider=sym+(listing.market==='KOSPI'?'.KS':'.KQ')}
  if(signal?.aborted)throw Error('READ_CANCELLED');
  const receipts=root.MYInvestPublicOhlcvReceiptsV1,tech=root.MYInvestPublicTechnicalIndicatorsV1;
  const boot=receipts?.waitUntilReady?.();if(boot)await boot;
@@ -40,17 +42,18 @@ async function publicAnalysis(sym,{signal,force=false}={}){
   session:data.sessionProof.status==='ready'?data.sessionProof.zone+':'+(data.sessionProof.openDates?.length?'forming':'closed'):'unverified'});
  if(saved){
   if(saved.currentMethod!==false)tech?.seed?.(saved.data.bars,key(saved.data),saved.data.metrics);
-  if(!force&&saved.fresh){tech?.note?.('restores');return {...saved.data,sourceRevision:saved.sourceRevision,sourceContentHash:saved.sourceContentHash}}
+  if(!force&&saved.fresh){root.MYInvestWebPerformance?.dataUse?.('stock','restore_hit');tech?.note?.('restores');return {...saved.data,sourceRevision:saved.sourceRevision,sourceContentHash:saved.sourceContentHash}}
   if(!force&&saved.rawFresh&&saved.currentMethod===false&&tech?.VERSION&&typeof tech.detail==='function'){
    const data={...saved.data,analysisVersion:tech.VERSION,sourceRevision:saved.sourceRevision,sourceContentHash:saved.sourceContentHash,
      metrics:tech.detail(saved.data.bars,key(saved.data))};
-   if(current())void store.rememberStockTechnical(data,current).catch(()=>{});
+   if(current()){root.MYInvestWebPerformance?.dataUse?.('stock','raw_restored');void store.rememberStockTechnical(data,current).catch(()=>{});}
    return data;
   }
  }
  const shared=!force&&scope?receipts.readCompleteDaily?.(url,Date.now(),{requireVolume:true}):null;
  let raw=shared?.raw,j;
  if(shared)tech?.note?.('memoryRawHits');
+ else if(store)root.MYInvestWebPerformance?.dataUse?.('stock','refresh_needed');
  if(typeof getTxt==='function'){
   if(!raw)raw=scope&&receipts?.readDailyCoalesced?
    await receipts.readDailyCoalesced(url,scope,{signal,force,loader:requestSignal=>getTxt(url,{signal:requestSignal,dailyForce:force})}):
@@ -59,11 +62,11 @@ async function publicAnalysis(sym,{signal,force=false}={}){
  }else j=await getJSON(url,{signal});
  const r=j?.chart?.result?.[0],q=r?.indicators?.quote?.[0],meta=r?.meta||{};
  const validationStart=tech?.clock?.();
- if(!Array.isArray(r?.timestamp)||!q||meta.symbol!==provider||meta.currency!==(/^\d{6}$/.test(sym)?'KRW':'USD'))throw Error('INVALID_CHART_IDENTITY');
- const exchange=String(meta.exchangeName||'').toUpperCase();if(/^\d{6}$/.test(sym)&&exchange&&!(/\.KQ$/.test(provider)?/^(KOE|KOSDAQ)$/:/^(KSC|KOSPI|KRX|SEOUL)$/).test(exchange))throw Error('INVALID_CHART_EXCHANGE');
+ if(!Array.isArray(r?.timestamp)||!q||meta.symbol!==provider||meta.currency!==(isKrCode(sym)?'KRW':'USD'))throw Error('INVALID_CHART_IDENTITY');
+ const exchange=String(meta.exchangeName||'').toUpperCase();if(isKrCode(sym)&&exchange&&!(/\.KQ$/.test(provider)?/^(KOE|KOSDAQ)$/:/^(KSC|KOSPI|KRX|SEOUL)$/).test(exchange))throw Error('INVALID_CHART_EXCHANGE');
  const now=Date.now(),bars=[];let previous=0;for(let i=0;i<r.timestamp.length;i++){const epoch=r.timestamp[i],t=epoch*1000,o=q.open?.[i],h=q.high?.[i],l=q.low?.[i],c=q.close?.[i],v=q.volume?.[i];if(!Number.isSafeInteger(epoch)||epoch<=0||t>now+300000||t<=previous||![o,h,l,c].every(n=>Number.isFinite(n)&&n>0)||h<Math.max(o,c,l)||l>Math.min(o,c,h))continue;previous=t;bars.push({t,o,h,l,c,v})}
  if(bars.length<21)throw Error('INSUFFICIENT_BARS');
- const session=root.MYInvestExchangeSessionProof?.infer({market:/^\d{6}$/.test(sym)?'KR':'US',
+ const session=root.MYInvestExchangeSessionProof?.infer({market:isKrCode(sym)?'KR':'US',
   meta,timestamps:bars.map(b=>Math.floor(b.t/1000)),now});
  const sessionProof=session?.status==='ready'?{
   status:'ready',dates:session.dates,closedDates:session.closedDates,
@@ -82,7 +85,9 @@ async function publicAnalysis(sym,{signal,force=false}={}){
  const sameBytes=data.sourceContentHash&&data.sourceContentHash===saved?.sourceContentHash&&
    saved.currentMethod===true;
  data.metrics=sameBytes?saved.data.metrics:(tech?.detail(bars,key(data))??legacyCalculate(bars));
- if(sameBytes)tech?.note?.('restores');
+ if(sameBytes){tech?.note?.('restores');root.MYInvestWebPerformance?.dataUse?.('stock','unchanged_analysis');}
+ else if(data.sourceContentHash&&saved?.sourceContentHash&&data.sourceContentHash!==saved.sourceContentHash)
+  root.MYInvestWebPerformance?.dataUse?.('stock','changed_input');
  if(current()&&!shared)receipts.remember(url,raw,scope,data.receivedAt);
  if(store)void store.rememberStockTechnical(data,current).catch(()=>{});
  root.InstrumentNames?.ingest(sym,meta);
@@ -93,7 +98,7 @@ function create(){
  let ctxRef=null,unsubscribe=null,holdingArea=null,lastAnalysis=null,analysisController=null,analysisJob=null;
  function verifiedName(sym){const id=String(sym||'').trim().toUpperCase();const verified=root.InstrumentNames?.lookup(id);if(verified)return verified.nameKo||verified.nameEn;const supplied=String(selectedContext?.name||'').trim();if(selectedContext?.symbol===id&&supplied&&supplied.toUpperCase()!==id)return supplied;let snap;try{snap=ctxRef?.snapshot()}catch{}const h=Array.isArray(snap?.details)?snap.details.find(x=>String(x?.code||'').trim().toUpperCase()===id&&!x.draft&&typeof x.name==='string'&&x.name.trim()&&x.name.trim().toUpperCase()!==id):null;if(h)return h.name.trim();if(typeof THM!=='undefined'&&Array.isArray(THM)){for(const theme of THM){const row=(Array.isArray(theme?.rows)?theme.rows:[]).find(x=>String(x?.code||'').trim().toUpperCase()===id&&typeof x.name==='string'&&x.name.trim()&&x.name.trim().toUpperCase()!==id);if(row)return row.name.trim()}}return null}
  function stockLabel(sym){const name=verifiedName(sym);return name?name+' ('+sym+')':sym+' · 종목명 미확인'}
- function holdingsFor(sym){let snap;try{snap=ctxRef?.snapshot()}catch{return {status:'unavailable',rows:[]}}if(!snap||!Array.isArray(snap.details)||!Array.isArray(snap.result?.rows)||snap.details.length!==snap.result.rows.length)return {status:'unavailable',rows:[]};const market=/^\d{6}$/.test(sym)?'domestic':'overseas';const matched=[];let unresolved=0;for(let i=0;i<snap.details.length;i++){const h=snap.details[i],a=snap.result.rows[i];if(String(h?.code||'').trim().toUpperCase()!==sym)continue;if(h.market!==market||h.draft||!a?.identity||a.issues?.includes('IDENTITY_UNKNOWN')||!Number.isFinite(h.quantity)||h.quantity<=0||!Number.isFinite(h.avgPrice)||h.avgPrice<=0||!((market==='domestic'&&h.currency==='KRW')||(market==='overseas'&&typeof h.currency==='string'&&/^[A-Z]{3}$/.test(h.currency)&&h.currency!=='KRW'))){unresolved++;continue}matched.push({h,a})}return {status:matched.length?'verified':unresolved?'unverified':'unavailable',rows:matched,unresolved}}
+ function holdingsFor(sym){let snap;try{snap=ctxRef?.snapshot()}catch{return {status:'unavailable',rows:[]}}if(!snap||!Array.isArray(snap.details)||!Array.isArray(snap.result?.rows)||snap.details.length!==snap.result.rows.length)return {status:'unavailable',rows:[]};const market=isKrCode(sym)?'domestic':'overseas';const matched=[];let unresolved=0;for(let i=0;i<snap.details.length;i++){const h=snap.details[i],a=snap.result.rows[i];if(String(h?.code||'').trim().toUpperCase()!==sym)continue;if(h.market!==market||h.draft||!a?.identity||a.issues?.includes('IDENTITY_UNKNOWN')||!Number.isFinite(h.quantity)||h.quantity<=0||!Number.isFinite(h.avgPrice)||h.avgPrice<=0||!((market==='domestic'&&h.currency==='KRW')||(market==='overseas'&&typeof h.currency==='string'&&/^[A-Z]{3}$/.test(h.currency)&&h.currency!=='KRW'))){unresolved++;continue}matched.push({h,a})}return {status:matched.length?'verified':unresolved?'unverified':'unavailable',rows:matched,unresolved}}
  function renderHolding(){if(!active||!holdingArea||!symbol)return;holdingArea.replaceChildren();const found=holdingsFor(symbol);holdingArea.append(el('h3','내 보유종목 · 계좌별 매입단가 분석'));if(!found.rows.length){holdingArea.append(el('p','검증된 개별 계좌 보유정보 미확인 · 미보유를 의미하지 않습니다.','sva-muted'));return}if(found.unresolved)holdingArea.append(el('p','일부 계좌는 식별자·통화·매입단가가 미확인되어 제외했습니다.','sva-muted'));for(const {h,a} of found.rows){const card=el('section',undefined,'sva-card'),ccy=h.currency,qty=h.quantity,avg=h.avgPrice;card.append(el('h4',(h.broker||'증권사 미확인')+' · '+(h.accountLabel||'계좌명 미확인')),el('p','보유 '+fmt(qty)+'주 · 평균매입가 '+fmt(avg)+' '+ccy+' · 매입원가 '+fmt(qty*avg)+' '+ccy));if(Number.isFinite(h.currentPrice)&&h.currentPrice>0){card.append(el('p','계좌 관측 시세 '+fmt(h.currentPrice)+' '+ccy+' · 평단 대비 '+((h.currentPrice/avg-1)*100).toFixed(2)+'% · '+(h.observedAt||'시각 미확인'),'sva-muted'))}else card.append(el('p','계좌 관측 시세 미확인','sva-muted'));if(Number.isFinite(a.returnPct))card.append(el('p','계좌 평가 기준 수익률 '+a.returnPct.toFixed(2)+'% · 원천 평가금액 기준','sva-muted'));if(lastAnalysis?.symbol===symbol&&lastAnalysis.currency===ccy&&root.InvestWorkflow.compatible(h,lastAnalysis.exchange)){const {m,barTime,stale}=lastAnalysis,rate=(m.last/avg-1)*100,profit=(m.last-avg)*qty;card.append(el('p','차트 마지막 종가 기준 '+rate.toFixed(2)+'% · 평가차익 '+fmt(profit)+' '+ccy+' · '+new Date(barTime).toLocaleString('ko-KR')+(stale?' · 오래된 봉':''),'sva-muted'));const notes=[];if(m.ma20!==null)notes.push(m.last<m.ma20?'20일선 하회: 계좌별 이익 보전·손실 관리 기준 점검':'20일선 상회: 계좌별 추세 유지 및 이탈 기준 점검');notes.push(rate<0?'손실 구간: 평단 회복만을 이유로 물타기하지 않고 손절 조건 검토':rate>0?'이익 구간: 계좌별 분할익절·추적손절 조건 검토':'평단 부근: 손익분기점보다 추세·위험한도 우선');const list=el('ul');notes.forEach(t=>list.append(el('li',t)));card.append(list)}holdingArea.append(card)}holdingArea.append(el('p','각 계좌의 매입단가를 유지합니다. 통합 평균매입가는 개별 계좌 판단에 사용하지 않습니다. 동일 통화·시장 검증과 관측 시각 확인이 필요하며 실시간 수익률은 아닙니다.','sva-muted'))}
  const onScopeClear=()=>{analysisController?.abort();analysisJob=null;sequence++;lastAnalysis=null;
   if(results){results.replaceChildren();status.textContent='인증 변경 · 기존 분석 표시 종료';renderHolding();}
@@ -105,7 +110,7 @@ function create(){
  const metric=(name,value)=>{const c=el('div',undefined,'sva-card');c.append(el('small',name),el('h3',value));return c};
  function display(bars,source,sym,stamp,currency,analysis){if(!active||symbol!==sym)return;const tech=root.MYInvestPublicTechnicalIndicatorsV1,start=tech?.clock?.();const m=analysis.metrics??legacyCalculate(bars),last=bars.at(-1),stale=Date.now()-last.t>4*86400000;
  lastAnalysis={symbol:sym,m,barTime:last.t,stale,currency,exchange:analysis.exchange};renderHolding();results.replaceChildren();results.append((()=>{const h=el('h3');h.setAttribute('aria-label',stockLabel(sym)+' · 기술적 분석');h.append(root.InstrumentNames?.node(sym,verifiedName(sym)||sym)||document.createTextNode(stockLabel(sym)));h.append(document.createTextNode(' · 기술적 분석'));return h})(),el('p','원천: '+source+' · 수신: '+stamp+' · 마지막 가격 봉: '+new Date(last.t).toLocaleString('ko-KR')+(stale?' · 오래된 데이터 가능':''),'sva-muted'));
- const selection=root.InvestWorkflow.current()||{symbol:sym,market:/^\d{6}$/.test(sym)?'KR':'US',mode,themeReturn:null},judgment=root.InvestWorkflow.judge(analysis,selection,ctxRef),decision=el('section',undefined,'sva-alert workflow-judgment');decision.append(el('h3','종합 판단 · '+judgment.label),el('p',judgment.basis),el('p','유리한 조건: '+(judgment.favorable.join(' · ')||'확인 자료 없음')),el('p','불리한 조건: '+(judgment.unfavorable.join(' · ')||'확인 자료 없음')),el('p','판단 변경: '+judgment.changes.join(' · ')),el('p','시장 방향: '+(judgment.marketRate==null?'미확인':judgment.marketRate.toFixed(2)+'%')+' · 산업·테마 '+(selection.industry||selection.theme||'미확인')+' · 순위 '+(selection.rank||'미확인')+' · 강도 '+(selection.strength==null?'미확인':selection.strength)),el('p','기준 '+new Date(analysis.observedAt).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+' KST','sva-muted'));const path=root.InvestWorkflow.opportunity(selection,analysis,ctxRef),route=el('section',undefined,'sva-alert workflow-opportunity');route.append(el('h3','산업·테마 → 종목 · '+path.label),el('p','관찰 근거: '+(path.checks.join(' · ')||'관련 산업·테마 근거 미확인')),el('p','추가 검증: '+(path.warnings.join(' · ')||'연결된 자료 범위에서 추가 확인 항목 없음'),'sva-muted'));results.append(route,strategyButton(),decision);
+ const selection=root.InvestWorkflow.current()||{symbol:sym,market:isKrCode(sym)?'KR':'US',mode,themeReturn:null},judgment=root.InvestWorkflow.judge(analysis,selection,ctxRef),decision=el('section',undefined,'sva-alert workflow-judgment');decision.append(el('h3','종합 판단 · '+judgment.label),el('p',judgment.basis),el('p','유리한 조건: '+(judgment.favorable.join(' · ')||'확인 자료 없음')),el('p','불리한 조건: '+(judgment.unfavorable.join(' · ')||'확인 자료 없음')),el('p','판단 변경: '+judgment.changes.join(' · ')),el('p','시장 방향: '+(judgment.marketRate==null?'미확인':judgment.marketRate.toFixed(2)+'%')+' · 산업·테마 '+(selection.industry||selection.theme||'미확인')+' · 순위 '+(selection.rank||'미확인')+' · 강도 '+(selection.strength==null?'미확인':selection.strength)),el('p','기준 '+new Date(analysis.observedAt).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+' KST','sva-muted'));const path=root.InvestWorkflow.opportunity(selection,analysis,ctxRef),route=el('section',undefined,'sva-alert workflow-opportunity');route.append(el('h3','산업·테마 → 종목 · '+path.label),el('p','관찰 근거: '+(path.checks.join(' · ')||'관련 산업·테마 근거 미확인')),el('p','추가 검증: '+(path.warnings.join(' · ')||'연결된 자료 범위에서 추가 확인 항목 없음'),'sva-muted'));results.append(route,strategyButton(),decision);
  const grid=el('div',undefined,'sva-grid');[['종가',fmt(m.last)],['직전 봉 대비',m.change===null?'미확인':m.change.toFixed(2)+'%'],['MA5 / MA20',fmt(m.ma5)+' / '+fmt(m.ma20)],['MA60',fmt(m.ma60)],['RSI(14)',fmt(m.rsi)],['거래량 / 직전 20봉 평균',m.volumeRatio===null?'미확인':m.volumeRatio.toFixed(2)+'배'],['직전 20봉 고점',fmt(m.high20)],['직전 20봉 저점',fmt(m.low20)]].forEach(([k,v])=>grid.append(metric(k,v)));results.append(grid);
  results.append(el('h3','시장 해석 · '+m.trend));
  const info=mode==='day'?'단타: 이 일봉 자료만으로는 VWAP·체결강도·분봉 돌파를 검증할 수 없습니다. 실시간 진입 신호를 확정하지 않습니다.':'스윙: 일봉 추세·20봉 고저점을 관찰합니다. 실적·기관 수급·뉴스 촉매는 별도 검증이 필요합니다.';
@@ -127,7 +132,7 @@ function create(){
   const keep=symbol===sym&&root.InvestWorkflow.retained({symbol:sym});
   symbol=sym;if(!keep){lastAnalysis=null;results.replaceChildren();}
   renderHolding();const seq=++sequence;
-  const timing=root.MYInvestWebPerformance?.dataStart('stocks',/^\d{6}$/.test(sym)?'KR':'US',mode);
+  const timing=root.MYInvestWebPerformance?.dataStart('stocks',isKrCode(sym)?'KR':'US',mode);
   let outcome='failed';status.textContent=keep?'이전 분석 표시 중 · 최신 자료 확인 중':'실제 일봉 데이터 조회 중 · '+stockLabel(sym);
   try{
    const work=root.InvestWorkflow.ensure({symbol:sym},force,{signal:controller.signal});

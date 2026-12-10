@@ -61,7 +61,7 @@ test('home-to-market official values reuse a real panel cache without refreshing
 test('rotating the authorized session revokes a prior official receipt and does not admit the old result',async()=>{
  const f=fixture(),h=f.open('home');h.button.click();await flush();f.rotate();f.requests[0].resolve(f.response());await flush();
  assert.doesNotMatch(h.text,/1,234\.5/);h.button.click();await flush();assert.equal(f.count,2);
- f.requests[1].resolve(f.response(['missing','missing']));await flush();assert.match(h.text,/저장자료 없음/);
+ f.requests[1].resolve(f.response(['missing','missing']));await flush();assert.match(h.text,/서버 저장자료 미반환/);
  const rows=JSON.parse(JSON.stringify(f.context.MYInvestWebPerformance.snapshot())).samples;
  assert.deepEqual(rows.map(x=>x.result),['cancelled','missing']);
  h.close();assert.equal(f.timers.size,0);
@@ -161,7 +161,7 @@ test('KRX diagnostics reuses one authenticated reply and excludes prices, token 
  f.requests[0].resolve(f.response(['stored','missing']));await flush();
  home.close();f.context.location.hash='#/diagnostics';
  const e=JSON.parse(JSON.stringify(p.evidence()));
- assert.deepEqual(e.items,[{indexId:'^KS11',status:'stored',revision:1},{indexId:'^KQ11',status:'missing',revision:null}]);
+ assert.deepEqual(e.items,[{indexId:'^KS11',status:'stored',revision:1,responseStatus:'stored',reason:'DISPLAY_ACCEPTED'},{indexId:'^KQ11',status:'missing',revision:null,responseStatus:'missing',reason:'SERVER_MISSING_UNRESOLVED'}]);
  assert.equal(e.tradingDay,'2026-12-04');assert.equal(e.cron,null);assert.equal(e.d1Write,null);
  assert.doesNotMatch(JSON.stringify(e),/1234|678\.90|a{64}|closeValue/);
  e.items[0].revision=0;assert.equal(p.evidence().items[0].revision,1);

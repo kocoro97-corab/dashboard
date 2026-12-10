@@ -30,7 +30,7 @@ function officialSession(schedule,market){
   proof.localDay(schedule.closeAt,ZONES[market])===schedule.date;
 }
 function symbolForMarket(symbol,market){
- return typeof symbol==='string'&&(market==='KR'?/^(?:\^K[QS]11|\d{6}\.K[SQ])$/:/^[A-Z][A-Z0-9.-]{0,14}$/).test(symbol);
+ return typeof symbol==='string'&&(market==='KR'?/^(?:\^K[QS]11|[0-9][0-9A-Z]{5}\.K[SQ])$/:/^[A-Z][A-Z0-9.-]{0,14}$/).test(symbol);
 }
 function admit({market,symbol,schedule,receivedAt,meta,timestamps,closes}={}){
  if(!officialSession(schedule,market)||schedule.kind==='closed')return reject('NO_VERIFIED_OPEN_SESSION');

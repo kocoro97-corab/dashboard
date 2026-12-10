@@ -39,13 +39,52 @@ const shared=new Map(),mounted=new Set();let sharedScope=null,sharedDates=[],pre
 const RECHECK_MS=5*60*1000,DISPLAY_MS=60*60*1000;
 const displayable=(r,t)=>Number.isFinite(r?.observedAt)&&t>=r.observedAt&&t<r.displayUntil;
 const publicationDay=ms=>new Date(ms+2*60*60*1000).toISOString().slice(0,10);
-function clearSessionCache(){shared.clear();sharedDates=[];preferredDate=null;latestCheck=null;sharedScope=null;for(const invalidate of mounted)invalidate()}
+// Approved 2026-12-10: keep ONE verified latest original in this tab's sessionStorage (same
+// lifetime as the dev session token) so a reload shows it at once. Bound to a SHA-256 of the
+// token, endpoints and KST publication day; body re-verified by SHA-256 before display.
+// Removed on logout/session end/token change; a reload (pagehide) keeps it; tab close drops it.
+const RESTORE_KEY='myinvest_v2_dev:private-briefing-restore-v1';let restoreTried=null;let restoreBusy=false;
+const restoreStore=()=>{try{return root.MYINVEST_TRANSPORT_CONFIG?.devSession===true?root.sessionStorage:null}catch{return null}};
+function dropRestore(){try{restoreStore()?.removeItem(RESTORE_KEY)}catch{}}
+async function digestHex(text){const h=await root.crypto.subtle.digest('SHA-256',new root.TextEncoder().encode(text));return Array.from(new Uint8Array(h),x=>x.toString(16).padStart(2,'0')).join('')}
+async function persistLatest(token,report){
+ const store=restoreStore();if(!store||!report||report.date!==preferredDate||!latestCheck)return;
+ try{const cfg=root.MYINVEST_TRANSPORT_CONFIG,tokenHash=await digestHex(token);if(token!==(typeof LS==='function'?LS('invest_session_token'):null))return;
+  store.setItem(RESTORE_KEY,JSON.stringify({v:1,tokenHash,endpoint:cfg?.endpoint||'',privateEndpoint:root.MYINVEST_PRIVATE_BRIEFING_RELAY?.endpoint||'',period:latestCheck.period,checkedAt:latestCheck.at,dates:sharedDates,preferred:preferredDate,
+   report:{date:report.date,content:report.content,sha256:report.sha256,savedAt:report.savedAt,observedAt:report.observedAt,displayUntil:report.displayUntil}}))}
+ catch{dropRestore()}
+}
+async function restoreLatest(token){
+ const store=restoreStore();let raw=null;try{raw=store?.getItem(RESTORE_KEY)}catch{}
+ if(!raw)return false;
+ try{
+  const v=JSON.parse(raw),now=Date.now(),cfg=root.MYINVEST_TRANSPORT_CONFIG,r=v?.report;
+  const ok=v?.v===1&&v.endpoint===(cfg?.endpoint||'')&&v.privateEndpoint===(root.MYINVEST_PRIVATE_BRIEFING_RELAY?.endpoint||'')&&v.period===publicationDay(now)&&
+   Array.isArray(v.dates)&&v.dates.length<=MAX_DATES&&v.dates.every(validDay)&&v.preferred===r?.date&&v.dates.includes(r.date)&&
+   typeof r.content==='string'&&r.content.length>0&&r.content.length<=MAX_CHARS&&/^[a-f0-9]{64}$/.test(r.sha256||'')&&
+   Number.isSafeInteger(r.savedAt)&&Number.isFinite(r.observedAt)&&Number.isFinite(v.checkedAt)&&displayable(r,now)&&v.checkedAt<=now;
+  if(!ok||v.tokenHash!==await digestHex(token)||!await verifyText(r.content,r.sha256)){dropRestore();return false}
+  if(!scopeFor(token)||token!==(typeof LS==='function'?LS('invest_session_token'):null))return false;
+  if(preferredDate||shared.size)return false; // live state already present: never overwrite it
+  sharedDates=v.dates;preferredDate=v.preferred;latestCheck={period:v.period,at:v.checkedAt};
+  shared.set(r.date,{report:{date:r.date,content:r.content,sha256:r.sha256,savedAt:r.savedAt,observedAt:r.observedAt,displayUntil:r.displayUntil,restored:true},checkedAt:v.checkedAt});
+  restoreStats.hits++;return true;
+ }catch{dropRestore();return false}
+}
+const restoreStats={attempts:0,hits:0,ms:null};
+function verifiedSession(){return new Promise(resolve=>{let done=false;const finish=()=>{if(done)return;done=true;root.removeEventListener?.('myinvest:development-session',check);root.clearTimeout(t);resolve()};
+ const check=()=>{const st=root.DevelopmentSession?.getStatus?.().state;if(st==='VERIFIED'||root.MYINVEST_SESSION_PROVISIONAL!==true||['SIGNED_OUT','ENDED','PASSWORD_CHANGE_REQUIRED'].includes(st))finish()};
+ const t=root.setTimeout(finish,30000);root.addEventListener?.('myinvest:development-session',check);check()})}
+function clearMemory(){shared.clear();sharedDates=[];preferredDate=null;latestCheck=null;sharedScope=null;for(const invalidate of mounted)invalidate()}
+function clearSessionCache(){dropRestore();clearMemory()}
 function authorizedToken(token){return available()&&typeof token==='string'&&/^[a-f0-9]{64}$/i.test(token)&&!(typeof root.sessionLeftMs==='function'&&root.sessionLeftMs()<=0)}
 function scopeMatches(scope,token){const cfg=root.MYINVEST_TRANSPORT_CONFIG;return !!scope&&authorizedToken(token)&&scope.token===token&&scope.config===cfg&&scope.transport===root.DashboardTransport&&scope.endpoint===cfg?.endpoint&&scope.privateEndpoint===root.MYINVEST_PRIVATE_BRIEFING_RELAY?.endpoint}
 function scopeFor(token){
  const cfg=root.MYINVEST_TRANSPORT_CONFIG,relay=root.MYINVEST_PRIVATE_BRIEFING_RELAY,endpoint=cfg?.endpoint,privateEndpoint=relay?.endpoint;
- if(!authorizedToken(token)){clearSessionCache();return null}
- if(sharedScope&&!scopeMatches(sharedScope,token))clearSessionCache();
+ // Bootstrap/config transitions clear memory only; the tab copy is token-hash bound and is
+ // dropped on logout/session end (clearSessionCache) or when its token hash no longer matches.
+ if(!authorizedToken(token)){clearMemory();if(typeof token!=='string'||!token)dropRestore();return null}
+ if(sharedScope&&!scopeMatches(sharedScope,token))clearMemory();
  return sharedScope||(sharedScope={token,config:cfg,transport:root.DashboardTransport,endpoint,privateEndpoint});
 }
 function recent(at,now){return Number.isFinite(at)&&now>=at&&now-at<RECHECK_MS}
@@ -71,9 +110,10 @@ function retainReport(token,key,checked,requestedAt){
  // kept the old timestamp, or changed only the timestamp rather than the hash.
  const verified={...report,observedAt:now,displayUntil:now+DISPLAY_MS};
  shared.set(report.date,{report:verified,checkedAt:now});
+ if(key==='latest')void persistLatest(token,verified);
  return verified;
 }
-root.addEventListener?.('pagehide',clearSessionCache);
+root.addEventListener?.('pagehide',()=>{restoreTried=null;clearMemory()});
 root.addEventListener?.('storage',event=>{if([null,'invest_session_token','myinvest_v2_dev:invest_session_token'].includes(event.key))clearSessionCache()});
 root.addEventListener?.('myinvest:development-session',()=>{
  if(['SIGNED_OUT','ENDED','PASSWORD_CHANGE_REQUIRED'].includes(root.DevelopmentSession?.getStatus?.().state))clearSessionCache();
@@ -178,6 +218,19 @@ function mount(host){
  }
  function refresh(date,{reuse=false}={}){
    if(closed)return Promise.resolve(null);
+   // A provisional (not yet server-verified) reload never displays a private original.
+   if(root.MYINVEST_SESSION_PROVISIONAL===true&&root.DevelopmentSession?.getStatus?.().state!=='VERIFIED')return verifiedSession().then(()=>refresh(date,{reuse}));
+   // One restore attempt per page load, only before any live state exists in this page.
+   // Concurrent callers (e.g. several waiting for VERIFIED) wait for the one attempt in flight.
+   if(restoreBusy&&restoreTried)return restoreTried.then(()=>refresh(date,{reuse}));
+   if(!restoreTried&&available()&&authorizedToken(sessionToken())){
+     if(!preferredDate&&!shared.size&&restoreStore()?.getItem?.(RESTORE_KEY)){
+       const t0=clock();restoreStats.attempts++;
+       restoreBusy=true;restoreTried=restoreLatest(sessionToken()).finally(()=>{restoreBusy=false;restoreStats.ms=elapsed(t0)});
+       return restoreTried.then(()=>refresh(date,{reuse}));
+     }
+     restoreTried=Promise.resolve(false);
+   }
    if(date!==undefined&&!validDay(date))return Promise.resolve({ok:false,code:'INVALID_DATE'});
    const token=sessionToken(),key=date||'latest';
    const connected=available(),requestScope=scopeFor(token),authorized=!!requestScope;
@@ -186,6 +239,7 @@ function mount(host){
    // Only the latest action may retain an already displayed, verified body in
    // this same mount and private authorization scope. No stale cache revival.
    clearDisplayTimer();
+   if(!current&&key==='latest'&&authorized){const kept=shared.get(preferredDate)?.report;if(kept?.restored&&displayable(kept,Date.now())){current=kept;verifiedToken=token;}}
    const hold=key==='latest'&&authorized&&current?.date===preferredDate&&verifiedToken===token&&
       displayable(current,Date.now())?current:null;
    ++sequence;current=hold;verifiedToken=hold?token:null;failureCode='';lastReadMs=null;
@@ -256,7 +310,7 @@ function mount(host){
  mounted.add(invalidate);show();
  return Object.freeze({refresh,refreshIfNeeded:date=>refresh(date,{reuse:true}),destroy,status:statusInfo});
 }
-const api=Object.freeze({mount,validate,verifyText,available,validDay,clearSessionCache});
+const api=Object.freeze({mount,validate,verifyText,available,validDay,clearSessionCache,releaseMemory:()=>{restoreTried=null;clearMemory()},restoreSnapshot:()=>({...restoreStats})});
 if(typeof module==='object'&&module.exports)module.exports=api;
 else root.MYInvestPrivateOriginalBriefing=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

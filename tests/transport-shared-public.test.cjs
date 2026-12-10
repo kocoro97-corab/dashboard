@@ -293,3 +293,26 @@ test('a queued daily response starts no network request after its last consumer 
  for(const release of b.releases)release();
  await noSession;assert.equal(b.calls.length,0);
 });
+
+test('an exact Yahoo fallback joins a pending Home request when Market needs the same quote',async()=>{
+ const f=fixture();
+ const url='https://query1.finance.yahoo.com/v8/finance/chart/%5EGSPC?interval=1d&range=1d';
+ const ctrl=new AbortController();
+ const home=f.api.marketPublicRead(url,{signal:ctrl.signal});void home.catch(()=>{});
+ await f.tick();assert.equal(f.calls.length,1);
+ f.location.hash='#/market';f.api.cancelReads({keepSharedPublic:true,destinationPage:'market'});ctrl.abort();
+ const market=f.api.marketPublicRead(url);
+ await f.tick();assert.equal(f.calls.length,1);
+ f.releases[0]();assert.equal((await market).ok,true);await assert.rejects(home,e=>e.code==='READ_CANCELLED');
+});
+test('a queued market fallback with no surviving consumer spends no provider request',async()=>{
+ const f=fixture();const u='https://query1.finance.yahoo.com/v8/finance/chart/';
+ const a=f.api.marketPublicRead(u+'%5EGSPC?interval=1d&range=1d');
+ const b=f.api.marketPublicRead(u+'%5EIXIC?interval=1d&range=1d');
+ const ctrl=new AbortController();
+ const c=f.api.marketPublicRead(u+'%5EDJI?interval=1d&range=1d',{signal:ctrl.signal});
+ const cancelled=assert.rejects(c,e=>e.code==='READ_CANCELLED');
+ await f.tick();assert.equal(f.calls.length,2);
+ ctrl.abort();f.releases[0]();f.releases[1]();await Promise.all([a,b,cancelled]);await f.tick();
+ assert.equal(f.calls.length,2);
+});

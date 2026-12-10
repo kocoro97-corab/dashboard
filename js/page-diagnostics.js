@@ -187,20 +187,22 @@ DashboardPages.register('diagnostics',()=>{
       sharedJoins:safeCounter(relay.sharedJoins),sharedPromotions:safeCounter(relay.sharedPromotions),
       backpressureMs:safeCounter(relay.backpressureMs),
       oldestQueuedMs:safeCounter(relay.oldestQueuedMs),oldestActiveMs:safeCounter(relay.oldestActiveMs),
-      maxQueueWaitMs:safeCounter(relay.maxQueueWaitMs),maxPhysicalReadMs:safeCounter(relay.maxPhysicalReadMs)}:null;
+      maxQueueWaitMs:safeCounter(relay.maxQueueWaitMs),maxPhysicalReadMs:safeCounter(relay.maxPhysicalReadMs),
+      salvageStores:safeCounter(relay.salvageStores),salvageReuses:safeCounter(relay.salvageReuses),
+      savedCloseRestore:(()=>{const r=root.MYInvestMarketSavedPanelV1?.closeRestoreSnapshot?.();return r?{page:['home','market'].includes(r.page)?r.page:null,requested:safeCounter(r.requested),hit:safeCounter(r.hit),readMs:safeCounter(r.readMs),failed:r.failed===true}:null})()}:null;
     const data=hub.snapshot();
     const warmAllowed=data.authenticated===true&&sessionEvidence().state==='VERIFIED';
     const warm=warmAllowed?root.MYInvestPublicWarmupStats?.():null;
     const publicBackground=root.MYInvestDiagnosticSummaryV2.publicBackground(warm,warmAllowed);
     const native=data.authenticated===true?root.MYInvestMarketSavedPanelV1?.diagnosticSnapshot?.():null;
-    const savedMarketUse=native?Object.fromEntries(['responses','noData','errors','leasedResponses','nativeQuoteInstalls'].map(k=>[k,safeCounter(native[k])])):null;
+    const savedMarketUse=native?Object.fromEntries(['responses','noData','errors','leasedResponses','nativeQuoteInstalls','referenceLeaseHits','priorIndexDisplays'].map(k=>[k,safeCounter(native[k])])):null;
     const collection=data.authenticated===true?(resourcePanel?.collectionSnapshot?.()??null):null;
     const comparison=root.MYInvestDiagnosticSummaryV2.comparison({authenticated:data.authenticated,verified:warmAllowed,routes:meter?.snapshot?.(),data:meter?.dataSnapshot?.(),relay,collection});
     // Fixed-shape startup evidence: no raw body, credential, URL, or exception.
     const evidence=root.MYINVEST_TRANSPORT_CONFIG?.privateBriefingProbeEvidence;
     const privateBriefingBootstrap=evidence?{stage:evidence.stage,outcome:evidence.outcome,http:evidence.http,code:evidence.code}:null;
     const text=JSON.stringify({...data,privateBriefingBootstrap,session:sessionEvidence(),integrated:integrated(data),comparison,krxSavedReadback:krxReadback(data),serverCollectionEvidence:collection,publicBackground,savedMarketUse,serverEvidenceStatus:collection?'EVIDENCE_ATTACHED_CHECK_EACH_LANE':'UNVERIFIED',
-      performance:{browser:meter?.browserSnapshot?.(),routes:meter?.snapshot?.(),data:data.authenticated===true?(meter?.dataSnapshot?.()??[]):[],relay:relaySummary}});try{await navigator.clipboard.writeText(text);if(active)copyStatus.textContent='인증정보·계좌자료를 제외한 검증 결과를 복사했습니다.'}catch{if(active){copyText.value=text;copyText.hidden=false;copyText.select();copyStatus.textContent='아래 결과를 선택해 복사하세요.'}}}
+      performance:{browser:meter?.browserSnapshot?.(),routes:meter?.snapshot?.(),data:data.authenticated===true?(meter?.dataSnapshot?.()??[]):[],dataUse:warmAllowed?(meter?.dataUseSnapshot?.()??[]):[],marketRestores:warmAllowed?(meter?.marketRestoreSnapshot?.()??[]):[],relay:relaySummary}});try{await navigator.clipboard.writeText(text);if(active)copyStatus.textContent='인증정보·계좌자료를 제외한 검증 결과를 복사했습니다.'}catch{if(active){copyText.value=text;copyText.hidden=false;copyText.select();copyStatus.textContent='아래 결과를 선택해 복사하세요.'}}}
  async function copyPerformance(){
   const meter=root.MYInvestWebPerformance;
   const text=JSON.stringify({schemaVersion:1,browser:meter?.browserSnapshot?.(),routes:meter?.snapshot?.(),data:meter?.dataSnapshot?.()??[]});
@@ -241,6 +243,8 @@ DashboardPages.register('diagnostics',()=>{
       ['현재 가장 오래 대기 중인 요청',Number.isFinite(relay.oldestQueuedMs)?relay.oldestQueuedMs+' ms':'미확인'],
       ['현재 가장 오래 처리 중인 요청',Number.isFinite(relay.oldestActiveMs)?relay.oldestActiveMs+' ms':'미확인'],
       ['관측된 최대 중계 대기시간',Number.isFinite(relay.maxQueueWaitMs)?relay.maxQueueWaitMs+' ms':'미확인'],
+      ['저장 종가 복원 (적중/대상 · 읽기)',(()=>{const r=root.MYInvestMarketSavedPanelV1?.closeRestoreSnapshot?.();return r?r.hit+'/'+r.requested+(Number.isFinite(r.readMs)?' · '+r.readMs+' ms':'')+(r.failed?' · 실패':''):'미확인'})()],
+      ['이동 후 도착 공용응답 보관/재사용',Number.isFinite(relay.salvageStores)?relay.salvageStores+'건 / '+(relay.salvageReuses??0)+'건':'미확인'],
       ['관측된 최대 실제 읽기 소요',Number.isFinite(relay.maxPhysicalReadMs)?relay.maxPhysicalReadMs+' ms':'미확인']
     ]){const tr=node('tr');tr.append(node('td',name),node('td',value));readBudget.append(tr)}
     performanceHost.append(node('h3','개발 중계 읽기 요청 혼잡도'),readBudget,node('p','실행·대기 건수는 이 브라우저 탭의 읽기 요청에 한정됩니다. Cloudflare 전체 이용자의 요청량이나 GAS 상태를 직접 측정한 값이 아닙니다. 대기시간은 브라우저 내부 대기열, 실제 읽기 소요는 요청 시작부터 완료까지이며 서버 내부 처리시간만을 뜻하지 않습니다.','dv-muted'))

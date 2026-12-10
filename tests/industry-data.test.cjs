@@ -49,3 +49,11 @@ test('same source and scope joins, while force, login or market-window changes d
  token='fixture-session-B';const newLogin=read(ctx);assert.equal(releases.length,4);
  releases[2]();releases[3]();await assert.rejects(next,/READ_CANCELLED/);await newLogin;
 });
+test('alphanumeric new-listing codes are members; other markets and duplicates are reported as exclusions',async()=>{
+ const row=(code,ex='KOSDAQ')=>({itemCode:code,stockName:'Synthetic '+code,stockExchangeType:{nameEng:ex},localTradedAt:'2026-12-10T15:30:00+09:00',closePriceRaw:'1000',accumulatedTradingValueRaw:'1',accumulatedTradingVolumeRaw:'1',fluctuationsRatio:'1'});
+ const doc={groupInfo:{no:'277'},totalCount:6,stocks:[row('100790'),row('0130D0'),row('0165X0'),row('100790'),row('200000','KONEX'),row('300000','KOSPI')]};
+ const api=fixture(),ex=api.exclusions(doc);assert.deepEqual({...ex},{alphanumeric:2,otherMarket:1,duplicate:1});
+ assert.deepEqual(api.members(doc,'277').map(r=>r.code),['100790','0130D0','0165X0','300000']);
+ assert.equal(api.exclusions({stocks:[row('01-3D0'),row('abcdef')]}).otherMarket,2,'malformed codes stay excluded');
+ const result=await api.read({data:{publicRead:async()=>JSON.stringify(doc)}},'277');assert.deepEqual({...result.excluded},{alphanumeric:2,otherMarket:1,duplicate:1});
+});

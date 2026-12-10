@@ -401,7 +401,38 @@ async function storageStatus(){
   });
  },unknown);
 }
-const api=Object.freeze({read,remember,readAnalysis,rememberAnalysis,readPreview,rememberPreview,readSectorEvidence,rememberSectorEvidence,invalidateSectorEvidence,readStockTechnical,rememberStockTechnical,readOhlcv,rememberOhlcv,rememberOhlcvDelta,readGeneralSector,rememberGeneralSector,readSectorRecovery,rememberSectorRecovery,readKrDay,rememberKrDay,storageStatus,MAX_ENTRIES,MAX_WRITES_PER_MINUTE,MAX_TECHNICAL_ENTRIES});
+// Approved owner extension (2026-12-10): one confirmed regular-close reference per
+// fixed public index. Public provider values only; never a live quote or account data.
+const INDEX_CLOSE=/^\^[A-Z0-9]{2,8}$/,indexCloseKey=symbol=>'index-close:v1:'+symbol;
+const dayOK=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s);
+function indexCloseRecord(r){
+ if(!r||!INDEX_CLOSE.test(r.symbol)||!['KR','US'].includes(r.market)||!dayOK(r.tradingDay)||!['N','Y'].includes(r.source)||
+    !Number.isFinite(r.price)||r.price<=0||(r.prev!==null&&!(Number.isFinite(r.prev)&&r.prev>0))||
+    ![r.observedAt,r.receivedAt,r.storedAt].every(t=>Number.isSafeInteger(t)&&t>0)||r.observedAt>r.receivedAt||r.receivedAt>r.storedAt)return null;
+ return {key:indexCloseKey(r.symbol),kind:'index-close-v1',symbol:r.symbol,market:r.market,tradingDay:r.tradingDay,price:r.price,
+  prev:r.prev,observedAt:r.observedAt,receivedAt:r.receivedAt,storedAt:r.storedAt,source:r.source};
+}
+async function readIndexCloses(symbols){
+ const list=[...new Set(symbols)].filter(s=>INDEX_CLOSE.test(s)).slice(0,24);
+ if(!list.length)return {};
+ return transact('readonly',(store,set)=>{
+  const out={};let left=list.length;
+  for(const symbol of list){const q=store.get(indexCloseKey(symbol));q.onsuccess=()=>{const r=indexCloseRecord(q.result);if(r&&r.symbol===symbol)out[symbol]=r;if(--left===0)set(out)}}
+ },{});
+}
+async function rememberIndexClose(input){
+ const record=indexCloseRecord(input);if(!record)return {status:'ineligible'};
+ return reportOrdinary('index-close',transact('readwrite',(store,set,abort)=>{
+  const q=store.get(record.key);
+  q.onsuccess=()=>{
+   const old=indexCloseRecord(q.result);
+   // Monotonic by provider observation; a same-day correction replaces the value.
+   if(old&&(old.observedAt>record.observedAt||old.observedAt===record.observedAt&&old.price===record.price&&old.prev===record.prev)){set({status:'unchanged'});return}
+   try{store.put(record);set({status:'stored'})}catch(e){abort(e)}
+  };
+ },{status:'unavailable'}));
+}
+const api=Object.freeze({read,remember,readIndexCloses,rememberIndexClose,readAnalysis,rememberAnalysis,readPreview,rememberPreview,readSectorEvidence,rememberSectorEvidence,invalidateSectorEvidence,readStockTechnical,rememberStockTechnical,readOhlcv,rememberOhlcv,rememberOhlcvDelta,readGeneralSector,rememberGeneralSector,readSectorRecovery,rememberSectorRecovery,readKrDay,rememberKrDay,storageStatus,MAX_ENTRIES,MAX_WRITES_PER_MINUTE,MAX_TECHNICAL_ENTRIES});
 if(typeof module==='object'&&module.exports)module.exports=Object.freeze({...api,technicalReclaim,sameTechnicalRecord});
 else root.MYInvestFinalPublicSeriesIdbV1=api;
 })(globalThis);

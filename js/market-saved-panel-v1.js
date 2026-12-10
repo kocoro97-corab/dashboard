@@ -304,6 +304,124 @@ function mount(host,page,{config=()=>root.MYINVEST_MARKET_SAVED_CONFIG,relay=()=
  }
  button.addEventListener('click',read);market.addEventListener('change',change);period.addEventListener('change',change);root.addEventListener('myinvest:development-session',sessionChange);root.addEventListener('myinvest:cancel-reads',cancel);root.addEventListener('pagehide',cancel);root.document.addEventListener?.('visibilitychange',visibility);void read(true);return {refresh:read,refreshIfNeeded,destroy(){active=false;if(nativeOwner===ownerApi)nativeOwner=null;clear();button.removeEventListener('click',read);market.removeEventListener('change',change);period.removeEventListener('change',change);root.removeEventListener('myinvest:development-session',sessionChange);root.removeEventListener('myinvest:cancel-reads',cancel);root.removeEventListener('pagehide',cancel);root.document.removeEventListener?.('visibilitychange',visibility);host.replaceChildren();host.remove?.();}};
 }
-root.MYInvestMarketSavedPanelV1=Object.freeze({mount,clearSessionCache(){clearShared();resetStats();},
+// Read-only bridge from the already approved ordinary sector cohort. It does
+// not store a market quote, extend provider rights, or certify an official close.
+// Approved ordinary cohort contents are reused only for these exact index
+// identities. No sector ETF stands in for an index and no new record is written.
+const durableIndexExchanges=Object.freeze({
+ '^KS11':/^(KRX|KSC|KOSPI|SEOUL)$/i,'^KQ11':/^(KRX|KOE|KOSDAQ)$/i,
+ '^GSPC':/^(SNP|SPX|SP)$/i,'^IXIC':/^(NIM|NASDAQ|NMS)$/i,'^DJI':/^(DJI|DJ)$/i,
+ '^SOX':/^(NIM|NASDAQ)$/i,'^VIX':/^(WCB|CBOE)$/i
+});
+let lastCloseRestore=null;
+function mountDurableReference(page){
+ let active=true,epoch=0,records=new Map(),owner=null,config=null,pending=false,attempted=false,expiryTimer=null;
+ const maxAge=30*60000,targets=Object.keys(durableIndexExchanges);
+ const meter=root.MYInvestWebPerformance?.marketRestore?.(page);
+ const session=()=>typeof LS==='function'?LS('invest_session_token'):null;
+ const allowed=()=>active&&!root.document.hidden&&root.MYINVEST_TRANSPORT_CONFIG?.devSession===true&&
+  root.MYINVEST_TRANSPORT_CONFIG?.publicMarket===true&&root.DevelopmentSession?.getStatus?.()?.state==='VERIFIED'&&
+  typeof sessionLeftMs==='function'&&sessionLeftMs()>0&&!!session();
+ const announce=()=>{if(typeof root.Event==='function')root.dispatchEvent?.(new root.Event('myinvest:market-lane'));};
+ const marketDay=(market,at)=>market==='KR'?root.MyInvestKrxSavedClosePanel?.sessionCalendar?.(at)?.latestCompletedDay:
+  root.MYInvestSectorClosedPreviewV1?.session?.('US',at)?.date;
+ const observationScope=(market,at)=>root.MYInvestDataFreshnessPolicyV1?.observationScope?.(market,at);
+ const bound=()=>allowed()&&session()===owner&&config===root.MYINVEST_TRANSPORT_CONFIG;
+ function valid(row,at){return bound()&&row&&at>=row.receivedAt&&at<row.until&&
+  marketDay(row.market,at)===row.tradingDay&&observationScope(row.market,at)===row.scope;}
+ // Owner-approved confirmed-close references for every fixed index (IndexedDB).
+ const CLOSE_SYMBOLS=['^KS11','^KQ11','^GSPC','^IXIC','^DJI','^SOX','^VIX','^RUT','^NDX'],CLOSE_MAX_AGE=4*86400000;
+ let closes={},closeOwner=null,closeAttempted=false,closeShapes=new Map(),closeEpoch=0;
+ function loadCloses(){
+  const store=root.MYInvestFinalPublicSeriesIdbV1;
+  if(!allowed()||closeAttempted||typeof store?.readIndexCloses!=='function')return;
+  closeAttempted=true;closeOwner=session();const generation=closeEpoch,start=Date.now();
+  Promise.resolve().then(()=>store.readIndexCloses(CLOSE_SYMBOLS)).then(out=>{
+   if(!active||closeEpoch!==generation||!allowed()||session()!==closeOwner)return;
+   closes=out&&typeof out==='object'?out:{};closeShapes=new Map();
+   lastCloseRestore={page,requested:CLOSE_SYMBOLS.length,hit:Object.keys(closes).length,readMs:Date.now()-start,at:Date.now()};
+   if(lastCloseRestore.hit)announce();
+  }).catch(()=>{if(closeEpoch===generation)lastCloseRestore={page,requested:CLOSE_SYMBOLS.length,hit:0,readMs:null,at:Date.now(),failed:true};});
+ }
+ function savedClose(symbol,at){
+  const r=closes[symbol];
+  if(!r||!allowed()||session()!==closeOwner||!(r.observedAt<=at)||at-r.observedAt>=CLOSE_MAX_AGE)return null;
+  let shape=closeShapes.get(symbol);
+  if(!shape||shape.observedAt!==r.observedAt)closeShapes.set(symbol,shape=Object.freeze({price:r.price,valid:true,delta:null,stale:true,
+   savedReference:true,savedClose:true,tradingDay:r.tradingDay,observedAt:r.observedAt,receivedAt:r.receivedAt,storedAt:r.storedAt,
+   until:r.observedAt+CLOSE_MAX_AGE,source:(r.source==='Y'?'Yahoo':'네이버')+' 저장 종가 '+r.tradingDay+' · 실시간 아님'}));
+  return shape;
+ }
+ function invalidate(){
+  closes={};closeOwner=null;closeAttempted=false;closeShapes=new Map();closeEpoch++;
+  epoch++;pending=false;attempted=false;if(expiryTimer!==null)root.clearTimeout(expiryTimer);
+  expiryTimer=null;const had=records.size;records.clear();owner=config=null;if(had)announce();
+ }
+ function expire(){
+  expiryTimer=null;if(!bound())return invalidate();
+  const at=Date.now();let changed=false;
+  for(const [id,row] of records)if(!valid(row,at)){records.delete(id);changed=true;}
+  if(changed)announce();
+  if(records.size)expiryTimer=root.setTimeout(expire,Math.max(1,Math.min(...[...records.values()].map(row=>row.until))-at));
+ }
+ function load(){
+  const store=root.MYInvestFinalPublicSeriesIdbV1;
+  loadCloses();
+  if(!allowed()||typeof store?.readGeneralSector!=='function'||pending||attempted)return;
+  owner=session();config=root.MYINVEST_TRANSPORT_CONFIG;pending=true;attempted=true;const generation=++epoch,start=Date.now();
+  const current=()=>epoch===generation&&bound();
+  const scopes=Object.fromEntries(['KR','US'].map(market=>[market,observationScope(market,start)]));
+  const days=Object.fromEntries(['KR','US'].map(market=>[market,marketDay(market,start)]));
+  const eligible=Object.keys(scopes).filter(market=>scopes[market]&&days[market]);
+  const planned=targets.filter(id=>eligible.includes(indexMarkets[id]));
+  if(!eligible.length){pending=false;meter?.finish?.('miss');return;}
+  const reads=eligible.flatMap(market=>['theme','industry'].map(group=>({market,group,period:'1d'})));
+  Promise.allSettled(reads.map(c=>Promise.resolve().then(async()=>current()?{market:c.market,cohort:await store.readGeneralSector(c,{now:start})}:null))).then(results=>{
+   if(!current())return;
+   const at=Date.now(),winners=new Map(),conflicts=new Map();
+   for(const {value} of results){
+    if(!value)continue;
+    const {cohort,market}=value,scope=scopes[market],day=days[market];
+    if(cohort?.kind!=='ordinary-app-validated'||cohort.market!==market||cohort.session!==scope||
+       observationScope(market,at)!==scope||marketDay(market,at)!==day||
+       !instant(cohort.at)||cohort.at>start||at-cohort.at>=maxAge||!Array.isArray(cohort.series))continue;
+    const seen=new Set();
+    for(const {series:s,readAt} of cohort.series){
+     const target=s?.symbol,price=s?.bars?.at(-1);
+     if(!Object.hasOwn(durableIndexExchanges,target)||indexMarkets[target]!==market||seen.has(target))continue;
+     seen.add(target);
+     if(s.currency!==(market==='KR'?'KRW':'USD')||s.instrumentType!=='INDEX'||!durableIndexExchanges[target].test(s.exchange)||
+        s.sessionProof?.status!=='ready'||s.sessionProof.zone!==(market==='KR'?'Asia/Seoul':'America/New_York')||
+        s.sessionDates?.at(-1)!==day||s.sessionProof.closedDates?.at(-1)!==day||!positive(price)||!instant(s.last)||
+        !instant(readAt)||s.last>readAt||readAt>cohort.at||at-readAt>=maxAge)continue;
+     const prior=winners.get(target);
+     const data=Object.freeze({price,valid:true,delta:null,stale:true,savedReference:true,tradingDay:day,market,scope,
+      observedAt:s.last,receivedAt:readAt,storedAt:cohort.at,until:Math.min(cohort.at+maxAge,readAt+maxAge),barTimeOnly:true,
+      source:'Yahoo 일봉 저장 참고값 · 실시간 아님'});
+     if(!prior||data.receivedAt>prior.receivedAt)winners.set(target,data);
+     else if(data.receivedAt===prior.receivedAt&&(data.price!==prior.price||data.observedAt!==prior.observedAt))
+      conflicts.set(target,data.receivedAt);
+    }
+   }
+   for(const [target,value] of winners)if(conflicts.get(target)!==value.receivedAt)records.set(target,value);
+   meter?.finish?.(records.size?'hit':'miss',planned,[...records.keys()]);
+   if(records.size){expiryTimer=root.setTimeout(expire,Math.max(1,Math.min(...[...records.values()].map(r=>r.until))-at));announce();}
+  }).catch(()=>{if(current())meter?.finish?.('miss',planned,[]);}).finally(()=>{if(epoch===generation)pending=false;});
+ }
+ function onScope(){
+  if(!allowed()||(owner&&(owner!==session()||config!==root.MYINVEST_TRANSPORT_CONFIG)))invalidate();
+  if(allowed())load();
+ }
+ const watchers=['myinvest:development-connection-settled','myinvest:development-session'];
+ for(const event of watchers)root.addEventListener?.(event,onScope);
+ root.addEventListener?.('pagehide',invalidate);
+ root.document.addEventListener?.('visibilitychange',onScope);
+ load();
+ return {get(symbol){const at=Date.now(),row=records.get(symbol),ref=valid(row,at)?row:null,close=savedClose(symbol,at);
+   return ref&&(!close||ref.observedAt>=close.observedAt)?ref:close;},shown(symbol){meter?.shown?.(symbol);},currentShown(){meter?.currentShown?.();},
+  destroy(){active=false;invalidate();for(const event of watchers)root.removeEventListener?.(event,onScope);
+   root.removeEventListener?.('pagehide',invalidate);root.document.removeEventListener?.('visibilitychange',onScope);}};
+}
+root.MYInvestMarketSavedPanelV1=Object.freeze({mount,mountDurableReference,closeRestoreSnapshot:()=>lastCloseRestore?{...lastCloseRestore}:null,clearSessionCache(){clearShared();resetStats();},
  diagnosticSnapshot(){const current=sessionToken();return current&&current===lastVerified&&root.DevelopmentSession?.getStatus()?.state==='VERIFIED'?{...stats}:null;},waitForNativeQuotes:symbols=>nativeOwner?.waitForQuotes(symbols)??null,priorIndexForDisplay:symbol=>nativeOwner?.priorFor(symbol)??null,savedQuoteForDisplay:symbol=>nativeOwner?.displayFor(symbol)??null,useNativeIndex:(symbol,install)=>nativeOwner?.useIndex(symbol,install)===true,useNativeQuote:(symbol,install)=>nativeOwner?.useIndex(symbol,install)===true});
 })(window);

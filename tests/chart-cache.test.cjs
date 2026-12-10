@@ -96,3 +96,19 @@ test('leaving before receipt hydration starts no chart read and retains the requ
   assert.equal(f.state.calls.length,0);
   assert.equal(vm.runInContext('qInterrupted && qRequested===2 && qrg===0',f.ctx),true);
 });
+
+test('reload chart reuses verified compatible raw bars despite a changed analysis method',async()=>{
+ const f=setup();f.ctx.window.MYInvestFinalPublicSeriesIdbV1={readStockTechnical:async()=>({
+  fresh:false,rawFresh:true,currentMethod:false,data:{legacyCompatible:true,receivedAt:f.state.now-100,
+   bars:[{t:900,o:99,h:101,l:98,c:100},{t:950,o:100,h:103,l:99,c:102}]}
+ })};
+ await f.load('AAPL');assert.equal(f.state.calls.length,0);assert.equal(f.nodes.qp.textContent,'102');
+ assert.match(f.nodes.qi.textContent,/같은 원천 수신 자료/);
+});
+test('old, out-of-scope, incompatible and future-dated stored bars never bypass a chart request',async()=>{
+ for(const [rawFresh,compatible,age] of [[false,true,100],[true,false,100],[true,true,30000],[true,true,-1]]){
+  const f=setup();f.state.now=50000;f.ctx.window.MYInvestFinalPublicSeriesIdbV1={readStockTechnical:async()=>({
+   rawFresh,data:{legacyCompatible:compatible,receivedAt:f.state.now-age,bars:[{t:900,o:7,h:7,l:7,c:7}]}
+  })};await f.load('AAPL');assert.equal(f.state.calls.length,1);assert.equal(f.nodes.qp.textContent,'102');
+ }
+});

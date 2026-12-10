@@ -140,3 +140,25 @@ assert.equal(firstFailure.failureReason,'READ_COOLDOWN');
 assert.equal(firstFailure.analysisCompleteMs,null);
 assert.equal(secondFailure.failureReason,'UNCLASSIFIED_FAILURE');
 assert.ok(!JSON.stringify(P.dataSnapshot()).includes('SECRET-DETAIL'));
+
+assert.equal(P.dataUse('stock','restore_hit'),true);
+assert.equal(P.dataUse('stock','restore_hit'),true);
+assert.equal(P.dataUse('stock','SYNTHETIC_NOT_ALLOWED'),false);
+assert.equal(P.dataUse('private_account','restore_hit'),false);
+assert.equal(P.dataUse('shared','pending_join'),true);
+assert.deepEqual(P.dataUseSnapshot(),[
+ {kind:'stock',outcome:'restore_hit',count:2},{kind:'shared',outcome:'pending_join',count:1}
+]);
+P.clear();assert.deepEqual(P.dataUseSnapshot(),[]);
+
+const disk=P.marketRestore('home');disk.finish('hit');disk.shown();
+const revisit=P.marketRestore('market');revisit.finish('miss');revisit.shown();
+const actual=P.marketRestoreSnapshot();
+assert.equal(actual[0].outcome,'hit');assert.equal(typeof actual[0].firstStoredDisplayMs,'number');
+assert.equal(actual[1].entry,'menu_reentry');assert.equal(actual[1].firstStoredDisplayMs,null);
+P.clear();assert.deepEqual(P.marketRestoreSnapshot(),[]);
+
+sandbox.performance.getEntriesByType=kind=>kind==='navigation'?[{type:'reload'}]:[];
+const afterReload=sandbox.module.exports.marketRestore('home');
+afterReload.finish('hit');afterReload.shown();
+assert.equal(sandbox.module.exports.marketRestoreSnapshot()[0].entry,'reload');

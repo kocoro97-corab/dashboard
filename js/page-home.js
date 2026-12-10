@@ -72,7 +72,7 @@ DashboardPages.register('home',()=>{
   setText(card.change,m.valid?pct(m.delta):'등락률 미확인');
   const style='homev4-percent '+dir(m.delta??null);
   if(card.change.className!==style)card.change.className=style;
-  setText(card.source,m.valid?m.source+(m.tradingDay?' · '+m.tradingDay:'')+' · '+(m.observedAt?'원천 '+time(m.observedAt):'원천 관측시각 미제공')+' · '+(m.receivedAt?'수신 '+time(m.receivedAt):'수신시각 미확인')+(!m.savedReference&&(m.stale||expired)?' · 수신 유효시간 지남 또는 미확인':''):'조회된 시세 없음'+(id==='k4'?' · NH 코스닥150 선물 계약/시세 확인 필요':id==='k3'?' · NH/Daum 선물 시세 미수신':''));
+  setText(card.source,m.valid?m.source+(m.tradingDay?' · '+m.tradingDay:'')+' · '+(m.observedAt?(m.barTimeOnly?'원본 봉 시각 ':'원천 ')+time(m.observedAt):'원천 관측시각 미제공')+' · '+(m.receivedAt?'수신 '+time(m.receivedAt):'수신시각 미확인')+(!m.savedReference&&(m.stale||expired)?' · 수신 유효시간 지남 또는 미확인':''):'조회된 시세 없음'+(id==='k4'?' · NH 코스닥150 선물 계약/시세 확인 필요':id==='k3'?' · NH/Daum 선물 시세 미수신':''));
  }
  function createSupport(model){
   const box=node('div'),label=node('strong',model.name),value=node('small');
@@ -94,13 +94,19 @@ DashboardPages.register('home',()=>{
    const previous=!fresh.valid&&(id==='k3'||id==='k4')&&typeof previousNhFutureForDisplay==='function'?previousNhFutureForDisplay(id,now):null;
    const close=(!fresh.valid||fresh.stale)&&['^KS11','^KQ11'].includes(id)?(root.MyInvestKrxSavedClosePanel?.latestDatedCloseForDisplay??root.MyInvestKrxSavedClosePanel?.latestCloseForDisplay)?.(id):null;
    const archived=(!fresh.valid||fresh.stale)?(root.MYInvestMarketSavedPanelV1?.savedQuoteForDisplay??root.MYInvestMarketSavedPanelV1?.priorIndexForDisplay)?.(id):null;
-   const saved=archived&&(!fresh.valid||!fresh.observedAt||archived.observedAt>=fresh.observedAt)?archived:null;
+   const disk=(!fresh.valid||fresh.stale)&&!close&&!archived?durableRef?.get(id):null;
+   const base=archived??disk;
+   const saved=base&&(!fresh.valid||!fresh.observedAt||base.observedAt>=fresh.observedAt)?base:null;
    const observation=close?{valid:true,price:close.price,delta:null,closeReference:close,origin:root.InvestWorkflow?.marketOrigin?.(id)}:previous?{...previous,valid:true,delta:null,source:previous.referenceOnly?previous.source+' · '+previous.contractCode+' · 만기 '+previous.expiry+' · 이전 자료(실시간 아님)':'NH · 마지막 정상값',stale:true}:saved??fresh;
-   return {id,name,observation,expired:root.MYInvestDataFreshnessPolicyV1?.ageExpired(observation.receivedAt,60000,now)};
+   return {id,name,observation,durableShown:!!disk&&observation===disk,expired:root.MYInvestDataFreshnessPolicyV1?.ageExpired(observation.receivedAt,60000,now)};
   };
   const main=marketPolicy.display(region,preferences).map(model);
   mainCards(main.length?main:[{id:'empty'}],createCard,renderCard);
-  supportCards(marketPolicy.SECONDARY[region].filter(([id])=>!preferences[region].includes(id)).map(model),createSupport,renderSupport);
+  const secondary=marketPolicy.SECONDARY[region].filter(([id])=>!preferences[region].includes(id)).map(model);
+  supportCards(secondary,createSupport,renderSupport);
+  const rendered=[...main,...secondary];
+  for(const cell of rendered)if(cell.durableShown)durableRef?.shown(cell.id);
+  if(rendered.some(x=>x.observation?.valid&&!x.observation.stale&&!x.observation.closeReference&&!x.expired))durableRef?.currentShown?.();
   const judgement=marketPolicy.marketRegime(region,Q,SRC,QT,now),summary=view.querySelector('.homev4-summary'),summaryKey=JSON.stringify([judgement.title,judgement.basis,judgement.notes]);
   if(summaryKey!==lastSummary){
    lastSummary=summaryKey;
@@ -146,7 +152,7 @@ DashboardPages.register('home',()=>{
   refresh:(ctx,force)=>ctx.market(force,requested(),{homeOnly:true,homeRegion:effective()}),
   update(view,ctx){ctxRef=ctx;render(view,ctx)}
  });
- let savedCloseUnmount;
+ let savedCloseUnmount,durableRef;
  function requested(){
   const c=root.MYINVEST_TRANSPORT_CONFIG;
   // Match the existing NH display boundary: dev capability plus a verified
@@ -168,7 +174,7 @@ DashboardPages.register('home',()=>{
   });
  }
  return {
-  mount(container,ctx){active=true;ctxRef=ctx;preferences=saved();editing=false;draft=null;lastEditorKey=null;lastRegion=effective();legacy.mount(container,ctx);root.addEventListener?.('myinvest:market-lane',showMarketLane);root.addEventListener?.('myinvest:krx-close-reference',showMarketLane);tick()},
+  mount(container,ctx){active=true;ctxRef=ctx;preferences=saved();editing=false;draft=null;lastEditorKey=null;lastRegion=effective();durableRef=root.MYInvestMarketSavedPanelV1?.mountDurableReference?.('home');legacy.mount(container,ctx);root.addEventListener?.('myinvest:market-lane',showMarketLane);root.addEventListener?.('myinvest:krx-close-reference',showMarketLane);tick()},
   refresh:(ctx,force)=>legacy.refresh(ctx,force),
   resume(ctx){
    if(!active)return;
@@ -176,7 +182,7 @@ DashboardPages.register('home',()=>{
    const ids=requested();
    return ctx.resumeMarket(ids).then(()=>{if(active&&ctxRef===ctx)render(viewRef,ctx)});
   },
-  unmount(){savedCloseUnmount?.();savedCloseUnmount=null;active=false;lanePaint=null;root.removeEventListener?.('myinvest:market-lane',showMarketLane);root.removeEventListener?.('myinvest:krx-close-reference',showMarketLane);if(timer!==null){clearTimeout(timer);timer=null}ctxRef=null;editing=false;draft=null;preferences=null;lastEditorKey=null;legacy.unmount()},
+  unmount(){durableRef?.destroy();durableRef=null;savedCloseUnmount?.();savedCloseUnmount=null;active=false;lanePaint=null;root.removeEventListener?.('myinvest:market-lane',showMarketLane);root.removeEventListener?.('myinvest:krx-close-reference',showMarketLane);if(timer!==null){clearTimeout(timer);timer=null}ctxRef=null;editing=false;draft=null;preferences=null;lastEditorKey=null;legacy.unmount()},
   getStatus:()=>({...legacy.getStatus(),market:effective(),scope})
  };
 });

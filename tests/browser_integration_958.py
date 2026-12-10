@@ -152,7 +152,7 @@ async def sectors_checks(browser,artifact,tmp,width):
    for days in [5,20,60]:
     await h.page.locator('.stv2-tabs button').filter(has_text=re.compile('^'+str(days)+'일$')).click();await h.page.wait_for_function('(n)=>{const el=document.querySelector(".stv2");return !!el&&el.textContent.includes("기간 "+n+"거래일")&&!el.textContent.includes("검증된 일부 표본 먼저 표시")}',arg=days)
     rows=await h.page.locator('.stv2 table').first.locator('tr').all();assert len(rows)>1
-    samples=await h.page.evaluate('THM.map(t=>({no:t.no,codes:t.rows.slice(0,5).map(r=>r.code)}))');master={r['code']:r['market'] for r in json.loads((ROOT/'data/krx-instruments.json').read_text())['instruments']}
+    samples=await h.page.evaluate('THM.map(t=>({no:t.no,codes:t.rows.slice(0,5).map(r=>r.code)}))');master={r['code']:r['market'] for r in json.loads((ROOT/('data/krx-instruments.json' if args.published else 'tests/fixtures/krx-instruments-fixed-clock.json')).read_text())['instruments']}
     for row in rows[1:]:
      cells=await row.locator('td').all_text_contents();no=int(re.search(r'\((\d+)\)',cells[0])[1]);codes=next(t['codes'] for t in samples if int(t['no'])==no);values=[]
      for code in codes:
@@ -226,6 +226,8 @@ async def main():
    from public_integration_support import ENDPOINT
    import shutil
    shutil.rmtree(artifact);build(artifact,relay_endpoint=ENDPOINT)
+   # Synthetic runs pin the clock to 2026-11-17; serve a master dated before it.
+   shutil.copyfile(ROOT/'tests/fixtures/krx-instruments-fixed-clock.json',artifact/'data/krx-instruments.json')
   async with async_playwright() as p:
    browser=await p.chromium.launch(headless=True)
    try:
