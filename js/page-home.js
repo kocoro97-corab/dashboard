@@ -105,7 +105,7 @@ DashboardPages.register('home',()=>{
   const secondary=marketPolicy.SECONDARY[region].filter(([id])=>!preferences[region].includes(id)).map(model);
   supportCards(secondary,createSupport,renderSupport);
   const rendered=[...main,...secondary];
-  if(rendered.some(x=>x.durableShown))durableRef?.shown();
+  for(const cell of rendered)if(cell.durableShown)durableRef?.shown(cell.id);
   if(rendered.some(x=>x.observation?.valid&&!x.observation.stale&&!x.observation.closeReference&&!x.expired))durableRef?.currentShown?.();
   const judgement=marketPolicy.marketRegime(region,Q,SRC,QT,now),summary=view.querySelector('.homev4-summary'),summaryKey=JSON.stringify([judgement.title,judgement.basis,judgement.notes]);
   if(summaryKey!==lastSummary){

@@ -16,6 +16,7 @@ function dataUse(kind,outcome){
  const key=kind+':'+outcome;
  dataUseCounts.set(key,Math.min(1000000,(dataUseCounts.get(key)??0)+1));return true;
 }
+const durableIndexIds=['^KS11','^KQ11','^GSPC','^IXIC','^DJI','^SOX','^VIX'];
 let marketRestores=[],marketMounts=0;
 function marketRestore(page){
  if(!['home','market'].includes(page))return null;
@@ -31,12 +32,18 @@ function marketRestore(page){
   return sample;
  }
  return Object.freeze({
-  finish(outcome){if(!['hit','miss'].includes(outcome))return;const row=obtain();if(row?.outcome==='not_observed'){row.outcome=outcome;row.restoredMs=elapsed();}},
-  shown(){if(epoch===dataEpoch&&sample?.outcome==='hit'&&sample.firstStoredDisplayMs===null)sample.firstStoredDisplayMs=elapsed();},
+  finish(outcome,targets=[],hits=[]){if(!['hit','miss'].includes(outcome))return;
+   const row=obtain();if(row?.outcome==='not_observed'){row.outcome=outcome;row.restoredMs=elapsed();
+    if(Array.isArray(targets)&&Array.isArray(hits))row.targets=durableIndexIds.filter(id=>targets.includes(id))
+     .map(id=>({id,outcome:hits.includes(id)?'hit':'miss',firstDisplayMs:null}));}},
+  shown(id){if(epoch!==dataEpoch||sample?.outcome!=='hit')return;
+   const at=elapsed();if(sample.firstStoredDisplayMs===null)sample.firstStoredDisplayMs=at;
+   const target=sample.targets?.find(t=>t.id===id&&t.outcome==='hit');
+   if(target?.firstDisplayMs===null)target.firstDisplayMs=at;},
   currentShown(){const row=obtain();if(row&&row.firstCurrentCardMs===null)row.firstCurrentCardMs=elapsed();}
  });
 }
-function marketRestoreSnapshot(){return marketRestores.map(row=>({...row}));}
+function marketRestoreSnapshot(){return marketRestores.map(row=>({...row,...(row.targets?{targets:row.targets.map(t=>({...t}))}:{})}));}
 function dataUseSnapshot(){
  return Object.entries(dataUseKinds).flatMap(([kind,outcomes])=>outcomes
   .filter(outcome=>dataUseCounts.has(kind+':'+outcome))

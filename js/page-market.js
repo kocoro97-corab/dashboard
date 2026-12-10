@@ -117,7 +117,7 @@ function create(){
   const now=Date.now(),ids=settings[region].slice(0,9).filter(id=>byId(id)),models=ids.map(id=>({id,q:id==='TICK'?tickObservation(now):cardQuote(id,now,durableRef)}));
   if(settings[region].length<9)models.push({id:'empty',q:null});
   paintCards(models,createCard,renderCard);
-  if(models.some(x=>x.q?.durableShown))durableRef?.shown();
+  for(const cell of models)if(cell.q?.durableShown)durableRef?.shown(cell.id);
   if(models.some(x=>x.id!=='TICK'&&x.q&&Number.isFinite(x.q.p)&&x.q.p>0&&!x.q.stale))durableRef?.currentShown?.();
  }
  function edit(){const panel=dialog('전체 지표 · 표시 및 우선순위 편집');const draft=[...settings[region]];const hint=el('p','체크된 지표 중 상위 9개를 메인에 표시합니다. ▲▼로 우선순위를 변경하세요.','mini');panel.append(hint);const search=el('input');search.placeholder='지표 검색';search.setAttribute('aria-label','지표 검색');panel.append(search);const rows=el('div',undefined,'miv-editor');panel.append(rows);

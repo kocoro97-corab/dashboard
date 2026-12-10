@@ -3,19 +3,19 @@ const {test}=require('node:test'),assert=require('node:assert/strict'),vm=requir
 const flush=()=>new Promise(setImmediate);
 const day='2026-12-09',now=Date.parse('2026-12-10T08:45:00+09:00');
 const source=fs.readFileSync(require('node:path').join(__dirname,'../js/market-saved-panel-v1.js'),'utf8');
-function setup({verified=true,symbol='^KS11',tradeDay=day,market='KR',session='before-open',slow=false}={}){
+function setup({verified=true,symbol='^KS11',tradeDay=day,market='KR',session='before-open',slow=false,usClosed=false,fixtureMarket='KR',exchange='KSC',instrumentType='INDEX'}={}){
  let token='SYNTHETIC',left=60000,stage=verified?'VERIFIED':'PENDING',time=now,r;
  let reads=0,release;
  const doc=new EventTarget(),root=new EventTarget(),events=[];
  doc.hidden=false;
  Object.assign(root,{document:doc,Event,MYINVEST_TRANSPORT_CONFIG:{devSession:true,publicMarket:true},
   DevelopmentSession:{getStatus:()=>({state:stage})},MYInvestDataFreshnessPolicyV1:{observationScope:()=> 'before-open'},
-  MyInvestKrxSavedClosePanel:{sessionCalendar:()=>({latestCompletedDay:day})},
-  MYInvestFinalPublicSeriesIdbV1:{readGeneralSector:async({group})=>{
-   reads++;if(group!=='theme')return null;if(slow)await new Promise(x=>{release=x});
+  MyInvestKrxSavedClosePanel:{sessionCalendar:()=>({latestCompletedDay:day})},MYInvestSectorClosedPreviewV1:{session:()=>usClosed?{date:day}:null},
+  MYInvestFinalPublicSeriesIdbV1:{readGeneralSector:async({group,market:queried})=>{
+   reads++;if(group!=='theme'||queried!==fixtureMarket)return null;if(slow)await new Promise(x=>{release=x});
    return {kind:'ordinary-app-validated',market,session,at:now-1000,series:[{readAt:now-2000,series:{
-    symbol,currency:'KRW',instrumentType:'INDEX',exchange:'KSC',bars:[991,1001],last:now-86400000,
-    sessionDates:[tradeDay],sessionProof:{status:'ready',zone:'Asia/Seoul',closedDates:[tradeDay]}
+    symbol,currency:fixtureMarket==='US'?'USD':'KRW',instrumentType,exchange,bars:[991,1001],last:now-86400000,
+    sessionDates:[tradeDay],sessionProof:{status:'ready',zone:fixtureMarket==='US'?'America/New_York':'Asia/Seoul',closedDates:[tradeDay]}
    }}]};
   }},MYInvestWebPerformance:{marketRestore:()=>({finish:x=>events.push(x),shown:()=>events.push('shown')})},
   setTimeout:()=>1,clearTimeout:()=>{}});
@@ -51,4 +51,15 @@ test('wrong symbol, trade date, provider scope or market never qualifies',async(
 test('a completed local read after logout does not resurrect stored data',async()=>{
  const f=setup({slow:true});await flush();f.logout();f.finish();await flush();
  assert.equal(f.r.get('^KS11'),null);assert.deepEqual(f.events,[]);f.r.destroy();
+});
+
+test('KOSDAQ and an exact USD index are restored only with the matching venue and session proof',async()=>{
+ const kr=setup({symbol:'^KQ11',exchange:'KOE'});await flush();assert.equal(kr.r.get('^KQ11').price,1001);kr.r.destroy();
+ const us=setup({symbol:'^GSPC',market:'US',fixtureMarket:'US',exchange:'SNP',usClosed:true});await flush();
+ assert.equal(us.r.get('^GSPC').price,1001);us.r.destroy();
+ for(const opts of [{symbol:'^KQ11',exchange:'KSC'},{symbol:'SPY',instrumentType:'ETF'},
+  {symbol:'^GSPC',exchange:'PCX'},{symbol:'^GSPC',instrumentType:'ETF'},{symbol:'^GSPC',usClosed:false}]){
+  const b=setup({market:'US',fixtureMarket:'US',exchange:'SNP',usClosed:true,...opts});await flush();
+  assert.equal(b.r.get('^GSPC'),null);assert.equal(b.r.get('^KQ11'),null);b.r.destroy();
+ }
 });

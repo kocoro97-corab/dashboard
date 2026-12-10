@@ -317,7 +317,7 @@ async function fillNaver(want,fr,onQuote=null,{includeFlow=true,forceFlow=false,
 async function quote(s,signal,report){
   let failure;
   const j=await getJSON('https://query1.finance.yahoo.com/v8/finance/chart/'+encodeURIComponent(s)+'?interval=1d&range=1d',
-    report?{signal,onReadFailure:stage=>{failure=stage}}:signal?{signal}:undefined);
+    report?{signal,marketCore:true,onReadFailure:stage=>{failure=stage}}:signal?{signal,marketCore:true}:undefined);
   const m=j&&j.chart&&j.chart.result&&j.chart.result[0]&&j.chart.result[0].meta;
   if(!m){report?.(failure||(j?'missing_payload':'unverified_response'));return null;}
   if(String(m.symbol||'').toUpperCase()!==s.toUpperCase()){report?.('identity_mismatch');return null;}

@@ -17,7 +17,7 @@
   const dailyPages=new Set(['home','market','sectors','stocks','strategy']);
   const pageName=()=>root.location?.hash?.replace(/^#\//,'').split('/')[0]||'home';
   const dailyVisible=()=>dailyPages.has(pageName())&&root.document?.hidden!==true;
-  const dailyConsumerKey=Symbol('daily-owner');
+  const dailyConsumerKey=Symbol('daily-owner'), marketConsumerKey=Symbol('market-owner');
 
   const marketPages=['home','market'];
   const marketPage=()=>{const hash=root.location?.hash;return !hash?'home':hash==='#/home'?'home':hash==='#/market'?'market':null;};
@@ -28,6 +28,11 @@
     'https://stock.naver.com/api/securityService/marketindex/majors/bond'
   ]);
   function sharedDestination(tag,destination){if(tag===dailyTag)return dailyPages.has(destination);return tag===savedTag||tag===marketTag?marketPages.includes(destination):tag===destination;}
+  // Exact one-day display reads already routed by the existing relay.
+  // No arbitrary ticker, long history, account route or change of host.
+  const marketChartSymbols=['^KS11','^KQ11','^GSPC','^IXIC','^DJI','^SOX','^VIX','KRW=X','^TNX','^IRX','ES=F','NQ=F','YM=F','GC=F','CL=F','BZ=F'];
+  for(const symbol of marketChartSymbols)
+    marketUrls.add('https://query1.finance.yahoo.com/v8/finance/chart/'+encodeURIComponent(symbol)+'?interval=1d&range=1d');
   function isSharedPublicUrl(url,tag){
     if(tag===marketTag)return marketUrls.has(url);
     if(tag===dailyTag){
@@ -153,7 +158,7 @@
       running.add(job);job.started=true;job.metric?.dispatch();job.startedAt=readClock();maxQueueWaitMs=Math.max(maxQueueWaitMs,elapsed(job.enqueuedAt));
       // Do not abort a physical request on navigation: Worker lease release may
       // lag a browser abort. Keep its slot until the server response settles.
-      Promise.resolve().then(job.run).then(value=>{if(job.current()&&!job.cancelled){job.metric?.finish(value?.ok===true?'response':'http_error');job.resolve(value)}else{job.cancel(failure('SESSION_CHANGED'));job.metric?.finish('cancelled',job.cancelReason)}},error=>{const abandoned=job.cancelled||!job.current();job.metric?.finish(abandoned?'cancelled':'transport_error',job.cancelReason??(abandoned?'scope_invalidated':undefined));job.reject(error)})
+      Promise.resolve().then(job.run).then(value=>{if(job.current()&&!job.cancelled){job.metric?.finish(value?.ok===true?'response':'http_error');job.resolve(value)}else{job.cancel(failure('SESSION_CHANGED'));job.metric?.finish('cancelled',job.cancelReason)}},error=>{const abandoned=job.cancelled||!job.current()||error?.code==='READ_CANCELLED';job.metric?.finish(abandoned?'cancelled':'transport_error',job.cancelReason??(abandoned?'scope_invalidated':undefined));job.reject(error)})
         .finally(()=>{maxPhysicalReadMs=Math.max(maxPhysicalReadMs,elapsed(job.startedAt));job.detach();running.delete(job);completed++;pump();root.dispatchEvent?.(new Event('myinvest:read-capacity'))});
     }
   }
@@ -246,7 +251,7 @@
       headers.Authorization='Bearer '+data.token;delete data.token;
     }
     const queued=reads.has(data.action),primaryEndpoint=c.endpoint,endpoint=requestEndpoint(c,data,options),generation=epoch,sharedGeneration=sharedEpoch,token=payload.token,route=root.location?.hash,access=c.devAccessCode;
-    const sharedPublic=queued&&data.action==='publicFetch'&&options.sharedPublic===true&&c.devSession===true&&c.publicMarket===true&&['sectors','news',marketTag,dailyTag].includes(options.sharedTag)&& (options.sharedTag!==dailyTag||typeof options[dailyConsumerKey]==='function')&&isSharedPublicUrl(data.url,options.sharedTag)&&!options.signal;
+    const sharedPublic=queued&&data.action==='publicFetch'&&options.sharedPublic===true&&c.devSession===true&&c.publicMarket===true&&['sectors','news',marketTag,dailyTag].includes(options.sharedTag)&& (options.sharedTag!==dailyTag||typeof options[dailyConsumerKey]==='function')&&(options.sharedTag!==marketTag||typeof options[marketConsumerKey]==='function')&&isSharedPublicUrl(data.url,options.sharedTag)&&!options.signal;
     const sharedSaved=options[sharedSavedKey]===true&&c.publicMarket===true&&(savedRead&&data.dataset==='indices'&&data.market==='KR'||data.action==='krxSavedClose');
     if(options.sharedPublic===true&&!sharedPublic||options[sharedSavedKey]===true&&!sharedSaved)throw failure('RELAY_CONFIG_INVALID');
     const accountRead=options.sessionAccountRead===true,accountGeneration=accountEpoch,investmentRevision=c.investmentReadRevision;
@@ -260,6 +265,7 @@
 
     const send=()=>{
       if(options.sharedTag===dailyTag&&(!current()||!options[dailyConsumerKey]?.()))throw abortError();
+      if(options.sharedTag===marketTag&&(!current()||!options[marketConsumerKey]?.()))throw abortError();
       let observedHttp=null, readingBody=false, observedBody=null;
       const controller=queued&&typeof root.AbortController==='function'?new root.AbortController():null;
       const timer=controller&&root.setTimeout?root.setTimeout(()=>controller.abort(),35000):null;
@@ -403,7 +409,7 @@
       if(consumerShared&&attempts++>0&&![...consumers].some(check=>check()))throw abortError();
       if(!isRelay()){const r=await root.fetch(MYP()+(MYP().includes('?')?'&':'?')+'url='+encodeURIComponent(url),options);if(!r.ok){const e=failure('GAS_HTTP');e.http=r.status;throw e}const text=await r.text();return {ok:true,status:r.status,text:async()=>text}}
       const response=await post({action:'publicFetch',url,token},
-        shared?{sharedPublic:true,sharedTag:tag,waitForCooldown,...(dailyShared?{[dailyConsumerKey]:()=>[...consumers].some(check=>check())}:{})}:options.sharedPublic===true?{signal:options.signal,waitForCooldown}:options);let data;try{data=await response.json()}catch{const e=failure('RELAY_RESPONSE_INVALID');e.http=response.status;throw e}
+        shared?{sharedPublic:true,sharedTag:tag,waitForCooldown,...(consumerShared?{[dailyShared?dailyConsumerKey:marketConsumerKey]:()=>[...consumers].some(check=>check())}:{})}:options.sharedPublic===true?{signal:options.signal,waitForCooldown}:options);let data;try{data=await response.json()}catch{const e=failure('RELAY_RESPONSE_INVALID');e.http=response.status;throw e}
       if(!response.ok||!data||data.success!==true||typeof data.text!=='string'){
         const safe=new Set(['AUTH_REQUIRED','RELAY_PUBLIC_URL_DENIED','RELAY_PUBLIC_FAILED','RELAY_RATE_LIMIT','RELAY_BUSY','RELAY_UPSTREAM_NETWORK','RELAY_REDIRECT_DENIED','RELAY_GAS_ACCESS_REQUIRED','RELAY_TARGET_MISMATCH','RELAY_ACCESS_CLOSED']);const e=failure(safe.has(data?.code)?data.code:'RELAY_PUBLIC_FAILED');e.http=response.status;const hint=response.headers?.get?.('Retry-After');if(hint!=null)e.retryAfter=String(hint).slice(0,128);if(['relay','gas','nh'].includes(data?.layer))e.verifiedLayer=data.layer;throw e;
       }
