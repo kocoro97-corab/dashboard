@@ -600,3 +600,30 @@ test('parallel development lane still stops its consumer at the existing overall
  resolvePublic();resolveFutures({ok:1,fail:0});
  await new Promise(r=>setImmediate(r));assert.equal(count,1);
 });
+
+test('cold reload holds NH until the first requested public value, then launches only once',async()=>{
+ const f=setup(),order=[];let first,finish;
+ const w=f.ctx.window;
+ Object.assign(w,{location:{hash:'#/home'},performance:{getEntriesByType:()=>[{type:'reload'}]}});
+ Object.assign(f.ctx,{NHF:{k4:'A06'},hms:()=>'',renderCards(){},updateTickGauge(){},generateScenario(){},
+  refreshPublicQuoteLanes:async(_want,onQuote,{onPriorityStarted})=>{
+   assert.equal(onPriorityStarted,null);order.push('public');first=onQuote;
+   await new Promise(r=>{finish=r});
+  },
+  async fillNH(){order.push('nh');return {ok:0,fail:0}}
+ });
+ const job=f.ctx.refreshMarket(['^GSPC','k4'],{homeOnly:true});
+ assert.deepEqual(order,['public']);
+ first('unexpected');await new Promise(setImmediate);assert.deepEqual(order,['public']);
+ first('^GSPC');await new Promise(setImmediate);assert.deepEqual(order,['public','nh']);
+ first('^GSPC');finish();await job;assert.deepEqual(order,['public','nh']);
+});
+
+test('close restore does not wait-gate a different domestic quote; failure falls back normally',async()=>{
+ const f=setup(),calls=[];let reject;
+ const pending=new Promise((_,fail)=>{reject=fail});
+ Object.assign(f.ctx,{fillNaver:async()=>{},quote:async id=>{calls.push(id);return {p:100,prev:99}}});
+ const job=f.ctx.refreshPublicQuoteLanes(['^KS11','035720'],null,{includeFlow:false,restoreFinal:()=>pending});
+ await new Promise(setImmediate);assert.deepEqual(calls,['035720.KS']);
+ reject(Error('archive unavailable'));await job;assert.deepEqual(calls,['035720.KS','^KS11']);
+});
