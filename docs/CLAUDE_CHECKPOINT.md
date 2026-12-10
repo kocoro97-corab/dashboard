@@ -36,6 +36,14 @@
 - 리로딩: 세션·페이지 복원 OK. 브리핑 원문은 메모리 5분 캐시만 → 리로딩 시 재조회(정책상). sessionStorage 보관안 승인 대기.
 - 브라우저 시험 27종(Python PW 1.63): 25 PASS → strategy 344px@150% 13px 넘침 수정, final_integration 뉴스 배치 단언 갱신(f40636a). CI(PW 1.56)는 둘 다 PASS였음.
 
+## 12/10 오후 배포·실검증
+- private-original-preview: 배포본 스냅샷 기준 worker.mjs만 수정(읽기전용 점검자) 배포, ETag 1e695326…, 재다운로드 5모듈 일치, secret MYINVEST_NEWS_INSPECTOR_USER=claudeinspect (바인딩 21).
+- dev Pages 2858d615 (src 47153ec, CI 48497791715): 브리핑 탭 복원 + strategy 넘침 수정.
+- 실원문: 12/7 SHA f5a628d3… 12/4 SHA 834a3cf9… 서버값=로컬계산=화면 일치. 12/7 SVG3·표14, 12/4 표6(SVG 없음, 원문 기준), 넘침 없음(412/1440).
+- 조회시간: 최초 원문 16.7s(요청 8.5s+대기), 화면이동 재사용 9ms(재조회 0), 리로딩 후 원문 3ms(재조회 0) 단 세션복원 sessionInfo 6.3s가 전체 6.5s 지배. 로그인 11~19s, appVersion 2.3~3.8s.
+- 12/10 신규 원문 없음(GPT 예약 웹검색 장애, GPT 담당). 대시보드 표시 "오늘 검증 저장본 없음" 정상.
+- 헤더 시계 KST 오표시(기기 TZ 의존) 수정 커밋(미게시).
+
 ## 차단 / 미해결
 - C: 뉴스 502 실제 원인은 다음 실측 진단의 relay 코드로 확정 필요. 브리핑 생성 실패는 GPT 정기 실행 문제.
 - D: `ORDINARY_HOST_NOT_LINKED` 유지(계정 사용량·예산·영수증 포트 부재).
