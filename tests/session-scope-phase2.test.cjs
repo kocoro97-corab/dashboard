@@ -27,9 +27,9 @@ function env(rev='repo',shared){
   const count={open:0,usersRead:0,propGetS:0,propSetS:0,propDelS:0,propGetX:0,propSetX:0,getAll:0,cachePerf:0};
   const props=shared?shared.props:new Map([['APP_ENV','nh-staging'],['STAGING_SHEET_ID',SHEET],['NH_V2_FRESH_TEST','false'],['MYINVEST_PRIVATE_BRIEFING_OWNER_USER','owner']]);
   const rows=shared?shared.rows:[['userId','password','status','isAdmin','createdAt'],['owner','x','approved','true',''],['viewer','x','approved','false','']];
-  const hooks={beforeSetS:null};
+  const hooks={beforeSetS:null,failSetX:false};
   const store={get:k=>{if(k.startsWith('S_'))count.propGetS++;if(k.startsWith('X_'))count.propGetX++;return props.has(k)?props.get(k):null},
-    setProperty:(k,v)=>{if(k.startsWith('X_'))count.propSetX++;if(k.startsWith('S_')){count.propSetS++;if(hooks.beforeSetS){const h=hooks.beforeSetS;hooks.beforeSetS=null;h(k)}}props.set(k,String(v))},
+    setProperty:(k,v)=>{if(k.startsWith('X_')&&hooks.failSetX)throw new Error('Exceeded maximum properties storage');if(k.startsWith('X_'))count.propSetX++;if(k.startsWith('S_')){count.propSetS++;if(hooks.beforeSetS){const h=hooks.beforeSetS;hooks.beforeSetS=null;h(k)}}props.set(k,String(v))},
     deleteProperty:k=>{if(k.startsWith('S_'))count.propDelS++;props.delete(k)},getProperties:()=>{count.getAll++;return Object.fromEntries(props)}};
   const usersSheet={getDataRange:()=>({getValues:()=>{count.usersRead++;return rows.map(r=>r.slice())}}),
     getRange:(r,c)=>({getValue:()=>rows[r-1][c-1],setValue:v=>{rows[r-1][c-1]=v}}),appendRow:r=>rows.push(r)};
@@ -294,5 +294,61 @@ test('rollback to v14: sessions revoked on the candidate stay revoked; leftover 
     const c=env(cand,{props:a.props,rows:a.rows});
     for(const tok of [t,pw])assert.equal(c.post({action:'externalHoldings',token:tok}).success,false);
     assert.equal(c.post({action:'externalHoldings',token:keep}).success,true);
+  }
+});
+
+// ---- Additional verification requested before production approval (2026-12-11) ----
+for(const variant of ['repo','testgas']){
+  test(variant+': expiry race: a touch from a request read before expiry keeps the original lifetime and re-reads rights',()=>{
+    const e=env(variant),start=Date.now()-60000;
+    const t=e.mint('owner',{t:Date.now()-5*60000+3000,c:start});
+    // Another request sees the session expired and deletes it while this one is between read and touch.
+    e.hooks.beforeSetS=()=>{const raw=JSON.parse(e.props.get('S_'+t));raw.t=Date.now()-6*60000;e.props.set('S_'+t,JSON.stringify(raw));
+      assert.equal(e.post({action:'sessionInfo',token:t}).success,false,'the later request is refused');
+      assert.equal(e.props.has('S_'+t),false,'and removes the expired session');
+      e.rows[1][3]='false';};
+    e.post({action:'sessionInfo',token:t});
+    const rec=JSON.parse(e.props.get('S_'+t)||'null');
+    // The touch was earned by a request read inside the idle window (bounded by one request's run time).
+    assert.ok(rec,'touch from the earlier request is kept (linearizes as that request first)');
+    assert.equal(rec.c,start,'absolute lifetime is never reset by a touch');
+    assert.equal(rec.u,'owner');assert.equal(rec.p,false);
+    const info=e.post({action:'sessionInfo',token:t});assert.equal(info.isAdmin,false,'rights come from the Users sheet on every request, never from the session');
+    e.rows[1][2]='pending';assert.equal(e.post({action:'sessionInfo',token:t}).success,false);assert.equal(e.props.has('S_'+t),false);
+  });
+  test(variant+': a touched session past its absolute lifetime is still refused and removed',()=>{
+    const e=env(variant),t=e.mint('viewer',{c:Date.now()-12*3600000});
+    assert.equal(e.post({action:'externalHoldings',token:t}).success,false);assert.equal(e.props.has('S_'+t),false);
+    e.post({action:'logout',token:t});assert.equal([...e.props.keys()].some(k=>k.startsWith('X_')),false);
+  });
+  test(variant+': pruning keeps every marker an in-flight request could still need',()=>{
+    // A resurrecting touch must have read S_ before the revoke deleted it, and reads X_ in the same run.
+    // A GAS web-app run is capped at 6 minutes, so 60 minutes leaves at least a 10x margin.
+    for(const ageMin of [0,6,30,59]){
+      const e=env(variant),t=e.mint('viewer');
+      e.hooks.beforeSetS=()=>{vm.runInContext(`securityRevokeSessions_(['${t}']);deleteSession_('${t}')`,e.ctx);e.props.set('X_'+t,String(Date.now()-ageMin*60000));
+        const other=e.mint('owner');vm.runInContext(`securityRevokeSessions_(['${other}'])`,e.ctx);};
+      assert.equal(e.post({action:'externalHoldings',token:t}).success,false,'marker aged '+ageMin+' min survives a prune and blocks');
+      assert.equal(e.props.has('S_'+t),false);
+    }
+    // Only X_ keys are pruned; sessions and settings are never touched by the prune.
+    const e=env(variant),live=e.mint('owner'),gone=e.mint('viewer');e.props.set('X_'+TOKEN('stale'),String(Date.now()-2*3600000));
+    const before=[...e.props.keys()].filter(k=>!k.startsWith('X_')&&k!=='S_'+gone).sort();
+    e.post({action:'logout',token:gone});
+    assert.deepEqual([...e.props.keys()].filter(k=>!k.startsWith('X_')).sort(),before);assert.equal(e.props.has('S_'+live),true);
+  });
+  test(variant+': revocation never grows storage: each marker replaces a larger session entry',()=>{
+    const e=env(variant),bytes=()=>[...e.props].filter(([k])=>/^[SX]_/.test(k)).reduce((n,[k,v])=>n+k.length+v.length,0);
+    const toks=[];for(let i=0;i<20;i++){const r=vm.runInContext(`JSON.stringify(securitySessionRecord_('viewer',false))`,e.ctx);const t=TOKEN('s'+i);e.props.set('S_'+t,r);toks.push(t)}
+    const peak=bytes();for(const t of toks)assert.equal(e.post({action:'logout',token:t}).success,true);
+    assert.equal([...e.props.keys()].filter(k=>k.startsWith('X_')).length,20);
+    assert.ok(bytes()<peak,'after '+toks.length+' logouts: '+bytes()+' < '+peak+' bytes');
+  });
+}
+test('current behavior: when the marker cannot be stored the logout fails and the session stays (reported, not changed)',()=>{
+  for(const variant of ['repo','testgas']){
+    const e=env(variant),t=e.mint('viewer');e.hooks.failSetX=true;
+    assert.equal(e.post({action:'logout',token:t}).success,false,variant);
+    assert.equal(e.props.has('S_'+t),true,variant+': session not deleted when the marker write throws');
   }
 });
