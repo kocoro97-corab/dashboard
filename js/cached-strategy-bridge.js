@@ -5,12 +5,12 @@
  * Industry association is withheld unless independently verified.
  * Private holding rows are used only as transient inputs to strategy engine.
  */
-const CODE=/^(?:\d{6}|[A-Z][A-Z0-9.=-]{0,14})$/;
+const CODE=/^(?:[0-9][0-9A-Z]{5}|[A-Z][A-Z0-9.=-]{0,14})$/;
 function evaluate({selection,stockSetup,marketRegime=null,publicEvents=null,
  sector=null,sectorLink=null,holdingRows=[],nowDay}={}){
  const symbol=selection?.symbol,market=selection?.market,mode=selection?.mode==='day'?'day':'swing';
  if(!CODE.test(symbol||'')||!['KR','US'].includes(market)||
-  (market==='KR')!==/^\d{6}$/.test(symbol)||!/^\d{4}-\d{2}-\d{2}$/.test(nowDay||''))
+  (market==='KR')!==/^[0-9][0-9A-Z]{5}$/.test(symbol)||!/^\d{4}-\d{2}-\d{2}$/.test(nowDay||''))
   return {status:'unavailable',reason:'종목·시장·기준일 검증 실패',candidate:null,holdings:[],queue:null};
  const engine=root.MYInvestIntegratedStrategy,eventsAdapter=root.MYInvestIntegratedEventAdapter;
  const queueEngine=root.MYInvestOpportunityQueue;
