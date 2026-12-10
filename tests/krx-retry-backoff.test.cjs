@@ -117,3 +117,12 @@ test('gateway.public: Google News goes through a TEST GAS that advertises develo
   calls.push('direct');return new Response('{}',{status:200})});
  await g.verify();await g.public('https://polling.finance.naver.com/api/realtime/domestic/index/KOSPI',tok);assert.ok(!calls.includes('devNewsRss'));
 });
+test('relay allows theme list pages 1..5 only; industry list and details stay page 1',async()=>{
+ const {createGateway}=await import(path.join(__dirname,'../relay/worker/krx-deployed-snapshot/active-worker-1fd5de3a.mjs'));
+ const g=createGateway({upstream:'https://script.google.com/macros/s/SYNTH/exec',expected:{sheetHash:'2'.repeat(64)}},async(url,opts)=>url.startsWith('https://script.google.com/')?
+  new Response(JSON.stringify({success:true,mustChangePassword:false}),{status:200,headers:{'Content-Type':'application/json'}}):new Response('{}',{status:200}));
+ const tok='e'.repeat(64),base='https://m.stock.naver.com/api/stocks/';
+ for(const n of [1,2,3,4,5])assert.equal(await g.public(base+'theme?page='+n+'&pageSize=100',tok),'{}');
+ for(const u of ['theme?page=6&pageSize=100','theme?page=0&pageSize=100','theme?page=2&pageSize=50','theme?page=2','industry?page=2&pageSize=100','theme/45?page=2&pageSize=100'])
+  await assert.rejects(g.public(base+u,tok),e=>e.code==='RELAY_PUBLIC_URL_DENIED',u);
+});

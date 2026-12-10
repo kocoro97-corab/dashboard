@@ -48,7 +48,9 @@
       if(tag==='news')return u.hostname==='news.google.com'&&u.pathname==='/rss/search'&&
         matches({q:null,hl:'ko',gl:'KR',ceid:'KR:ko'});
       if(tag==='sectors'){
-        if(u.hostname==='m.stock.naver.com'&&/^\/api\/stocks\/theme(?:\/\d+)?$/.test(u.pathname))
+        if(u.hostname==='m.stock.naver.com'&&u.pathname==='/api/stocks/theme')
+          return ['1','2','3','4','5'].includes(u.searchParams.get('page'))&&matches({page:null,pageSize:'100'});
+        if(u.hostname==='m.stock.naver.com'&&/^\/api\/stocks\/theme\/\d+$/.test(u.pathname))
           return matches({page:'1',pageSize:'100'});
         if(u.hostname==='stock.naver.com'&&/^\/api\/domestic\/market\/theme\/\d+\/stocklist$/.test(u.pathname))
           return matches({marketType:'ALL',orderType:'priceTop',startIdx:'0',pageSize:'100'});
