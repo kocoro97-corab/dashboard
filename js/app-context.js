@@ -136,6 +136,7 @@
         await master;
         if(!current())return;
         if(!reusableExternal)await loadExternalAssets();
+        else if(typeof refreshExternalPricesIfNeeded==='function')await refreshExternalPricesIfNeeded(current);
         if(current()&&owner&&nh!==true)throw Error('NH_ACCOUNT_READ_INCOMPLETE');
       },force,0)},
       state(){pruneJobs();return {authenticated:!!LS('invest_session_token'),publicConnected:publicConnected(),privateReads:accountReads(),running:[...jobs.values()].filter(j=>j.busy).length,retainedJobs:jobs.size,subscribers:listeners.size}}
