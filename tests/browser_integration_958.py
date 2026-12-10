@@ -135,8 +135,8 @@ async def sectors_checks(browser,artifact,tmp,width):
    assert await h.page.get_by_role('button',name='분석 범위 전환: 현재 테마',exact=True).count()==1
    await h.page.get_by_role('button',name='분석 범위 전환: 현재 테마',exact=True).click()
    for days in [1,5,20,60]:
-    if days==5:await h.page.locator('.stv2-tabs button',has_text='스윙').click()
-    if days!=1:await h.page.locator('.stv2-tabs button').filter(has_text=re.compile('^'+str(days)+'일$')).click()
+    if days==5:await h.page.locator('.stv2-mode-line').get_by_role('button',name='스윙',exact=True).click()
+    if days!=1:await h.page.locator('.stv2-swing-periods').get_by_role('button',name=str(days)+'일',exact=True).click()
     await h.page.wait_for_function('(n)=>{const el=document.querySelector(".stv2");return !!el&&el.textContent.includes("기간 "+n+"거래일")&&!el.textContent.includes("검증된 일부 표본 먼저 표시")}',arg=days)
     rows=await h.page.locator('.stv2 .stv2-table').first.locator('tr').all();assert len(rows)==12
     for row in rows[1:]:
@@ -148,9 +148,9 @@ async def sectors_checks(browser,artifact,tmp,width):
    await select_sector_market(h,'KR')
    # KR swing sample analysis is a theme result, not the industry scope.
    if await h.page.get_by_role('button',name='분석 범위 전환: 현재 산업',exact=True).count():await h.page.get_by_role('button',name='분석 범위 전환: 현재 산업',exact=True).click()
-   await h.page.locator('.stv2-tabs button',has_text='스윙').click()
+   await h.page.locator('.stv2-mode-line').get_by_role('button',name='스윙',exact=True).click()
    for days in [5,20,60]:
-    await h.page.locator('.stv2-tabs button').filter(has_text=re.compile('^'+str(days)+'일$')).click();await h.page.wait_for_function('(n)=>{const el=document.querySelector(".stv2");return !!el&&el.textContent.includes("기간 "+n+"거래일")&&!el.textContent.includes("검증된 일부 표본 먼저 표시")}',arg=days)
+    await h.page.locator('.stv2-swing-periods').get_by_role('button',name=str(days)+'일',exact=True).click();await h.page.wait_for_function('(n)=>{const el=document.querySelector(".stv2");return !!el&&el.textContent.includes("기간 "+n+"거래일")&&!el.textContent.includes("검증된 일부 표본 먼저 표시")}',arg=days)
     rows=await h.page.locator('.stv2 table').first.locator('tr').all();assert len(rows)>1
     samples=await h.page.evaluate('THM.map(t=>({no:t.no,codes:t.rows.slice(0,5).map(r=>r.code)}))');master={r['code']:r['market'] for r in json.loads((ROOT/'data/krx-instruments.json').read_text())['instruments']}
     for row in rows[1:]:
@@ -168,7 +168,7 @@ async def sectors_checks(browser,artifact,tmp,width):
    if args.public_feeds:return
    h.overrides[history_url('XLE')]={'text':json.dumps({'chart':{'result':[]}})};await select_sector_market(h,'US')
    if await h.page.get_by_role('button',name='분석 범위 전환: 현재 테마',exact=True).count():await h.page.get_by_role('button',name='분석 범위 전환: 현재 테마',exact=True).click()
-   await h.page.locator('.stv2-tabs button',has_text='단타').click();await h.page.get_by_role('button',name='현재 페이지 갱신',exact=True).click()
+   await h.page.locator('.stv2-mode-line').get_by_role('button',name='단타',exact=True).click();await h.page.get_by_role('button',name='현재 페이지 갱신',exact=True).click()
    await h.page.wait_for_function('()=>DevelopmentDiagnostics.snapshot().issues.some(r=>r.page==="sectors"&&r.code==="SERIES_UNAVAILABLE"&&r.active)')
    await h.page.wait_for_function('()=>document.querySelector(".stv2")?.textContent.includes("검증 수신 10/11개 ETF")&&!document.querySelector(".stv2")?.textContent.includes("검증된 일부 표본 먼저 표시")')
    assert await h.page.locator('.stv2 .stv2-table').first.locator('tr').count()==11
@@ -189,10 +189,10 @@ async def sectors_checks(browser,artifact,tmp,width):
      await select_sector_market(fresh,'US')
      await fresh.page.wait_for_timeout(200)  # SPY request starts, remains in-flight
      await select_sector_market(fresh,'KR')
-     await fresh.page.locator('.stv2-tabs button',has_text='단타').click()
+     await fresh.page.locator('.stv2-mode-line').get_by_role('button',name='단타',exact=True).click()
      await select_sector_market(fresh,'US')
-     await fresh.page.locator('.stv2-tabs button',has_text='스윙').click()
-     await fresh.page.locator('.stv2-tabs button').filter(has_text=re.compile('^20일$')).click()
+     await fresh.page.locator('.stv2-mode-line').get_by_role('button',name='스윙',exact=True).click()
+     await fresh.page.locator('.stv2-swing-periods').get_by_role('button',name='20일',exact=True).click()
      try:
       await fresh.page.wait_for_function('()=>document.querySelector(".stv2")?.textContent.includes("미국 11개 섹터 ETF 상대강도")&&document.querySelector(".stv2")?.textContent.includes("기간 20거래일")')
      except Exception as exc:

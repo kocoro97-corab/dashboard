@@ -115,10 +115,18 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as pw:
       check('EXPLICIT_REFRESH_FETCHES_ONCE',refresh)
       def modes():
        page.locator('.stv2-toolbar .stv2-tabs').first.get_by_role('button',name='미국',exact=True).click();page.wait_for_function('()=>document.querySelector(".stv2").textContent.includes("미국 11개 섹터 ETF 상대강도")');assert '개별 미국 테마' in page.locator('.stv2').text_content();assert page.locator('.stv2-overview').count()==0
-       page.locator('.stv2-toolbar .stv2-tabs').first.get_by_role('button',name='한국',exact=True).click();page.locator('.stv2-tabs button',has_text='스윙').click();page.locator('.stv2-tabs button',has_text='5일').click();page.wait_for_function('()=>document.querySelector(".stv2").textContent.includes("국내 상위 테마 구성종목 표본 분석")');assert '전체 테마 수익률' in page.locator('.stv2').inner_text();assert page.locator('.stv2-overview').count()==0
-       page.wait_for_function('()=>document.querySelector(".stv2").textContent.includes("매수 추천이 아닙니다")');page.locator('.stv2-tabs button',has_text='단타').click()
+       page.locator('.stv2-toolbar .stv2-tabs').first.get_by_role('button',name='한국',exact=True).click();page.locator('.stv2-mode-line').get_by_role('button',name='스윙',exact=True).click();page.locator('.stv2-swing-periods').get_by_role('button',name='5일',exact=True).click();page.wait_for_function('()=>document.querySelector(".stv2").textContent.includes("국내 상위 테마 구성종목 표본 분석")');assert '전체 테마 수익률' in page.locator('.stv2').inner_text();assert page.locator('.stv2-overview').count()==0
+       page.wait_for_function('()=>document.querySelector(".stv2").textContent.includes("매수 추천이 아닙니다")');page.locator('.stv2-mode-line').get_by_role('button',name='단타',exact=True).click()
       check('US_AND_KR_HISTORY_SCOPES_AND_SWING_DISCLOSURES',modes)
       def selection():
+       # Establish independent KR theme/day state even if the previous case fails.
+       kr=page.locator('.stv2-toolbar .stv2-tabs').first.get_by_role('button',name='한국',exact=True)
+       if kr.get_attribute('aria-pressed')!='true':kr.click()
+       scope=page.get_by_role('button',name='분석 범위 전환: 현재 산업',exact=True)
+       if scope.count():scope.click()
+       day=page.locator('.stv2-mode-line').get_by_role('button',name='단타',exact=True)
+       if day.get_attribute('aria-pressed')!='true':day.click()
+       page.wait_for_function('()=>!THM_BUSY&&THM.length===2')
        page.locator('.stv2-overview table tr').nth(1).get_by_role('button',name='종목분석',exact=True).click();page.wait_for_function('()=>DashboardShell.getStatus().page==="stocks"');assert page.locator('#stockSearch').input_value()=='344820';page.wait_for_function('()=>document.querySelector(".sva")?.textContent.includes("분석 완료")');assert 'KCC글라스 (344820)' in page.locator('.sva').inner_text();assert any(r['url'] and '344820.KS' in r['url'] for r in requests);go('sectors')
       check('LEADER_CLICK_TO_VERIFIED_STOCK_ANALYSIS',selection)
       def layout():
