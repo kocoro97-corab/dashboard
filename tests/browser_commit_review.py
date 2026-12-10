@@ -91,13 +91,16 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as pw:
    case('SECTOR_MANAGEMENT_UI_STAYS_REMOVED_AFTER_CONTEXT_REFRESH',sector_reactive)
    base();go('stocks');page.wait_for_selector('#stockSearch');page.evaluate(BAR_SETUP)
    def search(symbol,mode):
-    page.evaluate('(m)=>window.__responseMode=m',mode);before=page.evaluate('window.__reviewBarCount||0');page.locator('#stockSearch').fill(symbol);page.get_by_role('button',name='종목 분석',exact=True).click();page.wait_for_function('(before)=>(window.__reviewBarCount||0)>before',arg=before);page.wait_for_function('()=>{return [...document.querySelectorAll(\'.sva p\')].some(p=>/^분석 (완료|불가)/.test(p.textContent))}')
+    page.evaluate('(m)=>window.__responseMode=m',mode);before=page.evaluate('window.__reviewBarCount||0');same=page.evaluate('(s)=>InvestWorkflow.current()?.symbol===s',symbol)
+    if same:page.get_by_role('button',name='현재 페이지 갱신',exact=True).click()
+    else:page.locator('#stockSearch').fill(symbol);page.get_by_role('button',name='종목 분석',exact=True).click()
+    page.wait_for_function('(before)=>(window.__reviewBarCount||0)>before',arg=before);page.wait_for_function('()=>{return [...document.querySelectorAll(\'.sva p\')].some(p=>/^분석 (완료|불가)/.test(p.textContent))}')
    def rejected(symbol,mode):search(symbol,mode);assert page.locator('.sva h3').filter(has_text='기술적 분석').count()==0,'invalid response accepted: '+mode
    case('STOCK_VALID_DOMESTIC_KRW',lambda:(search('035720','valid'),stock_heading(page,'035720').wait_for()))
    for mode in ['wrong-symbol','wrong-currency','missing-currency','missing-meta','missing-close','missing-time']:
     case('STOCK_REJECT_'+mode.upper().replace('-','_'),lambda m=mode:rejected('035720',m))
    case('STOCK_UNHELD_DOMESTIC_USD_REJECTED',lambda:rejected('005930','wrong-currency'))
-   def valid_foreign():search('TEST','valid');assert stock_heading(page,'TEST').count()==1;assert '차트 마지막 종가 기준' in page.locator('.sva > section.sva-alert').inner_text()
+   def valid_foreign():search('TEST','valid');assert stock_heading(page,'TEST').count()==1;assert '차트 마지막 종가 기준' in page.locator('.sva details.sva-alert').filter(has_text='내 보유종목 · 계좌별 매입단가 분석').inner_text()
    case('STOCK_FOREIGN_MATCHED_CURRENCY',valid_foreign)
    case('STOCK_FUTURE_TIMESTAMPS_REJECTED',lambda:rejected('GOOG','future'))
    if args.extended:
@@ -109,7 +112,7 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as pw:
      stock_heading(page,'GOOG').wait_for()
      statuses=panel.locator('p').filter(has_text='분석 완료').all_text_contents()
      assert any('일봉 '+str(count)+'개' in line for line in statuses),statuses
-     actual=page.locator('.sva-grid .sva-card').first.locator('h3').inner_text()
+     actual=page.locator('.sva-price-head h3').inner_text().split(' ')[0].replace(',','')
      assert actual==str(last), {'close':actual,'expected':last}
     for mode,count,last in [('partial-duplicate',69,168),('partial-reverse',69,168),('partial-ohlc',65,164),('partial-future',65,164)]:
      case('STOCK_MIXED_'+mode.upper().replace('-','_'),lambda m=mode,n=count,c=last:mixed(m,n,c))
