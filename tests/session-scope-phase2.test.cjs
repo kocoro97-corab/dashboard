@@ -1,0 +1,354 @@
+'use strict';
+// Synthetic GAS: phase 2 per-request session scope. Counts Users-sheet reads, spreadsheet opens,
+// session-property reads/writes for the same requests before and after, for two variants:
+//   repo:     base c4f3196 gas/Security.gs        -> candidate gas/Security.gs
+//   test-gas: TEST GAS v14 Security (as deployed) -> tests/staging/Security.test-gas-v14-phase2.gs
+// Baselines are pinned fixtures (CI checks out one commit, so git history is not available);
+// their sha256 and git blob ids are verified below. No Google, NH or network access.
+const {test}=require('node:test'),assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs'),crypto=require('node:crypto');
+const FIX='tests/fixtures/session-phase2/';
+const PINNED={
+  'base-c4f3196-Security.gs.txt':{sha256:'47f37bb55263e3b1554047290b0c58e1c49969aace79f607ad5e5cfb20cc8dd1',blob:'ae069753acc149d6d8d661c65cd9468894c78fbd'},
+  'base-c4f3196-StagingBridge.gs.txt':{sha256:'1cb242342f0b4c616e6052a9b241df87386c093ef3789e0cca2d1b9dfd7cd01e',blob:'33d423f6b2293f01f239ba68044bf7940dd84f3c'},
+  'test-gas-v14-Security.gs.txt':{sha256:'a9ab5c96d66b702aa6a2a39dd933cd9d30f68871bee3d8392eef7274033931f9'},
+};
+const SCRIPT='synthetic-staging-script-id-0123456789abcdef',SHEET='synthetic-staging-sheet-id';
+const read=path=>fs.readFileSync(path,'utf8');
+const SOURCES={
+  base:{security:FIX+'base-c4f3196-Security.gs.txt',bridge:FIX+'base-c4f3196-StagingBridge.gs.txt'},
+  repo:{security:'gas/Security.gs',bridge:'tests/staging/StagingBridge.gs'},
+  v14:{security:FIX+'test-gas-v14-Security.gs.txt',bridge:FIX+'base-c4f3196-StagingBridge.gs.txt'},
+  testgas:{security:'tests/staging/Security.test-gas-v14-phase2.gs',bridge:'tests/staging/StagingBridge.gs'},
+};
+const hex=b=>[...b].map(x=>('0'+(x&255).toString(16)).slice(-2)).join('');
+const TOKEN=n=>crypto.createHash('sha256').update('t'+n).digest('hex');
+
+function env(rev='repo',shared){
+  const count={open:0,usersRead:0,propGetS:0,propSetS:0,propDelS:0,propGetX:0,propSetX:0,getAll:0,cachePerf:0};
+  const props=shared?shared.props:new Map([['APP_ENV','nh-staging'],['STAGING_SHEET_ID',SHEET],['NH_V2_FRESH_TEST','false'],['MYINVEST_PRIVATE_BRIEFING_OWNER_USER','owner']]);
+  const rows=shared?shared.rows:[['userId','password','status','isAdmin','createdAt'],['owner','x','approved','true',''],['viewer','x','approved','false','']];
+  const hooks={beforeSetS:null,failSetX:false};
+  const store={get:k=>{if(k.startsWith('S_'))count.propGetS++;if(k.startsWith('X_'))count.propGetX++;return props.has(k)?props.get(k):null},
+    setProperty:(k,v)=>{if(k.startsWith('X_')&&hooks.failSetX)throw new Error('Exceeded maximum properties storage');if(k.startsWith('X_'))count.propSetX++;if(k.startsWith('S_')){count.propSetS++;if(hooks.beforeSetS){const h=hooks.beforeSetS;hooks.beforeSetS=null;h(k)}}props.set(k,String(v))},
+    deleteProperty:k=>{if(k.startsWith('S_'))count.propDelS++;props.delete(k)},getProperties:()=>{count.getAll++;return Object.fromEntries(props)}};
+  const usersSheet={getDataRange:()=>({getValues:()=>{count.usersRead++;return rows.map(r=>r.slice())}}),
+    getRange:(r,c)=>({getValue:()=>rows[r-1][c-1],setValue:v=>{rows[r-1][c-1]=v}}),appendRow:r=>rows.push(r)};
+  const cache=new Map();
+  const ctx=vm.createContext({Date,JSON,Math,Number,Object,String,Array,Error,RegExp,Uint8Array,
+    ScriptApp:{getScriptId:()=>SCRIPT},
+    PropertiesService:{getScriptProperties:()=>({getProperty:store.get,setProperty:store.setProperty,deleteProperty:store.deleteProperty,getProperties:store.getProperties})},
+    SpreadsheetApp:{openById:id=>{count.open++;return {getName:()=> 'NH-STAGING synthetic',getId:()=>id,getSheetByName:n=>n==='Users'?usersSheet:null,insertSheet:()=>usersSheet}}},
+    Utilities:{DigestAlgorithm:{SHA_256:'sha256'},computeDigest:(_,v)=>[...crypto.createHash('sha256').update(String(v)).digest()].map(n=>n>127?n-256:n),
+      getUuid:()=>crypto.randomUUID(),newBlob:t=>({getBytes:()=>[...Buffer.from(String(t))]})},
+    CacheService:{getScriptCache:()=>({get:k=>{if(k.startsWith('perf_'))count.cachePerf++;return cache.get(k)??null},put:(k,v)=>{if(k.startsWith('perf_'))count.cachePerf++;cache.set(k,v)},remove:k=>cache.delete(k),_keys:()=>cache.keys()})},
+    LockService:{getScriptLock:()=>({waitLock(){},releaseLock(){}})},
+    ContentService:{MimeType:{JSON:'json'},createTextOutput:t=>({setMimeType:()=>({text:t})})},
+    Logger:{log(){}},NH_SNAPSHOT_OLD_SCRIPT:'old-script',NH_SNAPSHOT_OLD_SHEET:'old-sheet'});
+  const bridge=read(SOURCES[rev].bridge).replace('__SCRIPT_ID__',SCRIPT).replace('__REVISION__','0'.repeat(40)).replace('__SOURCE_DIGEST__','0'.repeat(64));
+  vm.runInContext(read(SOURCES[rev].security),ctx,{filename:'Security.gs'});
+  vm.runInContext(bridge,ctx,{filename:'StagingBridge.gs'});
+  // Handlers keep their own session checks exactly as the real ones do.
+  vm.runInContext(`
+    function handleNhQuotes(token){if(!sessionUser_(token))return jsonResponse({success:false});return jsonResponse({success:true,data:{}})}
+    function handleNhAccounts(token){if(!sessionUser_(token))return jsonResponse({success:false});return jsonResponse({success:true,accounts:[]})}
+    function handleExternalHoldingsV2(token){const u=sessionUser_(token);if(!u)return jsonResponse({success:false});return jsonResponse({success:true,u:u})}
+    function devNewsRssRead_(){return {success:true,body:'<rss></rss>'}}
+    function privateMorningBriefingRead_(){return {success:true,briefing:'synthetic'}}
+    function handleCalendarIdentityV1_(){return jsonResponse({success:false})}
+    function configureCalendarIdentityV1_(){return jsonResponse({success:false})}
+    function handleNhExternalQuotes(){return jsonResponse({success:false})}`,ctx);
+  // The staging binding is a transport field; production bodies do not carry it. Strip it after the
+  // guard has checked it so the briefing route sees the production key set.
+  vm.runInContext('(function(){const g=securityEnvironmentGuard_;securityEnvironmentGuard_=function(b){g(b);delete b.stagingBinding}})()',ctx);
+  const binding=hex(crypto.createHash('sha256').update(SHEET).digest());
+  const mint=(user,extra={})=>{const t=TOKEN(user+Math.random());props.set('S_'+t,JSON.stringify({u:user,t:Date.now(),c:Date.now(),v:2,p:false,...extra}));return t};
+  const post=body=>{const out=ctx.doPost({postData:{contents:JSON.stringify({stagingBinding:binding,...body})}});return JSON.parse(out.text)};
+  const reset=()=>{for(const k of Object.keys(count))count[k]=0};
+  return {ctx,count,props,rows,mint,post,reset,hooks};
+}
+
+const ACTIONS=[
+  ['nhQuotes',{action:'nhQuotes',items:[{k:'k4',t:'fut',c:'A06'}]},'viewer'],
+  ['devNewsRss',{action:'devNewsRss',q:'x'},'viewer'],
+  ['sessionInfo',{action:'sessionInfo'},'owner'],
+  ['nhAccounts',{action:'nhAccounts'},'owner'],
+  ['externalHoldings',{action:'externalHoldings'},'viewer'],
+  ['privateMorningBriefing',{action:'privateMorningBriefing'},'owner'],
+];
+function measure(rev){
+  const out={};
+  for(const [name,body,user] of ACTIONS){const e=env(rev),t=e.mint(user);e.reset();const r=e.post({...body,token:t});
+    out[name]={ok:r.success===true,code:r.code||null,sessionChecks:e.count.propGetS,usersReads:e.count.usersRead,sheetOpens:e.count.open,sessionWrites:e.count.propSetS,revokeChecks:e.count.propGetX}}
+  return out;
+}
+const PAIRS={repo:['base','repo'],testgas:['v14','testgas']};
+const RESULTS={};for(const [k,[b,a]] of Object.entries(PAIRS))RESULTS[k]={before:measure(b),after:measure(a)};
+
+test('baseline fixtures are the exact approved sources (sha256 and git blob id)',()=>{
+  for(const [name,pin] of Object.entries(PINNED)){
+    const buf=fs.readFileSync(FIX+name);
+    assert.equal(crypto.createHash('sha256').update(buf).digest('hex'),pin.sha256,name);
+    if(pin.blob)assert.equal(crypto.createHash('sha1').update(Buffer.concat([Buffer.from('blob '+buf.length+'\0'),buf])).digest('hex'),pin.blob,name+' = c4f3196 tree blob');
+  }
+});
+for(const variant of Object.keys(PAIRS)){
+  const {before,after}=RESULTS[variant];
+  test(variant+': same responses before and after for every routed action',()=>{
+    for(const [name] of ACTIONS){assert.equal(after[name].ok,before[name].ok,name);assert.equal(after[name].code,before[name].code,name)}
+    for(const [name] of ACTIONS)if(!(variant==='testgas'&&name==='privateMorningBriefing'))assert.ok(after[name].ok,name);
+  });
+  test(variant+': call counts per request are reduced to one of each',()=>{
+    console.log('PHASE2_COUNTS '+variant+' '+JSON.stringify({before,after}));
+    for(const [name] of ACTIONS){
+      const b=before[name],a=after[name];
+      assert.equal(a.sessionChecks,1,name+': exactly one full session check per request');
+      assert.equal(a.sessionWrites,1,name+': one session touch per request');
+      assert.equal(a.revokeChecks,1,name+': one revocation-marker read after the touch');
+      assert.equal(a.usersReads,1,name+': one Users read per request');
+      assert.equal(a.sheetOpens,1,name+': one spreadsheet open per request');
+      assert.equal(b.revokeChecks,0);
+      assert.ok(b.sessionChecks>=a.sessionChecks&&b.usersReads>=a.usersReads&&b.sheetOpens>a.sheetOpens,name);
+    }
+    assert.ok(before.nhQuotes.sessionChecks>=2&&before.nhAccounts.sessionChecks>=3,'baseline duplicates confirmed');
+  });
+  test(variant+': no reuse across requests: each request re-reads the session and the Users sheet',()=>{
+    const e=env(variant),t=e.mint('viewer');e.reset();
+    for(let i=0;i<3;i++)assert.equal(e.post({action:'externalHoldings',token:t}).success,true);
+    assert.equal(e.count.propGetS,3);assert.equal(e.count.usersRead,3);assert.equal(e.count.open,3);
+    assert.equal(vm.runInContext('SECURITY_REQUEST_',e.ctx),null);
+  });
+  test(variant+': logout takes effect on the very next request',()=>{
+    const e=env(variant),t=e.mint('viewer');
+    assert.equal(e.post({action:'nhQuotes',token:t,items:[]}).success,true);
+    assert.equal(e.post({action:'logout',token:t}).success,true);
+    assert.equal(e.post({action:'nhQuotes',token:t,items:[]}).success,false);
+  });
+  test(variant+': approval revoked between requests is enforced immediately and the session is dropped',()=>{
+    const e=env(variant),t=e.mint('viewer');
+    assert.equal(e.post({action:'externalHoldings',token:t}).success,true);
+    e.rows[2][2]='pending';
+    assert.equal(e.post({action:'externalHoldings',token:t}).success,false);assert.equal(e.props.has('S_'+t),false);
+  });
+  test(variant+': admin flag changes are enforced on the next request (nhAccounts, sessionInfo)',()=>{
+    const e=env(variant),t=e.mint('owner');
+    assert.equal(e.post({action:'nhAccounts',token:t}).success,true);
+    assert.equal(e.post({action:'sessionInfo',token:t}).isAdmin,true);
+    e.rows[1][3]='false';
+    assert.equal(e.post({action:'nhAccounts',token:t}).success,false);
+    assert.equal(e.post({action:'sessionInfo',token:t}).isAdmin,false);
+    e.rows[1][3]='true';assert.equal(e.post({action:'nhAccounts',token:t}).success,true);
+    assert.equal(e.post({action:'sessionInfo',token:t}).isAdmin,true);
+  });
+  test(variant+': password change revokes every old session and clears the request scope',()=>{
+    const e=env(variant);
+    vm.runInContext('securityVerifyPassword_=(p,s)=>p==="current-password-1";securityNewPassword_=p=>"pbkdf2-sha256$600000$"+"a".repeat(32)+"$"+"b".repeat(64)',e.ctx);
+    const t=e.mint('viewer'),other=e.mint('viewer'),owner=e.mint('owner');
+    const r=e.post({action:'changePassword',token:t,currentPass:'current-password-1',newPass:'new-password-123'});
+    assert.equal(r.success,true);assert.ok(/^[a-f0-9]{64}$/.test(r.token));
+    assert.equal(e.post({action:'externalHoldings',token:t}).success,false);
+    assert.equal(e.post({action:'externalHoldings',token:other}).success,false);
+    assert.equal(e.post({action:'externalHoldings',token:r.token}).success,true);
+    assert.equal(e.post({action:'externalHoldings',token:owner}).success,true,'other users keep their sessions');
+  });
+  test(variant+': expired, malformed and unknown sessions are still refused',()=>{
+    const e=env(variant);
+    const idle=e.mint('viewer',{t:Date.now()-6*60000});assert.equal(e.post({action:'externalHoldings',token:idle}).success,false);
+    const old=e.mint('viewer',{c:Date.now()-9*3600000});assert.equal(e.post({action:'externalHoldings',token:old}).success,false);
+    assert.equal(e.post({action:'externalHoldings',token:'zz'}).success,false);
+    assert.equal(e.post({action:'externalHoldings',token:TOKEN('missing')}).success,false);
+  });
+  test(variant+': race: logout landing between a request\'s read and its touch cannot resurrect the session',()=>{
+    const e=env(variant),t=e.mint('viewer');
+    // Concurrent logout runs after this request read S_ but before it writes the touch.
+    e.hooks.beforeSetS=()=>vm.runInContext(`securityRevokeSessions_(['${t}']);deleteSession_('${t}')`,e.ctx);
+    assert.equal(e.post({action:'externalHoldings',token:t}).success,false,'the in-flight request is refused');
+    assert.equal(e.props.has('S_'+t),false,'session is not written back');
+    assert.equal(e.post({action:'externalHoldings',token:t}).success,false);
+    // Opposite order: the logout runs after the touch was written.
+    const u=e.mint('viewer');assert.equal(e.post({action:'externalHoldings',token:u}).success,true);
+    assert.equal(e.post({action:'logout',token:u}).success,true);
+    assert.equal(e.props.has('S_'+u),false);assert.equal(e.post({action:'externalHoldings',token:u}).success,false);
+  });
+  test(variant+': race: password change landing mid-request cannot resurrect an old session',()=>{
+    const e=env(variant);
+    vm.runInContext('securityVerifyPassword_=(p,s)=>p==="current-password-1";securityNewPassword_=p=>"pbkdf2-sha256$600000$"+"a".repeat(32)+"$"+"b".repeat(64)',e.ctx);
+    const old=e.mint('viewer'),changer=e.mint('viewer');let fresh;
+    e.hooks.beforeSetS=()=>{fresh=JSON.parse(vm.runInContext(`securityChangePassword_('${changer}','current-password-1','new-password-123').text`,e.ctx)).token};
+    assert.equal(e.post({action:'externalHoldings',token:old}).success,false);
+    assert.equal(e.props.has('S_'+old),false);
+    assert.equal(e.post({action:'externalHoldings',token:fresh}).success,true);
+  });
+  test(variant+': revocation markers expire after one hour and are pruned on the next revoke',()=>{
+    const e=env(variant);
+    e.props.set('X_'+TOKEN('old'),String(Date.now()-61*60000));e.props.set('X_'+TOKEN('recent'),String(Date.now()-59*60000));e.props.set('X_'+TOKEN('bad'),'garbage');
+    const t=e.mint('viewer');e.post({action:'logout',token:t});
+    assert.equal(e.props.has('X_'+TOKEN('old')),false);assert.equal(e.props.has('X_'+TOKEN('bad')),false);
+    assert.equal(e.props.has('X_'+TOKEN('recent')),true);assert.equal(e.props.has('X_'+t),true);
+    assert.ok([...e.props.keys()].every(k=>!k.startsWith('X_')||/^X_[a-f0-9]{64}$/.test(k)));
+    assert.match(e.props.get('X_'+t),/^\d{13}$/,'marker value is the revoke time only');
+    // Size: key 66 chars + 13-digit value = 79 bytes per marker.
+    assert.equal(('X_'+t).length+e.props.get('X_'+t).length,79);
+  });
+  test(variant+': logout for an unknown, malformed, already revoked or expired token stores no marker and does no scan',()=>{
+    const e=env(variant),t=e.mint('viewer');
+    assert.equal(e.post({action:'logout',token:t}).success,true);
+    const markers=()=>[...e.props.keys()].filter(k=>k.startsWith('X_')).length;
+    assert.equal(markers(),1);e.reset();
+    for(const tok of [t,t,TOKEN('never'),'zz','A'.repeat(64)+'x',123,null])e.post({action:'logout',token:tok});
+    for(let i=0;i<50;i++)e.post({action:'logout',token:TOKEN('spam'+i)});
+    assert.equal(markers(),1,'no new markers');assert.equal(e.count.propSetX,0);assert.equal(e.count.getAll,0,'no pruning scan');
+    const idle=e.mint('viewer',{t:Date.now()-6*60000});
+    assert.equal(e.post({action:'externalHoldings',token:idle}).success,false);
+    e.post({action:'logout',token:idle});assert.equal(markers(),1,'expired session already removed: no marker');
+  });
+  test(variant+': an exception inside a handler still clears the scope; the next request checks again',()=>{
+    const e=env(variant),t=e.mint('viewer');
+    vm.runInContext('handleExternalHoldingsV2=function(token){sessionUser_(token);throw new Error("boom")}',e.ctx);
+    assert.equal(e.post({action:'externalHoldings',token:t}).success,false);
+    assert.equal(vm.runInContext('SECURITY_REQUEST_',e.ctx),null);
+    e.reset();e.post({action:'externalHoldings',token:t});assert.equal(e.count.propGetS,1);
+  });
+  test(variant+': outside doPost (editor, triggers) nothing is memoized',()=>{
+    const e=env(variant),t=e.mint('viewer');e.reset();
+    vm.runInContext(`sessionUser_('${t}');sessionUser_('${t}');verifyAdmin('${t}')`,e.ctx);
+    assert.equal(e.count.propGetS,3);assert.equal(e.count.usersRead,4);
+  });
+  test(variant+': a scope never carries one token\'s result into a different token',()=>{
+    const e=env(variant),a=e.mint('owner'),b=e.mint('viewer');
+    vm.runInContext(`securityRequestOpen_();var ra=securitySession_('${a}'),rb=securitySession_('${b}'),rz=securitySession_('${TOKEN('none')}');securityRequestClose_()`,e.ctx);
+    assert.equal(vm.runInContext('ra.u',e.ctx),'owner');assert.equal(vm.runInContext('rb.u',e.ctx),'viewer');assert.equal(vm.runInContext('rz',e.ctx),null);
+  });
+  test(variant+': perf recorder keys only allow-listed action names; arbitrary strings become other',()=>{
+    const e=env(variant),t=e.mint('owner');
+    e.post({action:'nhAccounts',token:t});
+    e.post({action:'nhAccountsX<script>',token:t});e.post({action:'zz'+'a'.repeat(30),token:t});e.post({action:['nhAccounts'],token:t});
+    const keys=[...vm.runInContext('CacheService.getScriptCache()',e.ctx)._keys()];
+    for(const k of keys)assert.match(k,/^perf_v1_\d{10}_(nhAccounts|other|none)$/);
+    assert.ok(keys.some(k=>k.endsWith('_nhAccounts')));assert.ok(keys.some(k=>k.endsWith('_other')));
+    const sample=JSON.parse(vm.runInContext('CacheService.getScriptCache()',e.ctx).get(keys.find(k=>k.endsWith('_nhAccounts'))));
+    assert.equal(sample.s[0].length,13);assert.ok(sample.s[0].every(x=>typeof x==='number'),'numbers only');
+  });
+}
+test('repo: private briefing stays owner-and-admin only and admin removal is immediate',()=>{
+  const e=env('repo'),v=e.mint('viewer'),o=e.mint('owner');
+  assert.equal(e.post({action:'privateMorningBriefing',token:v}).code,'PRIVATE_BRIEFING_FORBIDDEN');
+  assert.equal(e.post({action:'nhAccounts',token:v}).success,false);
+  assert.equal(e.post({action:'sessionInfo',token:v}).canReadPrivateBriefing,false);
+  assert.equal(e.post({action:'privateMorningBriefing',token:o}).success,true);
+  e.rows[1][3]='false';
+  assert.equal(e.post({action:'privateMorningBriefing',token:o}).code,'PRIVATE_BRIEFING_FORBIDDEN');
+  assert.equal(e.post({action:'sessionInfo',token:o}).canReadPrivateBriefing,false);
+});
+test('testgas: briefing action answers exactly as v14 does (the route is absent there)',()=>{
+  for(const user of ['owner','viewer']){
+    const a=env('v14'),b=env('testgas'),ta=a.mint(user),tb=b.mint(user);
+    assert.deepEqual(b.post({action:'privateMorningBriefing',token:tb}),a.post({action:'privateMorningBriefing',token:ta}));
+  }
+  // The dev preview Worker gates briefing reads on GAS sessionInfo; v14 sends no canReadPrivateBriefing.
+  const a=env('v14'),b=env('testgas'),ta=a.mint('owner'),tb=b.mint('owner');
+  assert.deepEqual(Object.keys(b.post({action:'sessionInfo',token:tb})).sort(),Object.keys(a.post({action:'sessionInfo',token:ta})).sort());
+});
+test('TEST-only perf recorder stores counts and timings, never tokens or user names',()=>{
+  const e=env('repo'),t=e.mint('owner');e.post({action:'nhAccounts',token:t});
+  assert.ok(e.count.cachePerf>=2,'recorder ran once per request');
+  const bridge=fs.readFileSync('tests/staging/StagingBridge.gs','utf8');
+  const fn=bridge.slice(bridge.indexOf('function securityEnvironmentPerfRecord_'),bridge.indexOf('function stagingPerfStats'));
+  assert.ok(!/token|session\.u|userId|getId|STAGING_SHEET_ID/.test(fn));
+  for(const file of ['gas/Security.gs','tests/staging/Security.test-gas-v14-phase2.gs']){
+    const closeFn=fs.readFileSync(file,'utf8').match(/function securityRequestClose_[\s\S]*?\n\}/)[0];
+    assert.ok(/action:r\.action,totalMs:[^,]+,n:r\.n,ms:r\.ms\}/.test(closeFn),'only action, totals and counters leave the scope');
+    assert.ok(!fs.readFileSync(file,'utf8').includes('function securityEnvironmentPerfRecord_'),'Security has no recorder');
+  }
+});
+test('editor cost probe measures the recorder cache read and write on a full-size blob',()=>{
+  const e=env('repo');const logs=[];vm.runInContext('Logger',e.ctx).log=m=>logs.push(m);
+  vm.runInContext('stagingPerfCacheCost()',e.ctx);
+  assert.match(logs[0],/^STAGING_PERF_CACHE_COST \/ bytes=\d+ put p50=\d+ p95=\d+ get p50=\d+ p95=\d+$/);
+  assert.equal(vm.runInContext('CacheService.getScriptCache()',e.ctx).get('perf_v1_costprobe'),null);
+});
+test('baseline race confirmed: on c4f3196 and TEST v14 a logout between read and touch is undone',()=>{
+  for(const rev of ['base','v14']){
+    const e=env(rev),t=e.mint('viewer');
+    e.hooks.beforeSetS=()=>vm.runInContext(`deleteSession_('${t}')`,e.ctx);
+    assert.equal(e.post({action:'externalHoldings',token:t}).success,true,rev);
+    assert.equal(e.props.has('S_'+t),true,rev+': revoked session written back');
+    assert.equal(e.post({action:'externalHoldings',token:t}).success,true,rev+': and accepted again');
+  }
+});
+
+test('rollback to v14: sessions revoked on the candidate stay revoked; leftover markers are inert',()=>{
+  for(const [cand,old] of [['testgas','v14'],['repo','base']]){
+    const a=env(cand),t=a.mint('viewer'),keep=a.mint('owner');
+    vm.runInContext('securityVerifyPassword_=(p,s)=>p==="current-password-1";securityNewPassword_=p=>"pbkdf2-sha256$600000$"+"a".repeat(32)+"$"+"b".repeat(64)',a.ctx);
+    const pw=a.mint('viewer');
+    assert.equal(a.post({action:'logout',token:t}).success,true);
+    const r=a.post({action:'changePassword',token:pw,currentPass:'current-password-1',newPass:'new-password-123'});assert.equal(r.success,true);
+    // Same Properties and Users sheet, old code.
+    const b=env(old,{props:a.props,rows:a.rows});
+    for(const tok of [t,pw])assert.equal(b.post({action:'externalHoldings',token:tok}).success,false,cand+'->'+old+': revoked token refused');
+    assert.equal(b.post({action:'externalHoldings',token:r.token}).success,true);
+    assert.equal(b.post({action:'externalHoldings',token:keep}).success,true);
+    const xs=[...a.props.keys()].filter(k=>k.startsWith('X_'));assert.ok(xs.length>=2);
+    b.reset();b.post({action:'externalHoldings',token:keep});assert.equal(b.count.propGetX,0,'old code never reads markers');
+    // Rolling forward again: markers still within their hour keep blocking; nothing revoked comes back.
+    const c=env(cand,{props:a.props,rows:a.rows});
+    for(const tok of [t,pw])assert.equal(c.post({action:'externalHoldings',token:tok}).success,false);
+    assert.equal(c.post({action:'externalHoldings',token:keep}).success,true);
+  }
+});
+
+// ---- Additional verification requested before production approval (2026-12-11) ----
+for(const variant of ['repo','testgas']){
+  test(variant+': expiry race: a touch from a request read before expiry keeps the original lifetime and re-reads rights',()=>{
+    const e=env(variant),start=Date.now()-60000;
+    const t=e.mint('owner',{t:Date.now()-5*60000+3000,c:start});
+    // Another request sees the session expired and deletes it while this one is between read and touch.
+    e.hooks.beforeSetS=()=>{const raw=JSON.parse(e.props.get('S_'+t));raw.t=Date.now()-6*60000;e.props.set('S_'+t,JSON.stringify(raw));
+      assert.equal(e.post({action:'sessionInfo',token:t}).success,false,'the later request is refused');
+      assert.equal(e.props.has('S_'+t),false,'and removes the expired session');
+      e.rows[1][3]='false';};
+    e.post({action:'sessionInfo',token:t});
+    const rec=JSON.parse(e.props.get('S_'+t)||'null');
+    // The touch was earned by a request read inside the idle window (bounded by one request's run time).
+    assert.ok(rec,'touch from the earlier request is kept (linearizes as that request first)');
+    assert.equal(rec.c,start,'absolute lifetime is never reset by a touch');
+    assert.equal(rec.u,'owner');assert.equal(rec.p,false);
+    const info=e.post({action:'sessionInfo',token:t});assert.equal(info.isAdmin,false,'rights come from the Users sheet on every request, never from the session');
+    e.rows[1][2]='pending';assert.equal(e.post({action:'sessionInfo',token:t}).success,false);assert.equal(e.props.has('S_'+t),false);
+  });
+  test(variant+': a touched session past its absolute lifetime is still refused and removed',()=>{
+    const e=env(variant),t=e.mint('viewer',{c:Date.now()-12*3600000});
+    assert.equal(e.post({action:'externalHoldings',token:t}).success,false);assert.equal(e.props.has('S_'+t),false);
+    e.post({action:'logout',token:t});assert.equal([...e.props.keys()].some(k=>k.startsWith('X_')),false);
+  });
+  test(variant+': pruning keeps every marker an in-flight request could still need',()=>{
+    // A resurrecting touch must have read S_ before the revoke deleted it, and reads X_ in the same run.
+    // A GAS web-app run is capped at 6 minutes, so 60 minutes leaves at least a 10x margin.
+    for(const ageMin of [0,6,30,59]){
+      const e=env(variant),t=e.mint('viewer');
+      e.hooks.beforeSetS=()=>{vm.runInContext(`securityRevokeSessions_(['${t}']);deleteSession_('${t}')`,e.ctx);e.props.set('X_'+t,String(Date.now()-ageMin*60000));
+        const other=e.mint('owner');vm.runInContext(`securityRevokeSessions_(['${other}'])`,e.ctx);};
+      assert.equal(e.post({action:'externalHoldings',token:t}).success,false,'marker aged '+ageMin+' min survives a prune and blocks');
+      assert.equal(e.props.has('S_'+t),false);
+    }
+    // Only X_ keys are pruned; sessions and settings are never touched by the prune.
+    const e=env(variant),live=e.mint('owner'),gone=e.mint('viewer');e.props.set('X_'+TOKEN('stale'),String(Date.now()-2*3600000));
+    const before=[...e.props.keys()].filter(k=>!k.startsWith('X_')&&k!=='S_'+gone).sort();
+    e.post({action:'logout',token:gone});
+    assert.deepEqual([...e.props.keys()].filter(k=>!k.startsWith('X_')).sort(),before);assert.equal(e.props.has('S_'+live),true);
+  });
+  test(variant+': revocation never grows storage: each marker replaces a larger session entry',()=>{
+    const e=env(variant),bytes=()=>[...e.props].filter(([k])=>/^[SX]_/.test(k)).reduce((n,[k,v])=>n+k.length+v.length,0);
+    const toks=[];for(let i=0;i<20;i++){const r=vm.runInContext(`JSON.stringify(securitySessionRecord_('viewer',false))`,e.ctx);const t=TOKEN('s'+i);e.props.set('S_'+t,r);toks.push(t)}
+    const peak=bytes();for(const t of toks)assert.equal(e.post({action:'logout',token:t}).success,true);
+    assert.equal([...e.props.keys()].filter(k=>k.startsWith('X_')).length,20);
+    assert.ok(bytes()<peak,'after '+toks.length+' logouts: '+bytes()+' < '+peak+' bytes');
+  });
+}
+test('current behavior: when the marker cannot be stored the logout fails and the session stays (reported, not changed)',()=>{
+  for(const variant of ['repo','testgas']){
+    const e=env(variant),t=e.mint('viewer');e.hooks.failSetX=true;
+    assert.equal(e.post({action:'logout',token:t}).success,false,variant);
+    assert.equal(e.props.has('S_'+t),true,variant+': session not deleted when the marker write throws');
+  }
+});

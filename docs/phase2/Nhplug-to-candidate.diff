@@ -1,0 +1,41 @@
+diff --git a/gas/Nhplug.gs b/gas/Nhplug.gs
+index df9dfc3..57d9a20 100644
+--- a/gas/Nhplug.gs
++++ b/gas/Nhplug.gs
+@@ -418,15 +418,35 @@ function nhFutQuoteFresh_(prefix,expectedCode) {
+   const nd = nhFutNorm_(o0, r.body.Output_1);
+   if (!nd) throw nhFailure_('NH_NO_PRICE');
+   const name=String(o0.iem_nm||'').replace(/\s/g,''),expiry=String(o0.last_tr_date||'').trim();
++  const nameOk=(prefix==='A06'?/코스닥150|KOSDAQ150/i:/코스피200|KOSPI200/i).test(name);
++  // The contract month must agree with the code: year digit at [3], month 1-9/A/B/C at [4].
++  const monthOk=/^\d{8}$/.test(expiry)&&expiry.charAt(3)===code.charAt(3)&&'123456789ABC'.charAt(Number(expiry.slice(4,6))-1)===code.charAt(4);
++  nhFutDiagRecord_(code,{codeOk:nd.code===code,nameOk:nameOk,monthOk:monthOk,expiry:/^\d{8}$/.test(expiry)?expiry:'',name:name,returnedCode:nd.code});
+   if(nd.code!==code)throw nhFailure_('NH_CONTRACT_CODE');
+-  if(!(prefix==='A06'?/코스닥150|KOSDAQ150/i:/코스피200|KOSPI200/i).test(name))throw nhFailure_('NH_CONTRACT_NAME');
++  if(!nameOk)throw nhFailure_('NH_CONTRACT_NAME');
+   if(!/^\d{8}$/.test(expiry))throw nhFailure_('NH_CONTRACT_EXPIRY');
+   const expiryDate=new Date(Date.UTC(Number(expiry.slice(0,4)),Number(expiry.slice(4,6))-1,Number(expiry.slice(6,8))));
+   if(expiryDate.toISOString().slice(0,10).replace(/-/g,'')!==expiry||expiry<Utilities.formatDate(new Date(),'Asia/Seoul','yyyyMMdd'))throw nhFailure_('NH_CONTRACT_EXPIRY');
++  if(!monthOk)throw nhFailure_('NH_CONTRACT_EXPIRY');
+   nd.expiry=expiry;nd.requestCode=requestCode;nd.product=prefix==='A06'?'KOSDAQ150_FUTURE':'KOSPI200_FUTURE';nd.contractVerified=true;nd.observedAt=null;nd.observationKind=null;nd.marketState='UNVERIFIED';nd.delayStatus='UNVERIFIED';nd.volume=nhNum_(o0.acml_vol);nd.turnover=nhNum_(o0.acml_tr_pbmn);if(prefix==='A06'){nd.observedAt=nhFutObserved_(requestCode,nd);nd.observationKind='trade'}nd.receivedAt=new Date().toISOString();
+   return nd;
+ }
+ 
++// Contract-identity diagnostic for public index futures (no account, token or user data).
++// The instrument name is reduced to Hangul/Latin/digits and 32 chars; codes are public product codes.
++function nhFutDiagRecord_(code,d){
++  try{
++    const clean=v=>String(v==null?'':v).replace(/[^가-힣A-Za-z0-9]/g,'').slice(0,32);
++    CacheService.getScriptCache().put('nhq_diag_v1_'+clean(code).slice(0,8),JSON.stringify({at:new Date().toISOString(),code:clean(code).slice(0,8),returnedCode:clean(d.returnedCode).slice(0,8),
++      codeOk:!!d.codeOk,nameOk:!!d.nameOk,monthOk:!!d.monthOk,expiry:clean(d.expiry).slice(0,8),name:clean(d.name)}),21600);
++  }catch(e){}
++}
++function nhFutDiag(){
++  const cache=CacheService.getScriptCache(),rows=[];
++  ['A01','A06'].forEach(p=>{const code=nhFutCode_(p),raw=cache.get('nhq_diag_v1_'+code);rows.push(code+' '+(raw||'none'))});
++  Logger.log('NH_FUT_DIAG / '+rows.join(' | '));
++}
++
+ // 대시보드 요청 처리: 로그인한 사용자만. items = [{k:'k3', t:'fut', c:'A01'}, ...]
+ function handleNhQuotes(token, items) {
+   if (!sessionUser_(token)) return jsonResponse({ success: false, message: '로그인이 필요합니다. 다시 로그인하세요.' });

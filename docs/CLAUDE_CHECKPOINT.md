@@ -56,6 +56,13 @@
 - dev Pages 374ca639 (src 723a942): 비공개 리더 appVersion(~3s)을 병렬화 → 첫 publicFetch 시작 3.3s→0.5s, 첫 응답 ~4.7s→1.9s, 화면 0.15s. KOSPI 표시 4.8s(요청 동시 2개 순차, 4번째) = 다음 개선 후보.
 - Google News GAS 경유(사용자 승인 12/10): gas/DevNewsRss.gs + Security.gs 라우트(속성 MYINVEST_DEV_NEWS_RSS=true일 때만), relay는 appVersion developmentNewsRss:1일 때만 GAS 사용·실패 시 직접조회 1회. relay 배포 ETag 97ea8edf…(27모듈 일치). TEST GAS 적용은 Google 권한 보유자 몫: docs/DEV_NEWS_RSS_GAS_APPLY_KO.md.
 
+## 12/11 2단계 세션 경량화 후보 (GPT 승인 개발, TEST GAS 미적용)
+- 브랜치 `fix/claude-gas-session-phase2-20261211` (base c4f3196). 보고서 `docs/GPT_SESSION_PHASE2_CANDIDATE_2026-12-11_KO.md`.
+- 요청 내부 범위만 재사용(요청 간 재사용 없음): 세션 확인·Users 읽기·시트 열기·세션 쓰기 요청당 1회(nhAccounts 기준 3/4/6/3 → 1/1/1/1).
+- A01: 종목명 검증 유지 + 만기 연·월↔코드 일치 검증 추가, 진단 `nhq_diag_v1_<code>`/`nhFutDiag()`.
+- TEST GAS Security는 저장소보다 옛 판 → `tools/port_security_phase2_to_test_gas.py`로 변경분만 이식(`tests/staging/Security.test-gas-v14-phase2.gs` e19e3166). 적용은 GPT 최종 승인 후.
+- GPT 보완(12/11): CI 얕은 체크아웃 대응(기준 고정 사본+해시), 계측 action 허용목록·자체비용, 로그아웃/비번변경 경합(기존 결함) → 폐기 표식 X_<token> 수정.
+
 ## 차단 / 미해결
 - C: 뉴스 502 실제 원인은 다음 실측 진단의 relay 코드로 확정 필요. 브리핑 생성 실패는 GPT 정기 실행 문제.
 - D: `ORDINARY_HOST_NOT_LINKED` 유지(계정 사용량·예산·영수증 포트 부재).
