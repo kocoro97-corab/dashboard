@@ -112,6 +112,28 @@ function reclaimStamp(record){
   return data.receivedAt;
  }catch{return null}
 }
-const api=Object.freeze({FAMILY,route,contentHash,encode,decode,MAX_WIRE,RETENTION,repairIntegrity,reclaimStamp});
+// Recalculation of a fresh, identical receipt may update only an older known
+// calculation version. Never renew observation/receipt stamps or downgrade
+// an entry written by a newer tab. Caller must CAS the complete old record.
+async function canUpgradeMethod(previous,next,symbol,provider,now=Date.now()){
+ try{
+  const key=route(symbol,provider);
+  if(!key||previous?.key!==key||next?.key!==key||
+   !['startedAt','receivedAt','observedAt'].every(k=>previous[k]===next[k])||
+   reclaimStamp(previous)===null||reclaimStamp(next)===null)return false;
+  const before=await decode(previous.wire,symbol,provider,now);
+  const after=await decode(next.wire,symbol,provider,now);
+  if(!before?.rawFresh||before.currentMethod!==false||!after?.fresh||
+   before.sourceRevision!==after.sourceRevision||
+   before.data.legacyCompatible!==after.data.legacyCompatible)return false;
+  const ordinal=v=>{
+   const m=/^daily-technical-v(0|[1-9]\d{0,8})$/.exec(v);
+   return m?Number(m[1]):null;
+  };
+  const from=ordinal(before.data.analysisVersion),to=ordinal(after.data.analysisVersion);
+  return from!==null&&to!==null&&from<to;
+ }catch{return false}
+}
+const api=Object.freeze({FAMILY,route,contentHash,encode,decode,MAX_WIRE,RETENTION,repairIntegrity,reclaimStamp,canUpgradeMethod});
 if(local)module.exports=api;else root.MYInvestPublicDailyTechnicalRecordV1=api;
 })(globalThis);

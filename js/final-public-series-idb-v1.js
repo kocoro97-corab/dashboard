@@ -146,7 +146,9 @@ async function rememberStockTechnical(stock,current=()=>true){
  let out=await attempt(null);
  if(out.inspect){
   const intact=await codec.repairIntegrity(out.inspect);
-  out=intact===false&&current()?await attempt(out.inspect):{status:current()?'older-input':'cancelled'};
+  const upgrade=intact===true&&current()&&await codec.canUpgradeMethod?.(out.inspect,record,stock.symbol,stock.provider);
+  // Hash outside the transaction, then reuse the existing full-record CAS.
+  out=(intact===false||upgrade===true)&&current()?await attempt(out.inspect):{status:current()?'older-input':'cancelled'};
  }
  return reportOrdinary('technical',Promise.resolve(out));
 }
