@@ -80,3 +80,43 @@ assert.equal(E.assess({...input('day',korea),symbol:'005930',market:'KR',currenc
 assert.equal(E.assess({...input(),benchmark:{...benchmark,currency:'KRW'}}).relative.status,'unavailable');
 assert.equal(E.assess({...input(),benchmark:{...benchmark,symbol:'^KS11'}}).relative.status,'unavailable');
 console.log('Stock setup engine: validated day/swing setup, 20-day breakout, relative strength, risk and failure gates PASS');
+
+{
+ const original=globalThis.MYInvestPublicTechnicalIndicatorsV1;
+ let calls=0;
+ globalThis.MYInvestPublicTechnicalIndicatorsV1={averageClose(rows,n){
+  calls++;return rows.length>=n?rows.slice(-n).reduce((s,r)=>s+r.c,0)/n:null;
+ }};
+ try{
+  const first=E.assess({...input(),regime:US,benchmark});
+  assert.equal(calls,3);
+  const changedMarket={...US,direction:{state:'down'}};
+  const next=E.assess({...input(),regime:changedMarket,sector:rotation,benchmark:{...benchmark,bars:fixtures({slope:0.25})}});
+  assert.equal(calls,3,'unrelated context must not repeat technical calculation');
+  assert.deepEqual(next.setup,first.setup);
+  assert.deepEqual(next.references,first.references);
+  assert.equal(next.marketContext.direction,'down');
+  assert.equal(next.sectorContext.status,'observed');
+  assert.notEqual(next.relative.period20.relativePp,first.relative.period20.relativePp);
+  first.setup.candidates.push({type:'fake'});first.references.lastClose=-1;
+  const intact=E.assess(input());
+  assert.equal(calls,3);assert.equal(intact.references.lastClose,fixtures().at(-1).c);
+  assert.ok(!intact.setup.candidates.some(x=>x.type==='fake'));
+  const older=fixtures();older[0].v+=1;
+  E.assess(input('swing',older));assert.equal(calls,3,'outside technical window');
+  older[0].closed=false;
+  assert.equal(E.assess(input('swing',older)).status,'unavailable');
+  assert.equal(calls,3,'old invalid rows still fail validation');
+  const modified=fixtures();modified.at(-1).v=2200;
+  const changed=E.assess(input('swing',modified));assert.equal(calls,6);
+  assert.equal(changed.setup.volumeStatus,'expanded');
+  E.assess(input('day',modified));assert.equal(calls,9,'mode-specific criteria');
+  E.assess(input('swing',modified));assert.equal(calls,9,'returning to previous mode');
+  assert.equal(E.assess({...input('swing',modified),nowDay:'2027-01-01'}).status,'unavailable');
+  assert.equal(calls,9,'cache must not bypass age gate');
+ }finally{
+  if(original===undefined)delete globalThis.MYInvestPublicTechnicalIndicatorsV1;
+  else globalThis.MYInvestPublicTechnicalIndicatorsV1=original;
+ }
+}
+console.log('Strict technical reuse: context changes, changed bars, mode isolation, mutation and freshness PASS');
