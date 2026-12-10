@@ -6,9 +6,12 @@
 
 // Thin UI compatibility adapters. All outbound NH traffic lives in NhGatewayV2.gs.
 let NH_GATEWAY_V2_INSTANCE;
+// Count of NH HTTP requests made by this execution (token, 401 retry and quote calls).
+// Read only as a before/after difference by the public futures cache meter.
+let NH_HTTP_FETCHES_=0;
 function nhGatewayV2_(){
   if(!NH_GATEWAY_V2_INSTANCE)NH_GATEWAY_V2_INSTANCE=createNhGatewayV2_({
-    fetch:(url,options)=>UrlFetchApp.fetch(url,options),
+    fetch:(url,options)=>{NH_HTTP_FETCHES_++;return UrlFetchApp.fetch(url,options)},
     properties:()=>PropertiesService.getScriptProperties(),now:()=>Date.now(),sleep:ms=>Utilities.sleep(ms),
     withLock:fn=>{const lock=LockService.getScriptLock();lock.waitLock(15000);try{return fn()}finally{lock.releaseLock()}}
   });
@@ -205,16 +208,208 @@ function nhFutObserved_(requestCode,quote) {
   return at;
 }
 
-// 선물 1종목 조회 (5초 캐시로 연속 호출 보호)
+// ---------- Public futures shared cache (phase 1, approved 2026-12-11; revised after GPT review) ----------
+// Holds only the public A01/A06 quote. Never account, holding, user or token data.
+// Two entries per contract code: a short-lived entry for every session state and a
+// separate post-close entry. There is no official settlement source here, so the post-close
+// entry is a *verified observation* only (officialClose:false): an A06 quote whose verified
+// trade time lies inside the session that just ended, read at least two minutes after that
+// session closed. Every read, including the fallback after an NH failure and every wait for
+// a concurrent read, re-validates contract code, request code, expiry, session and observation.
+const NH_FUT_CACHE_V3={LIVE_OBSERVED_SECONDS:12,LIVE_UNOBSERVED_SECONDS:10,IDLE_SECONDS:60,UNCONFIRMED_SECONDS:60,
+  CLOSE_REVALIDATE_MS:1800000,CLOSE_RETRY_MS:120000,CLOSE_MAX_SECONDS:21600,CLOSE_GRACE_MS:120000,IDLE_AFTER_OPEN_MS:600000,
+  FLIGHT_SECONDS:8,FLIGHT_WAIT_MS:3000,FLIGHT_POLL_MS:250,STATS_SECONDS:21600};
+// KST sessions: regular 08:45-15:45 and night 18:00-06:00, both starting on weekdays.
+// There is no exchange holiday calendar; holidays surface as sessions without trades.
+function nhFutSessions_(ms){
+  const k=new Date(ms+9*3600000),list=[];
+  for(let off=-4;off<=4;off++){
+    const base=Date.UTC(k.getUTCFullYear(),k.getUTCMonth(),k.getUTCDate()+off)-9*3600000,day=new Date(base+9*3600000),dow=day.getUTCDay();
+    if(dow<1||dow>5)continue;
+    const ymd=day.toISOString().slice(0,10).replace(/-/g,'');
+    list.push({kind:'DAY',id:'D'+ymd,startAt:base+525*60000,endAt:base+945*60000});
+    list.push({kind:'NIGHT',id:'N'+ymd,startAt:base+1080*60000,endAt:base+1800*60000});
+  }
+  return list;
+}
+function nhFutSession_(ms){
+  const list=nhFutSessions_(ms),current=list.filter(x=>x.startAt<=ms&&ms<x.endAt)[0];
+  if(current)return current;
+  const prev=list.filter(x=>x.endAt<=ms).sort((a,b)=>b.endAt-a.endAt)[0]||null;
+  const next=list.filter(x=>x.startAt>ms).sort((a,b)=>a.startAt-b.startAt)[0];
+  return {kind:'CLOSED',id:'C'+next.startAt,startAt:prev?prev.endAt:null,endAt:next.startAt,prev:prev};
+}
+function createNhFutureCacheV3_(deps){
+  const C=NH_FUT_CACHE_V3;
+  const safe=(fn,fallback)=>{try{return fn()}catch(e){return fallback}};
+  const today=ms=>new Date(ms+9*3600000).toISOString().slice(0,10).replace(/-/g,'');
+  const observed=q=>q&&Number.isSafeInteger(q.observedAt)&&q.observedAt>0?q.observedAt:null;
+  const cap=(seconds,session,now)=>Math.max(1,Math.min(seconds,Math.floor((session.endAt-now)/1000)));
+  // Reuse class of a freshly read quote. fetchStartedAt, not the finish time, decides a close observation.
+  function classify(q,session,fetchStartedAt,now){
+    const obs=observed(q);
+    if(session.kind!=='CLOSED'){
+      if(obs!==null&&obs>=session.startAt)return {cls:'LIVE_OBSERVED',ttl:cap(C.LIVE_OBSERVED_SECONDS,session,now)};
+      if(obs!==null&&now-session.startAt>C.IDLE_AFTER_OPEN_MS)return {cls:'LIVE_IDLE',ttl:cap(C.IDLE_SECONDS,session,now)};
+      return {cls:'LIVE_UNOBSERVED',ttl:cap(C.LIVE_UNOBSERVED_SECONDS,session,now)};
+    }
+    const prev=session.prev;
+    if(obs!==null&&prev&&obs>=prev.startAt&&obs<=prev.endAt&&fetchStartedAt>=prev.endAt+C.CLOSE_GRACE_MS)
+      return {cls:'CLOSED_VERIFIED_OBSERVATION',closeObserved:true,closes:prev.id,ttl:cap(C.CLOSE_MAX_SECONDS,session,now)};
+    return {cls:'CLOSED_UNCONFIRMED',ttl:cap(C.UNCONFIRMED_SECONDS,session,now)};
+  }
+  function valid(entry,code,session,now,closeObs){
+    const q=entry&&entry.q,obs=observed(q);
+    if(!(q&&entry.v===4&&entry.code===code&&q.code===code&&q.requestCode==='K'+code&&q.contractVerified===true&&
+      entry.session===session.id&&entry.expiry===q.expiry&&/^\d{8}$/.test(q.expiry)&&q.expiry>=today(now)&&
+      Number.isSafeInteger(entry.cachedAt)&&entry.cachedAt<=now+5000&&now<entry.until&&
+      (q.observedAt==null||obs!==null&&obs<=entry.cachedAt+300000)))return false;
+    if(!closeObs)return entry.closeObserved!==true;
+    const prev=session.prev;
+    return entry.closeObserved===true&&session.kind==='CLOSED'&&!!prev&&entry.closes===prev.id&&obs!==null&&obs>=prev.startAt&&obs<=prev.endAt&&
+      Number.isSafeInteger(entry.revalidateAt);
+  }
+  function load(cache,key,code,session,now,closeObs){
+    if(!cache)return null;
+    const raw=safe(()=>cache.get(key),null);if(typeof raw!=='string'||!raw)return null;
+    const entry=safe(()=>JSON.parse(raw),null);return valid(entry,code,session,now,closeObs)?entry:null;
+  }
+  function out(entry,state,now){
+    // officialClose is always false: no official settlement source is read here.
+    return Object.assign({},entry.q,{sharedCache:{state:state,ageMs:Math.max(0,now-entry.cachedAt),cls:entry.cls,
+      verifiedPostClose:entry.closeObserved===true,officialClose:false}});
+  }
+  // Meter, written on the source path only (hits stay one cache read). Not atomic, so every
+  // field is a lower bound ("at least"). read<P> = logical quote reads; http<P> = actual NH
+  // HTTP requests made during them (credential renewal, 401 retry and the A06 observation call included).
+  function count(cache,now,fields){
+    if(!cache)return;
+    safe(()=>{
+      const key='nhq_stats_v4_'+new Date(now+9*3600000).toISOString().slice(0,13).replace(/[-T]/g,'');
+      const v=safe(()=>JSON.parse(cache.get(key)||'{}'),{})||{};
+      Object.keys(fields).forEach(f=>{if(fields[f])v[f]=(Number(v[f])||0)+fields[f]});
+      cache.put(key,JSON.stringify(v),C.STATS_SECONDS);
+    });
+  }
+  function fetchOnce(cache,prefix,code,fresh){
+    const startedAt=deps.now(),startSession=nhFutSession_(startedAt),h0=safe(()=>deps.httpCount(),null);
+    let q;
+    try{q=fresh(prefix,code)}
+    finally{
+      const h1=safe(()=>deps.httpCount(),null);
+      count(cache,deps.now(),{['read'+prefix]:1,['http'+prefix]:Number.isSafeInteger(h0)&&Number.isSafeInteger(h1)&&h1>=h0?h1-h0:0});
+    }
+    const now=deps.now();
+    return {q:q,startedAt:startedAt,startSession:startSession,session:nhFutSession_(now),now:now,codeNow:deps.code(prefix)};
+  }
+  function persist(cache,key,entry,now){
+    if(cache)safe(()=>cache.put(key,JSON.stringify(entry),Math.max(1,Math.floor((entry.until-now)/1000))));
+  }
+  function read(prefix,fresh){
+    const cache=safe(()=>deps.cache(),null);
+    const keys=c=>({short:'nhq_shared_v4_'+c,close:'nhq_closeobs_v4_'+c,flight:'nhq_flight_v4_'+c});
+    const flying=k=>!!(cache&&safe(()=>cache.get(k.flight),null));
+    let code=deps.code(prefix),k=keys(code),now=deps.now(),session=nhFutSession_(now);
+    // 1. A verified post-close observation of the session that just ended is reused first.
+    let close=session.kind==='CLOSED'?load(cache,k.close,code,session,now,true):null;
+    if(close&&(now<close.revalidateAt||flying(k)))return out(close,'CLOSE_OBSERVED',now);
+    if(!close){
+      const hit=load(cache,k.short,code,session,now,false);if(hit)return out(hit,'HIT',now);
+      // 2. Single flight: wait briefly for another execution that is already reading. Each poll
+      // re-checks the current contract, session and entry lifetime.
+      if(flying(k)){
+        let done=false;
+        for(let waited=0;waited<C.FLIGHT_WAIT_MS;waited+=C.FLIGHT_POLL_MS){
+          safe(()=>deps.sleep(C.FLIGHT_POLL_MS));now=deps.now();session=nhFutSession_(now);
+          const current=deps.code(prefix);
+          if(current!==code){count(cache,now,{rolledWait:1});code=current;k=keys(code);done=true;break}
+          const got=(session.kind==='CLOSED'?load(cache,k.close,code,session,now,true):null)||load(cache,k.short,code,session,now,false);
+          if(got){count(cache,now,{shared:1});return out(got,'SHARED',now)}
+          if(!flying(k)){done=true;break}
+        }
+        if(!done)count(cache,deps.now(),{waitTimeout:1});
+      }
+    }
+    // 3. Upstream read. The marker is advisory only (CacheService has no compare-and-set).
+    if(cache)safe(()=>cache.put(k.flight,'1',C.FLIGHT_SECONDS));
+    let r;
+    try{
+      r=fetchOnce(cache,prefix,code,fresh);
+      if(r.codeNow!==code){
+        // The month rolled during the read: the old contract's result is discarded, never returned.
+        count(cache,r.now,{rolled:1});
+        if(cache)safe(()=>cache.remove(k.flight));
+        code=r.codeNow;k=keys(code);if(cache)safe(()=>cache.put(k.flight,'1',C.FLIGHT_SECONDS));
+        r=fetchOnce(cache,prefix,code,fresh);
+        if(r.codeNow!==code)throw nhFailure_('NH_CONTRACT');
+      }
+      if(!r.q||r.q.code!==code||r.q.requestCode!=='K'+code)throw nhFailure_('NH_CONTRACT_CODE');
+    }catch(e){
+      if(cache)safe(()=>cache.remove(k.flight));
+      const n=deps.now();count(cache,n,{error:1});
+      if(close){
+        // Re-validate the earlier observation against the clock and contract as they are now.
+        const s=nhFutSession_(n);
+        if(deps.code(prefix)===close.code&&valid(close,close.code,s,n,true)){
+          // Limited retry interval: the next requests reuse it instead of calling NH each time.
+          close.revalidateAt=Math.min(close.until,n+C.CLOSE_RETRY_MS);
+          persist(cache,keys(close.code).close,close,n);
+          count(cache,n,{closeOnError:1});
+          return out(close,'CLOSE_OBSERVED',n);
+        }
+        count(cache,n,{closeRejectedOnError:1});
+      }
+      throw e;
+    }
+    if(cache)safe(()=>cache.remove(k.flight));
+    now=r.now;session=r.session;
+    const c=classify(r.q,session,r.startedAt,now);
+    const entry={v:4,q:r.q,code:code,expiry:r.q.expiry,session:session.id,cls:c.cls,closeObserved:c.closeObserved===true,closes:c.closes||null,
+      cachedAt:now,until:now+c.ttl*1000,revalidateAt:c.closeObserved?now+C.CLOSE_REVALIDATE_MS:null};
+    // A session boundary crossed during the read: answer once, never share, never a close.
+    if(r.startSession.id!==session.id){
+      count(cache,now,{sessionChanged:1});
+      return out(Object.assign({},entry,{closeObserved:false,cls:'UNCACHED_SESSION_CHANGE'}),'MISS',now);
+    }
+    if(!valid(entry,code,session,now,entry.closeObserved)){count(cache,now,{rejected:1});return out(Object.assign({},entry,{closeObserved:false}),'MISS',now)}
+    if(close&&close.code===code&&!entry.closeObserved&&valid(close,code,session,now,true)){
+      // Revalidation produced no verified observation: keep serving the verified one.
+      close.revalidateAt=Math.min(close.until,now+C.CLOSE_REVALIDATE_MS);persist(cache,k.close,close,now);
+      count(cache,now,{closeKept:1});return out(close,'CLOSE_OBSERVED',now);
+    }
+    if(cache){
+      const other=load(cache,entry.closeObserved?k.close:k.short,code,session,now,entry.closeObserved);
+      if(other&&other.cachedAt>=r.startedAt)count(cache,now,{duplicate:1});
+      if(close&&entry.closeObserved&&(close.q.p!==entry.q.p||close.q.observedAt!==entry.q.observedAt))count(cache,now,{corrected:1});
+      safe(()=>cache.put(entry.closeObserved?k.close:k.short,JSON.stringify(entry),c.ttl));
+    }
+    return out(entry,'MISS',now);
+  }
+  return {read:read,session:nhFutSession_,classify:classify};
+}
+// 선물 1종목 조회: 공개 시세만 세션·월물별 공유 캐시를 거친다.
 function nhFutQuote_(prefix) {
   if(!/^(A01|A06)$/.test(prefix))throw nhFailure_('NH_UNSUPPORTED');
-  const code = nhFutCode_(prefix);
+  return createNhFutureCacheV3_({code:p=>nhFutCode_(p),cache:()=>CacheService.getScriptCache(),now:()=>Date.now(),
+    sleep:ms=>Utilities.sleep(ms),httpCount:()=>NH_HTTP_FETCHES_}).read(prefix,nhFutQuoteFresh_);
+}
+// Editor-only meter for live call-count checks: lower-bound counts per KST hour, no identities.
+// readA01/readA06 = logical source reads, httpA01/httpA06 = actual NH HTTP requests.
+function nhFutCacheStats(){
+  const cache=CacheService.getScriptCache(),now=Date.now(),rows=[];
+  for(let h=0;h<6;h++){
+    const key='nhq_stats_v4_'+new Date(now-h*3600000+9*3600000).toISOString().slice(0,13).replace(/[-T]/g,'');
+    const raw=cache.get(key);if(raw)rows.push(key.slice(13)+' '+raw.replace(/[^\w{}:,"]/g,''));
+  }
+  Logger.log('NH_FUT_CACHE_STATS / '+(rows.join(' | ')||'none'));
+}
+function nhFutQuoteFresh_(prefix,expectedCode) {
+  if(!/^(A01|A06)$/.test(prefix))throw nhFailure_('NH_UNSUPPORTED');
+  if(expectedCode!=null&&!new RegExp('^'+prefix+'[0-9][1-9ABC]000$').test(String(expectedCode)))throw nhFailure_('NH_CONTRACT_CODE');
+  const code = expectedCode==null?nhFutCode_(prefix):String(expectedCode);
   // Official N2 PLUG day spec: 9-character request (e.g. KA0169000),
   // 8-character Output_0.iem_cd. Never mix provider code systems.
   const requestCode='K'+code;
-  const cache = CacheService.getScriptCache();
-  const hit = cache.get('nhq_dated_v1_' + code);
-  if (hit) return JSON.parse(hit);
   const r = nhCall_('/krfuture/quote/v1/day', { iem_cd: requestCode });
   const o0 = r.body && r.body.Output_0;
   if (r.http !== 200 || !o0 || typeof o0 !== 'object' || o0.prpr == null) {
@@ -229,7 +424,6 @@ function nhFutQuote_(prefix) {
   const expiryDate=new Date(Date.UTC(Number(expiry.slice(0,4)),Number(expiry.slice(4,6))-1,Number(expiry.slice(6,8))));
   if(expiryDate.toISOString().slice(0,10).replace(/-/g,'')!==expiry||expiry<Utilities.formatDate(new Date(),'Asia/Seoul','yyyyMMdd'))throw nhFailure_('NH_CONTRACT_EXPIRY');
   nd.expiry=expiry;nd.requestCode=requestCode;nd.product=prefix==='A06'?'KOSDAQ150_FUTURE':'KOSPI200_FUTURE';nd.contractVerified=true;nd.observedAt=null;nd.observationKind=null;nd.marketState='UNVERIFIED';nd.delayStatus='UNVERIFIED';nd.volume=nhNum_(o0.acml_vol);nd.turnover=nhNum_(o0.acml_tr_pbmn);if(prefix==='A06'){nd.observedAt=nhFutObserved_(requestCode,nd);nd.observationKind='trade'}nd.receivedAt=new Date().toISOString();
-  cache.put('nhq_dated_v1_' + code, JSON.stringify(nd), 5);
   return nd;
 }
 
