@@ -68,15 +68,21 @@ function securityFindUser_(user,fresh) {
 // password change deleted it, which would bring the revoked session back. Revokers therefore
 // write X_<token> BEFORE deleting S_<token>, and every touch reads X_<token> AFTER writing.
 // Whichever order the two requests run in, either the delete removes the touch or the touch
-// sees the marker and deletes itself. Markers are kept for the absolute session lifetime + 1h.
-function securityRevokeSessions_(tokens) {
+// sees the marker and deletes itself. A marker is written only for a session that exists at that
+// moment: if S_<token> is already gone, whoever removed it (an earlier revoke, which wrote its own
+// marker, or an expiry check, which never touches) leaves nothing for an in-flight request to
+// write back, so a logout for an unknown token stores nothing and does no pruning.
+// A marker only has to outlive requests already in flight (GAS caps one execution at 6 minutes),
+// so it is kept for SECURITY_REVOKE_MARK_MS (1 hour) and pruned on the next revoke.
+const SECURITY_REVOKE_MARK_MS = 60 * 60 * 1000;
+function securityRevokeSessions_(tokens,known) {
   const props=PropertiesService.getScriptProperties(),now=String(Date.now());
-  tokens=tokens.filter(function(t){return typeof t==='string'&&/^[a-f0-9]{64}$/i.test(t)});
+  tokens=tokens.filter(function(t){return typeof t==='string'&&/^[a-f0-9]{64}$/i.test(t)&&(known||props.getProperty('S_'+t)!==null)});
   if(!tokens.length)return;
   tokens.forEach(function(t){props.setProperty('X_'+t,now)});
   tokens.forEach(function(t){props.deleteProperty('S_'+t)});
   securitySessionsChanged_();
-  try{const all=props.getProperties(),limit=Date.now()-SECURITY_MAX_SESSION_MS-3600000;
+  try{const all=props.getProperties(),limit=Date.now()-SECURITY_REVOKE_MARK_MS;
     Object.keys(all).forEach(function(k){if(k.startsWith('X_')&&!(Number(all[k])>limit))props.deleteProperty(k)})}catch(e){}
 }
 function securityWithLock_(fn) {
@@ -181,7 +187,7 @@ function securityChangePassword_(token,current,password) {
     found.sheet.getRange(found.index,2).setValue(hash);securityUsersChanged_();
     const props=PropertiesService.getScriptProperties(),all=props.getProperties(),mine=[];
     Object.keys(all).filter(function(k){return k.startsWith('S_')}).forEach(function(k){try{if(JSON.parse(all[k]).u===session.u)mine.push(k.slice(2))}catch(e){}});
-    securityRevokeSessions_(mine);
+    securityRevokeSessions_(mine,true);
     // Caller receives a fresh token; every old session is revoked.
     const next=(Utilities.getUuid()+Utilities.getUuid()).replace(/-/g,'');
     props.setProperty('S_'+next,JSON.stringify(securitySessionRecord_(session.u,false)));

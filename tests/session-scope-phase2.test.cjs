@@ -23,14 +23,14 @@ const SOURCES={
 const hex=b=>[...b].map(x=>('0'+(x&255).toString(16)).slice(-2)).join('');
 const TOKEN=n=>crypto.createHash('sha256').update('t'+n).digest('hex');
 
-function env(rev='repo'){
-  const count={open:0,usersRead:0,propGetS:0,propSetS:0,propDelS:0,propGetX:0,cachePerf:0};
-  const props=new Map([['APP_ENV','nh-staging'],['STAGING_SHEET_ID',SHEET],['NH_V2_FRESH_TEST','false'],['MYINVEST_PRIVATE_BRIEFING_OWNER_USER','owner']]);
-  const rows=[['userId','password','status','isAdmin','createdAt'],['owner','x','approved','true',''],['viewer','x','approved','false','']];
+function env(rev='repo',shared){
+  const count={open:0,usersRead:0,propGetS:0,propSetS:0,propDelS:0,propGetX:0,propSetX:0,getAll:0,cachePerf:0};
+  const props=shared?shared.props:new Map([['APP_ENV','nh-staging'],['STAGING_SHEET_ID',SHEET],['NH_V2_FRESH_TEST','false'],['MYINVEST_PRIVATE_BRIEFING_OWNER_USER','owner']]);
+  const rows=shared?shared.rows:[['userId','password','status','isAdmin','createdAt'],['owner','x','approved','true',''],['viewer','x','approved','false','']];
   const hooks={beforeSetS:null};
   const store={get:k=>{if(k.startsWith('S_'))count.propGetS++;if(k.startsWith('X_'))count.propGetX++;return props.has(k)?props.get(k):null},
-    setProperty:(k,v)=>{if(k.startsWith('S_')){count.propSetS++;if(hooks.beforeSetS){const h=hooks.beforeSetS;hooks.beforeSetS=null;h(k)}}props.set(k,String(v))},
-    deleteProperty:k=>{if(k.startsWith('S_'))count.propDelS++;props.delete(k)},getProperties:()=>Object.fromEntries(props)};
+    setProperty:(k,v)=>{if(k.startsWith('X_'))count.propSetX++;if(k.startsWith('S_')){count.propSetS++;if(hooks.beforeSetS){const h=hooks.beforeSetS;hooks.beforeSetS=null;h(k)}}props.set(k,String(v))},
+    deleteProperty:k=>{if(k.startsWith('S_'))count.propDelS++;props.delete(k)},getProperties:()=>{count.getAll++;return Object.fromEntries(props)}};
   const usersSheet={getDataRange:()=>({getValues:()=>{count.usersRead++;return rows.map(r=>r.slice())}}),
     getRange:(r,c)=>({getValue:()=>rows[r-1][c-1],setValue:v=>{rows[r-1][c-1]=v}}),appendRow:r=>rows.push(r)};
   const cache=new Map();
@@ -178,11 +178,28 @@ for(const variant of Object.keys(PAIRS)){
     assert.equal(e.props.has('S_'+old),false);
     assert.equal(e.post({action:'externalHoldings',token:fresh}).success,true);
   });
-  test(variant+': revocation markers expire after the absolute session lifetime',()=>{
-    const e=env(variant);e.props.set('X_'+TOKEN('old'),String(Date.now()-10*3600000));e.props.set('X_'+TOKEN('recent'),String(Date.now()-60000));
+  test(variant+': revocation markers expire after one hour and are pruned on the next revoke',()=>{
+    const e=env(variant);
+    e.props.set('X_'+TOKEN('old'),String(Date.now()-61*60000));e.props.set('X_'+TOKEN('recent'),String(Date.now()-59*60000));e.props.set('X_'+TOKEN('bad'),'garbage');
     const t=e.mint('viewer');e.post({action:'logout',token:t});
-    assert.equal(e.props.has('X_'+TOKEN('old')),false);assert.equal(e.props.has('X_'+TOKEN('recent')),true);assert.equal(e.props.has('X_'+t),true);
+    assert.equal(e.props.has('X_'+TOKEN('old')),false);assert.equal(e.props.has('X_'+TOKEN('bad')),false);
+    assert.equal(e.props.has('X_'+TOKEN('recent')),true);assert.equal(e.props.has('X_'+t),true);
     assert.ok([...e.props.keys()].every(k=>!k.startsWith('X_')||/^X_[a-f0-9]{64}$/.test(k)));
+    assert.match(e.props.get('X_'+t),/^\d{13}$/,'marker value is the revoke time only');
+    // Size: key 66 chars + 13-digit value = 79 bytes per marker.
+    assert.equal(('X_'+t).length+e.props.get('X_'+t).length,79);
+  });
+  test(variant+': logout for an unknown, malformed, already revoked or expired token stores no marker and does no scan',()=>{
+    const e=env(variant),t=e.mint('viewer');
+    assert.equal(e.post({action:'logout',token:t}).success,true);
+    const markers=()=>[...e.props.keys()].filter(k=>k.startsWith('X_')).length;
+    assert.equal(markers(),1);e.reset();
+    for(const tok of [t,t,TOKEN('never'),'zz','A'.repeat(64)+'x',123,null])e.post({action:'logout',token:tok});
+    for(let i=0;i<50;i++)e.post({action:'logout',token:TOKEN('spam'+i)});
+    assert.equal(markers(),1,'no new markers');assert.equal(e.count.propSetX,0);assert.equal(e.count.getAll,0,'no pruning scan');
+    const idle=e.mint('viewer',{t:Date.now()-6*60000});
+    assert.equal(e.post({action:'externalHoldings',token:idle}).success,false);
+    e.post({action:'logout',token:idle});assert.equal(markers(),1,'expired session already removed: no marker');
   });
   test(variant+': an exception inside a handler still clears the scope; the next request checks again',()=>{
     const e=env(variant),t=e.mint('viewer');
@@ -256,5 +273,26 @@ test('baseline race confirmed: on c4f3196 and TEST v14 a logout between read and
     assert.equal(e.post({action:'externalHoldings',token:t}).success,true,rev);
     assert.equal(e.props.has('S_'+t),true,rev+': revoked session written back');
     assert.equal(e.post({action:'externalHoldings',token:t}).success,true,rev+': and accepted again');
+  }
+});
+
+test('rollback to v14: sessions revoked on the candidate stay revoked; leftover markers are inert',()=>{
+  for(const [cand,old] of [['testgas','v14'],['repo','base']]){
+    const a=env(cand),t=a.mint('viewer'),keep=a.mint('owner');
+    vm.runInContext('securityVerifyPassword_=(p,s)=>p==="current-password-1";securityNewPassword_=p=>"pbkdf2-sha256$600000$"+"a".repeat(32)+"$"+"b".repeat(64)',a.ctx);
+    const pw=a.mint('viewer');
+    assert.equal(a.post({action:'logout',token:t}).success,true);
+    const r=a.post({action:'changePassword',token:pw,currentPass:'current-password-1',newPass:'new-password-123'});assert.equal(r.success,true);
+    // Same Properties and Users sheet, old code.
+    const b=env(old,{props:a.props,rows:a.rows});
+    for(const tok of [t,pw])assert.equal(b.post({action:'externalHoldings',token:tok}).success,false,cand+'->'+old+': revoked token refused');
+    assert.equal(b.post({action:'externalHoldings',token:r.token}).success,true);
+    assert.equal(b.post({action:'externalHoldings',token:keep}).success,true);
+    const xs=[...a.props.keys()].filter(k=>k.startsWith('X_'));assert.ok(xs.length>=2);
+    b.reset();b.post({action:'externalHoldings',token:keep});assert.equal(b.count.propGetX,0,'old code never reads markers');
+    // Rolling forward again: markers still within their hour keep blocking; nothing revoked comes back.
+    const c=env(cand,{props:a.props,rows:a.rows});
+    for(const tok of [t,pw])assert.equal(c.post({action:'externalHoldings',token:tok}).success,false);
+    assert.equal(c.post({action:'externalHoldings',token:keep}).success,true);
   }
 });

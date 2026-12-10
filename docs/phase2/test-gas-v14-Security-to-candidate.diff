@@ -1,6 +1,6 @@
 --- test-gas-v14/Security.gs
 +++ candidate/Security.gs
-@@ -28,11 +28,57 @@
+@@ -28,11 +28,63 @@
    if(fields.length!==4||!Number.isInteger(rounds)||rounds<100000||rounds>1000000||!/^\w{32,128}$/.test(fields[2])||!/^[a-f0-9]{64}$/.test(fields[3]))return false;
    return securityEqual_(securityHash_(password,fields[2],rounds),fields[3]);
  }
@@ -47,21 +47,27 @@
 +// password change deleted it, which would bring the revoked session back. Revokers therefore
 +// write X_<token> BEFORE deleting S_<token>, and every touch reads X_<token> AFTER writing.
 +// Whichever order the two requests run in, either the delete removes the touch or the touch
-+// sees the marker and deletes itself. Markers are kept for the absolute session lifetime + 1h.
-+function securityRevokeSessions_(tokens) {
++// sees the marker and deletes itself. A marker is written only for a session that exists at that
++// moment: if S_<token> is already gone, whoever removed it (an earlier revoke, which wrote its own
++// marker, or an expiry check, which never touches) leaves nothing for an in-flight request to
++// write back, so a logout for an unknown token stores nothing and does no pruning.
++// A marker only has to outlive requests already in flight (GAS caps one execution at 6 minutes),
++// so it is kept for SECURITY_REVOKE_MARK_MS (1 hour) and pruned on the next revoke.
++const SECURITY_REVOKE_MARK_MS = 60 * 60 * 1000;
++function securityRevokeSessions_(tokens,known) {
 +  const props=PropertiesService.getScriptProperties(),now=String(Date.now());
-+  tokens=tokens.filter(function(t){return typeof t==='string'&&/^[a-f0-9]{64}$/i.test(t)});
++  tokens=tokens.filter(function(t){return typeof t==='string'&&/^[a-f0-9]{64}$/i.test(t)&&(known||props.getProperty('S_'+t)!==null)});
 +  if(!tokens.length)return;
 +  tokens.forEach(function(t){props.setProperty('X_'+t,now)});
 +  tokens.forEach(function(t){props.deleteProperty('S_'+t)});
 +  securitySessionsChanged_();
-+  try{const all=props.getProperties(),limit=Date.now()-SECURITY_MAX_SESSION_MS-3600000;
++  try{const all=props.getProperties(),limit=Date.now()-SECURITY_REVOKE_MARK_MS;
 +    Object.keys(all).forEach(function(k){if(k.startsWith('X_')&&!(Number(all[k])>limit))props.deleteProperty(k)})}catch(e){}
 +}
  function securityWithLock_(fn) {
    const lock=LockService.getScriptLock();lock.waitLock(20000);
    try{return fn()}finally{lock.releaseLock()}
-@@ -59,13 +105,13 @@
+@@ -59,13 +111,13 @@
    // Count attempts before password hashing so parallel requests cannot bypass the limit.
    if(securityLimited_(rate,8,900,true))return jsonResponse({success:false,message:'로그인 시도가 많습니다. 15분 후 다시 시도하세요.'});
    if(securityBlockedBootstrap_(user,password))return jsonResponse({success:false,message:'초기 관리자 비밀번호는 사용할 수 없습니다. 소유자가 Users 시트에서 12자 이상 새 비밀번호를 설정한 후 로그인하세요.'});
@@ -77,7 +83,7 @@
      });
    }
    CacheService.getScriptCache().remove(rate);
-@@ -78,14 +124,14 @@
+@@ -78,14 +130,14 @@
    if(securityLimited_('registration_limit',20,3600,true))return jsonResponse({success:false,message:'가입 요청이 많습니다. 잠시 후 다시 시도하세요.'});
    const hash=securityNewPassword_(password);
    return securityWithLock_(function(){
@@ -95,7 +101,7 @@
    if(idle!==SECURITY_IDLE_MS&&idle!==3600000)throw new Error('SESSION_POLICY_INVALID');
    return idle;
  }
-@@ -104,27 +150,38 @@
+@@ -104,27 +156,38 @@
  }
  function securitySession_(token) {
    if(typeof token!=='string'||!/^[a-f0-9]{64}$/i.test(token))return null;
@@ -135,11 +141,11 @@
 +    found.sheet.getRange(found.index,2).setValue(hash);securityUsersChanged_();
 +    const props=PropertiesService.getScriptProperties(),all=props.getProperties(),mine=[];
 +    Object.keys(all).filter(function(k){return k.startsWith('S_')}).forEach(function(k){try{if(JSON.parse(all[k]).u===session.u)mine.push(k.slice(2))}catch(e){}});
-+    securityRevokeSessions_(mine);
++    securityRevokeSessions_(mine,true);
      // Caller receives a fresh token; every old session is revoked.
      const next=(Utilities.getUuid()+Utilities.getUuid()).replace(/-/g,'');
      props.setProperty('S_'+next,JSON.stringify(securitySessionRecord_(session.u,false)));
-@@ -151,6 +208,10 @@
+@@ -151,6 +214,10 @@
    return result;
  }
  function doPost(e) {
@@ -150,7 +156,7 @@
    try{
      const text=(e&&e.postData&&e.postData.contents)||'{}';
      if(text.length>200000)return jsonResponse({success:false,message:'요청이 너무 큽니다.'});
-@@ -158,10 +219,11 @@
+@@ -158,10 +225,11 @@
      if(!body||Array.isArray(body)||typeof body!=='object')return jsonResponse({success:false,message:'잘못된 요청입니다.'});
      if(typeof securityEnvironmentGuard_==='function')securityEnvironmentGuard_(body);
      const action=body.action;
