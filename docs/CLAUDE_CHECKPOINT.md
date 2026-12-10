@@ -56,6 +56,12 @@
 - dev Pages 374ca639 (src 723a942): 비공개 리더 appVersion(~3s)을 병렬화 → 첫 publicFetch 시작 3.3s→0.5s, 첫 응답 ~4.7s→1.9s, 화면 0.15s. KOSPI 표시 4.8s(요청 동시 2개 순차, 4번째) = 다음 개선 후보.
 - Google News GAS 경유(사용자 승인 12/10): gas/DevNewsRss.gs + Security.gs 라우트(속성 MYINVEST_DEV_NEWS_RSS=true일 때만), relay는 appVersion developmentNewsRss:1일 때만 GAS 사용·실패 시 직접조회 1회. relay 배포 ETag 97ea8edf…(27모듈 일치). TEST GAS 적용 완료(API, v8, 배포 AKfycbwzyGEv…): 뉴스 src;desc=gas 약 3.3s·각 100건, 신원값 불변. 후속: RSS가 90KB 초과라 캐시 미적중 → gzip 캐시 검토.
 
+## 12/10 밤: 국내 테마 세부 종목 오류
+- 증상: 국내 테마 '구성종목 일부 수신 실패 · 종합 순위 미표시', 카드 '상세 구성종목 조회 중' 고정, 클릭해도 세부 종목 없음. 산업 세부 종목은 정상(창업투자 48/48 기간자료).
+- 원인: 네이버 테마 목록 263개인데 1페이지(100)만 읽고 totalCount==행수 검증 → 항상 partial.
+- 수정 f9f6c07: 2..N페이지(최대 5) 읽어 합친 뒤 검증, 페이지 누락·부족 시 미검증 유지. relay/transport 테마 목록 page 1~5만 허용. relay 배포 ETag cde80e99…(27모듈 일치), live 2·3페이지 확인(100+100+63).
+- 관찰(별도): 산업 세부 '현재가/관측'에 ISO 시각 원문 표시, 헤더 '수신 미확인'.
+
 ## 차단 / 미해결
 - C: 뉴스 502 실제 원인은 다음 실측 진단의 relay 코드로 확정 필요. 브리핑 생성 실패는 GPT 정기 실행 문제.
 - D: `ORDINARY_HOST_NOT_LINKED` 유지(계정 사용량·예산·영수증 포트 부재).
