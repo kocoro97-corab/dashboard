@@ -29,6 +29,13 @@
 - KRX Worker(06:02 UTC): 12/9 KQ11 4회차 수집·저장 성공(ic5_heads rev1). KS11 12/9도 이후 회차에서 저장(heads rev1). 12/9 KRX 완전 복구.
 - dev Pages: tools/publish_dev_pages_v2.py로 88fcf21 게시 → dev-pages 2fb5f197 (base bf07f0c9). JS 15 교체, 식별자 114, 보존 9(캘린더5·auth.js 등). Pages 빌드/전달 probe/스모크 3개 success.
 
+## 실브라우저 점검 (12/10 15:4x KST, 점검계정 claudeinspect, 비관리자)
+- 네트워크 기준선: 컨테이너→Pages/Worker 0.05~0.27s. 지연은 서버측.
+- 실측: appVersion 2.6s, login 9.4s, sessionInfo 6.7~7.0s, nhQuotes 8.5s, krxSavedClose 16.1s, publicFetch 5.7~13.2s(뉴스 502 2회), privateMorningBriefing 7.3~8.1s.
+- 브리핑: PRIVATE_BRIEFING_FORBIDDEN (stage OWNER_SESSION_OR_ENTITLEMENT) — 소유자 전용 설계. 점검계정 열람권한은 권한변경이라 미요청/미변경.
+- 리로딩: 세션·페이지 복원 OK. 브리핑 원문은 메모리 5분 캐시만 → 리로딩 시 재조회(정책상). sessionStorage 보관안 승인 대기.
+- 브라우저 시험 27종(Python PW 1.63): 25 PASS → strategy 344px@150% 13px 넘침 수정, final_integration 뉴스 배치 단언 갱신(f40636a). CI(PW 1.56)는 둘 다 PASS였음.
+
 ## 차단 / 미해결
 - C: 뉴스 502 실제 원인은 다음 실측 진단의 relay 코드로 확정 필요. 브리핑 생성 실패는 GPT 정기 실행 문제.
 - D: `ORDINARY_HOST_NOT_LINKED` 유지(계정 사용량·예산·영수증 포트 부재).
