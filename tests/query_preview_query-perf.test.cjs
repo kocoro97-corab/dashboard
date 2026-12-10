@@ -30,10 +30,12 @@ test('stock analysis reuses the same fresh daily data across modes for KR and US
   epoch:0,AbortController,synchronizeAuth(){},analyses:new Map(),pending:new Map(),themeGroups:[],root:{},valid:()=>true,
   analyzer:async symbol=>{reads.push(symbol);return {symbol,bars:Array(21).fill(1),receivedAt:Date.now()}}
  });
- const fn=section(stock,' async function analyze(sym,force=false)',' function selectStock');
+ const start=' function analyze(sym,force=false){',end=' function selectStock';
+ assert.ok(stock.includes(start)&&stock.includes(end),'stock analyzer wrapper and implementation are required');
+ const fn=section(stock,start,end);
  const calls=[];
  const analyze=vm.runInNewContext(fn+'\nanalyze',{
-  symbol:null,lastAnalysis:null,analysisController:null,AbortController,sequence:0,mode:"day",active:true,results:{replaceChildren(){}},status:{},stockLabel:x=>x,
+  symbol:null,lastAnalysis:null,analysisController:null,analysisJob:null,AbortController,sequence:0,mode:"day",active:true,results:{replaceChildren(){}},status:{},stockLabel:x=>x,
   holdingsFor:()=>({rows:[]}),renderHolding(){},display(){},root:{InvestWorkflow:{retained:flow.retained,ensure:(selection,force,opts)=>{calls.push(force);return flow.ensure(selection,force,opts)}}}
  });
  for(const s of ['005930','AAPL']){await analyze(s);await analyze(s);await analyze(s,true);}
