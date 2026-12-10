@@ -2,6 +2,19 @@
 const TH_API='https://stock.naver.com/api/domestic/market/theme/';
 // Verified public list response: {groups:[{no,name,changeRate,...}]}.
 const TH_LIST_URL='https://m.stock.naver.com/api/stocks/theme?page=1&pageSize=100';
+// Naver lists more than 100 themes (263 on 2026-12-10). The list is only verified when every
+// page is read, so pages 2..N (at most TH_LIST_MAX_PAGES) are read and joined in order.
+const TH_LIST_MAX_PAGES=5;
+const TH_LIST_PAGE_URL=n=>'https://m.stock.naver.com/api/stocks/theme?page='+n+'&pageSize=100';
+async function themeListDoc(options){
+  const first=await getJSON(TH_LIST_URL,options),total=Number(first?.totalCount);
+  if(!first||!Array.isArray(first.groups)||!Number.isInteger(total)||total<=first.groups.length||first.groups.length!==100)return first;
+  const pages=Math.ceil(total/100);
+  if(pages>TH_LIST_MAX_PAGES)return first;
+  const rest=await Promise.all(Array.from({length:pages-1},(_,i)=>getJSON(TH_LIST_PAGE_URL(i+2),options)));
+  if(rest.some((d,i)=>!Array.isArray(d?.groups)||Number(d.totalCount)!==total||(i<pages-2?d.groups.length!==100:!d.groups.length)))return first;
+  return {...first,groups:[first.groups,...rest.map(d=>d.groups)].flat(),pagesRead:pages};
+}
 const TH_CAND=12,TH_TOP=6;
 const TH_CACHE_MS=10*60*1000;   // 자동 갱신 아님: 설정 저장 등으로 곧바로 다시 불릴 때 재수신을 막는 캐시 (↻ 버튼은 THM_AT=0 으로 무시)
 let THM=[],THM_MSG='',THM_BUSY=false,THM_AT=0,THM_SCOPE=null,THM_RUN=0,THM_PREVIEW=[],THM_COMPLETE_READ=null,THM_STATUS=null,THM_RECOVERY=null;
@@ -88,7 +101,7 @@ async function fetchTopThemes({maxAge=TH_CACHE_MS,force=false,scopeKey=null}={})
     return kind==='ready'||kind==='partial';
   }
   try{
-    const doc=recovering?old.doc:await getJSON(TH_LIST_URL,{sharedPublic:true,sharedTag:'sectors'}),raw=rowsOf(doc);
+    const doc=recovering?old.doc:await themeListDoc({sharedPublic:true,sharedTag:'sectors'}),raw=rowsOf(doc);
     if(!current())return false;
     dbg('테마목록',raw[0]);
     const all=raw.map(parseTheme).filter(t=>/^\d{1,6}$/.test(String(t.no))&&t.name&&Number.isFinite(t.rate));
