@@ -63,6 +63,22 @@ function securityFindUser_(user,fresh) {
   for(let i=1;i<rows.length;i++)if(String(rows[i][0]).trim()===user)return {sheet:users.sheet,index:i+1,row:rows[i]};
   return null;
 }
+// ---- Revocation markers (phase 2 review, 2026-12-11) ----
+// A request that already read a session can write its touch after a concurrent logout or
+// password change deleted it, which would bring the revoked session back. Revokers therefore
+// write X_<token> BEFORE deleting S_<token>, and every touch reads X_<token> AFTER writing.
+// Whichever order the two requests run in, either the delete removes the touch or the touch
+// sees the marker and deletes itself. Markers are kept for the absolute session lifetime + 1h.
+function securityRevokeSessions_(tokens) {
+  const props=PropertiesService.getScriptProperties(),now=String(Date.now());
+  tokens=tokens.filter(function(t){return typeof t==='string'&&/^[a-f0-9]{64}$/i.test(t)});
+  if(!tokens.length)return;
+  tokens.forEach(function(t){props.setProperty('X_'+t,now)});
+  tokens.forEach(function(t){props.deleteProperty('S_'+t)});
+  securitySessionsChanged_();
+  try{const all=props.getProperties(),limit=Date.now()-SECURITY_MAX_SESSION_MS-3600000;
+    Object.keys(all).forEach(function(k){if(k.startsWith('X_')&&!(Number(all[k])>limit))props.deleteProperty(k)})}catch(e){}
+}
 function securityWithLock_(fn) {
   const lock=LockService.getScriptLock();lock.waitLock(20000);
   try{return fn()}finally{lock.releaseLock()}
@@ -148,7 +164,9 @@ function securitySessionCheck_(token) {
   if(s.v!==2||typeof s.u!=='string'||!Number.isFinite(s.t)||!Number.isFinite(s.c)||Date.now()-s.t>securitySessionIdleMs_(s)||Date.now()-s.c>SECURITY_MAX_SESSION_MS||s.t>Date.now()+1000){props.deleteProperty('S_'+token);return null}
   const user=securityFindUser_(s.u);
   if(!user||String(user.row[2])!=='approved'){props.deleteProperty('S_'+token);return null}
-  s.t=Date.now();props.setProperty('S_'+token,JSON.stringify(s));return s;
+  s.t=Date.now();props.setProperty('S_'+token,JSON.stringify(s));
+  if(securityTimed_('revokeCheck',function(){return props.getProperty('X_'+token)})){props.deleteProperty('S_'+token);return null}
+  return s;
 }
 function securityChangePassword_(token,current,password) {
   const session=securitySession_(token);
@@ -161,9 +179,9 @@ function securityChangePassword_(token,current,password) {
   return securityWithLock_(function(){
     if(String(found.sheet.getRange(found.index,2).getValue())!==String(found.row[1]))throw new Error('계정 정보가 변경됐습니다. 다시 로그인하세요.');
     found.sheet.getRange(found.index,2).setValue(hash);securityUsersChanged_();
-    const props=PropertiesService.getScriptProperties(),all=props.getProperties();
-    Object.keys(all).filter(function(k){return k.startsWith('S_')}).forEach(function(k){try{if(JSON.parse(all[k]).u===session.u)props.deleteProperty(k)}catch(e){}});
-    securitySessionsChanged_();
+    const props=PropertiesService.getScriptProperties(),all=props.getProperties(),mine=[];
+    Object.keys(all).filter(function(k){return k.startsWith('S_')}).forEach(function(k){try{if(JSON.parse(all[k]).u===session.u)mine.push(k.slice(2))}catch(e){}});
+    securityRevokeSessions_(mine);
     // Caller receives a fresh token; every old session is revoked.
     const next=(Utilities.getUuid()+Utilities.getUuid()).replace(/-/g,'');
     props.setProperty('S_'+next,JSON.stringify(securitySessionRecord_(session.u,false)));
@@ -201,11 +219,11 @@ function securityDoPost_(e) {
     if(!body||Array.isArray(body)||typeof body!=='object')return jsonResponse({success:false,message:'잘못된 요청입니다.'});
     if(typeof securityEnvironmentGuard_==='function')securityEnvironmentGuard_(body);
     const action=body.action;
-    if(SECURITY_REQUEST_)SECURITY_REQUEST_.action=typeof action==='string'?action.slice(0,40):'';
+    if(SECURITY_REQUEST_)SECURITY_REQUEST_.action=typeof action==='string'&&/^[A-Za-z]{1,40}$/.test(action)?action:'';
     if(action==='appVersion')return jsonResponse(Object.assign({success:true,version:'v11-nh-v2',foreignIdentityVersion:typeof createNhForeignReferenceV2_==='function'?1:0,gatewayVersion:2,storeEngine:'account-store-v2',externalAccountCatalogVersion:1,securityVersion:1,features:['nhAccounts','externalHoldings','nhExternalQuotes','changePassword','privateMorningBriefing'],readOnly:true},typeof devNewsRssEnabled_==='function'&&devNewsRssEnabled_()?{developmentNewsRss:1}:{},typeof securityEnvironmentMetadata_==='function'?securityEnvironmentMetadata_():{}));
     if(action==='login')return securityLogin_(body.user,body.pass);
     if(action==='register')return securityRegister_(body.user,body.pass);
-    if(action==='logout'){deleteSession_(body.token);securitySessionsChanged_();return jsonResponse({success:true})}
+    if(action==='logout'){securityRevokeSessions_([body.token]);deleteSession_(body.token);securitySessionsChanged_();return jsonResponse({success:true})}
     if(action==='changePassword')return securityChangePassword_(body.token,body.currentPass,body.newPass);
     const session=securitySession_(body.token);
     if(!session)return jsonResponse({success:false,message:'로그인이 필요합니다. 다시 로그인하세요.'});

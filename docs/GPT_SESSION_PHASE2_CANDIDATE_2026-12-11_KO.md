@@ -1,8 +1,9 @@
-# MY INVEST V2 — 2단계 세션 검증 경량화 후보 (GPT 검토용)
+# MY INVEST V2 — 2단계 세션 검증 경량화 후보 (GPT 검토용, 보완판)
 
 - 작성: Claude, 2026-12-11 KST
 - 후보 브랜치: `fix/claude-gas-session-phase2-20261211`
 - 기준: PR #65 `c4f3196830b7800c30ce9439d509e146b3c0589a`. 1단계 승인본 위에서 작업.
+- 1차 후보 `134267d` → 보완 후보는 이 문서를 포함한 커밋(브랜치 최신). 보완 내역은 맨 아래 **8. GPT 보완 지시 반영**.
 - 상태: **후보만 있음. TEST GAS 미적용.** GPT 검토 후 적용합니다. 운영 GAS·Worker·운영 사이트는 변경하지 않았습니다.
 
 ## 1. 원인 (TEST GAS v14 소스로 확인)
@@ -134,7 +135,7 @@ A01 시험 `tests/nh-futures-a01-diag.test.cjs` 6건은 모두 통과했습니�
 권장 방식은 **2단계 변경분만 TEST GAS 현재 Security에 이식**하는 것입니다.
 
 - 7개 변경 단위 중 6개는 그대로 적용되고, 1개(doPost의 action 기록·로그아웃 무효화 2줄)는 문맥만 달라 수동으로 맞췄습니다.
-- 이식본 sha256 앞 12자리는 `9436a6115396`입니다. 이식본과 저장소 후보의 차이는 TEST GAS에 원래 있던 차이뿐입니다.
+- (1차) 이식본 sha256 앞 12자리는 `9436a6115396`였습니다. **보완판은 8-4의 `e19e3166…`이 최종입니다.** 이식본과 저장소 후보의 차이는 TEST GAS에 원래 있던 차이뿐입니다.
 - 같은 시험을 이식본으로 돌리면 브리핑 라우트가 없어서 생기는 3건(기존과 동일)을 빼고 모두 통과합니다. 호출 횟수는 모든 요청에서 1/1/1/1입니다.
 
 적용 순서는 다음과 같습니다.
@@ -167,3 +168,130 @@ A01 시험 `tests/nh-futures-a01-diag.test.cjs` 6건은 모두 통과했습니�
 
 - 기대 효과: 요청당 `openById` 3~5회, Users 시트 읽기 1~3회, 세션 속성 쓰기 1~2회가 줄어듭니다. 실제 ms는 TEST GAS에 적용한 뒤 실측으로 확인하며, 숫자를 미리 주장하지 않습니다.
 - 줄지 않는 비용: GAS 기동 시간, 남은 1회의 세션 확인(속성 조회와 쓰기), 업무 처리 시간입니다.
+
+## 8. GPT 보완 지시 반영 (12/11)
+
+### 8-1. 원격 CI 실패 원인과 수정
+
+- 원인: CI는 `fetch-depth: 1`로 해당 커밋 1개만 받아옵니다. 그래서 시험이 `git show c4f3196:...`로 기준 소스를 읽지 못했습니다(실행 48643368240).
+- 수정: 기준 소스를 시험용 고정 사본으로 저장소에 넣고, 시험이 매번 해시를 확인하게 했습니다. git 기록이 없어도 같은 시험이 돌아갑니다.
+
+| 고정 사본 | sha256 | git blob |
+|---|---|---|
+| `tests/fixtures/session-phase2/base-c4f3196-Security.gs.txt` | `47f37bb55263e3b1554047290b0c58e1c49969aace79f607ad5e5cfb20cc8dd1` | `ae069753acc149d6d8d661c65cd9468894c78fbd` (= c4f3196 트리) |
+| `tests/fixtures/session-phase2/base-c4f3196-StagingBridge.gs.txt` | `1cb242342f0b4c616e6052a9b241df87386c093ef3789e0cca2d1b9dfd7cd01e` | `33d423f6b2293f01f239ba68044bf7940dd84f3c` (= c4f3196 트리) |
+| `tests/fixtures/session-phase2/test-gas-v14-Security.gs.txt` | `a9ab5c96d66b702aa6a2a39dd933cd9d30f68871bee3d8392eef7274033931f9` | TEST GAS v8~v14 백업 7개와 일치 |
+
+- 기존 시험은 삭제·완화·건너뛰기 없이 그대로 둡니다. 1차 후보 시험 13건은 저장소 후보와 TEST 이식본 양쪽에 대해 확대했습니다.
+
+### 8-2. 계측 보안
+
+- action 기록 제한:
+  - Security에서는 `^[A-Za-z]{1,40}$` 형식이 아닌 값을 빈 문자열로 바꿉니다.
+  - StagingBridge의 기록기는 허용 업무명 15개(`STAGING_PERF_ACTIONS`)만 저장하고, 나머지는 `other`로 기록합니다.
+  - 시험: `nhAccountsX<script>`, 32자 임의 문자열, 배열 action은 모두 `other`로 기록되고, 표본에는 숫자만 들어갑니다.
+- 계측 자체 비용:
+  - 요청마다 기록기의 캐시 읽기 ms를 표본 10번 칸에 남깁니다.
+  - 쓰기 비용은 같은 요청 안에서 자기 자신을 기록할 수 없어서, 편집기 함수 `stagingPerfCacheCost()`로 따로 잽니다. 최대 크기(60표본) 자료로 쓰기·읽기를 10회씩 해서 p50/p95를 냅니다.
+  - 요청 전체 시간(`totalMs`)에는 기록기 시간이 들어가지 않습니다.
+
+### 8-3. 로그아웃·비밀번호 변경 동시 진행 경합 — 확인됨, 수정함
+
+- **기존 소스(c4f3196, TEST v14)에 이미 있던 결함입니다.**
+  - 요청 A가 세션을 읽은 뒤 접속시각을 쓰기 전에 로그아웃이 세션을 지우면, A의 쓰기가 세션을 되살립니다. 되살아난 토큰은 다음 요청에서도 통과합니다.
+  - 비밀번호 변경도 같습니다.
+  - 시험 `baseline race confirmed`로 두 기준 소스 모두에서 재현됩니다.
+  - 2단계는 이 쓰기를 요청당 2~3회에서 1회로 줄였지만, 그것만으로는 경합이 사라지지 않습니다.
+- **수정: 폐기 표식(`X_<token>`) 방식**
+  - 폐기하는 쪽(로그아웃, 비밀번호 변경)은 `X_`를 먼저 쓰고, 그다음 `S_`를 지웁니다.
+  - 접속시각을 쓰는 쪽은 `S_`를 쓴 **다음에** `X_`를 읽습니다. 표식이 있으면 자기가 쓴 `S_`를 지우고 요청을 거부합니다.
+  - 두 요청이 어떤 순서로 실행돼도 폐기된 세션은 남지 않습니다. 삭제가 나중이면 삭제가 이기고, 접속시각 쓰기가 나중이면 표식을 보고 스스로 지웁니다.
+  - 스크립트 잠금은 쓰지 않았습니다. 같은 잠금을 NH 토큰 발급(외부 HTTP)과 외부보유 저장이 쓰기 때문에, 요청마다 잠그면 그 뒤에 줄을 서게 됩니다.
+  - 비용: 정상 요청마다 속성 읽기 1회가 늘어납니다(`revokeCheck`, 계측에 포함). 로그아웃과 비밀번호 변경 때는 오래된 표식을 정리하느라 `getProperties` 1회가 늘어납니다.
+  - 표식에는 폐기 시각만 들어갑니다(새 인증정보 아님). 세션 최대 수명 8시간 + 1시간이 지나면 정리합니다. 그 뒤에는 되살아난 세션이 있어도 절대 만료로 거부됩니다.
+  - 시험 결과:
+    - 읽기와 쓰기 사이에 로그아웃이 끼면 진행 중이던 요청도 거부되고 세션이 다시 저장되지 않습니다.
+    - 비밀번호 변경이 끼어도 같습니다. 새 토큰만 유효합니다.
+    - 반대 순서도 확인했고, 표식 정리도 확인했습니다.
+- 요청 간 인증 캐시는 계속 비활성입니다.
+
+### 8-4. TEST GAS 이식본
+
+- 생성: `tools/port_security_phase2_to_test_gas.py`
+  - 기준(c4f3196)과 후보 사이의 줄 단위 변경 13곳을 v14 원본에 적용합니다.
+  - 각 변경 위치는 v14에서 정확히 한 곳이어야 하고, 아니면 중단합니다.
+- 결과 파일: `tests/staging/Security.test-gas-v14-phase2.gs`
+  - sha256 `e19e31668cb11379bdefc60d9e392701ec87474aaec0bbef37b77187b86cd94a`
+- v14 대비 정확한 변경내역은 `docs/phase2/test-gas-v14-Security-to-candidate.diff`에 있습니다(추가·삭제 90줄).
+- 다음 내용은 `tests/test_phase2_test_gas_port.py`가 CI에서 확인합니다.
+  - 도구를 다시 돌리면 결과가 커밋된 파일과 바이트 단위로 같습니다.
+  - v14→이식본 변경 줄 집합이 c4f3196→저장소 후보 변경 줄 집합과 같습니다.
+  - 이식본과 저장소 후보의 차이는 v14와 c4f3196의 원래 차이와 같습니다.
+
+**TEST GAS에 올릴 3개 파일**(나머지 11개는 v14 그대로):
+
+| 파일 | v14 sha256 | 적용본 sha256 |
+|---|---|---|
+| Security | `a9ab5c96…3931f9` | `e19e3166…6cd94a` (이식본) |
+| StagingBridge | `38ab9309…f44932` (= c4f3196 + TEST 값 치환, 일치 확인) | `f7a561e3…c9408bf` (= 저장소 후보 + 같은 치환. 치환값에 스크립트 ID가 있어 작업공간에만 보관) |
+| Nhplug | `0cc9bda6…67a33c2` (= c4f3196) | `9a36c7a7…ffff35e6` |
+
+저장소 후보 전체 sha256:
+- `gas/Security.gs` `48d43ea25029313038f35cfbcd1642e22bd1fe4cffaf32a936766e9bbad96d16`
+- `gas/Nhplug.gs` `9a36c7a789b373568b08dd9c3d2702186ce364ef34d387da682eeab9ffff35e6`
+- `tests/staging/StagingBridge.gs` `2c7bfc13306aaff58dc841810dca4910c3ba9268c8b6c422abd41c0c2aa9fbe5`
+
+### 8-5. 비공개 브리핑의 실제 인증·조회 경로 (확인 결과)
+
+- 개발 relay와 미리보기 Worker의 appVersion 응답을 비교했습니다. 둘 다 같은 TEST GAS(scriptHash `fde9034a15ab…`, sheetHash `f64eee5cc71f…`, revision `052d6ada…`)에 연결돼 있습니다.
+- 미리보기 Worker(`gas-login-owner-v1`, dedicated)는 `privateMorningBriefing`을 **GAS로 보내지 않습니다.**
+  1. Worker가 GAS에 `sessionInfo`를 요청합니다.
+  2. 다음 조건을 모두 확인합니다.
+     - `success:true`, `isAdmin:true`, `mustChangePassword:false`
+     - `canReadPrivateBriefing !== false`
+     - Worker의 Durable Object에 저장된 소유자 로그인 바인딩
+  3. 조건을 만족하면 Worker가 서비스계정으로 원문 보관소를 직접 읽습니다.
+  - 점검계정은 별도의 inspector 바인딩 조건을 따릅니다.
+- 따라서 TEST GAS에서 브리핑 권한을 정하는 것은 `sessionInfo`의 `isAdmin`(→ `verifyAdmin`)입니다.
+  - v14 sessionInfo에는 `canReadPrivateBriefing` 필드가 없어서 Worker는 그 조건을 통과로 봅니다. 이 동작은 v14와 이식본이 같습니다.
+- 이식본 시험 결과:
+  - 관리자 권한을 해제하면 바로 다음 sessionInfo가 `isAdmin:false`를 돌려줘 브리핑이 거부되고, 권한을 복구하면 즉시 `true`가 됩니다.
+  - sessionInfo 응답 필드 구성은 v14와 같습니다.
+
+### 8-6. 기존 시험 3건 제외의 영향 범위
+
+1차 보고에서 이식본에 대해 제외했던 3건은 GAS에 `privateMorningBriefing` 라우트가 있다고 가정한 시험이었습니다.
+- 소유자 응답 성공
+- 비소유자 `FORBIDDEN`
+- sessionInfo `canReadPrivateBriefing`
+
+TEST v14에는 이 라우트와 필드가 없고, GAS에 브리핑 요청이 오면 원래부터 `STAGING_UNSUPPORTED`를 돌려줍니다. 위 8-5처럼 실제 개발 경로는 이 라우트를 쓰지 않습니다.
+
+이번 보완에서는 이 3건을 다음 시험으로 바꿔 넣었습니다.
+- (a) 이식본의 브리핑 요청 응답이 v14와 완전히 같음(소유자·비소유자 모두)
+- (b) sessionInfo 필드 구성이 v14와 같음
+- (c) 관리자 권한 변경이 sessionInfo에 즉시 반영됨
+
+라우트가 있는 저장소 후보에 대해서는 원래 시험(소유자 전용, 관리자 해제 즉시 거부)을 그대로 유지합니다.
+
+### 8-7. 검증 결과 구분
+
+요청 1건당 호출 횟수: 세션 확인 / Users 읽기 / 시트 열기 / 세션 쓰기 / 폐기표식 읽기
+
+| 요청 | 저장소 후보 (c4f3196 → 후보) | TEST 이식본 (v14 → 이식본) |
+|---|---|---|
+| nhQuotes | 2/2/4/2/0 → 1/1/1/1/1 | 2/2/4/2/0 → 1/1/1/1/1 |
+| sessionInfo | 2/3/4/2/0 → 1/1/1/1/1 | 2/3/4/2/0 → 1/1/1/1/1 |
+| nhAccounts | 3/4/6/3/0 → 1/1/1/1/1 | 3/4/6/3/0 → 1/1/1/1/1 |
+| externalHoldings | 2/2/3/2/0 → 1/1/1/1/1 | 2/2/3/2/0 → 1/1/1/1/1 |
+| devNewsRss | 1/1/2/1/0 → 1/1/1/1/1 | 1/1/2/1/0 → 1/1/1/1/1 |
+| privateMorningBriefing | 2/3/4/2/0 → 1/1/1/1/1 (성공) | 1/1/3/1/0 → 1/1/1/1/1 (`STAGING_UNSUPPORTED`, v14와 동일) |
+
+- `tests/session-scope-phase2.test.cjs`: 36건 통과. 공통 시험 15종 × 2변형, 기준 해시, 저장소 전용 브리핑, 이식본 전용 브리핑 동등성, 기록기 2건, 기준 경합 재현이 들어 있습니다.
+- `tests/test_phase2_test_gas_port.py`: 4건 통과.
+- `tests/nh-futures-a01-diag.test.cjs`: 6건 통과.
+- 전체: Node 2729건 통과, Python unittest 전체 OK, JS/GS 구문 OK.
+- 원격 CI 결과는 아래 8-8에 적습니다.
+- 모두 합성 시험입니다. 실제 GAS 실측(응답시간 중앙값·P95, `stagingPerfStats`, `stagingPerfCacheCost`, `nhFutDiag`)은 GPT 최종 승인 후 TEST GAS에 적용한 다음 진행합니다.
+
+### 8-8. 원격 CI

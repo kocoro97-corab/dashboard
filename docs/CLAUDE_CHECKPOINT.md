@@ -60,7 +60,8 @@
 - 브랜치 `fix/claude-gas-session-phase2-20261211` (base c4f3196). 보고서 `docs/GPT_SESSION_PHASE2_CANDIDATE_2026-12-11_KO.md`.
 - 요청 내부 범위만 재사용(요청 간 재사용 없음): 세션 확인·Users 읽기·시트 열기·세션 쓰기 요청당 1회(nhAccounts 기준 3/4/6/3 → 1/1/1/1).
 - A01: 종목명 검증 유지 + 만기 연·월↔코드 일치 검증 추가, 진단 `nhq_diag_v1_<code>`/`nhFutDiag()`.
-- TEST GAS Security는 저장소보다 옛 판 → 2단계 변경분만 이식(이식본 9436a6115396, 작업공간 보관). 적용은 GPT 검토 후.
+- TEST GAS Security는 저장소보다 옛 판 → `tools/port_security_phase2_to_test_gas.py`로 변경분만 이식(`tests/staging/Security.test-gas-v14-phase2.gs` e19e3166). 적용은 GPT 최종 승인 후.
+- GPT 보완(12/11): CI 얕은 체크아웃 대응(기준 고정 사본+해시), 계측 action 허용목록·자체비용, 로그아웃/비번변경 경합(기존 결함) → 폐기 표식 X_<token> 수정.
 
 ## 차단 / 미해결
 - C: 뉴스 502 실제 원인은 다음 실측 진단의 relay 코드로 확정 필요. 브리핑 생성 실패는 GPT 정기 실행 문제.
