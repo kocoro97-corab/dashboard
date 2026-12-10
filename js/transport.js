@@ -252,25 +252,45 @@
     const accountRead=options.sessionAccountRead===true,accountGeneration=accountEpoch,investmentRevision=c.investmentReadRevision;
     const current=()=>(options.sharedTag!==marketTag||marketPage()!==null&&root.document?.hidden!==true)&&(options.sharedTag!==dailyTag||dailyVisible())&&(accountRead?accountGeneration===accountEpoch&&accountSession(c):sharedPublic||sharedSaved?sharedGeneration===sharedEpoch:generation===epoch&&route===root.location?.hash)&&c===root.MYINVEST_TRANSPORT_CONFIG&&c.endpoint===primaryEndpoint&&c.mode==='relay'&&c.devAccessCode===access&&(!investmentAction(data.action)||investmentReadAllowed(c)&&c.investmentReadRevision===investmentRevision)&&(!savedRead||savedReadAllowed(c))&&(!sharedSaved||root.document?.hidden!==true)&&!options.signal?.aborted&&(token==null||token===(typeof LS==='function'?LS('invest_session_token'):null));
     const diagnosticFamily=({publicFetch:'public',nhQuotes:'nh',krxSavedClose:'krx',privateMorningBriefing:'briefing'})[data.action];
+    const observeBriefing=c.devSession===true&&data.action==='privateMorningBriefing'&&typeof token==='string';
+    const reportBriefing=input=>{
+      if(!observeBriefing||!current())return;
+      try{root.DevelopmentDiagnostics?.briefingRead?.({mode:data.mode,...input});}catch{}
+    };
+
     const send=()=>{
       if(options.sharedTag===dailyTag&&(!current()||!options[dailyConsumerKey]?.()))throw abortError();
-      let observedHttp=null, readingBody=false;
+      let observedHttp=null, readingBody=false, observedBody=null;
       const controller=queued&&typeof root.AbortController==='function'?new root.AbortController():null;
       const timer=controller&&root.setTimeout?root.setTimeout(()=>controller.abort(),35000):null;
       return root.fetch(endpoint,{method:'POST',headers,body:JSON.stringify(data),credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:savedRead?'no-referrer':'strict-origin-when-cross-origin',signal:queued?controller?.signal:options.signal}).then(async response=>{
       observedHttp=response.status;metric?.headers?.(observedHttp);
       if(queued&&typeof response.arrayBuffer==='function'&&typeof response.clone==='function'){
-        readingBody=true;await response.clone().arrayBuffer();readingBody=false;
+        readingBody=true;const bytes=await response.clone().arrayBuffer();readingBody=false;if(observeBriefing)observedBody=bytes;
       }
       if(queued&&[429,503].includes(response.status)&&typeof response.clone==='function'){
         try{noteBusyResponse(response,await response.clone().json())}catch{}
       }
       if(queued&&!current())throw failure('SESSION_CHANGED');
+      if(observeBriefing&&current())try{
+        const media=response.headers?.get?.('content-type')?.split(';')[0].trim().toLowerCase();
+        if(media&&media!=='application/json')reportBriefing({http:observedHttp,response:'NON_JSON'});
+        else if(media==='application/json'&&observedBody&&observedBody.byteLength<=2097152&&typeof root.TextDecoder==='function'){
+          let evidence;try{evidence=JSON.parse(new root.TextDecoder('utf-8',{fatal:true}).decode(observedBody));}catch{}
+          if(!evidence||Array.isArray(evidence)||typeof evidence.success!=='boolean')reportBriefing({http:observedHttp,response:'UNOBSERVED'});
+          else reportBriefing({http:observedHttp,response:'JSON',success:evidence.success,code:evidence.code,layer:evidence.layer,
+            archiveStage:evidence.archiveDiagnostic?.stage,archiveHttp:evidence.archiveDiagnostic?.http});
+        }else reportBriefing({http:observedHttp,response:'UNOBSERVED'});
+      }catch{}
+
       if(root.ReadStatus&&['nhAccounts','nhQuotes','nhExternalQuotes','externalHoldings','externalHistory','externalAccounts'].includes(data.action))root.ReadStatus.observeResponse(response,data.action,()=>!queued||current());
       if(c.persistentRelay===true&&['saveExternalHoldings','restoreExternalHoldings','saveExternalAccounts'].includes(data.action)){let result;try{result=await response.clone().json()}catch{throw failure('RELAY_WRITE_OUTCOME_UNKNOWN')}if(!result||typeof result.success!=='boolean')throw failure('RELAY_WRITE_OUTCOME_UNKNOWN')}
       return response;
     }).catch(error=>{
       // Observe the browser's boundary only; no inference about the upstream.
+      if(observedHttp===null||readingBody)reportBriefing({http:observedHttp,transport:observedHttp===null?
+        'NO_EXPOSED_RESPONSE':'BODY_INTERRUPTED'});
+
       if(c.devSession===true&&queued&&diagnosticFamily&&current()&&
          (observedHttp===null||readingBody)&&!['SESSION_CHANGED','READ_CANCELLED'].includes(error?.code)){
         try{root.DevelopmentDiagnostics?.note?.({source:'transport',layer:'browser',

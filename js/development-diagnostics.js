@@ -9,12 +9,35 @@ const pageName=value=>Object.hasOwn(PAGES,value)?value:'shared';
 const code=value=>CODES.has(value)?value:'UNCLASSIFIED_DIAGNOSTIC';
 const TRANSPORT_STAGE=/^(public|nh|krx|briefing)\/relay-(no-response|body-interrupted)$/;
 const http=value=>Number.isInteger(value)&&value>=100&&value<=599?value:null;
+const BRIEFING_AUTH=new Set(['AUTH_REQUIRED','PRIVATE_BRIEFING_AUTH_REQUIRED','PRIVATE_BRIEFING_FORBIDDEN','PRIVATE_BRIEFING_SESSION_CHANGED']);
+const BRIEFING_GAS=new Set(['RELAY_GAS_ACCESS_REQUIRED','RELAY_UPSTREAM_HTTP','RELAY_NON_JSON','RELAY_RESPONSE_INVALID','RELAY_TARGET_MISMATCH','RELAY_UPSTREAM_NETWORK','RELAY_REDIRECT_DENIED']);
+const BRIEFING_RELAY=new Set(['DEV_PAGE_REQUIRED','RELAY_ORIGIN_DENIED','RELAY_SCOPE_BLOCKED','RELAY_BAD_REQUEST','RELAY_CONTENT_TYPE','RELAY_RATE_LIMIT','RELAY_BUSY','RELAY_CONFIG_INVALID','RELAY_BAD_RESPONSE','RELAY_RESPONSE_TOO_LARGE']);
+const BRIEFING_ARCHIVE=new Set(['PRIVATE_BRIEFING_NOT_FOUND','PRIVATE_BRIEFING_ARCHIVE_UNAVAILABLE','PRIVATE_BRIEFING_READ_FAILED','PRIVATE_BRIEFING_NOT_CONFIGURED','PRIVATE_BRIEFING_DUPLICATE_DATE','PRIVATE_BRIEFING_ARCHIVE_CHANGED','PRIVATE_BRIEFING_INTEGRITY_FAILED','PRIVATE_BRIEFING_DUPLICATE_ID','PRIVATE_BRIEFING_ARCHIVE_LIMIT','PRIVATE_BRIEFING_TOO_LARGE']);
+const SHEETS_STAGES=new Set(['SHEETS_INDEX','SHEETS_BODY','SHEET_DRIVE_METADATA']);
+const ARCHIVE_STAGES=new Set(['TOKEN','KEY_IMPORT','TOKEN_SIGN','TOKEN_REQUEST','TOKEN_RESPONSE','LIST','MEDIA']);
+function cleanBriefing(input){
+ const status=http(input?.http),body=['JSON','NON_JSON','UNOBSERVED'].includes(input?.response)?input.response:'UNOBSERVED';
+ const json=body==='JSON',failure=json&&input?.success===false;
+ const candidate=failure?input?.code:null,reportedStage=failure&&BRIEFING_ARCHIVE.has(candidate)&&['gas','storage'].includes(input?.layer)?input?.archiveStage:null;
+ const archiveStage=(SHEETS_STAGES.has(reportedStage)||ARCHIVE_STAGES.has(reportedStage))?reportedStage:null;
+ const layer=failure&&['relay','gas','storage'].includes(input?.layer)?input.layer:null;
+ const auth=BRIEFING_AUTH.has(candidate)&&(layer==='gas'||layer==='relay'),gas=BRIEFING_GAS.has(candidate)&&layer==='relay';
+ const relay=BRIEFING_RELAY.has(candidate)&&layer==='relay',archive=BRIEFING_ARCHIVE.has(candidate);
+ const stage=input?.transport==='NO_EXPOSED_RESPONSE'&&status===null?'BROWSER_BOUNDARY_UNCONFIRMED':
+   input?.transport==='BODY_INTERRUPTED'?'RESPONSE_BODY_INTERRUPTED':
+   status===403&&body==='NON_JSON'?'HTTP_403_NON_JSON_LAYER_UNCONFIRMED':
+   auth?'OWNER_SESSION_OR_ENTITLEMENT':gas?'GAS_GATEWAY_REPORTED':relay?'WORKER_RELAY_REPORTED':
+   SHEETS_STAGES.has(archiveStage)?'SHEETS_REPORTED':archiveStage?'ARCHIVE_REPORTED':
+   archive?'ARCHIVE_STAGE_UNCONFIRMED':json&&input?.success===true&&status===200?'OWNER_READ_RESPONSE_OK':'READ_LAYER_UNCONFIRMED';
+ return {operation:['latest','date','list','id'].includes(input?.mode)?input.mode:'other',stage,http:status,response:body,
+  code:auth||gas||relay||archive?candidate:null,archiveStage,archiveHttp:archiveStage?http(input?.archiveHttp):null};
+}
 function create({token=()=>null,currentPage=()=>null,now=Date.now,emit=()=>{}}={}){
- let scope=null,everBound=false;const issues=new Map(),checks=new Map(),pages=new Map(),boot=[];
+ let scope=null,everBound=false;const issues=new Map(),checks=new Map(),pages=new Map(),boot=[],briefingReads=[];
  const readToken=()=>{try{const value=token();return typeof value==='string'&&value?value:null}catch{return null}};
  const origin=()=>{try{return pageName(currentPage())}catch{return 'shared'}};
  const change=()=>{try{emit()}catch{}};
- function reset(){issues.clear();checks.clear();pages.clear()}
+ function reset(){issues.clear();checks.clear();pages.clear();briefingReads.length=0}
  function sync(){const next=readToken();if(next!==scope){reset();scope=next;if(next&&!everBound){for(const row of boot)issues.set('runtime|shared|'+row.code,row);boot.length=0}if(next)everBound=true;else boot.length=0}return !!scope}
  function stamp(value){const n=typeof value==='string'?Date.parse(value):value;return Number.isSafeInteger(n)&&n>0&&n<=now()?n:now()}
  function clean(input={}){if(!input||typeof input!=='object')input={};return {page:pageName(input.page||origin()),code:code(input.code),http:http(input.http),layer:['browser','relay','gas','nh','storage'].includes(input.layer)?input.layer:'unknown',source:['read','runtime','route','analysis','quality','message','transport'].includes(input.source)?input.source:'runtime',context:input.source==='transport'&&typeof input.context==='string'&&TRANSPORT_STAGE.test(input.context)?input.context:typeof input.context==='string'&&/^(KR|US)\/(theme|industry)\/(1d|5d|20d|60d)$/.test(input.context)?input.context:null,at:stamp(input.at),count:Number.isInteger(input.count)&&input.count>0&&input.count<=1000?input.count:1,status:'FAIL',active:true}}
@@ -26,8 +49,9 @@ function create({token=()=>null,currentPage=()=>null,now=Date.now,emit=()=>{}}={
  function pageResult(page,status){if(!sync()||!Object.hasOwn(PAGES,page)||page==='shared')return;const state=['mounted','ready','error'].includes(status)?status:'mounted';pages.set(page,{page,status:state,at:now()});if(state==='error')note({page,source:'route',code:'PAGE_RENDER_FAILED'});else if(state==='ready')for(const [key,row] of issues)if(row.source==='route'&&row.page===page)issues.set(key,{...row,active:false,status:'RECOVERED',resolvedAt:now()});change()}
  function verification(id,input){if(!sync()||!Object.hasOwn(CHECKS,id))return;let invalid=false;let status=['PASS','PARTIAL','FAIL','NOT_RUN','RUNNING','BLOCKED','CANCELLED'].includes(input?.status)?input.status:'FAIL';if(['PASS','PARTIAL'].includes(status)&&!(id==='aapl5m'&&input?.mode==='BROWSER_OBSERVED_AAPL_5M_REFERENCE'&&input?.serverCapabilityObserved===true&&input?.code==='REFERENCE_VALIDATED'&&Number.isInteger(input?.bars)&&input.bars>=2&&input.bars<=1000)){status='FAIL';invalid=true}if(status==='NOT_RUN'&&input?.code==='RELAY_CAPABILITY_REQUIRED')status='BLOCKED';const row={id,status,phase:['CAPABILITY','PUBLIC_READ','VALIDATION'].includes(input?.phase)?input.phase:'CAPABILITY',code:invalid?'LOCAL_EVIDENCE_INVALID':code(input?.code),http:http(input?.http),at:stamp(input?.checkedAt),basis:'BROWSER_OBSERVED_ONLY',independentTransportVerification:false,realTimeVerified:false};if(Number.isInteger(input?.bars)&&input.bars>=2&&input.bars<=1000)row.bars=input.bars;checks.set(id,row);change()}
  function quality(page,values,context={}){if(!sync())return;const group=['KR','US'].includes(context.market)&&['theme','industry'].includes(context.category)&&['1d','5d','20d','60d'].includes(context.period)?[context.market,context.category,context.period].join('/'):null;const grouped=new Map();for(const value of Array.isArray(values)?values.slice(0,1000):[]){const c=code(value?.reason);grouped.set(c,(grouped.get(c)||0)+1)}for(const [key,row] of issues)if(row.source==='quality'&&row.page===pageName(page)&&row.context===group&&!grouped.has(row.code))issues.set(key,{...row,status:'RECOVERED',active:false,resolvedAt:now()});for(const [c,count] of grouped)note({page,source:'quality',context:group,code:c,count});change()}
- function snapshot(){const authenticated=sync();return {schemaVersion:1,scope:'CURRENT_LOGIN_SESSION',authenticated,coverage:'OBSERVED_EVENTS_ONLY_UNVISITED_ARE_NOT_TESTED',limit:100,pages:authenticated?Object.keys(PAGES).filter(p=>p!=='shared').map(page=>({page,label:PAGES[page],status:pages.get(page)?.status||'NOT_VISITED',at:pages.get(page)?.at||null})):[],checks:authenticated?Object.keys(CHECKS).map(id=>({id,label:CHECKS[id],collectorConnected:CONNECTED_CHECKS.has(id),...(checks.get(id)||{status:CONNECTED_CHECKS.has(id)?'NOT_RUN':'NOT_CONNECTED',at:null})})):[],issues:authenticated?[...issues.values()].map(row=>({...row})):[],credentialsIncluded:false,accountDataIncluded:false}}
- return Object.freeze({note,runtime,readIssue,syncReads,pageResult,verification,quality,snapshot,synchronize:sync,clear(){reset();boot.length=0;scope=readToken();change()}});
+ function briefingRead(input){if(!sync())return;briefingReads.push({...cleanBriefing(input),at:stamp()});if(briefingReads.length>8)briefingReads.shift();change()}
+ function snapshot(){const authenticated=sync();return {schemaVersion:1,scope:'CURRENT_LOGIN_SESSION',authenticated,coverage:'OBSERVED_EVENTS_ONLY_UNVISITED_ARE_NOT_TESTED',limit:100,pages:authenticated?Object.keys(PAGES).filter(p=>p!=='shared').map(page=>({page,label:PAGES[page],status:pages.get(page)?.status||'NOT_VISITED',at:pages.get(page)?.at||null})):[],checks:authenticated?Object.keys(CHECKS).map(id=>({id,label:CHECKS[id],collectorConnected:CONNECTED_CHECKS.has(id),...(checks.get(id)||{status:CONNECTED_CHECKS.has(id)?'NOT_RUN':'NOT_CONNECTED',at:null})})):[],issues:authenticated?[...issues.values()].map(row=>({...row})):[],...(authenticated&&briefingReads.length?{privateBriefingReads:briefingReads.map(row=>({...row}))}:{}),credentialsIncluded:false,accountDataIncluded:false}}
+ return Object.freeze({note,runtime,readIssue,syncReads,pageResult,verification,quality,briefingRead,snapshot,synchronize:sync,clear(){reset();boot.length=0;scope=readToken();change()}});
 }
 const api=Object.freeze({create,PAGES,CHECKS});
 if(typeof module==='object'&&module.exports){module.exports=api;return}
