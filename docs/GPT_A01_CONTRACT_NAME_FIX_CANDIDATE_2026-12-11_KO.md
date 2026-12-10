@@ -45,3 +45,9 @@
 - 적용 후 `nhQuotes` A01 요청이 성공하는지, `nhFutDiag`에서 `nameOk:true`가 나오는지 확인합니다.
 - A06 회귀도 함께 확인합니다.
 - 복구: v15로 되돌립니다.
+
+## 원격 CI 결과
+
+- 후보 커밋 `9388cef6e832b4c8fab45f90de6184a8c8722bac`, push CI run `48663438765`: **성공**
+- 통과 단계: 후보 체크아웃 확인, Node 회귀·GAS 문법, Python 회귀, 합성 브라우저 회귀
+- TEST GAS 미적용. GPT 승인 후 Nhplug 1개만 v16으로 적용 예정.
