@@ -197,3 +197,27 @@ test('clicking a Korean theme constituent in the sectors page opens the selected
  assert.match(texts(stocks.container),/종합 판단/);
  stocks.instance.unmount();
 });
+
+test('technical position presents existing price references and does not run new indicator calculations',async()=>{
+ const x=environment();
+ const project=x.root.MYInvestStockTechnicalPositionV1.project;
+ const metrics={last:120,ma5:100,ma20:120,ma60:null,high20:110,low20:80};
+ const p=project(metrics,'USD');
+ assert.ok(Math.abs(p.rows[0].distance-20)<1e-10);
+ assert.equal(p.rows[1].distance,0);assert.equal(p.rows[2].distance,null);
+ assert.equal(p.rangeStatus,'직전 범위 위');
+ assert.equal(project({...metrics,last:70},'USD').rangeStatus,'직전 범위 아래');
+ assert.equal(project({...metrics,last:90},'USD').rangeStatus,'직전 범위 안');
+ assert.equal(project({...metrics,high20:80},'USD').rangePosition,null);
+ assert.equal(project({...metrics,last:0},'KRW'),null);
+ assert.equal(project(metrics,'UNKNOWN'),null);
+ assert.equal(project({last:120},'USD'),null);
+ x.root.MYInvestStockSelection.open('SERV',{name:'Serve Robotics',mode:'swing'});
+ const stock=x.mount('stocks');await flush();
+ const panel=desc(stock.container).find(n=>n.dataset.module==='stock-technical-position-v1');
+ assert.ok(panel);assert.match(texts(panel),/종가의 기술적 위치/);
+ assert.match(texts(panel),/직전 20봉 고점/);assert.match(texts(panel),/실시간 진입 신호가 아닙니다/);
+ assert.equal(x.root.MYInvestPublicTechnicalIndicatorsV1.stats().calls,9);
+ x.root.InvestWorkflow.clear();assert.ok(!desc(stock.container).some(n=>n.dataset.module==='stock-technical-position-v1'));
+ stock.instance.unmount();
+});
