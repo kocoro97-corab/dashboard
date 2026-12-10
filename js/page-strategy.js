@@ -286,7 +286,11 @@ function create(){
   const release=root.MYInvestForegroundRead?.()||(()=>{});
   let outcome='failed';
   try{
-   const work=root.InvestWorkflow.ensure(selection,force,{signal:controller.signal});
+   const work=root.InvestWorkflow.ensure(selection,force,{signal:controller.signal,onPrior:saved=>{
+    if(!visible()||existingValid)return;
+    conditional.replaceChildren(waiting,make('p','저장된 완료 일봉 참고 · '+saved.day+' · 종가 '+fmt(saved.last)+' '+saved.currency+
+     ' · 공식 마감 확정자료 아님 · 현재 전략 조건값으로 사용하지 않음','str4-resume-prior'));
+   }});
    oldController?.abort();
    const data=await work;
    if(!visible())return;
