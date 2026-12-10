@@ -23,6 +23,40 @@ function legacyCalculate(bars){
  const change=prior>0?(last/prior-1)*100:null;
  return {last,change,ma5,ma20,ma60,rsi,high20,low20,volumeRatio,trend:ma20===null?'추세 판단 대기':last>ma20&&ma5>ma20?'상승 추세 관찰':last<ma20&&ma5<ma20?'하락 추세 관찰':'혼조 · 방향 확인 필요'};
 }
+// Presentation only: compare the observed close with already calculated reference prices.
+function technicalPosition(metrics,currency){
+ if(!['KRW','USD'].includes(currency)||!Number.isFinite(metrics?.last)||metrics.last<=0)return null;
+ const last=metrics.last,rows=[['MA5',metrics.ma5],['MA20',metrics.ma20],['MA60',metrics.ma60],['직전 20봉 고점',metrics.high20],['직전 20봉 저점',metrics.low20]].map(([label,price])=>{
+  const distance=Number.isFinite(price)&&price>0?(last/price-1)*100:null;
+  return {label,price:distance!==null&&Number.isFinite(distance)?price:null,distance:Number.isFinite(distance)?distance:null};
+ });
+ if(!rows.some(row=>row.distance!==null))return null;
+ const low=metrics.low20,high=metrics.high20,range=Number.isFinite(low)&&Number.isFinite(high)&&low>0&&high>low;
+ const raw=range?(last-low)/(high-low)*100:null;
+ return {last,currency,rows,rangePosition:Number.isFinite(raw)?raw:null,
+  rangeStatus:!Number.isFinite(raw)?null:raw<0?'직전 범위 아래':raw>100?'직전 범위 위':'직전 범위 안'};
+}
+function positionPanel(metrics,currency,observedAt,stale){
+ const p=technicalPosition(metrics,currency);if(!p||!Number.isFinite(observedAt)||observedAt<=0)return null;
+ const panel=el('section',undefined,'sva-card sva-position');panel.dataset.module='stock-technical-position-v1';
+ panel.append(el('h3','종가의 기술적 위치'),el('p','관측 종가 '+p.last.toLocaleString('ko-KR',{maximumSignificantDigits:16})+' '+currency+' · '+new Date(observedAt).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+' KST'+(stale?' · 오래된 관측, 현재 판단에 사용하지 마세요.':''),'sva-muted'));
+ const table=el('table',undefined,'sva-position-table'),thead=el('thead'),tr=el('tr');
+ for(const title of ['기준','기준가격','기준 대비 종가']){const th=el('th',title);th.setAttribute('scope','col');tr.append(th)}
+ thead.append(tr);table.append(thead);const body=el('tbody');
+ for(const r of p.rows){const row=el('tr'),th=el('th',r.label);th.setAttribute('scope','row');
+  const distance=r.distance===null?'미확인':(r.distance>0?'+':'')+r.distance.toFixed(2)+'%';
+  row.append(th,el('td',r.price===null?'미확인':r.price.toLocaleString('ko-KR',{maximumSignificantDigits:16})),el('td',distance));body.append(row)}
+ table.append(body);panel.append(table);
+ if(p.rangePosition!==null){
+  panel.append(el('p','직전 20봉 고저 범위 · '+p.rangeStatus));
+  const track=el('div',undefined,'sva-position-track');track.setAttribute('aria-hidden','true');
+  const dot=el('span',undefined,'sva-position-marker');
+  dot.setAttribute('style','left:'+Math.max(0,Math.min(100,p.rangePosition))+'%');track.append(dot);panel.append(track);
+  const ends=el('div',undefined,'sva-position-ends');ends.append(el('span','직전 저점 '+fmt(metrics.low20)),el('span','직전 고점 '+fmt(metrics.high20)));panel.append(ends);
+ }
+ panel.append(el('p','기준 대비 종가 = (종가 ÷ 기준가격 − 1) × 100. 직전 20봉 범위 밖이면 표시점은 끝에 고정하고 위·아래 상태를 별도로 표시합니다. 일봉 관측의 위치이며 실시간 진입 신호가 아닙니다.','sva-muted'));
+ return panel;
+}
 function watchRead(){try{const a=JSON.parse(localStorage.getItem(WATCH_KEY));return Array.isArray(a)?a.filter(x=>typeof x==='string'&&valid(x)).slice(0,100):[]}catch{return []}}
 function watchToggle(symbol){const list=watchRead(),i=list.indexOf(symbol);if(i>=0)list.splice(i,1);else list.push(symbol);try{localStorage.setItem(WATCH_KEY,JSON.stringify(list.slice(0,100)));return i<0}catch{return false}}
 async function publicAnalysis(sym,{signal,force=false}={}){
@@ -106,12 +140,12 @@ function create(){
  const onSelection=()=>{if(!active)return;const selection=readSelection();if(selection){selectStock(selection.symbol,selection)}};
  const legacy=DashboardPages.legacy({ids:['chartsec'],refresh:async(ctx,force,current)=>{await ctx.chart(force);if(current()&&typeof drawQ==='function')drawQ()}});
  let view,formInput,status,results,contextLine,searchResults,selector=null,mode='swing',symbol='',active=false,sequence=0,selectedContext=null;
- const css='.sva{margin-bottom:18px}.sva-form{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}.sva-form input{padding:8px;min-width:180px;flex:1}.sva button{cursor:pointer}.sva-tabs{display:flex;gap:8px;margin:10px 0}.sva-tabs button{padding:8px 12px;border-radius:7px;border:1px solid #465775;background:#172238;color:#e7eef9}.sva-tabs button[aria-pressed="true"]{background:#264365;border-color:#72b5ff}.sva-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.sva-card{background:#172238;border:1px solid #344158;color:#e7eef9;border-radius:9px;padding:12px}.sva-muted{font-size:12px;color:#b6c5d9}.sva-alert{border:1px solid #465775;border-radius:8px;padding:10px;margin:8px 0}@media(max-width:550px){.sva-grid{grid-template-columns:1fr}}';
+ const css='.sva{margin-bottom:18px}.sva-form{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}.sva-form input{padding:8px;min-width:180px;flex:1}.sva button{cursor:pointer}.sva-tabs{display:flex;gap:8px;margin:10px 0}.sva-tabs button{padding:8px 12px;border-radius:7px;border:1px solid #465775;background:#172238;color:#e7eef9}.sva-tabs button[aria-pressed="true"]{background:#264365;border-color:#72b5ff}.sva-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.sva-card{background:#172238;border:1px solid #344158;color:#e7eef9;border-radius:9px;padding:12px}.sva-muted{font-size:12px;color:#b6c5d9}.sva-position{margin-top:10px;min-width:0}.sva-position-table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:12px;font-variant-numeric:tabular-nums}.sva-position-table th,.sva-position-table td{padding:5px 2px;text-align:right;overflow-wrap:anywhere}.sva-position-table th:first-child{text-align:left}.sva-position-track{height:9px;position:relative;margin:14px 7px 6px;border-radius:6px;background:#52637c}.sva-position-marker{position:absolute;top:50%;width:11px;height:11px;border:2px solid #172238;border-radius:50%;background:#85bfff;transform:translate(-50%,-50%)}.sva-position-ends{display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;font-size:12px}.sva-alert{border:1px solid #465775;border-radius:8px;padding:10px;margin:8px 0}@media(max-width:550px){.sva-grid{grid-template-columns:1fr}}';
  const metric=(name,value)=>{const c=el('div',undefined,'sva-card');c.append(el('small',name),el('h3',value));return c};
  function display(bars,source,sym,stamp,currency,analysis){if(!active||symbol!==sym)return;const tech=root.MYInvestPublicTechnicalIndicatorsV1,start=tech?.clock?.();const m=analysis.metrics??legacyCalculate(bars),last=bars.at(-1),stale=Date.now()-last.t>4*86400000;
  lastAnalysis={symbol:sym,m,barTime:last.t,stale,currency,exchange:analysis.exchange};renderHolding();results.replaceChildren();results.append((()=>{const h=el('h3');h.setAttribute('aria-label',stockLabel(sym)+' · 기술적 분석');h.append(root.InstrumentNames?.node(sym,verifiedName(sym)||sym)||document.createTextNode(stockLabel(sym)));h.append(document.createTextNode(' · 기술적 분석'));return h})(),el('p','원천: '+source+' · 수신: '+stamp+' · 마지막 가격 봉: '+new Date(last.t).toLocaleString('ko-KR')+(stale?' · 오래된 데이터 가능':''),'sva-muted'));
  const selection=root.InvestWorkflow.current()||{symbol:sym,market:isKrCode(sym)?'KR':'US',mode,themeReturn:null},judgment=root.InvestWorkflow.judge(analysis,selection,ctxRef),decision=el('section',undefined,'sva-alert workflow-judgment');decision.append(el('h3','종합 판단 · '+judgment.label),el('p',judgment.basis),el('p','유리한 조건: '+(judgment.favorable.join(' · ')||'확인 자료 없음')),el('p','불리한 조건: '+(judgment.unfavorable.join(' · ')||'확인 자료 없음')),el('p','판단 변경: '+judgment.changes.join(' · ')),el('p','시장 방향: '+(judgment.marketRate==null?'미확인':judgment.marketRate.toFixed(2)+'%')+' · 산업·테마 '+(selection.industry||selection.theme||'미확인')+' · 순위 '+(selection.rank||'미확인')+' · 강도 '+(selection.strength==null?'미확인':selection.strength)),el('p','기준 '+new Date(analysis.observedAt).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+' KST','sva-muted'));const path=root.InvestWorkflow.opportunity(selection,analysis,ctxRef),route=el('section',undefined,'sva-alert workflow-opportunity');route.append(el('h3','산업·테마 → 종목 · '+path.label),el('p','관찰 근거: '+(path.checks.join(' · ')||'관련 산업·테마 근거 미확인')),el('p','추가 검증: '+(path.warnings.join(' · ')||'연결된 자료 범위에서 추가 확인 항목 없음'),'sva-muted'));results.append(route,strategyButton(),decision);
- const grid=el('div',undefined,'sva-grid');[['종가',fmt(m.last)],['직전 봉 대비',m.change===null?'미확인':m.change.toFixed(2)+'%'],['MA5 / MA20',fmt(m.ma5)+' / '+fmt(m.ma20)],['MA60',fmt(m.ma60)],['RSI(14)',fmt(m.rsi)],['거래량 / 직전 20봉 평균',m.volumeRatio===null?'미확인':m.volumeRatio.toFixed(2)+'배'],['직전 20봉 고점',fmt(m.high20)],['직전 20봉 저점',fmt(m.low20)]].forEach(([k,v])=>grid.append(metric(k,v)));results.append(grid);
+ const grid=el('div',undefined,'sva-grid');[['종가',fmt(m.last)],['직전 봉 대비',m.change===null?'미확인':m.change.toFixed(2)+'%'],['MA5 / MA20',fmt(m.ma5)+' / '+fmt(m.ma20)],['MA60',fmt(m.ma60)],['RSI(14)',fmt(m.rsi)],['거래량 / 직전 20봉 평균',m.volumeRatio===null?'미확인':m.volumeRatio.toFixed(2)+'배'],['직전 20봉 고점',fmt(m.high20)],['직전 20봉 저점',fmt(m.low20)]].forEach(([k,v])=>grid.append(metric(k,v)));results.append(grid);const position=positionPanel(m,currency,last.t,stale);if(position)results.append(position);
  results.append(el('h3','시장 해석 · '+m.trend));
  const info=mode==='day'?'단타: 이 일봉 자료만으로는 VWAP·체결강도·분봉 돌파를 검증할 수 없습니다. 실시간 진입 신호를 확정하지 않습니다.':'스윙: 일봉 추세·20봉 고저점을 관찰합니다. 실적·기관 수급·뉴스 촉매는 별도 검증이 필요합니다.';
  results.append(el('p',info,'sva-alert'));
@@ -178,5 +212,6 @@ function create(){
  return {mount,selectStock,refresh,unmount:()=>{active=false;analysisController?.abort();analysisController=null;analysisJob=null;selector?.destroy();selector=null;unsubscribe?.();unsubscribe=null;ctxRef=null;lastAnalysis=null;root.removeEventListener('myinvest:stock-selection',onSelection);root.removeEventListener('myinvest:analysis-scope-cleared',onScopeClear);sequence++;view?.remove();legacy.unmount()},getStatus:()=>({status:active?'ready':'unmounted',symbol,mode})};
 }
 DashboardPages.register('stocks',create);
+root.MYInvestStockTechnicalPositionV1=Object.freeze({project:technicalPosition});
 root.MYInvestStockSelection=Object.freeze({open(symbol,options={}){const value=root.InvestWorkflow.select(symbol,options);if(!value)return false;if(root.location.hash==='#/stocks')root.dispatchEvent(new Event('myinvest:stock-selection'));else root.location.hash='#/stocks';return true}});
 })(window);
