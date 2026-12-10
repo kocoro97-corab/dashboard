@@ -73,5 +73,6 @@ jobs:
           run_browser tests/browser_calendar_final.py
           run_browser tests/browser_calendar_oauth_bootstrap.py
           run_browser tests/browser_accounts_profile.py
+          run_browser tests/browser_private_briefing_reload_restore.py
           if (( result )); then printf "Failed browser regressions: %s\n" "${failures[*]}"; fi
           exit "$result"

@@ -80,7 +80,7 @@ async def observe(browser, artifact, temporary, duration):
     async def cycle(width):
         nonlocal cycles
         await p.set_viewport_size({'width': width, 'height': 1000})
-        await h.go('strategy')
+        await h.go('home')  # strategy now hosts its own original block (sheets routes design)
         assert await p.locator('.mipr1').count() == 0
         await h.go('news')
         await ready()
@@ -127,7 +127,7 @@ async def observe(browser, artifact, temporary, duration):
         h.delay_next = True
         await p.locator('.mipr1-controls button').click()
         await asyncio.wait_for(h.delay_started.wait(), 3)
-        await h.go('strategy')
+        await h.go('home')
         await asyncio.sleep(.9)
         assert await p.locator('.mipr1').count() == 0
         assert TEXT not in await p.locator('body').text_content()
