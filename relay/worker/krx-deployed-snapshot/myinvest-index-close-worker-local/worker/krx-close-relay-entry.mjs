@@ -16,7 +16,7 @@ export function composeKrxCloseRelay(active, {buildHost, now = Date.now, fetchIm
           host.routes[route].length === 1 && host.routes[route][0] === 'krx')) {
       return {status:'held',reason:'KRX_SCOPE'};
     }
-    const getClose = createKrxCloseReader({readKey:()=>env.KRX_API_KEY,now,fetchImpl});
+    const getClose = createKrxCloseReader({readKey:()=>env.KRX_API_KEY,now,fetchImpl,timeoutMs:12000});
     const evidence = new Set();
     const read = async (p, signal, trace) => {
       const result = await getClose(p, signal, trace);

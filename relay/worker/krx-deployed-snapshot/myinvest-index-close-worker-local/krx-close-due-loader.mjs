@@ -21,7 +21,7 @@ export function createKrxCloseDueLoader({readCalendar,readRights}={}){
   const params=keys.map(()=>'?').join(',');
   const response=await db.prepare(`SELECT k FROM ic5_heads WHERE k IN (${params})
      UNION SELECT k FROM ic5_jobs WHERE k IN (${params})
-     AND ((state='running' AND lease>?) OR (mode='missing' AND state='failed' AND (next_at>? OR attempt>=3)))`).bind(...keys,...keys,now,now).all();
+     AND ((state='running' AND lease>?) OR (mode='missing' AND state='failed' AND (next_at>? OR attempt>=6)))`).bind(...keys,...keys,now,now).all();
   if(response?.success!==true||!Array.isArray(response.results)||response.results.some(r=>!keys.includes(r?.k)))return [];
   const skip=new Set(response.results.map(r=>r.k));
   return jobs.filter((_,i)=>!skip.has(keys[i])).slice(0,limit);

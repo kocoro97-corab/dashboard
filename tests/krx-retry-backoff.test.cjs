@@ -1,0 +1,45 @@
+'use strict';
+// KRX close collection retry policy on the deployed dev Worker snapshot, checked
+// against real SQLite (D1 dialect) with the module's own SQL.
+const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const base=path.join(__dirname,'../relay/worker/krx-deployed-snapshot/myinvest-index-close-worker-local');
+let sqlite;try{sqlite=require('node:sqlite')}catch{}
+
+function d1(){
+ const db=new sqlite.DatabaseSync(':memory:');
+ db.exec(`CREATE TABLE ic5_jobs(k TEXT PRIMARY KEY, scope TEXT NOT NULL, route TEXT NOT NULL, epoch INTEGER NOT NULL, fence INTEGER NOT NULL CHECK(fence>0), lease INTEGER NOT NULL, state TEXT NOT NULL CHECK(state IN('running','failed','complete')), attempt INTEGER NOT NULL, next_at INTEGER NOT NULL, mode TEXT NOT NULL CHECK(mode IN('missing','correction')), base INTEGER NOT NULL)`);
+ return {raw:db,prepare:q=>({bind:(...a)=>{const s=db.prepare(q);return {first:async()=>s.get(...a)??null,all:async()=>({success:true,results:s.all(...a)}),run:async()=>s.run(...a)}}})};
+}
+const policy={market:'KR',indexId:'^KS11',tradingDay:'2026-12-09',session:'REGULAR_CLOSE',basis:'INDEX:KOSPI',closeAt:1796797800000,
+ scheduleVersion:'v1',originalSource:'KRX',provider:'krx',sourceSeriesId:'kospi_dd_trd',rightsRef:'krx-approval-20261202',rightsEpoch:1};
+
+test('failed KRX reads back off 5,10,20,40,80 minutes and stop after six attempts',{skip:!sqlite&&'node:sqlite unavailable'},async()=>{
+ const {createD1CloseLedger,route,scope}=await import(path.join(base,'index-close-d1-candidate.mjs'));
+ const T=1796858450000,db=d1(),k=JSON.stringify(['KR','^KS11','2026-12-09','REGULAR_CLOSE']);
+ const ledger=createD1CloseLedger(db,{authorize:()=>true,attest:()=>false,now:()=>T});
+ const delays=[];
+ for(let attempt=1;attempt<=6;attempt++){
+  db.raw.prepare('INSERT OR REPLACE INTO ic5_jobs VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(k,scope(policy),route(policy),1,attempt,Date.now()+600000,'running',attempt,0,'missing',0);
+  assert.equal(await ledger.fail({k,fence:attempt,base:0,mode:'missing',attempt},policy),true);
+  delays.push((db.raw.prepare('SELECT next_at FROM ic5_jobs WHERE k=?').get(k).next_at-T)/60000);
+ }
+ assert.deepEqual(delays,[5,10,20,40,80,80]);
+ // Five retries finish ~2.6 h after the first failure, inside the 24 h due window.
+ assert.ok(delays.slice(0,5).reduce((a,b)=>a+b)<24*60);
+});
+test('due loader, ledger cap and KRX header deadline agree on the new limits',()=>{
+ const loader=fs.readFileSync(path.join(base,'krx-close-due-loader.mjs'),'utf8');
+ const ledger=fs.readFileSync(path.join(base,'index-close-d1-candidate.mjs'),'utf8');
+ const entry=fs.readFileSync(path.join(base,'worker/krx-close-relay-entry.mjs'),'utf8');
+ const reader=fs.readFileSync(path.join(base,'krx-close-read.mjs'),'utf8');
+ assert.match(loader,/state='failed' AND \(next_at>\? OR attempt>=6\)/);assert.doesNotMatch(loader,/attempt>=3/);
+ assert.match(ledger,/retryMs=300000,maxAttempts=6,/);
+ assert.match(entry,/createKrxCloseReader\(\{readKey:\(\)=>env\.KRX_API_KEY,now,fetchImpl,timeoutMs:12000\}\)/);
+ assert.match(reader,/timeoutMs > 15000/); // 12 s stays inside the reader's own bound
+});
+test('only the three reviewed modules differ from the deployed bytes',()=>{
+ const {createHash}=require('node:crypto'),root=path.join(base,'..');
+ const changed=fs.readFileSync(path.join(root,'DEPLOYED_SHA256SUMS'),'utf8').trim().split('\n').map(l=>l.split(/\s+/)).filter(([h,n])=>
+  createHash('sha256').update(fs.readFileSync(path.join(root,n))).digest('hex')!==h).map(([,n])=>n).sort();
+ assert.deepEqual(changed,['myinvest-index-close-worker-local/index-close-d1-candidate.mjs','myinvest-index-close-worker-local/krx-close-due-loader.mjs','myinvest-index-close-worker-local/worker/krx-close-relay-entry.mjs']);
+});
