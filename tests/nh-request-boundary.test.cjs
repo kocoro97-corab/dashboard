@@ -137,3 +137,24 @@ test('integrated PR regression CI is read-only, checks server syntax and has no 
   assert.doesNotMatch(workflow,/secrets\.|nh-staging-live|NH_STAGING_|nh_staging_test\.py|--allow-staging-write/);
   assert.match(workflow,/for file in server\/\*\.cjs; do node --check/);
 });
+
+test('overlapping 401 recovery reuses a fresh bearer installed by the lock holder',()=>{
+ const replacement='SYNTHETIC_REPLACEMENT';let reads=0,locks=0;
+ const b=backend(r=>{
+  assert.equal(r.url,origin+'/krfuture/quote/v1/day','no second token request');
+  assert.equal(r.options.headers.Authorization,'Bearer '+(++reads===1?canary:replacement));
+  return response(reads===1?401:200,{rsp_cd:'00000'});
+ });
+ cached(b);
+ b.ctx.LockService.getScriptLock=()=>({waitLock(){locks++;b.props.NHPLUG_TOKEN=replacement;b.props.NHPLUG_TOKEN_EXP=String(Date.now()+3600000);},releaseLock(){}});
+ assert.equal(b.ctx.nhCall_('/krfuture/quote/v1/day',{}).http,200);
+ assert.equal(locks,1);assert.equal(b.requests.length,2);assert.deepEqual(b.logs,[]);
+});
+test('expired replacement and second rejection keep the original single renewal limit',()=>{
+ let inquiries=0;
+ const b=backend(r=>r.url.includes('/oauth2/token?')?response(200,{access_token:'SYNTHETIC_NEW',expires_in:3600}):response((++inquiries,401),{}));
+ cached(b);
+ b.ctx.LockService.getScriptLock=()=>({waitLock(){b.props.NHPLUG_TOKEN='SYNTHETIC_EXPIRED';b.props.NHPLUG_TOKEN_EXP=String(Date.now()-1);},releaseLock(){}});
+ assert.equal(b.ctx.nhCall_('/n2/acctinfo',{}).http,401);
+ assert.equal(inquiries,2);assert.equal(b.requests.filter(r=>r.url.includes('/oauth2/token?')).length,1);
+});

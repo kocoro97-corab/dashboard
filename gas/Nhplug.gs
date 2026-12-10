@@ -42,11 +42,11 @@ function nhAssertResponse_(r){
   const b=r.body;if(!b||typeof b!=='object'||Array.isArray(b)||b.rsp_cd==='PARSE')throw nhFailure_('NH_JSON',r.http);
   const code=String(b.rsp_cd||'');if(code&&!/^0+$/.test(code)&&code!=='00166'&&code!=='00218')throw nhFailure_('NH_RSP',r.http);
 }
-function nhToken_(force) {
-  try{return nhLoadToken_(force)}catch(error){const d=nhSafeDiagnostic_(error);throw nhFailure_(d.code==='NH_UPSTREAM'?'NH_TOKEN':d.code,d.http)}
+function nhToken_(force,rejectedBearer) {
+  try{return nhLoadToken_(force,rejectedBearer)}catch(error){const d=nhSafeDiagnostic_(error);throw nhFailure_(d.code==='NH_UPSTREAM'?'NH_TOKEN':d.code,d.http)}
 }
-function nhLoadToken_(force){return nhGatewayV2_().token(force)}
-function nhReadCall_(path,input,opt){return nhGatewayV2_().read(path,input,opt,force=>nhToken_(force))}
+function nhLoadToken_(force,rejectedBearer){return nhGatewayV2_().token(force,rejectedBearer)}
+function nhReadCall_(path,input,opt){return nhGatewayV2_().read(path,input,opt,(force,rejectedBearer)=>nhToken_(force,rejectedBearer))}
 function nhCall_(path,input,opt){try{return nhReadCall_(path,input,opt)}catch(error){const d=nhSafeDiagnostic_(error);throw nhFailure_(d.code==='NH_UPSTREAM'?'NH_NETWORK':d.code,d.http)}}
 
 // ---------- 진단 함수 (편집기에서 선택해 ▶ 실행, 실행 로그 확인) ----------
