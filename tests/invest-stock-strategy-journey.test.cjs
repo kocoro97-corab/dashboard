@@ -26,11 +26,12 @@ function byButton(n,value){return desc(n).find(x=>x.tagName==='BUTTON'&&x.textCo
 async function flush(){for(let i=0;i<25;i++)await Promise.resolve()}
 function environment({at=Date.now()}={}){
  const clock=class extends Date{static now(){return at}};
- const themeRequests=[];
+ const themeRequests=[],chartRequests=[],chartRefreshes=[],chartLeaves=[];
  const local=new Map(),session=new Map(),listeners=new Map(),pages={};
  const storage=m=>({getItem:k=>m.get(k)||null,setItem:(k,v)=>m.set(k,String(v)),removeItem:k=>m.delete(k)});
  const localStorage=storage(local),sessionStorage=storage(session);
- const document={createElement:t=>new Node(t),createElementNS:(ns,t)=>{assert.equal(ns,'http://www.w3.org/2000/svg');return new Node(t)},createTextNode:t=>{const n=new Node('text');n.textContent=t;return n}};
+ const chartNode=new Node('section');chartNode.dispatchEvent=e=>chartLeaves.push(e.type);
+ const document={getElementById:id=>id==='chartsec'?chartNode:null,createElement:t=>new Node(t),createElementNS:(ns,t)=>{assert.equal(ns,'http://www.w3.org/2000/svg');return new Node(t)},createTextNode:t=>{const n=new Node('text');n.textContent=t;return n}};
  const searchTimers=new Map();let searchTimerId=0;
  const root={location:{hash:''},setTimeout:(fn,ms)=>{const id=++searchTimerId;if(ms===150)searchTimers.set(id,fn);return id},clearTimeout:id=>searchTimers.delete(id),MYInvestPublicTechnicalIndicatorsV1:indicators.create(),InstrumentNames:{
   lookup:s=>s==='SERV'?{symbol:s,nameEn:'Serve Robotics'}:s==='AAPL'?{symbol:s,nameEn:'Apple Inc.'}:null,
@@ -42,7 +43,7 @@ function environment({at=Date.now()}={}){
  root.removeEventListener=(type,fn)=>listeners.set(type,(listeners.get(type)||[]).filter(x=>x!==fn));
  root.dispatchEvent=event=>{for(const cb of listeners.get(event.type)||[])cb(event)};
  const Event=class{constructor(type){this.type=type}};
- const DashboardPages={register:(id,create)=>{pages[id]=create},legacy:()=>({mount(){},unmount(){},refresh:async()=>{}})};
+ const DashboardPages={register:(id,create)=>{pages[id]=create},legacy:options=>({mount(container){if(options.ids.includes('chartsec')){const legacy=new Node('div');legacy.append(chartNode);container.append(legacy);container.firstElementChild=legacy}},unmount(){},refresh:async(ctx,force)=>{if(options.ids.includes('chartsec'))chartRefreshes.push(force)}})};
  const getJSON=async url=>{
   const symbol=decodeURIComponent(url.split('/chart/')[1].split('?')[0]);
   const kr=/^000660\.(KS|KQ)$/.test(symbol),base=kr?200000:symbol==='AAPL'?200:10,now=Math.floor(clock.now()/1000),timestamp=[],open=[],high=[],low=[],close=[],volume=[];
@@ -54,7 +55,7 @@ function environment({at=Date.now()}={}){
  const loadExternalMaster=async()=>{};
  for(const src of [sources.workflow,sources.stocks,sources.strategy,sources.sectors]){
   new Function('window','document','sessionStorage','localStorage','Event','DashboardPages','getJSON','showQ','THM','fetch','EXT_MASTER','loadExternalMaster','setTimeout','clearTimeout','Date',src)(
-    root,document,sessionStorage,localStorage,Event,DashboardPages,getJSON,()=>{},THM,
+    root,document,sessionStorage,localStorage,Event,DashboardPages,getJSON,(symbol)=>chartRequests.push(symbol),THM,
     async url=>{themeRequests.push(url);return {ok:true,json:async()=>({schemaVersion:1,themes:[{name:'미국 로봇',instruments:[{symbol:'SERV',name:'Serve Robotics'}]}]})}},EXT_MASTER,loadExternalMaster,()=>1,()=>{},clock
   );
  }
@@ -63,7 +64,7 @@ function environment({at=Date.now()}={}){
   subscribe:fn=>{subscribers.add(fn);return ()=>subscribers.delete(fn)},chart:async()=>{},sectors:async()=>{},publicConnected:()=>false,development:()=>true
  };
  function mount(page){const container=new Node('main'),instance=pages[page]();instance.mount(container,ctx);return{container,instance,entry:page==='strategy'?instance.refresh(ctx,false):Promise.resolve()}}
- return{root,ctx,mount,themeRequests,notify(){for(const fn of [...subscribers])fn()},flushSearchTimers(){const work=[...searchTimers.values()];searchTimers.clear();work.forEach(fn=>fn())}};
+ return{root,ctx,mount,themeRequests,chartRequests,chartRefreshes,chartLeaves,notify(){for(const fn of [...subscribers])fn()},flushSearchTimers(){const work=[...searchTimers.values()];searchTimers.clear();work.forEach(fn=>fn())}};
 }
 
 test('sector stock selection carries the same US symbol through analysis and strategy',async()=>{
@@ -256,4 +257,19 @@ test('unchanged notifications preserve comparison DOM and strategy controls prec
  const mode=nodes.find(n=>n.className==='str4-modes'),conditional=nodes.find(n=>n.className.includes('workflow-conditional'));
  assert.ok(mode&&conditional);assert.ok(nodes.indexOf(mode)<nodes.indexOf(conditional));
  strategy.instance.unmount();
+});
+
+test('detail chart is opt-in, follows selection only when open, cancels on close and skips closed refresh',async()=>{
+ const x=environment();x.root.MYInvestStockSelection.open('SERV',{name:'Serve Robotics',mode:'swing'});
+ const stock=x.mount('stocks');await flush();
+ const detail=desc(stock.container).find(n=>n.dataset.module==='stock-detailed-chart');
+ assert.ok(detail);assert.equal(x.chartRequests.length,0);
+ await stock.instance.refresh(x.ctx,false);assert.equal(x.chartRefreshes.length,0);
+ detail.open=true;detail.listeners.toggle();assert.deepEqual(x.chartRequests,['SERV']);
+ await stock.instance.refresh(x.ctx,false);assert.deepEqual(x.chartRefreshes,[false]);
+ stock.instance.selectStock('AAPL',{name:'Apple Inc.'});await flush();assert.deepEqual(x.chartRequests,['SERV','AAPL']);
+ detail.open=false;detail.listeners.toggle();assert.deepEqual(x.chartLeaves,['dashboard:pageleave']);
+ await stock.instance.refresh(x.ctx,false);assert.deepEqual(x.chartRefreshes,[false]);
+ x.root.InvestWorkflow.clear();assert.equal(detail.open,false);
+ stock.instance.unmount();
 });
