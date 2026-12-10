@@ -63,7 +63,7 @@ function drawPriceBand(scenario,currency){
 function create(){
  const legacy=DashboardPages.legacy({ids:['strategySection'],intro:'기존 규칙 기반 시장 시나리오 · 실제 주문 없음',refresh(){generateScenario()}});
  let view,head,output,holdingPanel,conditional,selector=null,unsubscribe=null,requestVersion=0,latestData=null,lastSelectionKey='',inputs={},mode='swing',active=false,ctxRef=null,earningsRedraw=()=>{};
- let compareDisclosure=null,compareHost=null,compareInstance=null;
+ let compareDisclosure=null,compareHost=null,compareInstance=null,legacyScenario=null;
  // Ephemeral, view-local comparison. Never store account data or fetch on behalf of a pin.
  const candidates=new Map(),CANDIDATE_LIMIT=5;
  let candidatePanel=null,candidateTimer=null,candidateDrawing=false,candidateRevision=0,lastCandidateKey=null;
@@ -464,14 +464,22 @@ head=make('div',undefined,'str4-nav');view.append(head);renderHeader();selector=
   };
   try{readinessPanel=integration.mount(view,currentPublic)}catch{readinessPanel=null}
  }
+ function onLegacyScenarioToggle(){if(active&&legacyScenario?.open)void legacy.refresh(ctx,false);}
  // DashboardShell immediately calls refresh after mount. Only that path
  // starts the initial analysis, so shell and analysis readiness stay aligned.
- legacy.mount(container,ctx);container.prepend(view);calculate();unsubscribe=ctx.subscribe?.(()=>{if(active&&!invalidateExpired()){renderHolding();if(latestData&&readSelection())drawConditional(latestData,readSelection())}})}
+ legacy.mount(container,ctx);
+ const previousView=container.firstElementChild;
+ legacyScenario=make('details',undefined,'str4-compare-disclosure');
+ legacyScenario.dataset.module='strategy-legacy-market-reference';
+ legacyScenario.append(make('summary','기존 규칙 기반 시장 참고자료'),make('p','지수 등락과 정형 문구를 조합한 기존 참고 기능입니다. 검증된 종목별 전략·확정봉 분석·AI 브리핑과 다르며 독립적인 진입 신호가 아닙니다.','str4-muted'));
+ if(previousView)legacyScenario.append(previousView);
+ legacyScenario.addEventListener('toggle',onLegacyScenarioToggle);
+ view.append(legacyScenario);container.prepend(view);calculate();unsubscribe=ctx.subscribe?.(()=>{if(active&&!invalidateExpired()){renderHolding();if(latestData&&readSelection())drawConditional(latestData,readSelection())}})}
  return {mount,resume(){
   const selection=readSelection();drawCandidates();
   if(!active||!selection)return;
   if(expiredSignature===signature(selection)||latestData?.symbol===selection.symbol&&!fresh(latestData,selection))return loadStrategy(false,true);
- },refresh:async(ctx,force)=>{const epoch=viewEpoch;await legacy.refresh(ctx,force);if(!active||epoch!==viewEpoch)return;renderHeader();renderHolding();return loadStrategy(force)},unmount(){active=false;stopCandidateTimer();candidates.clear();candidateRevision++;lastCandidateKey=null;candidatePanel=null;root.removeEventListener?.('myinvest:analysis-scope-cleared',onScopeClear);root.removeEventListener?.('myinvest:krx-close-reference',onKrxCloseReference);analysisController?.abort();analysisController=null;latestSignature=null;cancelExpiry();expiredSignature=null;proposed.clear();viewEpoch++;activeAnalysis=null;lastHolding=lastConditional=lastPlanKey=null;requestVersion++;latestData=null;readinessPanel?.destroy?.();readinessPanel=null;compareDisclosure?.removeEventListener('toggle',toggleComparison);cleanupComparison();compareDisclosure=null;compareHost=null;selector?.destroy();selector=null;unsubscribe?.();unsubscribe=null;view?.remove();view=head=output=holdingPanel=conditional=ctxRef=null;inputs={};earningsRedraw=()=>{};legacy.unmount()},getStatus:()=>({status:active?'ready':'unmounted',mode})};
+ },refresh:async(ctx,force)=>{const epoch=viewEpoch;if(legacyScenario?.open)await legacy.refresh(ctx,force);if(!active||epoch!==viewEpoch)return;renderHeader();renderHolding();return loadStrategy(force)},unmount(){active=false;legacyScenario?.removeEventListener?.('toggle',onLegacyScenarioToggle);legacyScenario=null;stopCandidateTimer();candidates.clear();candidateRevision++;lastCandidateKey=null;candidatePanel=null;root.removeEventListener?.('myinvest:analysis-scope-cleared',onScopeClear);root.removeEventListener?.('myinvest:krx-close-reference',onKrxCloseReference);analysisController?.abort();analysisController=null;latestSignature=null;cancelExpiry();expiredSignature=null;proposed.clear();viewEpoch++;activeAnalysis=null;lastHolding=lastConditional=lastPlanKey=null;requestVersion++;latestData=null;readinessPanel?.destroy?.();readinessPanel=null;compareDisclosure?.removeEventListener('toggle',toggleComparison);cleanupComparison();compareDisclosure=null;compareHost=null;selector?.destroy();selector=null;unsubscribe?.();unsubscribe=null;view?.remove();view=head=output=holdingPanel=conditional=ctxRef=null;inputs={};earningsRedraw=()=>{};legacy.unmount()},getStatus:()=>({status:active?'ready':'unmounted',mode})};
 }
 DashboardPages.register('strategy',create);
 root.MYInvestStrategyMath=Object.freeze({plan,priceBand});
