@@ -131,6 +131,9 @@
       if(!privateReport(route.page))idlePrefetch?.armAccount();
       refreshing.then(result=>{
         if(epoch!==revision)return;
+        // A newer refresh owns the same route. Its predecessor cannot publish
+        // readiness, diagnostics or a new background prefetch cycle.
+        if(presentation!==statusVersion){root.MYInvestWebPerformance?.finish(navMeasure,'cancelled');navMeasure=null;return;}
         const degraded=result?.dataState==='degraded';
         const unavailable=privateReport(route.page)&&result?.dataState==='unavailable';
         root.MYInvestWebPerformance?.finish(navMeasure,unavailable?'unavailable':degraded?'partial':'ready');navMeasure=null;
@@ -143,7 +146,7 @@
         else if(degraded&&['home','market'].includes(route.page))idlePrefetch?.schedule(route.page,{partial:true});
       }).catch(()=>{
         if(epoch!==revision)return;
-        root.MYInvestWebPerformance?.finish(navMeasure,'failed');navMeasure=null;
+        root.MYInvestWebPerformance?.finish(navMeasure,presentation===statusVersion?'failed':'cancelled');navMeasure=null;
         if(presentation===statusVersion)error();
       }).finally(releaseForeground);
     }catch{
