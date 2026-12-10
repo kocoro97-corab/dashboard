@@ -195,3 +195,21 @@ test('hidden tabs and BFCache remove report data without querying the source; re
  h.logout();assert.equal(h.timers.size,0);assert.equal(h.updates.size,0);
  assert.equal([...h.rootEvents.values(),...h.docEvents.values()].reduce((n,s)=>n+s.size,0),0);
 });
+
+test('outcome distribution uses selected normalized records, keeps unfilled separate and hides expired figures',()=>{
+ const h=harness(envelope([rec('GAIN'),rec('LOSS',{netReturn:-.02}),rec('FLAT',{netReturn:0}),
+  rec('UNFILLED',{status:'unfilled',entryAt:null,exitAt:null,netReturn:null,capitalReturn:null}),rec('HOLD',{scope:'holding'})]));
+ h.provider();h.view.refresh();
+ const panel=()=>h.host.all(n=>n.dataset.module==='strategy-outcomes-v1')[0];
+ assert.ok(panel());assert.match(panel().textContent,/종료 3건 · 75\.00%/);assert.match(panel().textContent,/미체결 1건 · 25\.00%/);
+ assert.match(panel().textContent,/이익 1건 · 33\.33%/);assert.match(panel().textContent,/손실 1건 · 33\.33%/);assert.match(panel().textContent,/보합 1건 · 33\.33%/);
+ h.setControl('scope','holding');assert.match(panel().textContent,/이익 1건 · 100\.00%/);
+ h.advance(3600000);assert.equal(panel(),undefined);
+});
+test('incomparable modeled samples show status counts without profit distribution',()=>{
+ const policy={schemaVersion:1,model:'simulated-ohlcv',manifestDigest:'a'.repeat(64),minClosed:2,minDays:2,minSymbols:2};
+ const h=harness(envelope([rec('SMALL',{comparisonKey:'b'.repeat(64),regime:'risk-on',theme:'chips',role:'leader'})],{reviewPolicy:policy,resultRevision:'d'.repeat(64)}));
+ h.provider();h.view.refresh();
+ const panel=h.host.all(n=>n.dataset.module==='strategy-outcomes-v1')[0];
+ assert.ok(panel);assert.match(panel.textContent,/전체 검증 기록의 상태/);assert.match(panel.textContent,/성과 분포는 표시하지 않습니다/);assert.doesNotMatch(panel.textContent,/이익 1건/);
+});

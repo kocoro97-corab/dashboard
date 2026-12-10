@@ -69,6 +69,31 @@ function metricPairs(dl,x){
  pair(dl,'동일 자본 기준 누적 실현수익률',fmt(x.realizedCapitalReturn));
  pair(dl,'실현 기준 최대낙폭',fmt(x.realizedMaxDrawdown));
 }
+// Display only the existing filtered, normalized records. These are counts, not a new backtest.
+function outcomePanel(x){
+ const host=section('기록 결과와 표본 구성');
+ host.dataset.module='strategy-outcomes-v1';
+ const closed=x.rows.filter(r=>r.status==='closed');
+ const groups=[['종료',x.closed,'closed'],['진행 중',x.rows.filter(r=>r.status==='open').length,'open'],
+  ['미체결',x.rows.filter(r=>r.status==='unfilled').length,'unfilled'],['검증 제외',x.rows.filter(r=>r.status==='rejected').length,'rejected']];
+ function draw(label,values,total){
+  host.append(element('h3',label));
+  for(const [title,n,kind] of values){
+   const line=element('div',null,'spv1-outcome-row');
+   line.append(element('span',title),element('strong',count(n)+'건 · '+(total>0?fmt(n/total):'—')));
+   const track=element('div',null,'spv1-outcome-track'),fill=element('span',null,'spv1-outcome-fill '+kind);
+   track.setAttribute('aria-hidden','true');fill.setAttribute('style','width:'+(total>0?n/total*100:0)+'%');track.append(fill);
+   host.append(line,track);
+  }
+ }
+ draw('전체 검증 기록의 상태',groups,x.total);
+ if(x.closed>0&&x.assessment!=='insufficient-or-incomparable'){
+  const wins=x.wins,losses=closed.filter(r=>r.netReturn<0).length,flat=closed.length-wins-losses;
+  draw('종료 거래의 순수익률 부호',[['이익',wins,'win'],['손실',losses,'loss'],['보합',flat,'flat']],closed.length);
+ }else host.append(element('p',x.closed?'표본 부족 또는 비교 조건 불일치 · 종료 거래 성과 분포는 표시하지 않습니다.':'종료 거래 없음 · 성과 분포 미산출','spv1-muted'));
+ host.append(element('p','상태 비율은 전체 검증 기록을 분모로, 종료 성과 분포는 종료 거래만 분모로 사용합니다. 실계좌 수익률·벤치마크 초과수익·장중 위험은 이 기록만으로 산출할 수 없습니다.','spv1-muted'));
+ return host;
+}
 function section(title,tag='section',open=false){
  const out=element(tag,null,'spv1-panel');
  const heading=element(tag==='details'?'summary':'h2',title);
@@ -167,7 +192,7 @@ function create(){
    element('p',x.realizedMaxDrawdown==null?'누적 실현수익률과 최대낙폭은 비교 가능한 동일 자본 기준 자료가 있는 경우에만 표시합니다.':'최대낙폭은 실현 손익만 사용하며 미실현 손실과 장중 낙폭을 포함하지 않습니다.','spv1-muted'));
   if(x.assessment==='insufficient-or-incomparable')overview.append(element('p','표본 부족 또는 비교 조건 불일치로 집계 성과를 표시하지 않습니다.','spv1-muted'));
   if(!x.closed)overview.append(element('p','종료된 거래가 없어 성과 수치를 산출할 수 없습니다.','spv1-muted'));
-  body.append(overview);
+  body.append(overview,outcomePanel(x));
   for(const [key,title,dict] of [['byStyle','단타·스윙 비교',STYLE],['byStrategy','전략별 성과',null],['byMarket','시장별 성과',MARKET],['byIndustry','산업별 성과',null],['byRegime','시장 국면별 성과',{'risk-on':'강세',neutral:'중립','risk-off':'약세',unknown:'미분류'}],['byTheme','테마별 성과',null],['byRole','대장주·후발주 성과',{leader:'대장주',follower:'후발주',unknown:'미분류'}]]){
    if(!x[key]?.length)continue;
    const host=section(title,'details',expanded.get(key)===true);
