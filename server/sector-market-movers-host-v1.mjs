@@ -96,7 +96,7 @@ function normalized(x,b,prior,resolve,at){
 }
 const identity=(a,b)=>a&&b&&a.policy.binding===b.policy.binding&&a.policy.generation===b.policy.generation;
 const cleanRequest=x=>freeze({market:x.market,source:x.source,session:x.session,tradingDay:x.tradingDay,final:x.final});
-export function createSectorMarketMoversHost({authority,clock,resolveInstrument,readBatch,store,verifyFinal,
+export function createSectorMarketMoversHost({authority,clock,resolveInstrument,readBatch,store,verifyFinal,verifyContinuity,
  now=Date.now,sha256=hex,onChange=()=>{}}={}){
  if(![authority,clock,resolveInstrument,now,sha256].every(fn=>typeof fn==='function'))throw new TypeError('MOVERS_TRUSTED_PORTS_REQUIRED');
  const policies={authority,clock},working=new Map(),jobs=new Map(),finalJobs=new Map(),views=new Map();
@@ -105,9 +105,9 @@ export function createSectorMarketMoversHost({authority,clock,resolveInstrument,
  const limit=Number.isSafeInteger(store?.maxBytes)&&store.maxBytes>0&&store.maxBytes<=MAX_PAYLOAD?store.maxBytes:0;
  const bounded=payload=>typeof payload==='string'&&limit>0&&payload.length<=limit&&bytes(payload)<=limit;
  function changed(market){views.delete(market);try{onChange(market)}catch{}}
- function publish(x,s,gate,saved=false,stableKey=null){
+ function publish(x,s,gate,saved=false,stableKey=null,retainUntil=null){
   const key=requestKey(x);
-  working.set(key,{request:x,snapshot:s,gate,saved,stableKey});
+  working.set(key,{request:x,snapshot:s,gate,saved,stableKey,retainUntil});
   while(working.size>16)working.delete(working.keys().next().value);
   changed(x.market);
  }
@@ -116,7 +116,8 @@ export function createSectorMarketMoversHost({authority,clock,resolveInstrument,
   for(const e of working.values()){
    if(e.request.market!==market)continue;
    const gate=auth(e.request);
-   if(!identity(gate,e.gate)||gate.policy.display!==true||now()>=e.snapshot.validUntil)continue;
+   if(!identity(gate,e.gate)||gate.policy.display!==true||now()>=e.snapshot.validUntil||
+    e.saved&&(!stamp(gate.policy.retainUntil)||now()>=Math.min(e.retainUntil,gate.policy.retainUntil)))continue;
    list.push({e,gate});
   }
   return list.sort((a,b)=>Number(a.e.snapshot.final)-Number(b.e.snapshot.final)||
@@ -126,7 +127,8 @@ export function createSectorMarketMoversHost({authority,clock,resolveInstrument,
   if(!isMarket(market))return null;
   const selected=choose(market);if(!selected){views.delete(market);return null}
   const {e,gate}=selected,p=gate.policy,c=gate.calendar,old=views.get(market);
-  const displayUntil=Math.min(p.displayUntil,e.snapshot.validUntil,stamp(c.nextTransitionAt)&&c.nextTransitionAt>now()?c.nextTransitionAt:Infinity);
+  const displayUntil=Math.min(p.displayUntil,e.snapshot.validUntil,c.nextTransitionAt??Infinity,
+   e.saved?Math.min(e.retainUntil,p.retainUntil):Infinity);
   const key=JSON.stringify([displayUntil,c.state,c.activeTradingDay,c.latestCompletedDay]);
   if(old?.entry===e&&old.key===key)return old.value;
   const value=freeze({proof:freeze({market,displayAuthorized:true,displayUntil,state:c.state,
@@ -147,6 +149,18 @@ export function createSectorMarketMoversHost({authority,clock,resolveInstrument,
    return result(!x.final&&requestShape(b)&&laneOf(x)===laneOf(b)&&!b.final&&
     entry&&entry.snapshot.revision===b.revision&&now()<entry.snapshot.validUntil?'unchanged':'full-batch-required');
   }
+  if(b?.kind==='delta'&&prior&&now()>=prior.validUntil){
+   if(b.baseRevision!==prior.revision||!Array.isArray(b.rows)||!Array.isArray(b.removed)||
+      b.rows.length>MAX||b.removed.length>MAX)return result('full-batch-required');
+   const changedSymbols=new Set([...b.removed,...b.rows.map(r=>r?.symbol)]);
+   const retained=freeze(prior.rows.filter(r=>!changedSymbols.has(r.symbol)).map(r=>r.symbol));
+   if(retained.length){
+    let verified=false;
+    try{verified=typeof verifyContinuity==='function'&&
+     verifyContinuity({request:x,batch:b,prior,retained,at:now()})===true}catch{}
+    if(!verified)return result('full-batch-required');
+   }
+  }
   const parsed=normalized(x,b,prior,resolveInstrument,now());
   if(!parsed)return result(b?.kind==='delta'?'full-batch-required':'invalid-batch');
   if(entry?.snapshot.revision===parsed.revision){
@@ -163,23 +177,58 @@ export function createSectorMarketMoversHost({authority,clock,resolveInstrument,
   const x=cleanRequest(rawRequest),gate=auth(x),generation=epoch;
   if(gate?.policy.read!==true||gate.policy.display!==true||typeof readBatch!=='function')return result('denied');
   const key=requestKey(x),active=jobs.get(key);
-  if(active&&identity(gate,active.gate))return active.promise;
-  const old=working.get(key);
-  const since=identity(gate,old?.gate)?old.snapshot.revision:null;
-  const job={gate,promise:null};
-  job.promise=Promise.resolve().then(async()=>{
-   if(x.final&&gate.policy.readSaved===true&&limit>0&&typeof store?.readFinal==='function'){
+  if(active&&identity(gate,active.gate)){
+   if(!full)return active.follow?.promise??active.promise;
+   if(active.full)return active.promise;
+   if(!active.follow){
+    const follow={gate,full:true,explicit:true,follow:null,promise:null};
+    active.follow=follow;
+    follow.promise=active.promise.then(()=>{
+     if(jobs.get(key)!==active||generation!==epoch)return result('denied');
+     jobs.set(key,follow);
+     return run(follow);
+    }).finally(()=>{if(jobs.get(key)===follow)jobs.delete(key)});
+   }
+   return active.follow.promise;
+  }
+  const job={gate,full:full===true,explicit:full===true,follow:null,promise:null};
+  job.promise=Promise.resolve().then(()=>run(job)).finally(()=>{
+   if(!job.follow&&jobs.get(key)===job)jobs.delete(key);
+  });
+  jobs.set(key,job);return job.promise;
+
+  async function run(current){
+   const permitted=()=>{
+    const before=auth(x);
+    return generation===epoch&&jobs.get(key)===current&&identity(gate,before)&&
+     before.policy.read===true&&before.policy.display===true?before:null;
+   };
+   if(!permitted())return result('denied');
+   if(!current.explicit&&x.final&&gate.policy.readSaved===true&&limit>0&&typeof store?.readFinal==='function'){
     const saved=await restoreFinal(x);
     if(!['missing','expired'].includes(saved.status))return saved;
    }
-   const before=auth(x);
-   if(generation!==epoch||!identity(gate,before)||before.policy.read!==true||before.policy.display!==true)return result('denied');
-   try{
-    const batch=await readBatch(x,{since:x.final||full?null:since});
-    return accept(x,batch,{generation,started:gate});
-   }catch{return result('unavailable')}
-  }).finally(()=>{if(jobs.get(key)===job)jobs.delete(key)});
-  jobs.set(key,job);return job.promise;
+   const before=permitted();
+   if(!before)return result('denied');
+   const old=working.get(key),same=identity(before,old?.gate)?old.snapshot:null;
+   if(!current.explicit&&same&&now()<same.validUntil&&stamp(before.policy.nextCheckAt)&&now()<before.policy.nextCheckAt)
+    return result('unchanged');
+   const since=!current.full&&!x.final&&same&&
+    (now()<same.validUntil||typeof verifyContinuity==='function')?same.revision:null;
+   async function request(previous){
+    if(!permitted())return result('denied');
+    if(previous===null)current.full=true;
+    try{
+     const batch=await readBatch(x,{since:previous,full:previous===null});
+     if(!permitted())return result('denied');
+     if(previous===null&&batch?.kind!=='replace')return result('full-batch-required');
+     return accept(x,batch,{generation,started:gate});
+    }catch{return result('unavailable')}
+   }
+   const outcome=await request(since);
+   // Use a queued explicit full request, not an additional implicit fallback.
+   return since!==null&&outcome.status==='full-batch-required'&&!current.follow?request(null):outcome;
+  }
  }
  function finalOperation(name,raw,fn){
   if(!requestShape(raw)||!raw.final)return Promise.resolve(result('invalid-request'));
@@ -196,40 +245,51 @@ export function createSectorMarketMoversHost({authority,clock,resolveInstrument,
   if(!requestShape(rawRequest)||!rawRequest.final)return result('invalid-request');
   const x=cleanRequest(rawRequest),gate=auth(x),generation=epoch,key=requestKey(x),entry=working.get(key);
   if(gate?.policy.saveFinal!==true||!identity(gate,entry?.gate)||typeof store?.commitFinal!=='function'||!limit)return result('denied');
+  const retainUntil=gate.policy.retainUntil;
+  if(!stamp(retainUntil)||retainUntil<=now())return result('retention-denied');
   if(entry.stableKey)return result('already-stored');
   const stillAuthorized=()=>{const latest=auth(x);return generation===epoch&&working.get(key)===entry&&
-   identity(latest,gate)&&latest.policy.saveFinal===true&&latest.policy.display===true&&now()<entry.snapshot.validUntil};
+   identity(latest,gate)&&latest.policy.saveFinal===true&&latest.policy.display===true&&now()<entry.snapshot.validUntil&&
+    stamp(latest.policy.retainUntil)&&latest.policy.retainUntil>=retainUntil&&now()<retainUntil};
   try{
-   const payload=JSON.stringify(entry.snapshot);
+   const payload=JSON.stringify({schema:2,retainUntil,snapshot:entry.snapshot});
    if(!bounded(payload))return result('storage-budget-exceeded');
    const digest=await sha256(payload);
    if(!hashText(digest)||!stillAuthorized())return result('denied');
    const storeKey=secureKey(x,gate.policy.binding);
    const receipt=await store.commitFinal(freeze({key:storeKey,sha256:digest,payload,
-    revision:entry.snapshot.revision,observedAt:entry.snapshot.observedAt}),{authorize:stillAuthorized});
+    revision:entry.snapshot.revision,observedAt:entry.snapshot.observedAt,retainUntil}),{authorize:stillAuthorized});
    if(!stillAuthorized())return result('unconfirmed');
    if(!['stored','reused'].includes(receipt?.status)||receipt.key!==storeKey||receipt.sha256!==digest||
-    receipt.revision!==entry.snapshot.revision||!stamp(receipt.storedAt)||receipt.storedAt<entry.snapshot.receivedAt||
+    receipt.revision!==entry.snapshot.revision||receipt.retainUntil!==retainUntil||!stamp(receipt.storedAt)||receipt.storedAt<entry.snapshot.receivedAt||
     receipt.storedAt>now())return result('unconfirmed');
-   entry.stableKey=storeKey;return freeze({status:receipt.status,sha256:digest,revision:receipt.revision,storedAt:receipt.storedAt});
+   entry.stableKey=storeKey;return freeze({status:receipt.status,sha256:digest,revision:receipt.revision,storedAt:receipt.storedAt,retainUntil});
   }catch{return result('unavailable')}
  }
  async function restoreFinalOnce(rawRequest){
   if(!requestShape(rawRequest)||!rawRequest.final)return result('invalid-request');
   const x=cleanRequest(rawRequest),gate=auth(x),generation=epoch,key=requestKey(x),start=working.get(key);
   if(gate?.policy.readSaved!==true||gate.policy.display!==true||typeof store?.readFinal!=='function'||!limit)return result('denied');
-  if(identity(gate,start?.gate)&&now()<start.snapshot.validUntil)return result('already-available');
+  const retainUntil=gate.policy.retainUntil;
+  if(!stamp(retainUntil)||now()>=retainUntil)return result('retention-denied');
+  if(identity(gate,start?.gate)&&now()<start.snapshot.validUntil&&
+   (!start.saved||now()<start.retainUntil))return result('already-available');
   const storeKey=secureKey(x,gate.policy.binding),stillAuthorized=()=>{const latest=auth(x);
    return generation===epoch&&working.get(key)===start&&identity(latest,gate)&&
-    latest.policy.readSaved===true&&latest.policy.display===true};
+    latest.policy.readSaved===true&&latest.policy.display===true&&
+    stamp(latest.policy.retainUntil)&&now()<Math.min(latest.policy.retainUntil,retainUntil)};
   try{
-   const r=await store.readFinal(storeKey);
+   const r=await store.readFinal(storeKey,{retainUntil});
    if(!r)return result('missing');
    if(!stillAuthorized())return result('denied');
-   if(r.key!==storeKey||!bounded(r.payload)||!hashText(r.sha256)||
+   if(r.key!==storeKey||!stamp(r.retainUntil))return result('integrity-failed');
+   if(now()>=r.retainUntil)return result('retention-expired');
+   if(!bounded(r.payload)||!hashText(r.sha256)||
     await sha256(r.payload)!==r.sha256)return result('integrity-failed');
    if(!stillAuthorized())return result('denied');
-   const raw=JSON.parse(r.payload),at=now();
+   const record=JSON.parse(r.payload),raw=record?.snapshot,at=now();
+   if(record?.schema!==2||record.retainUntil!==r.retainUntil)return result('integrity-failed');
+   if(at>=record.retainUntil)return result('retention-expired');
    if(!requestShape(raw)||!raw.final||laneOf(raw)!==laneOf(x)||r.revision!==raw.revision||
     !stamp(raw.receivedAt)||!stamp(raw.validUntil)||!stamp(r.storedAt)||r.storedAt<raw.receivedAt||
     r.storedAt>at||!safeFinal(x,raw))return result('integrity-failed');
@@ -238,9 +298,54 @@ export function createSectorMarketMoversHost({authority,clock,resolveInstrument,
    const current=auth(x);
    if(!snapshot)return result('integrity-failed');
    if(generation!==epoch||working.get(key)!==start||!identity(current,gate)||
-    current.policy.readSaved!==true||current.policy.display!==true)return result('denied');
-   publish(x,snapshot,current,true,storeKey);return result('restored');
+    current.policy.readSaved!==true||current.policy.display!==true||
+    !stamp(current.policy.retainUntil)||now()>=Math.min(current.policy.retainUntil,record.retainUntil))return result('denied');
+   publish(x,snapshot,current,true,storeKey,record.retainUntil);return result('restored');
   }catch{return result('unavailable')}
  }
  return freeze({peek,clear,accept,refresh,saveFinal,restoreFinal});
+}
+
+/* Reuse the existing hydrated listing indexes; this never loads a catalog and
+   does not infer a leveraged/inverse product from a display name. */
+export function resolveMoversFromListingIndexes({krMaster,usLookup,fundSubtype}={}){
+ return ({market,venue,symbol})=>{
+  if(!isMarket(market)||!MK[market].venues.includes(venue)||!name(market,symbol))return null;
+  const row=market==='KR'?krMaster?.byCode?.get(symbol):usLookup?.(symbol);
+  const actual=market==='KR'?row?.market:row?.exchange==='AMEX'?'NYSE_AMERICAN':row?.exchange;
+  if(!row||actual!==venue||(market==='KR'?row.code:row.symbol)!==symbol)return null;
+  const canonical=text(market==='KR'?row.name:row.nameKo||row.nameEn,96);
+  if(!canonical)return null;
+  let type=['STOCK','EQUITY'].includes(row.type)?'stock':'unknown';
+  if(row.type==='ETF'){
+   const mapped=fundSubtype?.({market,venue,symbol});
+   if(['etf','leveraged','inverse'].includes(mapped))type=mapped;
+  }
+  return freeze({verified:true,market,venue,symbol,currency:MK[market].currency,name:canonical,type});
+ };
+}
+
+/* Use only the already-verified KRX schedule for regular sessions. The
+   indexed schedule does not establish after-hours eligibility or source finality. */
+export function krMoversClockFromCompletedCalendar({build,loadSchedule,requiredFrom,closeDelayMinutes=5}={}){
+ if(typeof build!=='function'||typeof loadSchedule!=='function'||!day(requiredFrom))
+  throw new TypeError('MOVERS_KRX_CALENDAR_PORT_REQUIRED');
+ return (market,at)=>{
+  if(market!=='KR'||!stamp(at))return null;
+  const schedule=loadSchedule(),r=build({now:at,schedule,requiredFrom,closeDelayMinutes});
+  const c=r?.calendar;
+  if(r?.status!=='ready'||c?.verified!==true||c.market!=='KR')return null;
+  const today=schedule.days.find(d=>d.day===c.asOf);
+  if(!today)return null;
+  const midnight=Date.parse(c.asOf+'T00:00:00+09:00');
+  const horizon=Math.min(midnight+86400000,schedule.validUntil);
+  if(today.status==='closed')return freeze({state:'holiday',activeTradingDay:null,
+   latestCompletedDay:c.latestCompletedDay,nextTransitionAt:horizon});
+  const opening=midnight+today.openMinute*60000,closing=midnight+today.closeMinute*60000;
+  const completed=closing+closeDelayMinutes*60000;
+  const state=at<opening?'preopen':c.state==='regular'?'regular':'closed';
+  const next=at<opening?opening:at<closing?closing:at<completed?completed:schedule.validUntil;
+  return freeze({state,activeTradingDay:state==='regular'?c.asOf:null,
+   latestCompletedDay:c.latestCompletedDay,nextTransitionAt:Math.min(next,horizon)});
+ };
 }

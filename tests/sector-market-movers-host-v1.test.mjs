@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {createSectorMarketMoversHost} from '../server/sector-market-movers-host-v1.mjs';
+import {createSectorMarketMoversHost,resolveMoversFromListingIndexes,krMoversClockFromCompletedCalendar}
+ from '../server/sector-market-movers-host-v1.mjs';
+import externalCore from '../js/external_core.js';
+import calendar from '../js/kr-completed-session-calendar-v1.js';
 const time=Date.parse('2026-12-10T02:00:00Z');
 const live=Object.freeze({market:'KR',source:'NAVER',session:'regular',tradingDay:'2026-12-10',final:false});
 const final=Object.freeze({...live,final:true});
@@ -16,7 +19,7 @@ const resolveInstrument=x=>x.symbol==='000000'?null:{...x,currency:'KRW',verifie
 function setup(overrides={}){
  let now=time+100,enabled=true,stage='regular',binding='opaque-scope',generation='rev-1',reads=0,writes=0;
  const disk=new Map(),events=[];
- const policy={read:true,display:true,saveFinal:true,readSaved:true};
+ const policy={read:true,display:true,saveFinal:true,readSaved:true,retainUntil:time+300000};
  const ports={now:()=>now,clock:()=>({state:stage,activeTradingDay:live.tradingDay,latestCompletedDay:stage==='regular'?null:final.tradingDay}),
   authority:()=>enabled?{...policy,binding,generation,displayUntil:time+600000}:null,
   resolveInstrument,verifyFinal:(x,b)=>x.final&&b?.finalReceipt==='signed-close-ref',sha256,
@@ -111,18 +114,19 @@ test('prior-session display and post-digest write revocation block pending effec
  assert.equal((await p).status,'denied');assert.equal(t.writes,0);assert.equal(t.host.peek('KR'),null);
 });
 
-test('no-change receipt cannot extend source validity; explicit full batch resets a gap',async()=>{
+test('no-change receipt does not extend validity; expired data gets a full request',async()=>{
  const asks=[];
- const t=setup({readBatch:async(x,{since})=>{asks.push(since);return since?{...x,kind:'unchanged',revision:since}:batch(x)}});
+ const t=setup({readBatch:async(x,{since,full})=>{
+  asks.push([since,full]);return since?{...x,kind:'unchanged',revision:since}:
+   asks.length===1?batch(x):batch(x,{revision:'v2',validUntil:time+60000});
+ }});
  assert.equal((await t.host.refresh(live)).status,'accepted');
  assert.equal((await t.host.refresh(live)).status,'unchanged');
  t.setTime(time+21000);
- assert.equal((await t.host.refresh(live)).status,'full-batch-required');
  assert.equal(t.host.peek('KR'),null);
- await t.host.refresh(live,{full:true});
- assert.deepEqual(asks,[null,'v1','v1',null]);
+ assert.equal((await t.host.refresh(live)).status,'accepted');
+ assert.deepEqual(asks,[[null,true],['v1',false],[null,true]]);
 });
-
 test('storage budget is explicit, checked in UTF-8 before committing',async()=>{
  let writes=0;
  const t=setup({store:{maxBytes:120,readFinal:async()=>null,commitFinal:async()=>{writes++}}});
@@ -142,4 +146,111 @@ test('verified but expired stored bytes allow only the already-authorized normal
  assert.equal(next.peek('KR').snapshot.revision,'v2');
  t.policy.read=false;
  assert.equal((await next.refresh(final)).status,'denied');
+});
+
+
+test('explicit full requests queued during incremental are never satisfied by the delta',async()=>{
+ let release;const held=new Promise(r=>{release=r}),requests=[];
+ const t=setup({readBatch:async(x,options)=>{
+  requests.push(options);
+  if(!options.full){await held;return batch(x,{kind:'delta',baseRevision:'v1',revision:'v2',removed:[],rows:[]})}
+  return batch(x,{revision:'v3'});
+ }});
+ t.host.accept(live,batch());
+ const delta=t.host.refresh(live);
+ await Promise.resolve();
+ const full1=t.host.refresh(live,{full:true}),full2=t.host.refresh(live,{full:true});
+ const recent=t.host.refresh(live);
+ assert.deepEqual(requests,[{since:'v1',full:false}]);
+ release();
+ assert.deepEqual((await Promise.all([delta,full1,full2,recent])).map(x=>x.status),['accepted','accepted','accepted','accepted']);
+ assert.deepEqual(requests,[{since:'v1',full:false},{since:null,full:true}]);
+ assert.equal(t.host.peek('KR').snapshot.revision,'v3');
+});
+test('rights revoked before queued full means no second external request',async()=>{
+ let release;const held=new Promise(r=>{release=r}),requests=[];
+ const t=setup({readBatch:async(x,o)=>{requests.push(o);await held;return batch(x)}});
+ t.host.accept(live,batch());
+ const delta=t.host.refresh(live);await Promise.resolve();
+ const full=t.host.refresh(live,{full:true});t.revoke();release();
+ assert.deepEqual((await Promise.all([delta,full])).map(x=>x.status),['denied','denied']);
+ assert.equal(requests.length,1);
+});
+test('base expires while delta is in flight; without a continuity proof falls back once even if revision matches',async()=>{
+ let release;const held=new Promise(r=>{release=r}),calls=[];
+ const t=setup({readBatch:async(x,o)=>{
+  calls.push(o);
+  if(!o.full){
+   await held;return batch(x,{kind:'delta',baseRevision:'v1',revision:'v2',removed:[],
+    rows:[raw('005930')],validUntil:time+60000,continuity:'untrusted-self-assertion'});
+  }
+  return batch(x,{revision:'v3',validUntil:time+60000});
+ }});
+ t.host.accept(live,batch());
+ const read=t.host.refresh(live);
+ await Promise.resolve();t.setTime(time+22000);release();
+ assert.equal((await read).status,'accepted');
+ assert.deepEqual(calls,[{since:'v1',full:false},{since:null,full:true}]);
+ assert.equal(t.host.peek('KR').snapshot.revision,'v3');
+});
+test('independently verified retention of all unchanged symbols may renew a delta base',async()=>{
+ const calls=[],seen=[];
+ const t=setup({verifyContinuity:p=>{seen.push(p.retained);return p.batch.continuity==='verified-fixture'
+    &&p.prior.revision==='v1'&&p.request.tradingDay===live.tradingDay},
+  readBatch:async(x,o)=>{calls.push(o);return batch(x,{kind:'delta',baseRevision:'v1',revision:'v2',removed:[],
+   rows:[raw('005930')],validUntil:time+60000,continuity:'verified-fixture'})}});
+ t.host.accept(live,batch());t.setTime(time+21000);
+ assert.equal((await t.host.refresh(live)).status,'accepted');
+ assert.deepEqual(calls,[{since:'v1',full:false}]);assert.deepEqual(seen,[['0130D0']]);
+});
+test('freshness and retention are independent; retained rows stop displaying at the earlier bound',async()=>{
+ const t=setup();
+ t.stage('closed');t.policy.retainUntil=time+10000;
+ t.host.accept(final,batch(final));const receipt=await t.host.saveFinal(final);
+ assert.equal(receipt.retainUntil,time+10000);
+ const next=createSectorMarketMoversHost(t.ports);
+ assert.equal((await next.restoreFinal(final)).status,'restored');
+ assert.equal(next.peek('KR').proof.displayUntil,time+10000);
+ t.setTime(time+10000);t.policy.retainUntil=time+600000;
+ assert.equal(next.peek('KR'),null);
+ const newView=createSectorMarketMoversHost(t.ports);
+ assert.equal((await newView.refresh(final)).status,'retention-expired');assert.equal(t.reads,0);
+});
+test('trusted cadence within current validity skips an ordinary refresh but not a requested full',async()=>{
+ const t=setup({readBatch:async(x,o)=>{assert.equal(o.full,true);return batch(x,{revision:'forced-full'})}});
+ t.host.accept(live,batch());t.policy.nextCheckAt=time+1000;
+ assert.equal((await t.host.refresh(live)).status,'unchanged');
+ assert.equal((await t.host.refresh(live,{full:true})).status,'accepted');
+});
+
+
+test('existing listing indexes verify exact venue without guessing ETF subtype or accepting ambiguous issuer',()=>{
+ const krMaster=externalCore.master({schema:1,source:{fixture:true},instruments:[
+  {code:'0130D0',name:'합성 레버리지로 보이는 ETF',market:'KOSDAQ',type:'ETF'},
+  {code:'005930',name:'삼성전자',market:'KOSPI',type:'STOCK'},
+ ]});
+ const usLookup=s=>s==='EXAMPLE'?{symbol:s,nameEn:'Example',type:'LISTED_SECURITY',exchange:'AMEX'}:null;
+ const resolve=resolveMoversFromListingIndexes({krMaster,usLookup});
+ assert.equal(resolve({market:'KR',venue:'KOSDAQ',symbol:'0130D0'}).type,'unknown');
+ assert.equal(resolve({market:'KR',venue:'KOSPI',symbol:'0130D0'}),null);
+ assert.equal(resolve({market:'KR',venue:'KOSPI',symbol:'005930'}).type,'stock');
+ assert.equal(resolve({market:'US',venue:'NYSE_AMERICAN',symbol:'EXAMPLE'}).type,'unknown');
+ assert.equal(resolve({market:'US',venue:'NASDAQ',symbol:'EXAMPLE'}),null);
+});
+test('clock reuses KRX completed calendar without granting extended session or final price',()=>{
+ const schedule={verified:true,market:'KR',zone:'Asia/Seoul',venue:'KRX',version:'test',
+  from:'2026-12-09',through:'2026-12-11',observedAt:Date.parse('2026-12-08T00:00:00Z'),
+  validUntil:Date.parse('2026-12-12T00:00:00Z'),days:[
+   {day:'2026-12-09',status:'regular',openMinute:540,closeMinute:930},
+   {day:'2026-12-10',status:'regular',openMinute:540,closeMinute:930},
+   {day:'2026-12-11',status:'closed'},
+  ]};
+ const clock=krMoversClockFromCompletedCalendar({build:calendar.build,loadSchedule:()=>schedule,requiredFrom:'2026-12-09'});
+ assert.equal(clock('US',time),null);
+ assert.equal(clock('KR',time).state,'regular');
+ assert.equal(clock('KR',time).latestCompletedDay,'2026-12-09');
+ assert.equal(clock('KR',Date.parse('2026-12-10T07:10:00Z')).latestCompletedDay,'2026-12-10');
+ assert.equal(clock('KR',Date.parse('2026-12-10T08:00:00Z')).state,'closed');
+ assert.equal(clock('KR',Date.parse('2026-12-11T03:00:00Z')).state,'holiday');
+ assert.equal(clock('KR',schedule.validUntil),null);
 });
