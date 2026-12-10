@@ -49,6 +49,37 @@
     for(const row of snap.combined){const tr=node('tr');for(const value of [displayName(row,row.verified),row.code||'미확인',row.market==='domestic'?'국내':'해외',row.currency||'미확인',row.accountCount,format(row.quantity),format(row.avgPrice),format(row.currentPrice),format(row.valueKrw),format(row.profitKrw),format(row.returnPct),(row.verified?'식별자 확인':'식별자 미확인 · 별도 행')+(row.partial?' · 일부 시세 미확인':'')+(row.draft?' · 임시':'')+(row.observedAt?' · 관측 '+row.observedAt:' · 시세 관측시각 미확인')])tr.append(presentCell(value));body.append(tr)}
     table.append(body);wrap.append(table);section.append(wrap);if(!snap.combined.length)section.append(note(snap.status==='empty'?'조회된 계좌 범위에 보유종목이 없습니다.':'미조회 · 보유종목이 없다는 뜻이 아닙니다.'));target.append(section);
   }
+  // Projection only. Preserve combined identity/market/currency boundaries, never derive KRW P/L from current FX.
+  function profitContribution(snap){
+    const combined=Array.isArray(snap?.combined)?snap.combined:[];
+    const included=combined.filter(row=>row?.verified===true&&typeof row.identity==='string'&&row.identity&&row.draft!==true&&row.partial!==true&&
+      ['domestic','overseas'].includes(row.market)&&typeof row.currency==='string'&&/^[A-Z]{3}$/.test(row.currency)&&Number.isFinite(row.profitKrw)&&Number.isFinite(row.valueKrw)&&row.valueKrw>=0);
+    const gains=included.reduce((sum,row)=>sum+Math.max(0,row.profitKrw),0),losses=included.reduce((sum,row)=>sum+Math.min(0,row.profitKrw),0),absolute=gains-losses;
+    if(![gains,losses,absolute].every(Number.isFinite))return {rows:[],included:0,excluded:combined.length,absolute:null,gains:null,losses:null,partial:true};
+    const rows=included.map(row=>({label:(row.name||row.code||row.identity)+' · '+(row.code||row.identity)+' / '+row.currency,
+      profitKrw:row.profitKrw,share:absolute>0?Math.abs(row.profitKrw)/absolute:null})).sort((a,b)=>Math.abs(b.profitKrw)-Math.abs(a.profitKrw)||a.label.localeCompare(b.label,'ko'));
+    return {rows,included:rows.length,excluded:combined.length-rows.length,absolute,gains,losses,partial:snap?.complete!==true||snap?.draft===true||rows.length!==combined.length};
+  }
+  function renderProfitContribution(snap){
+    const model=profitContribution(snap),box=node('section',null,'pv-panel');
+    box.dataset.module='portfolio-profit-contribution-v1';box.append(node('h3','종목별 평가손익 기여도'));
+    box.append(node('p',(model.partial?'부분 자료 · ':'조회된 보유종목 범위 · ')+'검증된 통합종목 '+model.included+'개 / 제외 '+model.excluded+'개 · 임시·식별자·평가액·손익 미확인 자료 제외','pv-muted'));
+    if(!model.rows.length){box.append(node('p','확인된 종목별 평가손익 없음 · 미보유 또는 손익 0을 의미하지 않습니다.','pv-muted'));return box}
+    box.append(node('p','확인 이익 합계 '+format(model.gains)+'원 / 손실 합계 '+format(model.losses)+'원','pv-muted'));
+    for(const row of model.rows.slice(0,12)){
+      const item=node('div',null,'pv-bar-row'),label=node('div',null,'pv-bar-label');
+      label.append(node('span',row.label),node('span',(row.profitKrw>0?'+':'')+format(row.profitKrw)+'원'));
+      item.append(label,node('p',row.share===null?'기여 비중 미산출 · 모든 확인 손익이 0원':'절대손익 비중 '+(row.share*100).toFixed(1)+'%','pv-muted'));
+      const track=node('div',null,'pv-contrib-track'),fill=node('span',null,'pv-contrib-fill'+(row.profitKrw<0?' negative':''));
+      track.setAttribute('aria-hidden','true');fill.style.width=(row.share===null?0:row.share*50)+'%';
+      if(row.profitKrw<0)fill.style.right='50%';else fill.style.left='50%';
+      track.append(fill);item.append(track);box.append(item);
+    }
+    if(model.rows.length>12)box.append(node('p','절대손익 상위 12개 표시 · 전체 확인 종목 '+model.included+'개를 분모에 포함','pv-muted'));
+    box.append(node('p','비중 분모는 확인된 이익과 손실의 절대값 합계입니다. 순손익 기여율·실현손익·기간 수익률이 아니며, 현금·예수금 및 미조회 자산을 포함하지 않습니다.','pv-muted'));
+    return box;
+  }
+  window.MYInvestPortfolioProfitContributionV1=Object.freeze({project:profitContribution});
   // Read-only portfolio visuals: use calculated KRW values, never recompute FX or account cost basis.
   function portfolioVisuals(target,snap){
     const result=snap.result||{},summary=result.summary||{};
@@ -60,7 +91,7 @@
       .pv-panels{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.pv-panel{border:1px solid #40516a;border-radius:10px;padding:13px;min-width:0}
       .pv-panel h3{margin:0 0 12px}.pv-bar-row{margin:10px 0}.pv-bar-label{display:flex;justify-content:space-between;gap:10px;font-size:13px;overflow-wrap:anywhere}
       .pv-track{height:12px;background:#344158;border-radius:20px;overflow:hidden;margin-top:5px}.pv-fill{height:100%;background:#69a7e9}
-      .pv-fill.negative{background:#e58b8b}.pv-donut{width:150px;height:150px;border-radius:50%;margin:10px auto;position:relative}
+      .pv-contrib-track{height:12px;position:relative;border-radius:4px;background:#344158;overflow:hidden}.pv-contrib-track:after{content:'';position:absolute;left:50%;top:0;bottom:0;border-left:1px solid #b6c5d9}.pv-contrib-fill{position:absolute;top:0;bottom:0;background:#67c6a4}.pv-contrib-fill.negative{background:#e58b8b}.pv-fill.negative{background:#e58b8b}.pv-donut{width:150px;height:150px;border-radius:50%;margin:10px auto;position:relative}
       .pv-donut:after{content:'';position:absolute;inset:27px;border-radius:50%;background:#172238}.pv-legend{font-size:12px;display:grid;gap:5px}
       .pv-legend-item{display:flex;align-items:center;gap:7px;overflow-wrap:anywhere}.pv-dot{width:10px;height:10px;flex:none;border-radius:3px}
       .pv-muted{font-size:12px;color:#b6c5d9}.pv-warning{margin:10px 0}
@@ -80,7 +111,7 @@
       if(mode==='donut'){const donut=node('div',null,'pv-donut');donut.setAttribute('role','img');donut.setAttribute('aria-label',title+' · '+rows.map(x=>labelFor(x)+' '+(x.valueKrw/sum*100).toFixed(1)+'%').join(', '));let pos=0;const stops=rows.map((x,i)=>{const from=pos;pos+=x.valueKrw/sum*100;return colors[i%colors.length]+' '+from.toFixed(3)+'% '+pos.toFixed(3)+'%'});donut.style.background='conic-gradient('+stops.join(',')+')';box.append(donut);const legend=node('div',null,'pv-legend');rows.forEach((x,i)=>{const item=node('div',null,'pv-legend-item'),dot=node('span',null,'pv-dot');dot.style.background=colors[i%colors.length];item.append(dot,node('span',labelFor(x)+' · '+(x.valueKrw/sum*100).toFixed(1)+'%'));legend.append(item)});box.append(legend)}
       else{const max=Math.max(...rows.map(x=>mode==='profit'?Math.abs(x.profitKrw):x.valueKrw));rows.slice(0,12).forEach(x=>{const item=node('div',null,'pv-bar-row'),line=node('div',null,'pv-bar-label');const val=mode==='profit'?x.profitKrw:x.valueKrw;line.append(node('span',labelFor(x)),node('span',Number.isFinite(val)?format(val)+'원':'미확인'));item.append(line);const track=node('div',null,'pv-track'),fill=node('div',null,'pv-fill'+(Number.isFinite(val)&&val<0?' negative':''));fill.style.width=(Number.isFinite(val)&&max>0?Math.min(100,Math.abs(val)/max*100):0)+'%';track.append(fill);item.append(track);box.append(item)});if(rows.length>12)box.append(node('p','상위 12개 표시 · 나머지 '+(rows.length-12)+'개 생략 · 전체 '+rows.length+'개 기준','pv-muted'))}
       return box}
-    panels.append(panel('계좌별 평가액 비중',result.accounts,'donut'),panel('국내·해외 구성',snap.byMarket,'donut'),panel('계좌별 평가손익',result.accounts,'profit'),panel('종목별 평가액 집중도',result.exposures,'value'));section.append(panels);
+    panels.append(panel('계좌별 평가액 비중',result.accounts,'donut'),panel('국내·해외 구성',snap.byMarket,'donut'),panel('계좌별 평가손익',result.accounts,'profit'),panel('종목별 평가액 집중도',result.exposures,'value'),renderProfitContribution(snap));section.append(panels);
     const risk=result.risk||{};section.append(node('p',risk.unknownExposure?'식별자 미확인 종목이 있어 집중도 확정 불가':risk.incomplete?'조회 범위가 불완전하여 집중도는 부분 자료 기준':risk.concentrated?.length?'단일 종목 25% 이상 집중 경고':'집중도는 조회된 평가액 기준이며 미연결 자산은 제외','pv-muted'));
     section.append(node('p','표 아래의 원본 계좌별 자료와 평단가는 변경하지 않습니다. 그래프의 비중은 확인된 양의 원화 평가액만을 분모로 계산합니다. 환율 기준시각이 없으면 확인할 수 없습니다.','pv-muted'));
     target.append(section);
