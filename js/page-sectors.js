@@ -1044,28 +1044,34 @@ function create(){
   if(!group||!result)return;
   const id=String(group.no),now=Date.now(),rows=result.rows;
   const previous=mapIndustryProof.get(id);
-  if(previous&&Number.isFinite(result.receivedAt)&&result.receivedAt<previous.at)return;
+  if(previous&&!previous.reasons&&Number.isFinite(result.receivedAt)&&result.receivedAt<previous.at)return;
   mapIndustryProof.delete(id);
   const expected='https://m.stock.naver.com/api/stocks/industry/'+id+'?page=1&pageSize=100';
+  const receivedAt=result.receivedAt,scope=Number.isSafeInteger(receivedAt)&&receivedAt>0?ordinaryScope('KR',receivedAt):null,skew=mapObservationSkew();
+  const reasons=new Set(),hasRows=Array.isArray(rows)&&rows.length>0;
+  const reject=()=>{mapIndustryProof.set(id,{at:receivedAt,scope,reasons:[...reasons]})};
   if(!/^\d{1,6}$/.test(id)||result.source!==expected||result.fullyParsed!==true||
-   !Array.isArray(rows)||!rows.length||rows.length!==result.total||rows.length!==group.count||
-   !within(result.receivedAt,dayTTL(),now)||new Set(rows.map(r=>r.code)).size!==rows.length||
-   rows.some(r=>!/^[0-9][0-9A-Z]{5}$/.test(r.code)||!['KOSPI','KOSDAQ'].includes(r.market)||
-    !Number.isSafeInteger(r.val)||r.val<0||!r.observedAt))return;
-  const receivedAt=result.receivedAt,scope=ordinaryScope('KR',receivedAt),skew=mapObservationSkew();
+   !hasRows||rows.length!==result.total||rows.length!==group.count||new Set(rows.map(r=>r.code)).size!==rows.length||
+   rows.some(r=>!/^[0-9][0-9A-Z]{5}$/.test(r.code)||!['KOSPI','KOSDAQ'].includes(r.market)))reasons.add('sample');
+  if(!within(receivedAt,dayTTL(),now))reasons.add('freshness');
+  if(!hasRows||rows.some(r=>!Number.isSafeInteger(r.val)||r.val<0||!r.observedAt))reasons.add('missing');
   // Receipt time is not a proxy for the source observation. Offset-free
   // timestamps could be interpreted in the browser's local timezone.
-  const times=rows.map(r=>typeof r.observedAt==='string'&&/(?:Z|[+-]\d{2}:\d{2})$/i.test(r.observedAt)?Date.parse(r.observedAt):NaN);
-  if(!scope||!(skew>0)||times.some(t=>!within(t,dayTTL(),receivedAt)||ordinaryScope('KR',t)!==scope))return;
-  const firstObservedAt=Math.min(...times),lastObservedAt=Math.max(...times);
-  if(lastObservedAt-firstObservedAt>skew)return;
+  const times=(hasRows?rows:[]).map(r=>typeof r.observedAt==='string'&&/(?:Z|[+-]\d{2}:\d{2})$/i.test(r.observedAt)?Date.parse(r.observedAt):NaN);
+  if(times.some(t=>!Number.isSafeInteger(t)||t<=0))reasons.add('missing');
+  const observed=times.filter(t=>Number.isSafeInteger(t)&&t>0);
+  const firstObservedAt=Math.min(...observed),lastObservedAt=Math.max(...observed);
+  if(!scope||!(skew>0)||observed.some(t=>t>receivedAt||ordinaryScope('KR',t)!==scope)||
+   lastObservedAt-firstObservedAt>skew)reasons.add('timing');
+  if(observed.some(t=>t<=receivedAt&&!within(t,dayTTL(),receivedAt)))reasons.add('freshness');
+  if(reasons.size){reject();return}
   const value=rows.reduce((sum,r)=>sum+r.val,0);
-  if(!Number.isSafeInteger(value)||value<=0)return;
+  if(!Number.isSafeInteger(value)||value<=0){reasons.add('missing');reject();return}
   mapIndustryProof.set(id,{at:receivedAt,firstObservedAt,lastObservedAt,day:mapKstDay(receivedAt),scope,value,count:rows.length,rows});
  }
  function mapIndustryAmount(row,now=Date.now()){
   const proof=mapIndustryProof.get(String(row.no));
-  return ctxRef?.authenticated?.()===true&&!savedIndustryDay&&proof?.count===row.count&&proof.day===mapKstDay(now)&&
+  return ctxRef?.authenticated?.()===true&&!savedIndustryDay&&!proof?.reasons&&proof?.count===row.count&&proof.day===mapKstDay(now)&&
    proof.scope===ordinaryScope('KR',now)&&within(proof.at,dayTTL(),now)&&within(proof.firstObservedAt,dayTTL(),now)?proof:null;
  }
  function mapFreshHorizon(current,days){
@@ -1101,6 +1107,32 @@ function create(){
   for(const [key,v] of Object.entries(attrs))el.setAttribute(key,String(v));
   if(value!==undefined)el.textContent=value;
   return el;
+ }
+ function mapFallbackReasons(useLive,day,rows,weighted){
+  if(market!=='KR'||category!=='industry'||day!==1)
+   return ['비례 면적은 국내 산업 지도 1일 자료에만 지원됩니다'];
+  if(!useLive)
+   return ['자료 부족: 기존 국내 산업 당일 수신자료 없음','비교 가능한 검증 업종 0개 / 최소 2개'];
+  if(ctxRef?.authenticated?.()!==true||savedIndustryDay)
+   return ['현재 표시 가능한 당일 검증자료 없음','비교 가능한 검증 업종 0개 / 최소 2개'];
+  const now=Date.now(),scope=ordinaryScope('KR',now),reasons=new Set();
+  for(const group of industryRows){
+   if(safeNumber(group.rate)===null)continue;
+   const proof=mapIndustryProof.get(String(group.no));
+   if(!proof){reasons.add('missing');continue}
+   if(proof.scope!==scope){reasons.add('timing');continue}
+   if(!within(proof.at,dayTTL(),now)){reasons.add('freshness');continue}
+   if(proof.reasons){proof.reasons.forEach(reason=>reasons.add(reason));continue}
+   if(proof.count!==group.count)reasons.add('sample');
+   if(!within(proof.firstObservedAt,dayTTL(),now))reasons.add('freshness');
+  }
+  if(rows.filter(r=>r.verifiedAmount).length>weighted.length)reasons.add('timing');
+  const labels={missing:'자료 부족: 기존 구성종목 거래대금 또는 원천 관측시각 미확보',
+   sample:'표본 검증 실패: 출처 또는 전체 구성종목 범위 불일치',
+   timing:'관측시각 불일치: 동일 세션·관측 편차 기준 미충족',
+   freshness:'최신성 기준 미충족: 기존 관측 또는 수신자료 만료'};
+  return [...Object.keys(labels).filter(reason=>reasons.has(reason)).map(reason=>labels[reason]),
+   '비교 가능한 검증 업종 '+weighted.length+'개 / 최소 2개'];
  }
  function mapTreemap(rows,selected){
   const svg=mapSvg('svg',{viewBox:'0 0 320 176',class:'stv2-map-plot stv2-map-weighted','aria-hidden':'true'});
@@ -1265,7 +1297,13 @@ function create(){
    if(mapLayout==='turnover'){
     content.append(make('p',hasTreemap?
       '면적: 네이버 산업 Raw(원) · 동일 KST 날짜, 전체 구성 수가 대조된 '+weighted.length+'/'+rows.length+'개 업종 · 면적 제외 '+(rows.length-weighted.length)+'개 · 색: 등락률':
-      '면적 비례 기준 미충족 · 동일 일자·단위·구성 범위가 검증된 2개 이상 필요 · 동일 크기로 표시','stv2-muted'));
+      '면적 비례 기준 미충족 · 동일 크기로 표시','stv2-muted'));
+    if(!hasTreemap){
+     const reasons=make('ul',undefined,'stv2-map-weight-reasons stv2-muted');
+     reasons.setAttribute('aria-label','동일 크기 전환 사유');
+     for(const reason of mapFallbackReasons(useLive,day,rows,weighted))reasons.append(make('li',reason));
+     content.append(reasons);
+    }
     if(hasTreemap){
      const proofs=weighted.map(r=>r.verifiedAmount),receipts=proofs.map(r=>r.at);
      content.append(make('p','KST '+proofs[0].day+' · 원천 관측 '+

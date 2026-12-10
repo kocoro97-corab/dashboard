@@ -60,6 +60,7 @@ jobs:
           run_browser tests/browser_account_inquiry.py
           run_browser tests/browser_app_shell.py
           run_browser tests/browser_market_sector_recheck.py
+          run_browser tests/browser_sector_heatmap.py --weight-only
           run_browser tests/browser_integration_958.py
           run_browser tests/browser_sector_followup.py
           run_browser tests/browser_names_review.py

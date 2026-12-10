@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 import tempfile
+import shutil
 
 from playwright.async_api import async_playwright
 from browser_performance_phase1 import ENDPOINT, TRACE, add_formula_probe, build, history_url
@@ -146,7 +147,7 @@ async def horizon_specific(browser, artifact, tmp):
         await h.close()
 
 
-async def weighted_domestic(browser, artifact, tmp):
+async def weighted_domestic(browser, artifact, tmp, fallback_only=False):
     h = await setup(browser, artifact, tmp, 'industry', 'KR')
     try:
         p = h.page
@@ -158,7 +159,7 @@ async def weighted_domestic(browser, artifact, tmp):
             group = {**payload['groupInfo'], 'no': no, 'name': '합성 업종 '+str(no), 'totalCount': 3}
             stocks = [{**stock, 'localTradedAt': '2026-11-17T11:59:50+09:00',
                        'accumulatedTradingValueRaw': str(value)} for stock in payload['stocks']]
-            if no == 287:
+            if no == 287 or (fallback_only and no == 286):
                 stocks[0]['accumulatedTradingValueRaw'] = None
             if no == 288:
                 stocks[0]['localTradedAt'] = '2026-11-17T11:59:12+09:00'
@@ -173,9 +174,45 @@ async def weighted_domestic(browser, artifact, tmp):
         await end(h, expect='ready')
         await p.get_by_role('button', name='단타', exact=True).click()
         panel = p.get_by_role('region', name='산업·테마 시장 지도')
+        await panel.get_by_role('group', name='지도 기간').get_by_role('button', name='지도 1일', exact=True).click()
+        if fallback_only:
+            # Settle the existing 160 ms analysis-mode debounce before measuring map-only actions.
+            await p.wait_for_timeout(220)
+            await p.evaluate("()=>{window.testReleaseForeground=MYInvestForegroundRead()}")
+            await p.wait_for_function("()=>DashboardTransport.readState().active===0&&DashboardTransport.readState().queued===0")
+            mark = len(h.requests)
+            formula = await p.evaluate(TRACE)
+            run = await p.locator('.stv2').get_attribute('data-analysis-run')
+            layout = panel.get_by_role('group', name='지도 면적')
+            await layout.get_by_role('button', name='거래대금 비례').click()
+            reasons = panel.get_by_role('list', name='동일 크기 전환 사유')
+            expected = ['자료 부족', '관측시각 불일치', '비교 가능한 검증 업종 1개 / 최소 2개']
+            shown = await reasons.get_by_role('listitem').all_inner_texts()
+            assert len(shown) == len(expected) and all(k in v for k, v in zip(expected, shown)), shown
+            assert await panel.locator('.stv2-map-weighted').count() == 0
+            await layout.get_by_role('button', name='동일 크기').click()
+            assert await reasons.count() == 0
+            await layout.get_by_role('button', name='거래대금 비례').click()
+            days = panel.get_by_role('group', name='지도 기간')
+            await days.get_by_role('button', name='지도 60일').click()
+            shown = await reasons.get_by_role('listitem').all_inner_texts()
+            assert len(shown) == 1 and '국내 산업 지도 1일 자료' in shown[0], shown
+            await p.clock.set_fixed_time('2026-11-17T03:01:01Z')
+            await days.get_by_role('button', name='지도 1일').click()
+            shown = await reasons.get_by_role('listitem').all_inner_texts()
+            assert any('최신성 기준 미충족' in item for item in shown), shown
+            assert any('검증 업종 0개' in item for item in shown), shown
+            assert not any('관측시각 불일치' in item for item in shown), shown
+            assert h.requests[mark:] == [], h.requests[mark:]
+            assert await p.evaluate(TRACE) == formula
+            assert await p.locator('.stv2').get_attribute('data-analysis-run') == run
+            assert not h.errors, h.errors
+            return {'combinedReasons': True, 'unsupportedPeriodDistinguished': True,
+                    'expiryDistinguished': True, 'extraRequestsAndAnalysis': 0}
         await panel.get_by_role('button', name='거래대금 비례').click()
         plot = panel.locator('.stv2-map-weighted')
         await plot.wait_for()
+        assert await panel.get_by_role('list', name='동일 크기 전환 사유').count() == 0
         sizes = await plot.locator('rect').evaluate_all(
             "els=>els.map(x=>[+x.dataset.weight,x.width.baseVal.value*x.height.baseVal.value])")
         assert [r[0] for r in sizes] == [72000,36000], sizes
@@ -199,16 +236,23 @@ async def weighted_domestic(browser, artifact, tmp):
         await h.close()
 
 
-async def main(chromium):
+async def main(chromium, weight_only=False):
     with tempfile.TemporaryDirectory() as tmp:
         artifact = Path(tmp) / 'artifact'
         build(artifact, relay_endpoint=ENDPOINT)
+        shutil.copyfile(Path(__file__).resolve().parent/'fixtures/krx-instruments-fixed-clock.json',artifact/'data/krx-instruments.json')
         add_formula_probe(artifact)
         async with async_playwright() as pw:
             browser = await pw.chromium.launch(headless=True, executable_path=chromium)
             try:
+                if weight_only:
+                    result = [await weighted_domestic(browser, artifact, tmp, fallback_only=True),
+                              await weighted_domestic(browser, artifact, tmp)]
+                    print(json.dumps(result, ensure_ascii=False))
+                    return
                 result = [await check(browser, artifact, tmp, scope) for scope in ('theme','industry')]
                 result.append(await weighted_domestic(browser, artifact, tmp))
+                result.append(await weighted_domestic(browser, artifact, tmp, fallback_only=True))
                 result.append(await labelled_transitions(browser, artifact, tmp))
                 result.append(await horizon_specific(browser, artifact, tmp))
                 print(json.dumps(result, ensure_ascii=False))
@@ -219,4 +263,6 @@ async def main(chromium):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--chromium')
-    asyncio.run(main(parser.parse_args().chromium))
+    parser.add_argument('--weight-only', action='store_true')
+    args = parser.parse_args()
+    asyncio.run(main(args.chromium, args.weight_only))
