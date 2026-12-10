@@ -97,9 +97,22 @@ function create(){
   const time=q?.received.match(/\d{2}:\d{2}:\d{2}/)?.[0];
   setText(c.provenance,q?.closeReference?'KRX 공식 마감 · '+q.closeReference.tradingDay+(q.origin?' · 리비전 '+q.origin.finalRevision:'')+' · 실시간 아님':q?.tradingDay?q.source+' · '+q.tradingDay+' · 실시간 아님':q?(q.contractReference?q.source+' · 실시간 아님':q.stale?'이전 자료':q.source)+(time?' · '+time:''):'수신 없음');
  }
+ // Coalesce same-turn source notifications. Explicit user draws still run
+ // immediately and supersede a queued paint; a retired mount cannot paint.
+ let lanePaint=null;
+ function showMarketLane(){
+  if(!alive||lanePaint)return;
+  const ticket={};lanePaint=ticket;
+  Promise.resolve().then(()=>{
+   if(lanePaint!==ticket)return;
+   lanePaint=null;
+   if(alive)draw();
+  });
+ }
  function draw(){
-  savedCloseUnmount?.refresh?.();
+  lanePaint=null;
   if(!alive)return;
+  savedCloseUnmount?.refresh?.();
   const now=Date.now(),ids=settings[region].slice(0,9).filter(id=>byId(id)),models=ids.map(id=>({id,q:id==='TICK'?tickObservation(now):cardQuote(id,now)}));
   if(settings[region].length<9)models.push({id:'empty',q:null});
   paintCards(models,createCard,renderCard);
@@ -226,12 +239,12 @@ function create(){
  eventsProof.addEventListener('toggle',()=>{
   if(!eventsProof.open)return;drawEvidence();
   root.MYInvestEventContext?.refreshAll().then(()=>{if(alive&&eventsProof.isConnected&&eventsProof.open)drawEvidence()}).catch(()=>{});
- });legacy.mount(container,ctx);const legacyContent=container.querySelector(':scope > .page-content');if(legacyContent){legacyDetails=el('div');legacyDetails.hidden=true;legacyContent.replaceWith(legacyDetails);legacyDetails.append(legacyContent)}container.prepend(view);savedCloseUnmount?.();savedCloseUnmount=root.MyInvestKrxSavedClosePanel?.mount(view);root.addEventListener('myinvest:market-lane',draw);root.addEventListener('myinvest:krx-close-reference',draw);draw();const checkRegion=()=>{if(!alive)return;if(!manualRegion){const next=regionAt();if(next!==region){region=next;if(regionBtnRef)regionBtnRef.textContent=regionLabel();requestVisible()}}draw();regionTimer=setTimeout(checkRegion,60000-Date.now()%60000+5)};regionTimer=setTimeout(checkRegion,60000-Date.now()%60000+5)}
+ });legacy.mount(container,ctx);const legacyContent=container.querySelector(':scope > .page-content');if(legacyContent){legacyDetails=el('div');legacyDetails.hidden=true;legacyContent.replaceWith(legacyDetails);legacyDetails.append(legacyContent)}container.prepend(view);savedCloseUnmount?.();savedCloseUnmount=root.MyInvestKrxSavedClosePanel?.mount(view);root.addEventListener('myinvest:market-lane',showMarketLane);root.addEventListener('myinvest:krx-close-reference',showMarketLane);draw();const checkRegion=()=>{if(!alive)return;if(!manualRegion){const next=regionAt();if(next!==region){region=next;if(regionBtnRef)regionBtnRef.textContent=regionLabel();requestVisible()}}draw();regionTimer=setTimeout(checkRegion,60000-Date.now()%60000+5)};regionTimer=setTimeout(checkRegion,60000-Date.now()%60000+5)}
  return {mount,resume(ctx){
    if(!alive)return;
    draw();
    return ctx.resumeMarket([...settings[region],'^VIX','KRW=X','^TNX','^SOX']).then(()=>{if(alive&&connectionContext===ctx)draw()});
- },refresh:async(ctx,force)=>{const result=await legacy.refresh(ctx,force);if(alive)draw();return result},unmount:()=>{savedCloseUnmount?.();savedCloseUnmount=null;alive=false;root.removeEventListener('myinvest:market-lane',draw);root.removeEventListener('myinvest:krx-close-reference',draw);connectionContext=null;if(regionTimer!==null){clearTimeout(regionTimer);regionTimer=null}regionBtnRef=null;manualRegion=false;close();view?.remove();paintCards=null;grid=null;legacy.unmount();legacyDetails?.remove();legacyDetails=null},getStatus:()=>({status:alive?'ready':'unmounted'})};
+ },refresh:async(ctx,force)=>{const result=await legacy.refresh(ctx,force);if(alive)draw();return result},unmount:()=>{savedCloseUnmount?.();savedCloseUnmount=null;alive=false;lanePaint=null;root.removeEventListener('myinvest:market-lane',showMarketLane);root.removeEventListener('myinvest:krx-close-reference',showMarketLane);connectionContext=null;if(regionTimer!==null){clearTimeout(regionTimer);regionTimer=null}regionBtnRef=null;manualRegion=false;close();view?.remove();paintCards=null;grid=null;legacy.unmount();legacyDetails?.remove();legacyDetails=null},getStatus:()=>({status:alive?'ready':'unmounted'})};
  }
  DashboardPages.register('market',create);
 })(window);
