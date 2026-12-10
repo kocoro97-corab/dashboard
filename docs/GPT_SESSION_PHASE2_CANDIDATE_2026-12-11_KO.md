@@ -295,3 +295,8 @@ TEST v14에는 이 라우트와 필드가 없고, GAS에 브리핑 요청이 오
 - 모두 합성 시험입니다. 실제 GAS 실측(응답시간 중앙값·P95, `stagingPerfStats`, `stagingPerfCacheCost`, `nhFutDiag`)은 GPT 최종 승인 후 TEST GAS에 적용한 다음 진행합니다.
 
 ### 8-8. 원격 CI
+- Push CI: 실행 `48645771979` (커밋 `747c93a`) **success**.
+  - 단계별 결과: 정확한 체크아웃 확인, Node 회귀·GAS 구문, Python 회귀, 합성 브라우저 회귀 모두 success.
+  - 1차 실패 실행 `48643368240`(`134267d`)의 원인은 8-1과 같습니다.
+- 같은 조건 확인: `--depth 1` 복제본(커밋 1개)에서 `session-scope-phase2` 36/36, 이식 시험 4/4 통과.
+- PR CI: 사용자 지시 없이 PR을 만들지 않는다는 규칙에 따라 PR을 만들지 않았습니다. PR CI는 같은 workflow의 `pull_request` 실행이고, 시험 내용은 위 Push CI와 같습니다.
