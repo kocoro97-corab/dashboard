@@ -4,7 +4,7 @@
  * account persistence, scoring model, orders, or automatic recommendations.
  * Consumes ONLY MYInvestIntegratedStrategy.assess() output.
  */
-const VALID_SYMBOL=/^(?:[0-9]{6}|[A-Z][A-Z0-9.=-]{0,14})$/;
+const VALID_SYMBOL=/^(?:[0-9][0-9A-Z]{5}|[A-Z][A-Z0-9.=-]{0,14})$/;
 const VALID_DAY=/^\d{4}-\d{2}-\d{2}$/;
 const validDay=s=>typeof s==='string'&&VALID_DAY.test(s)&&Number.isFinite(Date.parse(s+'T00:00:00Z'))&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s;
 const DAY_MS=86400000;
@@ -16,7 +16,7 @@ function cleanList(value,limit=20){if(!Array.isArray(value))return [];return [..
 function canonical(entry,mode,intent,nowDay){
  if(!entry||typeof entry!=='object'||entry.schemaVersion!==1||entry.intent!==intent||entry.mode!==mode||
   !VALID_SYMBOL.test(entry.symbol||'')||!['KR','US'].includes(entry.market)||
-  (entry.market==='KR')!==/^\d{6}$/.test(entry.symbol)||!validDay(entry.asOf)||
+  (entry.market==='KR')!==/^[0-9][0-9A-Z]{5}$/.test(entry.symbol)||!validDay(entry.asOf)||
   !['observed','review-required','insufficient'].includes(entry.status)||
   !['review-only','no-action'].includes(entry.action)||!Array.isArray(entry.blocking)||!Array.isArray(entry.conditions)||
   !Array.isArray(entry.reasons)||!Array.isArray(entry.evidence))
