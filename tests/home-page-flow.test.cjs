@@ -126,3 +126,17 @@ test('home support cards preserve missing and unknown-delta observations across 
  for(const region of ['한국','미국']){unknown.findButton(region).click();const value=supportValue(unknown,'미국 10년물');assert.match(value.textContent,/4\.1.*등락률 미확인/);assert.equal(value.className,'market-flat');}
  unknown.instance.unmount();
 });
+
+test('same home market and priority-only edits leave the collection queue alone',async()=>{
+ const x=setup();x.findButton('한국').click();
+ await Promise.resolve();await Promise.resolve();
+ const before=x.ctx.calls.length;
+ x.findButton('한국').click();
+ x.findButton('지수 편집').click();
+ x.find('homev4-editor-rows').children[1].children.find(b=>b.attrs['aria-label']==='KOSDAQ ▲').click();
+ x.findButton('저장').click();
+ assert.equal(x.ctx.calls.length,before);
+ assert.equal(x.find('homev4-main').children[0].children[0].textContent,'KOSDAQ');
+ assert.match(x.find('homev4-coverage').textContent,/수신 유효 \d+ · 마감\/이전 참고 \d+ · 미수신 \d+/);
+ x.instance.unmount();
+});
