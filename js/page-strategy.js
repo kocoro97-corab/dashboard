@@ -351,6 +351,7 @@ function create(){
    compareHost.replaceChildren(make('p','비교 계산기 연결 실패 · 기존 투자전략 기능은 계속 사용할 수 있습니다.','str4-muted'));
   }
  }
+ function onLegacyScenarioToggle(){if(active&&legacyScenario?.open&&ctxRef)void legacy.refresh(ctxRef,false).catch(()=>{});}
  function mount(container,ctx){const epoch=++viewEpoch;lastHolding=lastConditional=lastCandidateKey=lastPlanKey=null;active=true;ctxRef=ctx;view=make('section',undefined,'str4');const style=make('style');style.textContent=css+'.str4-candidate-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:8px}.str4-candidate-card{min-width:0;overflow-wrap:anywhere;border:1px solid #465775;border-radius:8px;padding:8px}.str4-candidate-card p{margin:4px 0}.str4-price-band{min-width:0;padding:8px 0}.str4-price-strip{display:flex;overflow:hidden;height:12px;border-radius:4px;background:#52637c;margin:8px 0}.str4-price-segment-0{background:#dc7279}.str4-price-segment-1{background:#74c7a0}.str4-price-segment-2{background:#369b80}.str4-price-table{width:100%;table-layout:fixed;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}.str4-price-table th,.str4-price-table td{padding:4px 2px;text-align:right;overflow-wrap:anywhere}.str4-price-table th:first-child{text-align:left}.str4-price-table thead{color:#b6c5d9}.str4-compare-disclosure{margin-top:14px;border:1px solid #465775;border-radius:10px;padding:10px;background:#112039;min-width:0}.str4-compare-disclosure>summary{font-size:14px;font-weight:700;cursor:pointer;padding:6px;min-height:32px}.str4-compare-disclosure[open]>summary{margin-bottom:12px}.str4-compare-host{min-width:0;max-width:100%}';view.append(style,make('h2','단타·스윙 투자전략 V2'),make('p','검증된 일봉의 조건부 시나리오와 직접 입력한 매매계획의 위험한도를 구분합니다.','str4-muted'));const performanceLink=make('a','과거 전략 성과 보기','strategy-performance-link');performanceLink.href='#/performance';const coachLink=make('a','MY AI 투자코치','strategy-performance-link');coachLink.href='#/coach';const briefingLink=make('a','AI 뉴스·투자 브리핑 보기','strategy-performance-link');briefingLink.href='#/news';briefingLink.dataset.briefingNavigation='news';view.append(performanceLink,coachLink,briefingLink);const earningsPanel=make('section',undefined,'str4-output');
   root.addEventListener?.('myinvest:analysis-scope-cleared',onScopeClear);
   root.addEventListener?.('myinvest:krx-close-reference',onKrxCloseReference);
@@ -464,7 +465,6 @@ head=make('div',undefined,'str4-nav');view.append(head);renderHeader();selector=
   };
   try{readinessPanel=integration.mount(view,currentPublic)}catch{readinessPanel=null}
  }
- function onLegacyScenarioToggle(){if(active&&legacyScenario?.open)void legacy.refresh(ctx,false);}
  // DashboardShell immediately calls refresh after mount. Only that path
  // starts the initial analysis, so shell and analysis readiness stay aligned.
  legacy.mount(container,ctx);
