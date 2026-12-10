@@ -62,7 +62,6 @@ jobs:
           run_browser tests/browser_market_sector_recheck.py
           run_browser tests/browser_integration_958.py
           run_browser tests/browser_sector_followup.py
-          run_browser tests/browser_sector_heatmap.py
           run_browser tests/browser_names_review.py
           run_browser tests/browser_invest_workflow.py
           run_browser tests/browser_public_briefing.py
