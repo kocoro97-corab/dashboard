@@ -76,6 +76,7 @@
 
 ## 12/11 TEST GAS 적용 (PR #65 c4f3196, 사용자 승인)
 - TEST GAS 10nT6L8p… 배포 AKfycbwzyGEv… v8→v9(Nhplug 승인본)→v10(DevNewsRss 승인본: developmentNewsRss 소실)→v11(DevNewsRss v8판 복구). 현재 v11.
-- 원인: 승인본은 속성 MYINVEST_DEV_NEWS_RSS=true만 인정, TEST GAS는 속성 없이 Switch 파일로 동작. 사용자 속성 설정 후 재적용 대기.
+- 사용자 속성 설정 후 v12 실패(미저장)→v13 복구→재저장 후 **v14 = 승인 두 파일 모두 적용 완료**(developmentNewsRss:1).
+- 뉴스 실측: 원천 재사용 12/12, Google 호출 −75%, GAS 시간 적중 중앙 2.73s vs 기존 2.80s(차이 없음, 세션 확인이 병목).
 - 실측: A06 미적중 8.55s→적중 중앙 3.05s(검증 제외 약 −2.0s). A01은 기존 NH_CONTRACT_NAME 오류(v8도 동일). 보고 `docs/GPT_TEST_GAS_APPLY_PHASE1_2026-12-11_KO.md`.
 - 백업: scratchpad gasbk(600). 인계 ZIP(잠금 조회 어댑터) 35/35 로컬 확인, Sheets 인증 없음 → 실환경 NOT_RUN.
