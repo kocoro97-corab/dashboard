@@ -797,7 +797,7 @@ function allowedMarketUrl(value) {
     const q = Object.fromEntries(entries), p = decodeURIComponent(u.pathname), host = u.hostname;
     if (/[%\\?#\x00-\x20]/.test(p)) return false;
     const shape = (expected) => JSON.stringify(Object.entries(q).sort()) === JSON.stringify(Object.entries(expected).sort());
-    if (host === "polling.finance.naver.com") return !entries.length && /^\/api\/realtime\/domestic\/(?:index\/(?:KOSPI|KOSDAQ)|stock\/[0-9]{6}(?:,[0-9]{6}){0,19})$/.test(p);
+    if (host === "polling.finance.naver.com") return !entries.length && /^\/api\/realtime\/domestic\/(?:index\/(?:KOSPI|KOSDAQ)|stock\/[0-9][0-9A-Z]{5}(?:,[0-9][0-9A-Z]{5}){0,19})$/.test(p);
     if (host === "stock.naver.com") {
       if (p === "/api/polling/worldstock/index") return equalKeys(q, ["reutersCodes"]) && /^\.(?:INX|IXIC|DJI|SOX|VIX)(?:,\.(?:INX|IXIC|DJI|SOX|VIX)){0,4}$/.test(q.reutersCodes);
       if (["/api/securityService/marketindex/majors/rpc", "/api/securityService/marketindex/majors/bond", "/api/securityService/marketindex/energy", "/api/securityFe/api/index/KOSPI/integration"].includes(p)) return !entries.length;
@@ -808,7 +808,7 @@ function allowedMarketUrl(value) {
       // The theme list has more than 100 entries (263 on 2026-12-10): pages 1..5 of 100.
       if (p === "/api/stocks/theme") return equalKeys(q, ["page", "pageSize"]) && q.pageSize === "100" && /^[1-5]$/.test(q.page);
       if (p === "/api/stocks/industry") return shape({ page: "1", pageSize: "100" });
-      if (/^\/api\/(?:stock\/[0-9]{6}|index\/(?:KOSPI|KOSDAQ))\/price$/.test(p)) return equalKeys(q, ["pageSize", "page"]) && q.pageSize === "60" && /^(?:[1-9]|1[0-2])$/.test(q.page);
+      if (/^\/api\/(?:stock\/[0-9][0-9A-Z]{5}|index\/(?:KOSPI|KOSDAQ))\/price$/.test(p)) return equalKeys(q, ["pageSize", "page"]) && q.pageSize === "60" && /^(?:[1-9]|1[0-2])$/.test(q.page);
       if (/^\/api\/stocks\/(?:theme|industry)\/[0-9]{1,6}$/.test(p)) return shape({ page: "1", pageSize: "100" });
     }
     if (host === "query1.finance.yahoo.com") return /^\/v8\/finance\/chart\/[A-Za-z0-9^=.-]{1,32}$/.test(p) && equalKeys(q, ["interval", "range"]) && ["1d", "1wk", "1mo"].includes(q.interval) && ["1d", "3mo", "1y", "2y", "5y", "10y", "max"].includes(q.range);

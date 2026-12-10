@@ -4,7 +4,7 @@
 function create(){
  let sources=new WeakMap(), rowsMemo=new WeakMap(),counts={rankRuns:0,rowsRuns:0,breadthRuns:0,leadersRuns:0,indexRuns:0,rankHits:0,rowsHits:0,breadthHits:0,leadersHits:0,indexHits:0};
  const number=v=>typeof v==='number'&&Number.isFinite(v)?v:null;
- const getRows=t=>Array.isArray(t?.rows)?t.rows.filter(r=>r&&/^\d{6}$/.test(String(r.code))):[];
+ const getRows=t=>Array.isArray(t?.rows)?t.rows.filter(r=>r&&/^[0-9][0-9A-Z]{5}$/.test(String(r.code))):[];
  const frozenFields=(row,keys)=>Object.isFrozen(row)&&keys.every(k=>{
   const d=Object.getOwnPropertyDescriptor(row,k);
   return !d?!(k in row):'value' in d&&(d.value==null||['string','number','boolean'].includes(typeof d.value));

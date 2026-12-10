@@ -48,3 +48,12 @@ test('theme list beyond 100 entries is read across pages and verified (Naver 263
  r=await run({total:900});assert.equal(r.status,'partial','more than five pages stays unverified');
  assert.equal(calls.filter(u=>u.includes('/theme?')).length,1);
 });
+test('theme members with KRX alphanumeric short codes are kept; malformed codes are not',async()=>{
+ const nodes={themes:{innerHTML:'',addEventListener(){}},thS:{textContent:''}};
+ const stock=(code)=>({itemCode:code,stockName:'Synthetic '+code,fluctuationsRatio:'1.5',accumulatedTradingValue:'1,000',accumulatedTradingVolume:'10,000'});
+ const ctx=vm.createContext({Date,console,LS:()=> 'SYNTHETIC_TEST_SESSION',NET:{log:[]},H:[],Q:{},isKR:()=>false,openKR:()=>false,showQ(){},esc:String,nnum:v=>v==null?null:Number(String(v).replaceAll(',','')),nsgn:(o,n)=>n,$:id=>nodes[id],
+  getJSON:async url=>url.includes('/theme?')?{groups:[{no:12,name:'Synthetic theme',changeRate:'2.5'}],totalCount:1}:{stocks:[stock('005930'),stock('0130D0'),stock('A130D0')],totalCount:3,groupInfo:{no:12}}});
+ vm.runInContext(fs.readFileSync('js/themes.js','utf8'),ctx);
+ const r=await vm.runInContext('themeStocks(12)',ctx);
+ assert.deepEqual(r.rows.map(x=>x.code),['005930','0130D0']);assert.equal(r.complete,false,'a dropped malformed row keeps the theme unverified');
+});

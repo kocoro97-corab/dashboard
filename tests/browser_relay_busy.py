@@ -1,7 +1,7 @@
 """Read-budget, bounded busy retry and route cleanup through actual Worker code.
 Synthetic authentication, providers and fault injection only; actual NH calls 0.
 """
-import argparse,asyncio,json,sys,tempfile,time
+import argparse,asyncio,json,shutil,sys,tempfile,time
 from pathlib import Path
 from urllib.parse import unquote
 from playwright.async_api import async_playwright
@@ -26,7 +26,7 @@ class BusyHarness(Harness):
 async def main():
  rows=[]
  with tempfile.TemporaryDirectory() as tmp:
-  artifact=Path(tmp)/'public';build(artifact,relay_endpoint=ENDPOINT)
+  artifact=Path(tmp)/'public';build(artifact,relay_endpoint=ENDPOINT);shutil.copyfile(ROOT/'tests/fixtures/krx-instruments-fixed-clock.json',artifact/'data/krx-instruments.json')
   async with async_playwright() as pw:
    browser=await pw.chromium.launch()
    for width in a.widths:
