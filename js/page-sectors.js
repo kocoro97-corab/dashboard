@@ -967,7 +967,8 @@ function create(){
    krIndustry&&savedIndustryDay,krTheme&&themeRowsNow,krTheme&&themeAt(),krTheme&&themeSaved(),
    krTheme&&typeof THM_STATUS!=='undefined'&&THM_STATUS,krTheme&&typeof THM_PREVIEW!=='undefined'&&THM_PREVIEW,
    JSON.stringify(holdingNames),watch,view.dataset?.sectorResume,themeLabels,
-   mapAnalysisState(current),krIndustry?industryRows.map(r=>mapIndustryAmount(r)?.at||0).join(','):null];
+   STANDARD_WINDOWS.map(n=>mapFreshHorizon(current,n)).join(','),
+   krIndustry?industryRows.map(r=>mapIndustryAmount(r)?.at||0).join(','):null];
  }
  function draw(){
   if(!active)return;
@@ -1034,6 +1035,9 @@ function create(){
  const mapIndustryProof=new Map(),mapProjections=new WeakMap();
  const mapKstFormat=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul'});
  const mapKstDay=time=>mapKstFormat.format(time);
+ const mapKstClock=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+ const mapClockRange=(first,last)=>mapKstClock.format(first)+(first===last?'':'–'+mapKstClock.format(last));
+ const mapObservationSkew=()=>root.MYInvestDataFreshnessPolicyV1?.TTL_MS?.quotes??0;
  function rememberMapIndustry(group,result){
   if(!group||!result)return;
   const id=String(group.no),now=Date.now(),rows=result.rows;
@@ -1046,26 +1050,49 @@ function create(){
    !within(result.receivedAt,dayTTL(),now)||new Set(rows.map(r=>r.code)).size!==rows.length||
    rows.some(r=>!/^\d{6}$/.test(r.code)||!['KOSPI','KOSDAQ'].includes(r.market)||
     !Number.isSafeInteger(r.val)||r.val<0||!r.observedAt))return;
-  const times=rows.map(r=>Date.parse(r.observedAt));
-  if(times.some(t=>!Number.isFinite(t)||t>now||mapKstDay(t)!==mapKstDay(now)))return;
+  const receivedAt=result.receivedAt,scope=ordinaryScope('KR',receivedAt),skew=mapObservationSkew();
+  // Receipt time is not a proxy for the source observation. Offset-free
+  // timestamps could be interpreted in the browser's local timezone.
+  const times=rows.map(r=>typeof r.observedAt==='string'&&/(?:Z|[+-]\d{2}:\d{2})$/i.test(r.observedAt)?Date.parse(r.observedAt):NaN);
+  if(!scope||!(skew>0)||times.some(t=>!within(t,dayTTL(),receivedAt)||ordinaryScope('KR',t)!==scope))return;
+  const firstObservedAt=Math.min(...times),lastObservedAt=Math.max(...times);
+  if(lastObservedAt-firstObservedAt>skew)return;
   const value=rows.reduce((sum,r)=>sum+r.val,0);
   if(!Number.isSafeInteger(value)||value<=0)return;
-  mapIndustryProof.set(id,{at:result.receivedAt,day:mapKstDay(now),scope:ordinaryScope('KR'),value,count:rows.length,rows});
+  mapIndustryProof.set(id,{at:receivedAt,firstObservedAt,lastObservedAt,day:mapKstDay(receivedAt),scope,value,count:rows.length,rows});
  }
  function mapIndustryAmount(row,now=Date.now()){
   const proof=mapIndustryProof.get(String(row.no));
   return ctxRef?.authenticated?.()===true&&!savedIndustryDay&&proof?.count===row.count&&proof.day===mapKstDay(now)&&
-   proof.scope===ordinaryScope('KR',now)&&within(proof.at,dayTTL(),now)?proof:null;
+   proof.scope===ordinaryScope('KR',now)&&within(proof.at,dayTTL(),now)&&within(proof.firstObservedAt,dayTTL(),now)?proof:null;
  }
- function mapAnalysisState(current){
-  if(!current)return '자료 미확보';
-  if(current.restoredCount)return '저장 참고자료';
-  if(current.partial||current.terminalStatus==='partial')return '부분 분석';
+ function mapFreshHorizon(current,days){
   const p=root.MYInvestDataFreshnessPolicyV1;
-  if(current.terminalStatus==='ready'&&p&&current.session===ordinaryScope(market)&&
-   !p.ageExpired(current.oldestRead,historyTTL())&&!p.ageExpired(current.received,p.TTL_MS[current.period==='1d'?'industryDay':'swing'+PERIODS[current.period]]))
-   return '최신 검증자료';
-  return '이전 분석 · 최신성 미확인';
+  if(!current||!p||current.session!==ordinaryScope(market)||p.ageExpired(current.oldestRead,historyTTL()))return false;
+  const ttl=n=>p.TTL_MS[n===1?'industryDay':'swing'+n];
+  // An alternate horizon cannot extend the source analysis' display life.
+  return !p.ageExpired(current.received,Math.min(ttl(PERIODS[current.period]),ttl(days)));
+ }
+ function mapVerification(snapshot,days,metric){
+  const current=snapshot.current,groups=snapshot.history.map(r=>({row:r,windows:days.map(n=>r.windows[n])}));
+  const available=groups.filter(({windows})=>windows.every(w=>metric==='turnover'?false:
+   metric===undefined?Number.isFinite(w?.relative):Number.isFinite(w?.[metric])));
+  const comparable=available.filter(({windows})=>windows.every(w=>w.aligned&&w.asof===current?.asof));
+  const complete=comparable.filter(({windows})=>windows.every(w=>w.complete));
+  const fresh=days.every(n=>mapFreshHorizon(current,n));
+  const day=current?.benchmarkSeries?seriesDay(current.benchmarkSeries,current.benchmarkSeries.times.length-1):null;
+  const count=groups.length,sourcePartial=current?.partial||current?.terminalStatus==='partial';
+  const state=!available.length?'자료 미확보':current.restoredCount?'저장 참고자료':
+   sourcePartial||complete.length<count?'부분 분석':
+    fresh&&day&&current?.terminalStatus==='ready'?'최신 검증자료':'이전 분석 · 최신성 미확인';
+  return {state,fresh,count,available:available.length,comparable,complete,day};
+ }
+ function mapTimeCohort(rows){
+  const eligible=rows.filter(r=>r.verifiedAmount),skew=mapObservationSkew();
+  if(!eligible.length||!(skew>0))return [];
+  const latest=Math.max(...eligible.map(r=>r.verifiedAmount.lastObservedAt));
+  return eligible.filter(r=>latest-r.verifiedAmount.firstObservedAt<=skew)
+   .sort((a,b)=>b.verifiedAmount.value-a.verifiedAmount.value);
  }
  function mapSvg(name,attrs={},value){
   const el=document.createElementNS('http://www.w3.org/2000/svg',name);
@@ -1119,7 +1146,7 @@ function create(){
  }
 
  const loadedWindow=(row,data,n)=>row.v?ALIGNED_BY_PAIR.get(row.v)?.get(data.benchmarkSeries)?.[n]:
-  (row.returns&&row.relativeByPeriod?{change:row.returns[n],relative:row.relativeByPeriod[n]}:null);
+  (row.returns&&row.relativeByPeriod?{change:row.returns[n],relative:row.relativeByPeriod[n],asof:row.asof}:null);
  const average=(items,key)=>items.length&&items.every(x=>Number.isFinite(x?.[key]))?
   items.reduce((s,x)=>s+x[key],0)/items.length:null;
  function mapSnapshots(){
@@ -1139,14 +1166,18 @@ function create(){
   const rows=usable?(market==='US'&&category==='theme'?current.themes:current.rows)||[]:[];
   const history=(usable&&mapProjections.get(current))||rows.map((row,i)=>{
    const sample=row.v?[row]:(row.sample||[]);
+   const expected=row.v?1:(row.quality?.expected??sample.length);
    const windows=Object.fromEntries(STANDARD_WINDOWS.map(n=>{
     const members=sample.map(x=>{
      const w=loadedWindow(x,current,n);
-     return {symbol:x.symbol,name:x.name,change:safeNumber(w?.change),relative:safeNumber(w?.relative),turnover:null,proxy:x===row&&!!row.v};
+     return {symbol:x.symbol,name:x.name,change:safeNumber(w?.change),relative:safeNumber(w?.relative),asof:w?.asof,turnover:null,proxy:x===row&&!!row.v};
     });
     const same=current.period===n+'d';
-    return [n,{members,change:same?safeNumber(row.change):average(members,'change'),
-     relative:same?safeNumber(row.relative):average(members,'relative'),turnover:null}];
+    const change=same?safeNumber(row.change):average(members,'change');
+    const relative=same?safeNumber(row.relative):average(members,'relative');
+    const aligned=Number.isSafeInteger(row.asof)&&row.asof===current.asof&&members.length>0&&
+     change!==null&&relative!==null&&members.every(x=>x.asof===current.asof&&x.change!==null&&x.relative!==null);
+    return [n,{members,change,relative,turnover:null,asof:row.asof,aligned,complete:aligned&&members.length===expected}];
    }));
    return {id:'history:'+String(row.symbol??row.id??i),name:row.name,windows};
   });
@@ -1160,7 +1191,8 @@ function create(){
   if(ctxRef?.development?.()===true&&ctxRef?.authenticated?.()!==true)return false;
   if(live)return krDay()&&category==='theme'&&!themeSaved()&&dayFresh(krDaySelection())&&
    (typeof THM_STATUS==='undefined'||THM_STATUS?.kind==='ready');
-  return mapPeriod===period&&snapshot.current===analytics.get(keyFor())&&mapAnalysisState(snapshot.current)==='최신 검증자료';
+  return mapPeriod===period&&snapshot.current===analytics.get(keyFor())&&
+   mapVerification(snapshot,[PERIODS[period]],'relative').state==='최신 검증자료';
  }
  function renderMarketMap(){
   const section=make('section',undefined,'stv2-map');
@@ -1186,13 +1218,16 @@ function create(){
    const historic=snapshot.history.map(x=>({...x,...x.windows[day]}));
    const useSaved=!useLive&&!historic.length&&mapPeriod===period&&snapshot.saved.length>0;
    const rows=useLive?snapshot.live:useSaved?snapshot.saved:historic;
+   const proof=mapVerification(snapshot,[day],mapMetric);
    const state=useLive?(themeSaved()||savedIndustryDay?'저장 참고자료':
     (category==='theme'&&typeof THM_STATUS!=='undefined'&&THM_STATUS?.kind==='partial')||
     (category==='industry'&&industryError.includes('일부 수신'))?'부분 분석':
-    '당일 수신 · 관측시각 미확인'):useSaved?'저장 참고자료':mapAnalysisState(snapshot.current);
+    '당일 수신 · 관측시각 미확인'):useSaved?'저장 참고자료':proof.state;
    const hint=useLive?'네이버 · 국내 '+(category==='industry'?'산업 목록 및 기존 구성종목 수신분':'테마 및 수신 구성종목 표본')+' · 확정 종가 아님':
     useSaved?'관측 '+new Date(snapshot.preview.observed).toLocaleDateString('ko-KR')+' · 최신성·정정 미확인 · 투자전략 근거 제외':
-    snapshot.history.length?(snapshot.current.benchmarkSymbol||'기준지수')+' 대비 · 관측 '+new Date(snapshot.current.asof).toLocaleDateString('ko-KR'):
+    snapshot.history.length?(proof.day||'기준 거래일 미확인')+' · '+(snapshot.current.benchmarkSymbol||'기준지수')+
+     ' 대비 · '+day+'일 표시 '+proof.available+'/'+proof.count+' · 완전 표본 '+proof.complete.length+'/'+proof.count+
+     (proof.available&&!proof.fresh?' · 최신성 미확인':''):
     '지도 전환은 추가 조회하지 않습니다.';
    const status=make('p',undefined,'stv2-map-status');
    status.append(make('strong',state),make('span',' · '+hint));content.append(status);
@@ -1223,13 +1258,20 @@ function create(){
    grid.setAttribute('role','group');grid.setAttribute('aria-label','산업·테마 히트맵');
    const ordered=rows.slice().sort((a,b)=>(safeNumber(b[mapMetric])??-Infinity)-(safeNumber(a[mapMetric])??-Infinity));
    let selected=ordered.find(r=>r.id===mapSelection)||ordered.find(r=>safeNumber(r[mapMetric])!==null)||ordered[0];
-   const weighted=day===1&&useLive?rows.filter(r=>r.verifiedAmount).sort((a,b)=>b.verifiedAmount.value-a.verifiedAmount.value):[];
+   const weighted=day===1&&useLive?mapTimeCohort(rows):[];
    const hasTreemap=mapLayout==='turnover'&&weighted.length>=2;
    if(mapLayout==='turnover'){
     content.append(make('p',hasTreemap?
       '면적: 네이버 산업 Raw(원) · 동일 KST 날짜, 전체 구성 수가 대조된 '+weighted.length+'/'+rows.length+'개 업종 · 면적 제외 '+(rows.length-weighted.length)+'개 · 색: 등락률':
       '면적 비례 기준 미충족 · 동일 일자·단위·구성 범위가 검증된 2개 이상 필요 · 동일 크기로 표시','stv2-muted'));
-    if(hasTreemap)content.append(mapTreemap(weighted,selected));
+    if(hasTreemap){
+     const proofs=weighted.map(r=>r.verifiedAmount),receipts=proofs.map(r=>r.at);
+     content.append(make('p','KST '+proofs[0].day+' · 원천 관측 '+
+      mapClockRange(Math.min(...proofs.map(r=>r.firstObservedAt)),Math.max(...proofs.map(r=>r.lastObservedAt)))+
+      ' · 조회 응답 수신 '+mapClockRange(Math.min(...receipts),Math.max(...receipts))+
+      ' · 동일 세션, 관측 편차 '+mapObservationSkew()/1000+'초 이내','stv2-muted stv2-map-time-proof'),
+      mapTreemap(weighted,selected));
+    }
    }
    const peak=mapMetric==='turnover'?ordered[0]?.turnover:0;
    for(const row of ordered){
@@ -1275,7 +1317,15 @@ function create(){
     const box=make('div',undefined,'stv2-map-rotation');
     box.append(make('h4','산업 로테이션 매트릭스'),make('p','가로: 20일 기준 대비 · 세로: 5일 기준 대비 · 사분면은 비교용이며 자금유입/전환 확정 아님','stv2-muted'));
     const quadrants=make('div',undefined,'stv2-map-quadrants');
-    const all=snapshot.history.map(r=>({name:r.name,x:r.windows[20].relative,y:r.windows[5].relative}));
+    const rotation=mapVerification(snapshot,[5,20]);
+    const all=rotation.comparable.map(({row,windows})=>({name:row.name,x:windows[1].relative,y:windows[0].relative}));
+    const meta=make('p',undefined,'stv2-map-rotation-proof');
+    meta.append(make('strong',all.length?rotation.state:'자료 미확보'),make('span',
+     ' · 기준 거래일 '+(rotation.day||'미확인')+' · '+(snapshot.current?.benchmarkSymbol||'기준지수 미확인')+
+     ' · 5일·20일 동시 검증 표본 '+all.length+'/'+rotation.count+'개 '+(market==='US'?'섹터 ETF':'국내 업종 구성종목 표본')+
+     ' · 완전 표본 '+rotation.complete.length+'/'+rotation.count+
+     (all.length&&!rotation.fresh?' · 최신성 미확인':'')));
+    box.append(meta);
     appendRotationPlot(box,all);
     for(const [label,signX,signY] of [['단기 개선',-1,1],['단·중기 우위',1,1],['단·중기 열위',-1,-1],['단기 둔화',1,-1]]){
      const cell=make('div');cell.append(make('strong',label));
