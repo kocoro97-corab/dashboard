@@ -248,7 +248,32 @@ function create(){
   return job.promise;
  }
  function holdings(){let snap;try{snap=ctxRef?.snapshot()}catch{}if(!snap||!Array.isArray(snap.details)||!Array.isArray(snap.result?.rows))return [];const set=new Map();snap.details.forEach((h,i)=>{const a=snap.result.rows[i],s=String(h?.code||'').toUpperCase();if(!valid(s)||h.draft||!a?.identity||a.issues?.includes('IDENTITY_UNKNOWN')||!Number.isFinite(h.quantity)||h.quantity<=0)return;const label=(h.name||s)+' ('+s+')';if(!set.has(s))set.set(s,{code:s,name:label,accounts:[]});set.get(s).accounts.push(h.accountLabel||'계좌명 미확인')});return [...set.values()]}
- async function annotateNews(){const version=++newsVersion;await Promise.all([Promise.resolve().then(()=>root.InstrumentNames?.load()),Promise.resolve().then(()=>typeof loadExternalMaster==='function'?loadExternalMaster():undefined).catch(()=>{})]);if(!active||version!==newsVersion)return;const wordCache=new Map();for(const article of view.querySelectorAll('.news')){const old=article.querySelector('.nev5-news-links');const title=article.querySelector('strong')?.textContent||'',matches=new Map();if(typeof EXT_MASTER!=='undefined'&&EXT_MASTER?.byCode)for(const row of EXT_MASTER.byCode.values())if(row.name.length>=3&&title.includes(row.name))matches.set(row.code,{symbol:row.code,name:row.name});for(const word of title.split(/[^가-힣A-Za-z0-9.]+/).filter(w=>w.length>=3)){if(!wordCache.has(word))wordCache.set(word,(root.InstrumentNames?.search(word,20)||[]).filter(r=>r.nameKo===word||r.nameEn.toLowerCase()===word.toLowerCase()||r.nameEn.toLowerCase().startsWith(word.toLowerCase()+' ')));const rows=wordCache.get(word);if(rows.length===1)matches.set(rows[0].symbol,{symbol:rows[0].symbol,name:rows[0].nameKo||rows[0].nameEn})}const display=[...matches.values()].slice(0,3).map(row=>({...row,themes:typeof THM!=='undefined'?THM.filter(t=>(t.rows||[]).some(r=>r.code===row.symbol)).map(t=>t.name).slice(0,2):[]}));
+ // Cache only public title-to-symbol matches, never account data or article bodies.
+ let titleMatchCache=new Map(),krNamesKey=null,nameRevision=0;
+ const invalidateTitleMatches=()=>{nameRevision++;titleMatchCache.clear()};
+ async function annotateNews(){
+  const version=++newsVersion;
+  const [usLoaded]=await Promise.all([Promise.resolve().then(()=>root.InstrumentNames?.load()),Promise.resolve().then(()=>typeof loadExternalMaster==='function'?loadExternalMaster():undefined).catch(()=>{})]);
+  if(!active||version!==newsVersion)return;
+  const krNames=typeof EXT_MASTER!=='undefined'&&EXT_MASTER?.byCode?[...EXT_MASTER.byCode.values()].filter(row=>typeof row.name==='string'&&row.name.length>=3).map(row=>[row.code,row.name]):[];
+  const key=JSON.stringify(krNames);
+  if(krNamesKey!==key){titleMatchCache.clear();krNamesKey=key}
+  const cacheable=usLoaded===true&&krNames.length>0,revision=nameRevision;
+  if(!cacheable)titleMatchCache.clear();
+  const wordCache=new Map();
+  for(const article of view.querySelectorAll('.news')){
+   const old=article.querySelector('.nev5-news-links'),title=article.querySelector('strong')?.textContent||'';
+   let matches=cacheable?titleMatchCache.get(title):null;
+   if(!matches){
+    matches=new Map();
+    for(const [code,name] of krNames)if(title.includes(name))matches.set(code,{symbol:code,name});
+    for(const word of title.split(/[^가-힣A-Za-z0-9.]+/).filter(w=>w.length>=3)){
+     if(!wordCache.has(word))wordCache.set(word,(root.InstrumentNames?.search(word,20)||[]).filter(r=>r.nameKo===word||r.nameEn.toLowerCase()===word.toLowerCase()||r.nameEn.toLowerCase().startsWith(word.toLowerCase()+' ')));
+     const rows=wordCache.get(word);if(rows.length===1)matches.set(rows[0].symbol,{symbol:rows[0].symbol,name:rows[0].nameKo||rows[0].nameEn});
+    }
+    if(cacheable&&revision===nameRevision){titleMatchCache.set(title,matches);if(titleMatchCache.size>128)titleMatchCache.delete(titleMatchCache.keys().next().value)}
+   }
+   const display=[...matches.values()].slice(0,3).map(row=>({...row,themes:typeof THM!=='undefined'?THM.filter(t=>(t.rows||[]).some(r=>r.code===row.symbol)).map(t=>t.name).slice(0,2):[]}));
  articleMatches.set(article,{title,codes:[...matches.keys()]});const key=JSON.stringify(display);if(old?.dataset.renderKey===key)continue;
  const box=el('div',undefined,'nev5-news-links');box.dataset.renderKey=key;box.append(el('small','중요도 미검증 · 기사 제목의 검증된 종목명 언급만 연결'));for(const row of display){const themes=row.themes;box.append(btn(row.name+' ('+row.symbol+') 분석',()=>root.MYInvestStockSelection?.open(row.symbol,{name:row.name,source:'news',mode:'swing'})));if(themes.length)box.append(el('small','구성종목 기준 테마 후보: '+themes.join(' · ')))}if(old)old.replaceWith(box);else article.append(box)}filterNewsByDay()}
  function symbols(){if(!active)return;const owned=holdings(),watch=loadWatch(),ownedSet=new Set(owned.map(x=>x.code)),all=[...owned,...watch.filter(x=>!ownedSet.has(x)).map(code=>({code,name:code,accounts:[]}))];const key=JSON.stringify([all.length,all.slice(0,60)]);if(key===symbolsKey)return;symbolsKey=key;symbolsArea.replaceChildren();symbolsArea.append(el('h3','보유·관심종목 뉴스 탐색'),el('p','보유종목은 조회된 계좌 기준, 관심종목은 브라우저 저장 목록 기준입니다. 아래 버튼은 종목 분석 또는 외부 뉴스 검색으로 연결하며 해당 종목의 뉴스 수신을 보장하지 않습니다.','nev5-muted'));if(!all.length){symbolsArea.append(el('p','검증된 보유종목 또는 등록된 관심종목이 없습니다.','nev5-muted'));return}const grid=el('div',undefined,'nev5-grid');all.slice(0,60).forEach(x=>{const card=el('div',undefined,'nev5-card');card.append(el('strong',x.name),el('p',x.accounts.length?'보유 계좌: '+x.accounts.join(', '):'관심종목','nev5-muted'));const nav=el('div',undefined,'nev5-nav');nav.append(btn('AI 종목분석',()=>root.MYInvestStockSelection?.open(x.code,{name:x.name,mode:'swing'})));const search=btn('뉴스 검색',()=>{const q=encodeURIComponent(x.code+' 주식 최신 뉴스');root.open('https://www.google.com/search?tbm=nws&q='+q,'_blank','noopener,noreferrer')});nav.append(search);card.append(nav);grid.append(card)});symbolsArea.append(grid);if(all.length>60)symbolsArea.append(el('p','종목 '+all.length+'개 중 앞의 60개 표시','nev5-muted'))}
@@ -293,7 +318,7 @@ function create(){
    const keys=new Set(rows.map(r=>r.date+'|'+r.origin));return rows.concat(converted.filter(r=>!keys.has(r.date+'|'+r.origin))).slice(0,90);
   }})||null;
   eventsArea=el('section');eventsArea.dataset.newsBlock='events';view.append(eventsArea);
-  legacy.mount(container,ctx);newsTop.append(container.firstElementChild);container.prepend(view);root.addEventListener('myinvest:news-feed',filterNewsByDay);filterNewsByDay();symbols();events();if(root.MYInvestCalendarPending){root.MYInvestCalendarPending=false;root.MYInvestCalendar?.open()}
+  legacy.mount(container,ctx);newsTop.append(container.firstElementChild);container.prepend(view);root.addEventListener('myinvest:news-feed',filterNewsByDay);root.addEventListener('myinvest:instrument-names',invalidateTitleMatches);filterNewsByDay();symbols();events();if(root.MYInvestCalendarPending){root.MYInvestCalendarPending=false;root.MYInvestCalendar?.open()}
  }
 
  return {mount,refresh:async(ctx,force)=>{
@@ -304,7 +329,7 @@ function create(){
    symbols();
    await outcome?.annotations;
    return {dataState:sourceFailed?'degraded':'ready'};
-  },unmount(){active=false;root.removeEventListener('myinvest-private-briefing-capability',refreshPrivateAfterConnection);root.removeEventListener('myinvest:news-feed',filterNewsByDay);newsEpoch++;newsVersion++;symbolsKey=null;closeCalendar();newsDayHost=null;newsDayStatus=null;todayButton=null;recentButton=null;retryNewsButton=null;newsReadJob=null;newsReadState='idle';newsScope='all';scopeButtons=[];articleMatches=new WeakMap();archivePanel?.destroy?.();archivePanel=null;sharedPublicFeed?.destroy?.();sharedPublicFeed=null;privateOriginal?.destroy?.();privateOriginal=null;ctxRef=null;newsHoldings=()=>[];briefingArea=null;view?.remove();legacy.unmount()},getStatus:()=>({status:active?'ready':'unmounted',events:loadEvents().length})};
+  },unmount(){active=false;root.removeEventListener('myinvest-private-briefing-capability',refreshPrivateAfterConnection);root.removeEventListener('myinvest:news-feed',filterNewsByDay);root.removeEventListener('myinvest:instrument-names',invalidateTitleMatches);invalidateTitleMatches();krNamesKey=null;newsEpoch++;newsVersion++;symbolsKey=null;closeCalendar();newsDayHost=null;newsDayStatus=null;todayButton=null;recentButton=null;retryNewsButton=null;newsReadJob=null;newsReadState='idle';newsScope='all';scopeButtons=[];articleMatches=new WeakMap();archivePanel?.destroy?.();archivePanel=null;sharedPublicFeed?.destroy?.();sharedPublicFeed=null;privateOriginal?.destroy?.();privateOriginal=null;ctxRef=null;newsHoldings=()=>[];briefingArea=null;view?.remove();legacy.unmount()},getStatus:()=>({status:active?'ready':'unmounted',events:loadEvents().length})};
 
 }
 root.MYInvestCalendar=Object.freeze({open:()=>{openCalendar();const id=++economicRequest;Promise.resolve(root.MYInvestEventContext?.refreshAll()).then(()=>{if(id===economicRequest&&calendarDialog?.isConnected)calendarRedraw?.()}).catch(()=>{});return true},close:closeCalendar});DashboardPages.register('news',create);
