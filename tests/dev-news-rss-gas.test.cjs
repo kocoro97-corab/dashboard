@@ -4,20 +4,26 @@ const {test}=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),vm=require('node:vm'),crypto=require('node:crypto');
 const code=fs.readFileSync('gas/DevNewsRss.gs','utf8');
 const Q='코스피 OR 증시 OR 나스닥 when:2d',RSS='<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>t</title></channel></rss>';
-function fixture({enabled='true',status=200,body=RSS,throws=false}={}){
+function fixture({enabled='true',status=200,body=RSS,throws=false,switchOn}={}){
  const state={fetches:[],puts:0,store:new Map()};
  const Utilities={DigestAlgorithm:{SHA_256:'sha256'},Charset:{UTF_8:'utf8'},
   computeDigest:(_,text)=>[...crypto.createHash('sha256').update(Buffer.from(text,'utf8')).digest()].map(n=>n>127?n-256:n)};
  const cache={get:k=>state.store.get(k)??null,put:(k,v,s)=>{assert.equal(s,300);state.puts++;state.store.set(k,v)}};
  const UrlFetchApp={fetch:(url,opt)=>{state.fetches.push({url,opt});if(throws)throw new Error('net');return {getResponseCode:()=>status,getContentText:()=>body}}};
  const ctx=vm.createContext({});vm.runInContext(code,ctx,{filename:'gas/DevNewsRss.gs'});
- const reader=ctx.createDevNewsRssReader_({properties:()=>({getProperty:k=>k==='MYINVEST_DEV_NEWS_RSS'?enabled:null}),cache:()=>cache,UrlFetchApp,Utilities,now:()=>1765400000000});
+ const reader=ctx.createDevNewsRssReader_({properties:()=>({getProperty:k=>k==='MYINVEST_DEV_NEWS_RSS'?enabled:null}),cache:()=>cache,UrlFetchApp,Utilities,now:()=>1765400000000,switchOn});
  return {reader,state};
 }
 const ask=(extra={})=>({action:'devNewsRss',q:Q,token:'a'.repeat(64),...extra});
 
 test('off unless the TEST GAS property is exactly true',()=>{
  for(const value of [null,'TRUE','1','']){const {reader,state}=fixture({enabled:value});assert.equal(reader.read(ask()).code,'DEV_NEWS_DISABLED');assert.equal(state.fetches.length,0)}
+});
+test('the TEST-only switch enables it only while the property is unset',()=>{
+ assert.equal(fixture({enabled:null,switchOn:()=>true}).reader.read(ask()).success,true);
+ assert.equal(fixture({enabled:'false',switchOn:()=>true}).reader.read(ask()).code,'DEV_NEWS_DISABLED');
+ assert.equal(fixture({enabled:null,switchOn:()=>'yes'}).reader.read(ask()).code,'DEV_NEWS_DISABLED');
+ assert.equal(fixture({enabled:null,switchOn:()=>{throw new Error('x')}}).reader.read(ask()).code,'DEV_NEWS_DISABLED');
 });
 test('only the fixed public queries and exact keys are fetched',()=>{
  const {reader,state}=fixture();

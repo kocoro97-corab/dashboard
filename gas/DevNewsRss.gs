@@ -1,7 +1,8 @@
 /* MY INVEST V2 — DEV ONLY: Google News RSS read through the isolated TEST GAS.
  * Approved 2026-12-10: Google News answers the Cloudflare relay with intermittent 429/503,
  * so the development relay asks this GAS (UrlFetchApp) instead.
- * Off unless the TEST GAS script property MYINVEST_DEV_NEWS_RSS is exactly 'true'; the
+ * Off unless the TEST GAS script property MYINVEST_DEV_NEWS_RSS is 'true', or the TEST-only file
+ * DevNewsRssSwitch defines devNewsRssSwitch_() returning true and the property is unset. The
  * production bundle (tools/security_patch.py) does not include this file.
  * Only the fixed public queries below are fetched. No token, user or response text is logged.
  */
@@ -11,8 +12,14 @@ function createDevNewsRssReader_(deps){
   const MAX_CHARS=1500000,CACHE_CHARS=90000,CACHE_SECONDS=300;
   const error=(code,extra)=>Object.assign({success:false,code,layer:'gas'},extra||{});
   const hex=bytes=>bytes.map(n=>('0'+(n&255).toString(16)).slice(-2)).join('');
+  // On when the property is 'true', or when the TEST-only switch file says so and the property
+  // is not 'false' (the Apps Script API cannot set properties; 'false' always turns it off).
   function enabled(){
-    try{return deps.properties().getProperty('MYINVEST_DEV_NEWS_RSS')==='true'}catch(e){return false}
+    let value=null;
+    try{value=deps.properties().getProperty('MYINVEST_DEV_NEWS_RSS')}catch(e){return false}
+    if(value==='true')return true;
+    if(value!==null&&value!==undefined)return false;
+    try{return typeof deps.switchOn==='function'&&deps.switchOn()===true}catch(e){return false}
   }
   function read(body){
     if(!enabled())return error('DEV_NEWS_DISABLED');
@@ -46,14 +53,15 @@ function createDevNewsRssReader_(deps){
   }
   return Object.freeze({enabled,read,queries:()=>QUERIES.slice()});
 }
+function devNewsRssSwitchOn_(){return typeof devNewsRssSwitch_==='function'&&devNewsRssSwitch_()===true}
 function devNewsRssEnabled_(){
-  try{return PropertiesService.getScriptProperties().getProperty('MYINVEST_DEV_NEWS_RSS')==='true'}catch(e){return false}
+  try{return createDevNewsRssReader_({properties:()=>PropertiesService.getScriptProperties(),switchOn:devNewsRssSwitchOn_}).enabled()}catch(e){return false}
 }
 function devNewsRssRead_(body){
   // The doPost caller has already required a valid session that needs no password change.
   try{return createDevNewsRssReader_({
     properties:()=>PropertiesService.getScriptProperties(),
-    cache:()=>CacheService.getScriptCache(),
+    cache:()=>CacheService.getScriptCache(),switchOn:devNewsRssSwitchOn_,
     UrlFetchApp:UrlFetchApp,Utilities:Utilities,now:()=>Date.now()
   }).read(body)}
   catch(e){return {success:false,code:'DEV_NEWS_READ_FAILED',layer:'gas'}}
