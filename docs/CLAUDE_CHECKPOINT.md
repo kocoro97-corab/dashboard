@@ -1,5 +1,7 @@
 # MY INVEST V2 — Claude 작업 체크포인트 (재개 시 이 파일부터)
 
+> **언어 규칙(최우선)**: 사용자에게 보이는 모든 출력은 한국어. 대화 요약 이후에도 동일. 영어는 코드·주석·커밋·경로·명령어에만. 상세는 `CLAUDE.md`.
+
 - 기준: 코로 최신 누적 후보 `9258942` (Tree `7492c62`, bundle 검증 일치) ← `e2277dc` ← 게시 소스 `96677e8`(PR #49)
 - 작업 브랜치: `claude/google-scripts-connection-ldqa1y` (dashboard). 9258942 위로 재배치. PR·배포 없음.
 - 환경 제약: dev Worker/Pages/script.google.com 네트워크 차단, Cloudflare 인증 없음 → 실D1·실원천·실기기 NOT_RUN.
