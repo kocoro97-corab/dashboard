@@ -169,17 +169,27 @@ function securityLogin_(user,password) {
   // Count attempts before password hashing so parallel requests cannot bypass the limit.
   if(securityLimited_(rate,8,900,true))return jsonResponse({success:false,message:'로그인 시도가 많습니다. 15분 후 다시 시도하세요.'});
   if(securityBlockedBootstrap_(user,password))return jsonResponse({success:false,message:'초기 관리자 비밀번호는 사용할 수 없습니다. 소유자가 Users 시트에서 12자 이상 새 비밀번호를 설정한 후 로그인하세요.'});
-  const found=securityFindUser_(user,true);
+  const started=Date.now(),found=securityFindUser_(user,true);
   if(!found||!securityVerifyPassword_(password,found.row[1])||String(found.row[2])!=='approved')return jsonResponse({success:false,message:'로그인 정보 또는 계정 승인 상태를 확인하세요.'});
+  let expected=String(found.row[1]);
   if(!String(found.row[1]).startsWith('pbkdf2-sha256$')){
     const hashed=securityNewPassword_(password);
     securityWithLock_(function(){
       if(String(found.sheet.getRange(found.index,2).getValue())!==String(found.row[1]))throw new Error('계정 정보가 변경됐습니다. 다시 로그인하세요.');
       found.sheet.getRange(found.index,2).setValue(hashed);securityUsersChanged_();
     });
+    expected=hashed;
   }
   CacheService.getScriptCache().remove(rate);
   const reset=password.length<12,token=securityCreateSession_(user,reset);
+  // Verification takes seconds. A password change (or approval removal) that landed meanwhile must
+  // not leave a session issued for the old password: re-read the row after the session exists.
+  // A change that reads sessions after this point revokes this one itself (see change password).
+  const after=securityFindUser_(user,true);
+  if(!after||String(after.row[1])!==expected||String(after.row[2])!=='approved'||securityNotBefore_(after.row)>=started){
+    PropertiesService.getScriptProperties().deleteProperty('S_'+token);securitySessionsChanged_();
+    return jsonResponse({success:false,message:'계정 정보가 변경됐습니다. 다시 로그인하세요.'});
+  }
   return jsonResponse({success:true,token:token,isAdmin:String(found.row[3])==='true',mustChangePassword:reset});
 }
 function securityRegister_(user,password) {
@@ -242,12 +252,15 @@ function securityChangePassword_(token,current,password) {
   const hash=securityNewPassword_(password);
   return securityWithLock_(function(){
     if(String(found.sheet.getRange(found.index,2).getValue())!==String(found.row[1]))throw new Error('계정 정보가 변경됐습니다. 다시 로그인하세요.');
+    // Column F, then the hash, then the session scan: a login that issued its session before the scan
+    // is revoked here, one that issued after it sees the new hash on its own re-read and refuses.
+    // Column F first: if it cannot be written, nothing changes and the caller sees an error.
+    let cut=Date.now();securitySetNotBefore_(found,cut);
+    found.sheet.getRange(found.index,2).setValue(hash);securityUsersChanged_();
     const props=PropertiesService.getScriptProperties(),all=props.getProperties(),mine=[];let newest=0;
     Object.keys(all).filter(function(k){return k.startsWith('S_')}).forEach(function(k){try{const r=JSON.parse(all[k]);if(r.u===session.u){mine.push(k.slice(2));if(Number(r.c)>newest)newest=Number(r.c)}}catch(e){}});
-    // Column F before the hash: if it cannot be written, nothing changes and the caller sees an error.
     // At least the newest old session's creation time, whatever clock the server that made it had.
-    const cut=Math.max(Date.now(),newest);securitySetNotBefore_(found,cut);
-    found.sheet.getRange(found.index,2).setValue(hash);securityUsersChanged_();
+    if(newest>=cut){cut=newest;securitySetNotBefore_(found,cut)}
     securityRevokeSessions_(mine,true);
     // Caller receives a fresh token; every old session is revoked.
     const next=(Utilities.getUuid()+Utilities.getUuid()).replace(/-/g,'');

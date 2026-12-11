@@ -569,3 +569,41 @@ test('rollback after v19 revocations: which versions still refuse a revoked toke
   console.log('ROLLBACK_MATRIX '+JSON.stringify(results));
   assert.deepEqual(results,{'A:v17':false,'A:v14':true,'A:testgas':false,'B:v17':true,'B:v14':true,'B:testgas':false});
 });
+
+// ---- Login vs password change (GPT follow-up 2026-12-11): verification and session issue ----
+const PBK='pbkdf2-sha256$600000$'+'c'.repeat(32)+'$'+'d'.repeat(64);
+function loginRace(variant,where){
+  // where: 'verify' (change lands while the old password is being verified),
+  //        'issue'  (change lands right after the session was written), 'after' (login completed first)
+  const e=env(variant);e.rows[2][1]=PBK;
+  // Real time passes between steps (PBKDF2 alone takes seconds): every Date.now() advances 1 ms.
+  let tick=Date.now();e.ctx.Date=class extends Date{static now(){return ++tick}};
+  vm.runInContext(`securityNewPassword_=p=>"pbkdf2-sha256$600000$"+"a".repeat(32)+"$"+"b".repeat(64)`,e.ctx);
+  const other=e.mint('viewer');let fired=false;
+  const change=()=>{if(fired)return;fired=true;const r=JSON.parse(vm.runInContext(`securityChangePassword_('${other}','old-password-123','new-password-123').text`,e.ctx));assert.equal(r.success,true,'change succeeded')};
+  vm.runInContext('securityVerifyPassword_=(p,s)=>{const ok=p==="old-password-123"&&s===__PBK;if(__where==="verify")__change();return ok}',Object.assign(e.ctx,{__PBK:PBK,__where:where,__change:change}));
+  if(where==='issue')e.hooks.beforeSetS=k=>{if(!fired)setImmediate?0:0};
+  let login;
+  if(where==='issue'){
+    const orig=e.ctx.securityCreateSession_;
+    e.ctx.securityCreateSession_=function(u,m){const t=orig(u,m);change();return t};
+  }
+  login=e.post({action:'login',user:'viewer',pass:'old-password-123'});
+  if(where==='after')change();
+  const usable=login.success===true&&e.post({action:'externalHoldings',token:login.token}).success===true;
+  return {login:login.success===true,usable};
+}
+for(const variant of ['repo','testgas']){
+  test(variant+': login with the old password never yields a usable session once a password change lands',()=>{
+    for(const where of ['verify','issue','after']){
+      const r=loginRace(variant,where);
+      assert.equal(r.usable,false,where+': '+JSON.stringify(r));
+    }
+  });
+  test(variant+': normal login still works and costs one extra Users read',()=>{
+    const e=env(variant);e.rows[2][1]=PBK;vm.runInContext('securityVerifyPassword_=(p,s)=>p==="old-password-123"',e.ctx);e.reset();
+    const r=e.post({action:'login',user:'viewer',pass:'old-password-123'});assert.equal(r.success,true);
+    assert.equal(e.count.usersRead,2,'verify read + post-issue recheck');
+    assert.equal(e.post({action:'externalHoldings',token:r.token}).success,true);
+  });
+}
