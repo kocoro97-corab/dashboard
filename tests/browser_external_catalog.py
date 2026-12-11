@@ -48,7 +48,7 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
    context.route('**/*',route);page=context.new_page();page.on('pageerror',lambda e:errors.append(str(e)));page.on('dialog',lambda d:d.accept())
    page.goto(PAGE,wait_until='domcontentloaded');page.locator('#devEndpoint').fill(ENDPOINT);page.locator('#devCode').fill(CODE);page.locator('#devConnectSubmit').click();page.wait_for_selector('#devBanner')
    page.locator('#authId').fill('synthetic');page.locator('#authPw').fill('SYNTHETIC_PRIVATE_PASSWORD');page.locator('#authSubmitBtn').click();page.wait_for_function("()=>EXT_SAVED_REV==='r1'&&ExternalAccountUI.capable()")
-   assert page.locator('.account-nav a').all_text_contents()==['전체 자산','통합보유종목','일반계좌','ISA·연금·IRP','외부계좌','자산·손익 분석']
+   assert page.locator('.account-nav a').all_text_contents()==['전체 자산','통합보유종목','일반계좌','ISA·연금·IRP','외부계좌','자산·손익 분석','거래내역']
    def create(broker,alias):
     page.get_by_role('button',name='+ 외부계좌 추가',exact=True).click();page.locator('#externalAccountBroker').fill(broker);page.locator('#externalAccountAlias').fill(alias);page.select_option('#externalAccountKind','GENERAL');before=len(gas.accounts);page.get_by_role('button',name='계좌 정보 저장',exact=True).click();page.wait_for_function('(n)=>ExternalAccountUI.list().length===n',arg=before+1)
    create('가 합성증권','첫 계좌');create('가 합성증권','둘째 계좌');create('나 합성증권','빈 계좌');ids=[x['id'] for x in gas.accounts]
