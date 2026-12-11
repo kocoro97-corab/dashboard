@@ -2,15 +2,15 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const candidate=fs.readFileSync(path.join(__dirname,'../js/page-accounts.js'),'utf8');
 function harness(src=candidate){
-  let report,view,page,options,ctx,reads=0,created=0,replacements=0,rows=[],synthetic=0,development=true,readAllowed=true;
+  let report,view,page,options,ctx,reads=0,created=0,replacements=0,rows=[],synthetic=0,development=true,readAllowed=true,portfolio=null;
   class Element{
-    constructor(tag='div',text){this.tagName=tag;this.textContent=text??'';this.children=[];this.style={};this.dataset={};this.attrs={};if(tag!=='report'&&tag!=='view')created++}
+    constructor(tag='div',text,cls){this.className=cls||'';this.classList={add:c=>{this.className+=' '+c}};this.tagName=tag;this.textContent=text??'';this.children=[];this.style={};this.dataset={};this.attrs={};if(tag!=='report'&&tag!=='view')created++}
     append(...shape){this.children.push(...shape)}
     replaceChildren(...shape){if(this===report)replacements++;this.children=shape}
     setAttribute(key,value){this.attrs[key]=value}
     removeAttribute(key){delete this.attrs[key]}
     addEventListener(){}
-    querySelector(q){if(this===view&&q==='.account-report')return report;return null}
+    querySelector(q){if(this===view&&q==='.account-report')return report;if(this===report&&q==='.account-breakdown')return this.children.find(x=>x.className.split(' ').includes('account-breakdown'))||null;return null}
     querySelectorAll(){return []}
   }
   const element=()=>new Element('view');
@@ -19,15 +19,15 @@ function harness(src=candidate){
   const fakeDocument={getElementById:key=>ids.get(key),createElement:tag=>new Element(tag)};
   const window={MYINVEST_TRANSPORT_CONFIG:{},ExternalAccountUI:{mount(){},selectorChanged(){},closeImport(){}}};
   const dashboard={node:(...xs)=>new Element(...xs),note:x=>new Element('p',x),button(){},register(name,factory){page=factory()},legacy(def){options=def;return {mount(_container,current){def.update(view,current)},unmount(){}}}};
-  vm.runInNewContext(src,{window,ExternalAccountUI:window.ExternalAccountUI,document:fakeDocument,DashboardPages:dashboard,nf:n=>String(n),Node:Element,EXT_AUTO_TIMER:null,EXT_ASSETS:[],applyExternalAutoRefresh(){},stopExternalAutoRefresh(){}});
+  vm.runInNewContext(src,{window,ExternalAccountUI:window.ExternalAccountUI,document:fakeDocument,DashboardPages:dashboard,nf:n=>String(n),Node:Element,EXT_AUTO_TIMER:null,NH_ACCOUNT_UPDATED:null,EXT_ASSETS:[],applyExternalAutoRefresh(){},stopExternalAutoRefresh(){}});
   const current={
-    snapshot(){reads++;return {details:rows.map(x=>({...x})),testRows:Array.from({length:synthetic}),result:{}}},development:()=>development,accountReads:()=>readAllowed
+    snapshot(){reads++;if(portfolio)return portfolio;return {details:rows.map(x=>({...x})),testRows:Array.from({length:synthetic}),result:{}}},development:()=>development,accountReads:()=>readAllowed
   };
   ctx=current;page.setRoute({tab:'special'});
   const texts=el=>[el.textContent,...el.children.flatMap(texts)].filter(v=>v!=='');
   const count=()=>({snapshots:reads,nodes:created,reportClears:replacements});
   const update=()=>options.update(view,ctx);
-  return {page,ctx,report,window,update,count,texts:()=>texts(report),setRows(v){rows=v},setSynthetic(v){synthetic=v},setReads(v){readAllowed=v}};
+  return {page,ctx,report,window,update,count,texts:()=>texts(report),setPortfolio(v){portfolio=v},setRows(v){rows=v},setSynthetic(v){synthetic=v},setReads(v){readAllowed=v}};
 }
 function item({accountType='ISA',name='합성A',accountLabel=accountType,currentPrice=33,...extra}={}){
   return {broker:'합성증권',accountType,name,accountLabel,quantity:3,avgPrice:22,currentPrice,source:'수동',draft:false,quoteSource:'합성',observedAt:'2026-11-27T04:00:00Z',...extra};
@@ -71,4 +71,16 @@ if(process.env.MYINVEST_ACCOUNT_RENDER_BASELINE)test('compare exact baseline A/B
   assert.equal(baseline.warm.snapshots,32);assert.equal(baseline.warm.reportClears,8);assert.ok(baseline.warm.nodes>0);
   assert.deepEqual(optimized.warm,{snapshots:8,nodes:0,reportClears:0});
   console.log(JSON.stringify({baseline:{first:baseline.first,warm:baseline.warm},optimized:{first:optimized.first,warm:optimized.warm},unchangedDisplay:true,correctedDisplayEqual:true,externalRequests:0}));
+});
+
+test('overview and analysis reuse one portfolio report; data changes rebuild and tab changes adjust details',()=>{
+ const h=harness(),snap={details:[],combined:[],testRows:[],complete:true,draft:false,externalLoaded:true,knownSubtotal:0,byMarket:[],result:{summary:{costKrw:0,profitKrw:0,returnPct:null},accounts:[],byCurrency:[],exposures:[],risk:{unknownExposure:false,incomplete:false,concentrated:[]}}};
+ h.setPortfolio(snap);h.page.setRoute({tab:'overview'});h.update();
+ const before=h.count(),children=h.report.children,details=h.report.querySelector('.account-breakdown');
+ assert.equal(details.open,false);
+ h.page.setRoute({tab:'analysis'});h.update();assert.equal(details.open,true);assert.equal(h.report.children,children);
+ details.open=false;h.update();assert.equal(details.open,false);
+ h.page.setRoute({tab:'overview'});h.update();assert.equal(h.report.children,children);
+ assert.deepEqual(subtract(h.count(),before),{snapshots:3,nodes:0,reportClears:0});
+ h.setPortfolio({...snap,complete:false});h.update();assert.equal(h.count().reportClears,before.reportClears+1);assert.notEqual(h.report.children,children);
 });
