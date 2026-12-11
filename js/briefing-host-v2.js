@@ -27,7 +27,7 @@ function mount(host){let current=null,old=null,kind=null,closed=false;const d=ho
   let v;try{v=await response.json();}catch{throw readError('INVALID_RESPONSE');}
   if(v?.mustChangePassword===true)throw readError('AUTH_REQUIRED');
   if(!response.ok||v?.success!==true)throw readError(safe.has(v?.code)?v.code:'READ_FAILED');
-  return v;}},{renderOriginal:(doc,body)=>root.MYInvestPrivateBriefingViewer.render(doc,body)});return current;}
+  return v;}},{renderOriginal:(doc,body)=>root.MYInvestPrivateBriefingViewer.render(doc,body),css:legacy()?.css});return current;}
  return {refresh:()=>ensure()?.refresh(),refreshIfNeeded:()=>ensure()?.refreshIfNeeded(),destroy(){closed=true;views.delete(invalidate);current?.destroy?.();old?.destroy?.();host.replaceChildren();}};
 }
 root.MYInvestPrivateBriefingHost=Object.freeze({mount,available,clearSessionCache:clear});

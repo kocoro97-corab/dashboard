@@ -115,13 +115,15 @@ function slot(r){return r.kind==='regular'?{at:r.savedAt,time:timeKst(r.savedAt)
  {at:r.generatedAt,time:timeKst(r.generatedAt),label:r.kind==='intraday'?'장중':'미국장 전',hint:(r.kind==='intraday'?'장중':'미국장 전')+' 브리핑 · 작성 시각'};}
 function groupByDate(records){const days=[];for(const r of records){let g=days.at(-1);if(!g||g.date!==r.date){g={date:r.date,items:[]};days.push(g);}g.items.push(r);}
  for(const g of days)g.items.sort((a,b)=>Date.parse(slot(a).at)-Date.parse(slot(b).at)||a.id.localeCompare(b.id));return days;}
-function mount(host,ports,{renderOriginal}={}){
+function mount(host,ports,{renderOriginal,css}={}){
  if(!host?.ownerDocument||typeof renderOriginal!=='function')throw err('PORTS_REQUIRED');
  const d=host.ownerDocument,node=(tag,t)=>{const n=d.createElement(tag);if(t!==undefined)n.textContent=t;return n};
  const panel=node('section'),title=node('h3','AI 뉴스·투자전략 원문'),button=node('button','최신 저장 원문 새로고침'),
   list=node('div'),status=node('p'),meta=node('p'),body=node('article');
  const fmt=t=>new Date(t).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+' KST';
  let rendered=null,listKey=null,busy=false;const buttons=new Map();
+ panel.className='mipr1';status.className='mipr1-status';meta.className='mipr1-meta';body.className='mipr1-reader';
+ if(typeof css==='string'&&d.head&&!d.getElementById?.('mipr-reader-css')){const st=d.createElement('style');st.id='mipr-reader-css';st.textContent=css;d.head.append(st);}
  button.type='button';list.setAttribute('role','list');list.setAttribute('aria-label','날짜별 브리핑 작성 시각');status.setAttribute('role','status');
  list.setAttribute('style','display:flex;flex-direction:column;gap:6px;margin:8px 0');
  panel.append(title,button,list,status,meta,body);host.replaceChildren(panel);
