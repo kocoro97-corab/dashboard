@@ -46,3 +46,39 @@ test('editor function nhFutDiag logs the stored diagnostics',()=>{
   const e=setup();e.ctx.nhFutCode_=p=>p+'73000';try{fresh(e,{iem_nm:'X'})}catch(x){}
   e.ctx.nhFutDiag();assert.match(e.ctx.logged,/^NH_FUT_DIAG \/ A0173000 \{.*"nameOk":false/);assert.match(e.ctx.logged,/A0673000 none/);
 });
+test('A01 short NH name (선물 YYMM월(kp)) is accepted only when YYMM equals the verified expiry',()=>{
+  for(const name of ['선물 2703월(kp)','선물2703월kp','선물 2703월(KP)','선물 2703월[kp]']){const e=setup();assert.equal(fresh(e,{iem_nm:name}).contractVerified,true,name);assert.equal(diag(e).nameOk,true)}
+  for(const name of ['선물 2706월(kp)','선물 2603월(kp)','선물 2703월(kq)','선물 2703월','미니선물 2703월(kp)','선물 2703월(kp) 야간','옵션 2703월(kp)','2703월(kp)','선물 2703월(kp','선물 2703월kp)','선물 2703월[kp','선물 2703월kp]','선물 2703월(kp]','선물 2703월[kp)','선물 2703월((kp))','선물 2703월{kp}']){
+    const e=setup();assert.throws(()=>fresh(e,{iem_nm:name}),/NH_CONTRACT_NAME/,name);assert.equal(diag(e).nameOk,false);
+  }
+  // A06 never accepts the short KOSPI form; A01 short form still needs the A01 code and month checks.
+  const k=setup();assert.throws(()=>fresh(k,{iem_cd:'A0673000',iem_nm:'선물 2703월(kp)'},'A0673000','A06'),/NH_CONTRACT_NAME/);
+  const w=setup();assert.throws(()=>fresh(w,{iem_nm:'선물 2703월(kp)',last_tr_date:'20270610'}),/NH_CONTRACT/);
+  const c=setup();assert.throws(()=>fresh(c,{iem_nm:'선물 2703월(kp)',iem_cd:'A0176000'}),/NH_CONTRACT_CODE/);
+});
+test('NH_NO_PRICE records only field presence and value class, never values or response text',()=>{
+  const nop=(e,code='A0173000')=>JSON.parse(e.cache.get('nhq_nop_v1_'+code));
+  const cases=[
+    [{prpr:'0'},{prpr:'s:zero'}],
+    [{prpr:'-412.35'},{prpr:'s:neg'}],
+    [{prpr:'abc'},{prpr:'s:text3'}],
+    [{prpr:'',vrss:''},{prpr:'s:empty',vrss:'s:empty'}],
+    [{prpr:'412.35',sign:'X',vrss:null,sdpr:undefined},{prpr:'s:pos',sign:'s:text1',signKnown:false,vrss:'null',sdpr:'absent'}],
+  ];
+  for(const [o,want] of cases){
+    const e=setup();const src={...o};for(const k of Object.keys(src))if(src[k]===undefined)delete src[k];
+    e.ctx.nhCall_=()=>{const b=out(src);for(const k of Object.keys(o))if(o[k]===undefined)delete b[k];return {http:200,body:{Output_0:b}}};
+    assert.throws(()=>e.ctx.nhFutQuoteFresh_('A01','A0173000'),/NH_NO_PRICE/);
+    const d=nop(e);for(const [k,v] of Object.entries(want))assert.equal(d.f[k],v,JSON.stringify(o)+' '+k);
+    const text=e.cache.get('nhq_nop_v1_A0173000');
+    for(const secret of ['412.35','412','abc','코스피200','202703','20270311','153000'])assert.ok(!text.includes(secret),secret+' leaked: '+text);
+    assert.equal(e.cache.has('nhq_diag_v1_A0173000'),false,'name diagnostics are not written for a price failure');
+  }
+  // Sign values are classified, not stored; A06 records under its own key.
+  const e=setup();e.ctx.nhCall_=()=>({http:200,body:{Output_0:out({prpr:'0',iem_cd:'A0673000',iem_nm:'코스닥150 F'})}});
+  assert.throws(()=>e.ctx.nhFutQuoteFresh_('A06','A0673000'),/NH_NO_PRICE/);
+  const d=nop(e,'A0673000');assert.equal(d.f.signKnown,true);assert.equal(d.f.codeOk,true);assert.equal(d.f.o1,'absent');
+  e.ctx.nhFutCode_=p=>p+'73000';e.ctx.nhFutDiag();assert.match(e.ctx.logged,/A0673000 none noPrice=\{.*"prpr":"s:zero"/);
+  // Successful quotes never write the no-price key and still pass every unchanged check.
+  const ok=setup();assert.equal(fresh(ok,{}).contractVerified,true);assert.equal(ok.cache.has('nhq_nop_v1_A0173000'),false);
+});
