@@ -50,3 +50,13 @@ test('need shares one in-flight read per dataset and counts failures',async()=>{
  assert.equal(await hub.need('flow.kr'),'skipped','undefined loader');
  hub.define('accounts.private',()=>true);assert.equal(await hub.need('accounts.private'),'skipped','only registered public datasets');
 });
+test('need reuses a success for the TTL and backs off a failure across menus',async()=>{
+ let t=0,calls=0,result=false;const hub=Hub.create({local:store(),now:()=>t});
+ hub.define('themes.day',()=>{calls++;return result});
+ assert.equal(await hub.need('themes.day'),false);assert.equal(await hub.need('themes.day'),false);assert.equal(calls,1,'failure is not retried at once');
+ t+=120000;result=true;assert.equal(await hub.need('themes.day'),true);assert.equal(calls,2,'retried after the back-off');
+ t+=599999;assert.equal(await hub.need('themes.day'),true);assert.equal(calls,2,'success reused within the TTL');
+ t+=1;await hub.need('themes.day');assert.equal(calls,3,'read again after the TTL');
+ await hub.need('themes.day',{force:true});assert.equal(calls,4,'explicit refresh bypasses reuse');
+ hub.clear();await hub.need('themes.day');assert.equal(calls,5,'logout clears reuse');
+});

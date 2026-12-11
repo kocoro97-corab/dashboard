@@ -26,7 +26,8 @@ async def check(browser, artifact, directory, route):
         assert '마감/이전 참고' in await coverage.inner_text()
         assert '수신 유효' in await coverage.inner_text()
         widths = {}
-        for width, cols in [(344, 2), (690, 3), (1440, 3)]:
+        # Home packs compact quote cells densely (auto-fill); market keeps its three-column grid.
+        for width, cols in ([(344, 2), (690, 3), (1440, 3)] if market else [(344, 2), (690, 5), (1440, 7)]):
             await p.set_viewport_size({'width': width, 'height': 960})
             size = await p.locator(selector).evaluate("""el=>({
               cols:getComputedStyle(el).gridTemplateColumns.split(' ').length,

@@ -30,16 +30,21 @@ function create({local,now=Date.now,pages=[]}={}){
  }
  function count(id,kind){const s=stat(id);s[kind]++;if(kind!=='failed')s.lastAt=now()}
  // Loaders are defined by the host; need() shares one in-flight read per dataset.
- const loaders=new Map(),inflight=new Map();
+ // A success is reused for the dataset TTL; a failed, partial or unavailable read is not
+ // retried by any menu for RETRY_MS, so revisiting a menu never repeats a failing read.
+ const loaders=new Map(),inflight=new Map(),settled=new Map(),RETRY_MS=120000;
  function define(id,loader){if(Object.hasOwn(DATASETS,id)&&typeof loader==='function')loaders.set(id,loader)}
  function need(id,options={}){
   const loader=loaders.get(id);if(!loader)return Promise.resolve('skipped');
   if(inflight.has(id)){count(id,'reused');return inflight.get(id)}
+  const last=settled.get(id),t=now();
+  if(!options.force&&last&&t>=last.at&&t-last.at<(last.result===true?DATASETS[id].ttl:RETRY_MS)){count(id,'reused');return Promise.resolve(last.result)}
   const job=Promise.resolve().then(()=>loader({...options,count:kind=>count(id,kind)})).catch(()=>{count(id,'failed');return false})
+   .then(result=>{if(inflight.get(id)===job&&result!=='skipped')settled.set(id,{result,at:now()});return result})
    .finally(()=>{if(inflight.get(id)===job)inflight.delete(id)});
   inflight.set(id,job);return job;
  }
- function clear(){stats.clear();inflight.clear()}
+ function clear(){stats.clear();inflight.clear();settled.clear()}
  const status=()=>Object.fromEntries(Object.keys(DATASETS).map(id=>[id,{...stat(id),ttl:DATASETS[id].ttl}]));
  return Object.freeze({datasets:DATASETS,recordVisit,order,count,define,need,clear,status,usage});
 }
