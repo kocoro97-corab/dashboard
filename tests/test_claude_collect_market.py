@@ -57,6 +57,15 @@ class CollectMarketTest(unittest.TestCase):
                              input=json.dumps(r['charts']).encode(), capture_output=True, check=True).stdout
         self.assertEqual(json.loads(out), [True] * 5)
 
+    def test_after_close_with_next_session_period_is_close(self):
+        self.full()
+        nxt = END + 86400  # Yahoo already reports the next day's regular window
+        self.put('yahoo-^GSPC.json', yahoo(105.0, END + 60, nxt, list(zip(DAYS, [100, 101, 102, 100, 105]))))
+        r = cm.collect(self.dir)
+        self.assertEqual(next(i for i in r['items'] if i['id'] == '^GSPC')['state'], 'close')
+        for i in r['items']:
+            self.assertTrue(i.get('asOfKst'), i['id'])
+
     def test_intraday_is_not_labelled_close(self):
         self.full()
         self.put('yahoo-^KS11.json', yahoo(5072.18, END - 3600, END, list(zip(DAYS, [1, 2, 3, 4, 5]))))

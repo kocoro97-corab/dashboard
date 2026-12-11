@@ -60,9 +60,11 @@ def yahoo_item(sym, label, group, unit, dec, code, body):
     except (KeyError, IndexError, TypeError, ValueError):
         return None, 'BAD_RESPONSE'
     period = (meta.get('currentTradingPeriod') or {}).get('regular') or {}
-    end = period.get('end')
-    # Final only when the last trade time reached the regular session end of its day.
-    state = 'close' if isinstance(end, int) and t >= end else 'intraday_or_delayed'
+    start, end = period.get('start'), period.get('end')
+    # Yahoo moves currentTradingPeriod to the next session after the close, so the
+    # last trade is final when it is outside the current regular window.
+    state = ('close' if isinstance(start, int) and isinstance(end, int) and not (start <= t < end)
+             else 'intraday_or_delayed')
     last_day = datetime.fromtimestamp(t, ZoneInfo(tz)).date().isoformat()
     prev = [d for d in days if d[0] < last_day]
     item = {'id': sym, 'label': label, 'group': group, 'unit': unit, 'value': round(price, dec),
@@ -90,7 +92,8 @@ def treasury(code, body):
         if not vals:
             continue
         item = {'id': 'UST' + col.split()[0] + 'Y', 'label': label, 'group': 'rate', 'unit': '%', 'value': vals[0][1],
-                'tradingDay': vals[0][0], 'asOf': vals[0][0] + ' (일별 종가 기준)', 'state': 'close',
+                'tradingDay': vals[0][0], 'asOf': vals[0][0] + ' (미 재무부 일별 기준)',
+                'asOfKst': vals[0][0] + ' 미국 거래일 (KST 시각 미제공)', 'state': 'close',
                 'source': 'U.S. Treasury Daily Par Yield Curve',
                 'url': 'https://home.treasury.gov/resource-center/data-chart-center/interest-rates/TextView?type=daily_treasury_yield_curve',
                 'series': list(reversed(vals[:7]))}
