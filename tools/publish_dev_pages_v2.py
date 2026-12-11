@@ -10,6 +10,7 @@ links receive the same source identifier, the dev metadata
 only its sourceCommit, and asset-manifest.json is recomputed for the same path set.
 
   check   --pages P --source S --commit C --base B [--ci-run R]   plan + guards, writes nothing
+          [--multi-briefing-preview]  also set multiBriefingPreview in the private relay config
   build   (same)                                                   local commit object only
   publish (same) --candidate X                                     push X to dev-pages with lease B
   verify  --pages P --candidate X                                  remote dev-pages == X
@@ -43,6 +44,22 @@ TRANSFORMS = {'js/auth.js': dev_auth}
 
 class Stop(Exception):
     pass
+
+
+PRIVATE_RELAY = ('<script>window.MYINVEST_PRIVATE_BRIEFING_RELAY=Object.freeze({"profile":"isolated-private-original",'
+                 '"endpoint":"https://myinvest-v2-private-original-preview.kocoro97.workers.dev/api"%s});</script>')
+MULTI_SCRIPTS = ('<script defer src="js/briefing-browser-v2.js?v=', '<script defer src="js/briefing-host-v2.js?v=')
+
+
+def multi_preview(html):
+    """Opt-in only: same flag tools/build_dev_pages.py sets with enable_multi_briefing_preview.
+    The Worker still checks owner binding on every V2 read; this only lets the page ask."""
+    on, off = PRIVATE_RELAY % ',"multiBriefingPreview":true', PRIVATE_RELAY % ''
+    if html.count(on) == 1 and off not in html:
+        return html
+    if html.count(off) != 1 or on in html or any(html.count(m) != 1 for m in MULTI_SCRIPTS):
+        raise Stop('PRIVATE_RELAY_CONFIG_UNEXPECTED')
+    return html.replace(off, on)
 
 
 SCRIPT_LINE = re.compile(r'<script defer src="(js/[A-Za-z0-9._-]+\.js)\?v=[A-Za-z0-9._-]+"></script>')
@@ -141,7 +158,7 @@ def version_local_styles(html, commit, manifest):
     return pattern.sub(update, html)
 
 
-def plan(pages, source, commit, base, remote_head):
+def plan(pages, source, commit, base, remote_head, multi=False):
     for v, name in ((commit, 'commit'), (base, 'base')):
         if not SHA.match(v or ''):
             raise Stop('FULL_SHA_REQUIRED: ' + name)
@@ -203,6 +220,8 @@ def plan(pages, source, commit, base, remote_head):
         if html.count(published_anchor + '\n') != 1:
             raise Stop('INDEX_ANCHOR_NOT_UNIQUE: ' + anchor[:80])
         html = html.replace(published_anchor + '\n', published_anchor + '\n' + ''.join(with_dev(l, tag_new) + '\n' for l in lines))
+    if multi:
+        html = multi_preview(html)
     add = {path: blob(source, commit, path) for path in added_paths}
     versioned = version_local_styles(html, commit, {**manifest, **add})
     derived = {INDEX: versioned.encode('utf-8')}
@@ -279,6 +298,7 @@ def main(argv=None, ci=ci_ok):
     ap.add_argument('--ci-run')
     ap.add_argument('--candidate')
     ap.add_argument('--remote', default='origin')
+    ap.add_argument('--multi-briefing-preview', action='store_true', help='enable the isolated V2 multi-briefing view')
     a = ap.parse_args(argv)
     try:
         if a.action == 'verify':
@@ -290,7 +310,7 @@ def main(argv=None, ci=ci_ok):
         if not a.ci_run:
             raise Stop('CI_RUN_REQUIRED')
         ci(a.ci_run, a.commit)
-        p = plan(a.pages, a.source, a.commit, a.base, remote_head(a.pages, a.remote))
+        p = plan(a.pages, a.source, a.commit, a.base, remote_head(a.pages, a.remote), a.multi_briefing_preview)
         print(f"old source {p['old'][:12]} -> {a.commit[:12]} | replace {len(p['replace'])} | derived {len(p['derived'])} | "
               f"preserved {len(p['preserve'])} | identifiers {p['identifiers']} | manifest {p['manifest_entries']} | files {p['total_files']}")
         for path in sorted(p['replace']):

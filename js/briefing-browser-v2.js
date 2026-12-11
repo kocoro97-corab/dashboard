@@ -109,38 +109,57 @@ function createController({scope,request,crypto,TextEncoder,now=Date.now,deadlin
   return view();
  },invalidate:()=>clear('SESSION_CHANGED'),destroy:()=>{const keep=bound!==null&&scope()===bound;closed=true;clear(null,keep);}};
 }
+// Date rows, each followed by the briefings' writing times; a time opens that briefing.
+const timeKst=t=>new Date(t).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hour12:false});
+function slot(r){return r.kind==='regular'?{at:r.savedAt,time:timeKst(r.savedAt),label:'정기',hint:'정기 브리핑 · 저장 시각 기준 (생성 시각 기록 없음)'}:
+ {at:r.generatedAt,time:timeKst(r.generatedAt),label:r.kind==='intraday'?'장중':'미국장 전',hint:(r.kind==='intraday'?'장중':'미국장 전')+' 브리핑 · 작성 시각'};}
+function groupByDate(records){const days=[];for(const r of records){let g=days.at(-1);if(!g||g.date!==r.date){g={date:r.date,items:[]};days.push(g);}g.items.push(r);}
+ for(const g of days)g.items.sort((a,b)=>Date.parse(slot(a).at)-Date.parse(slot(b).at)||a.id.localeCompare(b.id));return days;}
 function mount(host,ports,{renderOriginal}={}){
  if(!host?.ownerDocument||typeof renderOriginal!=='function')throw err('PORTS_REQUIRED');
  const d=host.ownerDocument,node=(tag,t)=>{const n=d.createElement(tag);if(t!==undefined)n.textContent=t;return n};
  const panel=node('section'),title=node('h3','AI 뉴스·투자전략 원문'),button=node('button','최신 저장 원문 새로고침'),
-  choose=node('select'),status=node('p'),meta=node('p'),body=node('article');
+  list=node('div'),status=node('p'),meta=node('p'),body=node('article');
  const fmt=t=>new Date(t).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+' KST';
- let rendered=null;
- button.type='button';choose.setAttribute('aria-label','정기·수시 브리핑 선택');status.setAttribute('role','status');
- panel.append(title,button,choose,status,meta,body);host.replaceChildren(panel);
- const controller=createController({...ports,onChange:s=>{
-  choose.replaceChildren();
-  for(const r of s.records){
-   const opt=node('option',`${r.date} · ${r.kind==='regular'?'정기 07:00 (생성시각 미확인)':(r.kind==='intraday'?'장중':'미국장 전')+' '+new Date(r.generatedAt).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul'})}`);
-   opt.value=r.id;choose.append(opt);
+ let rendered=null,listKey=null,busy=false;const buttons=new Map();
+ button.type='button';list.setAttribute('role','list');list.setAttribute('aria-label','날짜별 브리핑 작성 시각');status.setAttribute('role','status');
+ list.setAttribute('style','display:flex;flex-direction:column;gap:6px;margin:8px 0');
+ panel.append(title,button,list,status,meta,body);host.replaceChildren(panel);
+ function drawList(records){
+  const key=records.map(r=>r.id+'|'+r.sha256).join(',');if(key===listKey)return;listKey=key;buttons.clear();
+  const rows=[];
+  for(const g of groupByDate(records)){
+   const row=node('div'),label=node('strong',g.date);row.setAttribute('role','listitem');row.setAttribute('style','display:flex;flex-wrap:wrap;align-items:center;gap:6px');
+   row.append(label);
+   for(const r of g.items){const s=slot(r),b=node('button',s.time+' '+s.label);b.type='button';b.setAttribute('title',s.hint);b.setAttribute('aria-label',g.date+' '+s.time+' '+s.label+' 브리핑 열기');
+    b.setAttribute('style','padding:2px 8px;border-radius:12px;border:1px solid #37536b;background:#122034;color:#eaf3fc;cursor:pointer');
+    b.addEventListener('click',()=>{if(!busy)void controller.refresh(r.id);});buttons.set(r.id,b);row.append(b);}
+   rows.push(row);
   }
-  choose.value=s.report?.id||'';choose.disabled=s.loading||!s.records.length;button.disabled=s.loading;
+  list.replaceChildren(...rows);
+ }
+ const controller=createController({...ports,onChange:s=>{
+  busy=s.loading;drawList(s.records);
+  for(const [id,b] of buttons){const on=s.report?.id===id;b.disabled=s.loading;b.setAttribute('aria-pressed',on?'true':'false');
+   b.setAttribute('style','padding:2px 8px;border-radius:12px;border:1px solid '+(on?'#7fb3e6':'#37536b')+';background:'+(on?'#24476b':'#122034')+';color:#eaf3fc;cursor:pointer'+(on?';font-weight:700':''));}
+  button.disabled=s.loading;
   status.textContent=s.loading?(s.report?'기존 검증본 표시 · 최신 확인 중…':'비공개 원문 확인 중…'):
-    s.error==='DISPLAY_EXPIRED'?'원문 표시 시간이 만료됐습니다. 보관 날짜를 선택하거나 최신 저장 원문을 새로고침하세요.':
+    s.error==='DISPLAY_EXPIRED'?'원문 표시 시간이 만료됐습니다. 날짜 옆 작성 시각을 누르거나 최신 저장 원문을 새로고침하세요.':
     s.error?(s.report?'최신 조회 실패 · 기존 검증본 표시 · 최신 확인 아님 · ':'원문 조회 실패 · ')+s.error:
-    s.report?(s.fresh?'SHA-256 대조 완료 · 읽기 전용':'기존 검증 원문 · 최신 확인 아님'):'검증된 원문 없음';
+    s.report?(s.fresh?'SHA-256 대조 완료 · 읽기 전용':'기존 검증 원문 · 최신 확인 아님'):(s.records.length?'날짜 옆 작성 시각을 눌러 원문을 여세요':'검증된 원문 없음');
   const r=s.report;
   if(!r){meta.textContent='';if(rendered!==null){body.replaceChildren();rendered=null;}return;}
-  meta.textContent='브리핑 날짜 '+r.date+' · 생성 시각 '+(r.generatedAt?fmt(r.generatedAt):'미확인')+
+  const sl=slot(r);
+  meta.textContent='브리핑 날짜 '+r.date+' · '+sl.label+' '+sl.time+' · 생성 시각 '+(r.generatedAt?fmt(r.generatedAt):'미확인')+
    ' · 시장 관측 시각 미확인 · 저장 기록 '+fmt(r.savedAt)+' · 최근 원문 대조 '+fmt(s.lastVerifiedAt)+
    ' · 표시 만료 '+fmt(s.displayUntil)+' (세션 종료 시 즉시 제거)';
   const key=r.id+'|'+r.sha256;
   if(key!==rendered){rendered=key;try{body.replaceChildren(renderOriginal(d,r.content));}catch{body.replaceChildren(node('pre',r.content));}}
  }});
- button.addEventListener('click',()=>void controller.refresh());choose.addEventListener('change',()=>void controller.refresh(choose.value));
+ button.addEventListener('click',()=>void controller.refresh());
  root.addEventListener?.('focus',controller.observeTime);d.addEventListener?.('visibilitychange',controller.observeTime);
  return {...controller,destroy(){root.removeEventListener?.('focus',controller.observeTime);d.removeEventListener?.('visibilitychange',controller.observeTime);controller.destroy();host.replaceChildren();}};
 }
-const api={createController,createSessionCache,validate,mount};
+const api={createController,createSessionCache,validate,mount,groupByDate,slot};
 if(typeof module==='object'&&module.exports)module.exports=api;else root.MYInvestPrivateBriefingV2=Object.freeze(api);
 })(typeof globalThis!=='undefined'?globalThis:this);

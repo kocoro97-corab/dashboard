@@ -125,8 +125,6 @@ class PublishDevPagesTest(unittest.TestCase):
             tool.plan(self.pages, self.src, newer, self.base, self.base)
 
 
-if __name__ == '__main__':
-    unittest.main()
 
 
 class DevAuthTransformTest(unittest.TestCase):
@@ -235,3 +233,51 @@ class AddedScriptPublishTest(unittest.TestCase):
         base = commit(self.pages, files)
         with self.assertRaisesRegex(tool.Stop, 'INDEX_ANCHOR_NOT_UNIQUE'):
             tool.plan(self.pages, self.src, new, base, base)
+
+
+class MultiBriefingPreviewTest(unittest.TestCase):
+    """--multi-briefing-preview may only add the one flag to the pinned private relay config."""
+    OFF = tool.PRIVATE_RELAY % ''
+    ON = tool.PRIVATE_RELAY % ',"multiBriefingPreview":true'
+    SCRIPTS = '<script defer src="js/briefing-browser-v2.js?v=2&dev=x"></script><script defer src="js/briefing-host-v2.js?v=2&dev=x"></script>'
+
+    def test_sets_flag_once_and_is_idempotent(self):
+        html = '<head>' + self.OFF + self.SCRIPTS + '</head>'
+        out = tool.multi_preview(html)
+        self.assertEqual(out, html.replace(self.OFF, self.ON))
+        self.assertEqual(tool.multi_preview(out), out)
+
+    def test_stops_without_exact_config_or_scripts(self):
+        for html in ('<head>' + self.SCRIPTS + '</head>',                                    # no relay config
+                     '<head>' + self.OFF + self.OFF + self.SCRIPTS + '</head>',              # duplicated
+                     '<head>' + self.OFF.replace('preview.kocoro97', 'other.kocoro97') + self.SCRIPTS + '</head>',  # other endpoint
+                     '<head>' + self.OFF + '</head>',                                        # V2 scripts absent
+                     '<head>' + self.OFF + self.ON + self.SCRIPTS + '</head>'):              # mixed
+            with self.assertRaises(tool.Stop):
+                tool.multi_preview(html)
+
+    def test_plan_applies_flag_only_when_asked(self):
+        base = PublishDevPagesTest('test_build_replaces_only_unchanged_published_files')
+        base.setUp()
+        try:
+            html = tool.blob(base.pages, base.base, 'index.html').decode()
+            files = {'index.html': ('<head>' + self.OFF + self.SCRIPTS.replace('&dev=x', '&dev=' + base.old[:12]) + '</head>' + html).encode()}
+            m = json.loads(tool.blob(base.pages, base.base, tool.MANIFEST))
+            m['index.html'] = hashlib.sha256(files['index.html']).hexdigest()
+            files[tool.MANIFEST] = json.dumps(m, sort_keys=True).encode()
+            b2 = commit(base.pages, files)
+            run(base.pages, 'push', '-q', 'origin', 'dev-pages')
+            plain = tool.plan(base.pages, base.src, base.new, b2, b2)
+            self.assertNotIn('multiBriefingPreview', plain['derived']['index.html'].decode())
+            on = tool.plan(base.pages, base.src, base.new, b2, b2, multi=True)
+            out = on['derived']['index.html'].decode()
+            self.assertEqual(out.count('"multiBriefingPreview":true'), 1)
+            self.assertEqual(out.replace(',"multiBriefingPreview":true', ''), plain['derived']['index.html'].decode())
+            cand = tool.build(base.pages, on, base.new, b2, base.src)
+            self.assertEqual(tool.blob(base.pages, cand, 'index.html').decode(), out)
+        finally:
+            base.tearDown()
+
+
+if __name__ == '__main__':
+    unittest.main()
