@@ -192,7 +192,7 @@
     return ctx.accountReads()?'기존 인증된 계좌 경로입니다. '+(window.MYINVEST_TRANSPORT_CONFIG?.externalStore?'OCR·수동 입력 자료는 저장 전 검토 후 저장·복구할 수 있습니다. 이전 버전은 복구 이력으로 유지합니다.':window.MYINVEST_TRANSPORT_CONFIG?.externalTestStore?'선택한 합성 테스트 모드에서는 고정 합성자료만 저장·복구합니다.':'현재 중계는 조회 모드입니다. 저장·복구는 계좌관리 옵션으로 연결하세요.'):'현재 중계는 계좌관리 모드로 시작되지 않았습니다. 계좌관리 옵션으로 연결한 뒤 이용하세요.';
   }
   DashboardPages.register('accounts',()=>{
-    let tab='overview',route=null,priorSpecial=null,lastReport=null,lastPortfolioTab=null,tradeView=null;
+    let tab='overview',route=null,priorSpecial=null,lastReport=null,lastPortfolioTab=null,tradeView=null,activeContext=null,reportRoot=null;
     const page=DashboardPages.legacy({
       build(view,ctx,attach){
         const diagnostic=node('section',null,'card'),connection=node('p','계좌 API 연결 상태는 아래 버튼으로 확인할 수 있습니다.','mini');connection.id='accountConnectionStatus';connection.setAttribute('role','status');
@@ -243,7 +243,7 @@
         tab=route?.tab||'overview';for(const link of view.querySelectorAll('[data-account-tab]')){if(link.dataset.accountTab===tab)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current')}
         if(window.ExternalAccountUI)ExternalAccountUI.mount();
         initBrokerSelector();const nh=document.getElementById('nhAccountSection'),ext=document.getElementById('externalAssetSection');nh.hidden=tab!=='nh';ext.hidden=tab!=='ocr';document.getElementById('nhAccountCards').hidden=true;document.getElementById('externalSummaryCards').hidden=true;
-        const report=view.querySelector('.account-report'),developmentNote=getDevelopmentNote(ctx);
+        const report=view.querySelector('.account-report'),developmentNote=getDevelopmentNote(ctx);activeContext=ctx;reportRoot=report;
         const testButton=view.querySelector('#loadAccountTestData');if(testButton){testButton.disabled=window.MYINVEST_TRANSPORT_CONFIG?.externalTestStore!==true;testButton.hidden=window.MYINVEST_TRANSPORT_CONFIG?.externalTestStore!==true}
         if(tab==='trades'){
           lastReport=null;priorSpecial=null;lastPortfolioTab=null;
@@ -284,6 +284,6 @@
         }
       }
     });
-    return {...page,resume(ctx){if(tab==='ocr')renderExternalAssets();else ctx.emit();return ctx.resumeAccount()},setRoute(next){route=next},mount(container,ctx){page.mount(container,ctx);if(tab==='ocr')renderExternalAssets();applyExternalAutoRefresh()},unmount(){lastReport=null;priorSpecial=null;lastPortfolioTab=null;if(tradeView){tradeView.destroy();tradeView=null;}stopExternalAutoRefresh();if(window.ExternalAccountUI)ExternalAccountUI.closeImport();page.unmount()}};
+    return {...page,resume(ctx){if(tab==='ocr')renderExternalAssets();else ctx.emit();return ctx.resumeAccount()},setRoute(next){route=next},mount(container,ctx){page.mount(container,ctx);if(tab==='ocr')renderExternalAssets();applyExternalAutoRefresh()},unmount(){const loggedOut=typeof activeContext?.authenticated==='function'&&!activeContext.authenticated();if(tradeView||loggedOut){lastReport=null;priorSpecial=null;lastPortfolioTab=null;}if(tradeView){tradeView.destroy();tradeView=null;}if(loggedOut)reportRoot?.replaceChildren();activeContext=null;stopExternalAutoRefresh();if(window.ExternalAccountUI)ExternalAccountUI.closeImport();page.unmount()}};
   });
 })();

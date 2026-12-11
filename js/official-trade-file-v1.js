@@ -90,7 +90,7 @@ function review(table,{mapping,moneyUnit,buyValue='BUY',sellValue='SELL'}={}){
   const side=raw.side===buyValue?'BUY':raw.side===sellValue?'SELL':null;
   if(!side)errors.push('SIDE');if(!['KRW','USD'].includes(raw.currency))errors.push('CURRENCY');
   if(!/^[A-Za-z0-9._:-]{1,128}$/.test(raw.id)||seen.has(raw.id))errors.push('ID_DUPLICATE_OR_INVALID');seen.add(raw.id);
-  const at=Date.parse(raw.at),day=Date.parse(raw.at.slice(0,10)+'T00:00:00Z');if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(raw.at)||!Number.isFinite(at)||!Number.isFinite(day)||new Date(day).toISOString().slice(0,10)!==raw.at.slice(0,10)||at>Date.now())errors.push('TIME_ZONE_OR_FORMAT');
+  const at=Date.parse(raw.at),day=Date.parse(raw.at.slice(0,10)+'T00:00:00Z');if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(raw.at)||!Number.isFinite(at)||at<0||!Number.isFinite(day)||new Date(day).toISOString().slice(0,10)!==raw.at.slice(0,10)||at>Date.now())errors.push('TIME_ZONE_OR_FORMAT');
   if(!/^[1-9]\d{0,14}$/.test(raw.quantity)||!Number.isSafeInteger(Number(raw.quantity)))errors.push('QUANTITY');
   if(!raw.listingId||raw.listingId.length>128)errors.push('LISTING');
   if(raw.listingId.startsWith('KR:')&&raw.currency!=='KRW'||raw.listingId.startsWith('US:')&&raw.currency!=='USD')errors.push('LISTING_CURRENCY_CONFLICT');

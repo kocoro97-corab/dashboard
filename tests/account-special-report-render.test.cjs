@@ -42,6 +42,11 @@ test('unchanged special view leaves the same DOM and builds one snapshot per not
   assert.deepEqual(h.texts(),names);
   assert.deepEqual(subtract(h.count(),before),{snapshots:8,nodes:0,reportClears:0});
 });
+test('logout clears retained private report DOM while same-auth remount keeps its reuse contract',()=>{
+ const h=harness();h.setRows([item()]);h.ctx.authenticated=()=>true;h.update();const before=h.count().reportClears;
+ h.page.unmount();h.page.mount(null,h.ctx);assert.equal(h.count().reportClears,before);
+ h.ctx.authenticated=()=>false;h.page.unmount();assert.equal(h.texts().length,0);
+});
 test('displayed holdings, source/status flags, route changes invalidate; unchanged remount and unrelated balances do not',()=>{
   const h=harness();h.setRows([item()]);h.update();
   h.setRows([item(),item({accountType:'GENERAL',name:'일반 자료'})]);h.update();

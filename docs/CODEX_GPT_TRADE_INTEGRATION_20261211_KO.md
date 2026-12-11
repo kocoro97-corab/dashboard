@@ -9,7 +9,7 @@
 ## 보존한 경계
 
 - 라우터: accounts/trades와 coach/overview·holding·performance·habits·risk·new를 함께 허용한다. 임의 식별자·쿼리·토큰 경로는 계속 차단한다.
-- 계좌 화면: GPT의 잔고/시세 독립 갱신, 공통 포트폴리오 계산 및 overview/analysis 렌더 재사용을 유지한다. 거래 화면 진입/이탈 시 lastReport·lastPortfolioTab 경계를 초기화하고 모듈을 생성/파기한다. unmount 시 이전 projection과 개인정보 DOM을 비운다.
+- 계좌 화면: GPT의 잔고/시세 독립 갱신, 공통 포트폴리오 계산 및 overview/analysis 렌더 재사용을 유지한다. 거래 화면 진입/이탈 시 lastReport·lastPortfolioTab 경계를 초기화하고 모듈을 생성/파기한다. 거래 화면 unmount 및 로그아웃에는 이전 projection과 개인정보 DOM을 비운다. 같은 인증 상태에서 특수계좌 화면을 다시 열 때의 GPT 렌더 재사용은 보존한다.
 - 종목/전략의 공통 보유 적격성·통화 검증과 뉴스 중복 제거·AI 원문 단일 경로는 GPT 코드를 보존한다. 수익률/전략 알고리즘을 새로 만들지 않는다.
 
 ## 이번 거래내역 기능
