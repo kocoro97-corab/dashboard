@@ -11,9 +11,23 @@ async function themeListDoc(options){
   if(!first||!Array.isArray(first.groups)||!Number.isInteger(total)||total<=first.groups.length||first.groups.length!==100)return first;
   const pages=Math.ceil(total/100);
   if(pages>TH_LIST_MAX_PAGES)return first;
-  const rest=await Promise.all(Array.from({length:pages-1},(_,i)=>getJSON(TH_LIST_PAGE_URL(i+2),options)));
-  if(rest.some((d,i)=>!Array.isArray(d?.groups)||Number(d.totalCount)!==total||(i<pages-2?d.groups.length!==100:!d.groups.length)))return first;
-  return {...first,groups:[first.groups,...rest.map(d=>d.groups)].flat(),pagesRead:pages};
+  const readRest=()=>Promise.all(Array.from({length:pages-1},(_,i)=>getJSON(TH_LIST_PAGE_URL(i+2),options)));
+  const valid=(docs,t)=>!docs.some((d,i)=>!Array.isArray(d?.groups)||Number(d.totalCount)!==t||(i<pages-2?d.groups.length!==100:!d.groups.length));
+  const rest=await readRest();
+  if(!valid(rest,total))return first;
+  const groups=[first.groups,...rest.map(d=>d.groups)].flat(),key=g=>String(g?.no??g?.groupNo??'');
+  if(new Set(groups.map(key)).size===total)return {...first,groups,pagesRead:pages};
+  // The list is ordered by live change rate, so a theme can move across a page boundary
+  // between page reads (one duplicated, one missed). Read the pages once more and merge
+  // by theme number, keeping the latest entry; verification still requires every theme.
+  const again=[await getJSON(TH_LIST_URL,options),...await readRest()];
+  if(!valid(again.slice(1),total)||!Array.isArray(again[0]?.groups)||Number(again[0].totalCount)!==total)return {...first,groups,pagesRead:pages};
+  const merged=new Map();
+  for(const g of [...groups,...again.flatMap(d=>d.groups)])if(key(g))merged.set(key(g),g);
+  if(merged.size!==total)return {...first,groups,pagesRead:pages};
+  const order=again.flatMap(d=>d.groups).map(key),rank=new Map(order.map((k,i)=>[k,i]));
+  const union=[...merged.values()].sort((x,y)=>(rank.get(key(x))??1e9)-(rank.get(key(y))??1e9));
+  return {...again[0],groups:union,pagesRead:pages*2-1,merged:true};
 }
 const TH_CAND=12,TH_TOP=6;
 const TH_CACHE_MS=10*60*1000;   // 자동 갱신 아님: 설정 저장 등으로 곧바로 다시 불릴 때 재수신을 막는 캐시 (↻ 버튼은 THM_AT=0 으로 무시)

@@ -57,3 +57,23 @@ test('theme members with KRX alphanumeric short codes are kept; malformed codes 
  const r=await vm.runInContext('themeStocks(12)',ctx);
  assert.deepEqual(r.rows.map(x=>x.code),['005930','0130D0']);assert.equal(r.complete,false,'a dropped malformed row keeps the theme unverified');
 });
+test('a theme that moves across a page boundary between reads is recovered by one re-read and a merge',async()=>{
+ const make=(start,n)=>Array.from({length:n},(_,i)=>({no:start+i,name:'Synthetic theme '+(start+i),changeRate:String((i%7)/10)}));
+ // First read: theme 100 slid onto page 2 as well (duplicate) and theme 150 was missed.
+ const drift={1:make(1,100),2:[make(100,1)[0],...make(101,49),...make(151,50)],3:make(201,30)};
+ const stable={1:make(1,100),2:make(101,100),3:make(201,30)};
+ const run=async({second})=>{
+  const nodes={themes:{innerHTML:'',addEventListener(){}},thS:{textContent:''}},calls=[];let round=0;
+  const ctx=vm.createContext({Date,console,LS:()=> 'SYNTHETIC_TEST_SESSION',NET:{log:[]},H:[],Q:{},isKR:()=>false,openKR:()=>false,showQ(){},esc:String,nnum:v=>v==null?null:Number(String(v).replaceAll(',','')),nsgn:(o,n)=>n,$:id=>nodes[id],
+   getJSON:async url=>{calls.push(url);const m=/\/theme\?page=(\d)&pageSize=100$/.exec(url);
+    if(m){const n=Number(m[1]);if(n===1)round++;return {groups:(round===1?drift:second)[n],totalCount:230}}
+    const no=Number(/theme\/(\d+)\?/.exec(url)?.[1]);return {stocks:[{itemCode:'005930',stockName:'Synthetic stock',fluctuationsRatio:'1.5',accumulatedTradingValue:'1,000',accumulatedTradingVolume:'10,000'}],totalCount:1,groupInfo:{no}}}});
+  vm.runInContext(fs.readFileSync('js/themes.js','utf8'),ctx);
+  await vm.runInContext('fetchTopThemes()',ctx);
+  return {status:vm.runInContext('THM_STATUS?.kind',ctx),listReads:calls.filter(u=>u.includes('/theme?')).length};
+ };
+ let r=await run({second:stable});
+ assert.equal(r.status,'ready','the merged list covers every theme exactly once');assert.equal(r.listReads,6,'one extra pass only');
+ r=await run({second:drift});
+ assert.equal(r.status,'partial','a theme missing from both reads keeps the list unverified');assert.equal(r.listReads,6);
+});
