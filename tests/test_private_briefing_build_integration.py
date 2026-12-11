@@ -55,6 +55,49 @@ class PrivateBriefingBuildIntegrationTests(unittest.TestCase):
             self.assertEqual(marker['sourceCommit'], SHA)
             self.assertEqual(marker['sourceBranch'], BRANCH)
 
+    def test_full_build_includes_trade_modules_and_preserves_isolated_profile(self):
+        # Local fixture only. This uses the existing published profile; it is
+        # not an authorization to publish a new integration branch.
+        from dev_public_asset_gate import EntryLinks, receipt_plan
+        from dev_artifact_recovery_rehearsal import verify
+        with tempfile.TemporaryDirectory() as root:
+            out = Path(root) / 'artifact'
+            profile = 'fix/private-briefing-sheets-20261202'
+            manifest = build(out, relay_endpoint=PRIMARY, source_branch=profile,
+                             private_briefing_endpoint=READER, source_revision=SHA)
+            text = (out / 'index.html').read_text()
+            marker = json.loads((out / 'development-only.json').read_text())
+            self.assertEqual(marker['sourceBranch'], profile)
+            self.assertIs(marker['myinvestDevelopmentOnly'], True)
+            self.assertIs(marker['nhAccountQueries'], False)
+            self.assertIs(marker['storageWrites'], False)
+            self.assertNotIn('multiBriefingPreview', text)
+            self.assertNotIn('MYINVEST_MARKET_SAVED_CONFIG', text)
+            links = EntryLinks()
+            links.feed(text)
+            paths = [name for _, name in links.links]
+            names = ['js/official-trade-file-v1.js', 'js/account-trade-history-v1.js',
+                     'js/page-accounts.js']
+            for name in names:
+                self.assertEqual(paths.count(name), 1)
+                self.assertEqual((out / name).read_bytes(), (ROOT / name).read_bytes())
+            self.assertLess(paths.index(names[0]), paths.index(names[2]))
+            self.assertLess(paths.index(names[1]), paths.index(names[2]))
+            self.assertNotIn('js/investment-review-panel-v1.js', paths)
+            self.assertIn('js/investment-review-panel-v1.js', manifest)
+            self.assertIn('data-review-integrity="sha256-', text)
+            self.assertTrue({'js/dev_connect.js', 'js/transport.js',
+                             'js/briefing-browser-v2.js', 'js/briefing-host-v2.js'}.issubset(paths))
+            css = [(url, name) for url, name in links.links if name.startswith('css/')]
+            self.assertEqual(len(css), 6)
+            for url, name in css:
+                self.assertTrue(url.endswith('&dev=' + SHA[:12]), url)
+                self.assertIn(name, manifest)
+            plan = receipt_plan(out, manifest)
+            self.assertTrue(all(url in plan for url, _ in links.links))
+            result = verify(out, SHA, hashlib.sha256((out / 'asset-manifest.json').read_bytes()).hexdigest())
+            self.assertEqual(result['verifiedFiles'], len(manifest) + 1)
+
     def test_wrong_branch_primary_or_reader_is_rejected_before_artifact_creation(self):
         cases = [
             {'source_branch': 'feat/nh-integration-v2', 'relay_endpoint': PRIMARY, 'private_briefing_endpoint': READER},
