@@ -26,12 +26,14 @@ function byButton(n,value){return desc(n).find(x=>x.tagName==='BUTTON'&&x.textCo
 async function flush(){for(let i=0;i<25;i++)await Promise.resolve()}
 function environment({at=Date.now()}={}){
  const clock=class extends Date{static now(){return at}};
- const themeRequests=[];
+ const themeRequests=[],chartRequests=[],chartRefreshes=[],chartLeaves=[],scenarioRefreshes=[];
  const local=new Map(),session=new Map(),listeners=new Map(),pages={};
  const storage=m=>({getItem:k=>m.get(k)||null,setItem:(k,v)=>m.set(k,String(v)),removeItem:k=>m.delete(k)});
  const localStorage=storage(local),sessionStorage=storage(session);
- const document={createElement:t=>new Node(t),createTextNode:t=>{const n=new Node('text');n.textContent=t;return n}};
- const root={location:{hash:''},setTimeout:()=>1,clearTimeout:()=>{},MYInvestPublicTechnicalIndicatorsV1:indicators.create(),InstrumentNames:{
+ const chartNode=new Node('section');chartNode.dispatchEvent=e=>chartLeaves.push(e.type);
+ const document={getElementById:id=>id==='chartsec'?chartNode:null,createElement:t=>new Node(t),createElementNS:(ns,t)=>{assert.equal(ns,'http://www.w3.org/2000/svg');return new Node(t)},createTextNode:t=>{const n=new Node('text');n.textContent=t;return n}};
+ const searchTimers=new Map();let searchTimerId=0;
+ const root={location:{hash:''},setTimeout:(fn,ms)=>{const id=++searchTimerId;if(ms===150)searchTimers.set(id,fn);return id},clearTimeout:id=>searchTimers.delete(id),MYInvestPublicTechnicalIndicatorsV1:indicators.create(),InstrumentNames:{
   lookup:s=>s==='SERV'?{symbol:s,nameEn:'Serve Robotics'}:s==='AAPL'?{symbol:s,nameEn:'Apple Inc.'}:null,
   node:(s,n)=>{const t=new Node('span');t.textContent=n+' ('+s+')';return t},
   label:(s,n)=>n+' ('+s+')',ingest:()=>true,load:async()=>{},
@@ -41,7 +43,7 @@ function environment({at=Date.now()}={}){
  root.removeEventListener=(type,fn)=>listeners.set(type,(listeners.get(type)||[]).filter(x=>x!==fn));
  root.dispatchEvent=event=>{for(const cb of listeners.get(event.type)||[])cb(event)};
  const Event=class{constructor(type){this.type=type}};
- const DashboardPages={register:(id,create)=>{pages[id]=create},legacy:()=>({mount(){},unmount(){},refresh:async()=>{}})};
+ const DashboardPages={register:(id,create)=>{pages[id]=create},legacy:options=>({mount(container){if(options.ids.includes('chartsec')){const legacy=new Node('div');legacy.append(chartNode);container.append(legacy);container.firstElementChild=legacy}},unmount(){},refresh:async(ctx,force)=>{if(options.ids.includes('chartsec'))chartRefreshes.push(force);if(options.ids.includes('strategySection'))scenarioRefreshes.push(force)}})};
  const getJSON=async url=>{
   const symbol=decodeURIComponent(url.split('/chart/')[1].split('?')[0]);
   const kr=/^000660\.(KS|KQ)$/.test(symbol),base=kr?200000:symbol==='AAPL'?200:10,now=Math.floor(clock.now()/1000),timestamp=[],open=[],high=[],low=[],close=[],volume=[];
@@ -53,16 +55,16 @@ function environment({at=Date.now()}={}){
  const loadExternalMaster=async()=>{};
  for(const src of [sources.workflow,sources.stocks,sources.strategy,sources.sectors]){
   new Function('window','document','sessionStorage','localStorage','Event','DashboardPages','getJSON','showQ','THM','fetch','EXT_MASTER','loadExternalMaster','setTimeout','clearTimeout','Date',src)(
-    root,document,sessionStorage,localStorage,Event,DashboardPages,getJSON,()=>{},THM,
+    root,document,sessionStorage,localStorage,Event,DashboardPages,getJSON,(symbol)=>chartRequests.push(symbol),THM,
     async url=>{themeRequests.push(url);return {ok:true,json:async()=>({schemaVersion:1,themes:[{name:'미국 로봇',instruments:[{symbol:'SERV',name:'Serve Robotics'}]}]})}},EXT_MASTER,loadExternalMaster,()=>1,()=>{},clock
   );
  }
- const ctx={
+ const subscribers=new Set();const ctx={
   snapshot:()=>({details:[{code:'SERV',name:'Serve Robotics',market:'overseas',currency:'USD',instrumentId:'NH:XNAS:SERV',draft:false,quantity:172,avgPrice:7.5,broker:'NH',accountLabel:'일반계좌'},{code:'000660',name:'SK하이닉스',market:'domestic',currency:'KRW',draft:false,quantity:12,avgPrice:180000,broker:'NH',accountLabel:'국내계좌'}],result:{rows:[{identity:true,issues:[],returnPct:12.4},{identity:true,issues:[],returnPct:4.2}]}}),
-  subscribe:()=>()=>{},chart:async()=>{},sectors:async()=>{},publicConnected:()=>false,development:()=>true
+  subscribe:fn=>{subscribers.add(fn);return ()=>subscribers.delete(fn)},chart:async()=>{},sectors:async()=>{},publicConnected:()=>false,development:()=>true
  };
  function mount(page){const container=new Node('main'),instance=pages[page]();instance.mount(container,ctx);return{container,instance,entry:page==='strategy'?instance.refresh(ctx,false):Promise.resolve()}}
- return{root,ctx,mount,themeRequests};
+ return{root,ctx,mount,themeRequests,chartRequests,chartRefreshes,chartLeaves,scenarioRefreshes,notify(){for(const fn of [...subscribers])fn()},flushSearchTimers(){const work=[...searchTimers.values()];searchTimers.clear();work.forEach(fn=>fn())}};
 }
 
 test('sector stock selection carries the same US symbol through analysis and strategy',async()=>{
@@ -93,7 +95,7 @@ test('strategy symbol switch removes old company and requests the new analysis',
  const strategy=x.mount('strategy');await strategy.entry;await flush();
  const search=desc(strategy.container).find(x=>x.tagName==='INPUT'&&x.attrs['aria-label']==='국내 6자리 코드 또는 미국 티커');
  assert.ok(search);search.value='Apple';
- search.listeners.input?.({});await flush();
+ search.listeners.input?.({});x.flushSearchTimers();await flush();
  const choice=desc(strategy.container).find(n=>n.tagName==='BUTTON'&&texts(n).includes('Apple Inc. (AAPL)'));
  assert.ok(choice,'verified company search result');
  choice.click();await flush();
@@ -220,4 +222,89 @@ test('technical position presents existing price references and does not run new
  assert.equal(x.root.MYInvestPublicTechnicalIndicatorsV1.stats().calls,9);
  x.root.InvestWorkflow.clear();assert.ok(!desc(stock.container).some(n=>n.dataset.module==='stock-technical-position-v1'));
  stock.instance.unmount();
+});
+
+
+test('price trend uses the same validated daily bars and preserves stock-to-strategy journey',async()=>{
+ const x=environment();x.root.MYInvestStockSelection.open('SERV',{name:'Serve Robotics',mode:'swing'});
+ const stock=x.mount('stocks');await flush();
+ const nodes=desc(stock.container),trace=nodes.find(n=>n.dataset.module==='stock-price-trace-v1'),position=nodes.find(n=>n.dataset.module==='stock-technical-position-v1');
+ assert.ok(trace);assert.ok(position);assert.match(texts(trace),/최근 60봉/);assert.match(texts(trace),/실시간 가격 아님/);
+ const points=desc(trace).find(n=>n.tagName==='POLYLINE').attrs.points.split(' ');
+ assert.equal(points.length,60);assert.ok(points.every(p=>p.split(',').every(v=>Number.isFinite(Number(v)))));
+ assert.ok(nodes.indexOf(trace)<nodes.indexOf(position));
+ assert.equal(nodes.filter(n=>n.tagName==='BUTTON'&&n.textContent==='이 종목 투자전략').length,1);
+ assert.equal(x.root.MYInvestPublicTechnicalIndicatorsV1.stats().calls,9);
+ x.root.InvestWorkflow.clear();assert.ok(!desc(stock.container).some(n=>n.dataset.module==='stock-price-trace-v1'));
+ stock.instance.unmount();
+});
+
+
+test('unchanged holdings notification preserves account DOM; changed holdings rebuild and scope clear removes it',async()=>{
+ const x=environment();x.root.MYInvestStockSelection.open('SERV',{name:'Serve Robotics',mode:'swing'});
+ const stock=x.mount('stocks');await flush();
+ const find=()=>desc(stock.container).find(n=>n.tagName==='H4'&&n.textContent.includes('일반계좌'));
+ const first=find();assert.ok(first);x.notify();assert.equal(find(),first);
+ const before=x.ctx.snapshot();before.details[0].quantity=173;x.ctx.snapshot=()=>before;x.notify();
+ assert.notEqual(find(),first);assert.match(texts(stock.container),/173주/);
+ x.root.InvestWorkflow.clear();assert.equal(find(),undefined);stock.instance.unmount();
+});
+test('unchanged notifications preserve comparison DOM and strategy controls precede analysis',async()=>{
+ const x=environment();x.root.InvestWorkflow.select('SERV',{name:'Serve Robotics',mode:'swing'});
+ const strategy=x.mount('strategy');await strategy.entry;await flush();
+ const nodes=desc(strategy.container),panel=nodes.find(n=>n.dataset.module==='strategy-candidate-comparison-v1');
+ assert.ok(panel);const first=panel.children[0];x.notify();assert.equal(panel.children[0],first);
+ const mode=nodes.find(n=>n.className==='str4-modes'),conditional=nodes.find(n=>n.className.includes('workflow-conditional'));
+ assert.ok(mode&&conditional);assert.ok(nodes.indexOf(mode)<nodes.indexOf(conditional));
+ strategy.instance.unmount();
+});
+
+test('detail chart is opt-in, follows selection only when open, cancels on close and skips closed refresh',async()=>{
+ const x=environment();x.root.MYInvestStockSelection.open('SERV',{name:'Serve Robotics',mode:'swing'});
+ const stock=x.mount('stocks');await flush();
+ const detail=desc(stock.container).find(n=>n.dataset.module==='stock-detailed-chart');
+ assert.ok(detail);assert.equal(x.chartRequests.length,0);
+ await stock.instance.refresh(x.ctx,false);assert.equal(x.chartRefreshes.length,0);
+ detail.open=true;detail.listeners.toggle();assert.deepEqual(x.chartRequests,['SERV']);
+ await stock.instance.refresh(x.ctx,false);assert.deepEqual(x.chartRefreshes,[false]);
+ stock.instance.selectStock('AAPL',{name:'Apple Inc.'});await flush();assert.deepEqual(x.chartRequests,['SERV','AAPL']);
+ detail.open=false;detail.listeners.toggle();assert.deepEqual(x.chartLeaves,['dashboard:pageleave']);
+ await stock.instance.refresh(x.ctx,false);assert.deepEqual(x.chartRefreshes,[false]);
+ x.root.InvestWorkflow.clear();assert.equal(detail.open,false);
+ stock.instance.unmount();
+});
+
+test('strategy scenario price table replaces duplicate summary prices while preserving calculation controls',async()=>{
+ const x=environment();x.root.InvestWorkflow.select('SERV',{name:'Serve Robotics',mode:'swing'});
+ const strategy=x.mount('strategy');await strategy.entry;await flush();
+ const nodes=desc(strategy.container),bands=nodes.filter(n=>n.dataset.module==='strategy-price-band-v1');
+ assert.ok(bands.length>0,'validated scenarios have price bands');
+ for(const band of bands){assert.match(texts(band),/조건 진입/);assert.match(texts(band),/손절/);assert.match(texts(band),/2차 목표/);}
+ assert.ok(!nodes.some(n=>n.tagName==='P'&&n.textContent.startsWith('조건 진입 ')&&n.textContent.includes('2차 목표')));
+ assert.ok(byButton(strategy.container,'이 조건값으로 위험한도 계산'));
+ strategy.instance.unmount();
+});
+
+test('basic risk plan reuses identical numeric inputs and recalculates only changed inputs',async()=>{
+ const x=environment();x.root.InvestWorkflow.select('SERV',{name:'Serve Robotics',mode:'swing'});
+ const strategy=x.mount('strategy');await strategy.entry;await flush();
+ const nodes=desc(strategy.container),out=nodes.find(n=>n.dataset.module==='strategy-basic-risk-plan');
+ assert.ok(out);assert.ok(out.children.length);
+ const capital=nodes.find(n=>n.tagName==='LABEL'&&n.children[0]?.textContent==='계획 자본금').children[1];
+ const prior=out.children[0];capital.value=String(Number(capital.value));capital.listeners.input();
+ assert.equal(out.children[0],prior,'unchanged numeric inputs reuse output');
+ capital.value=String(Number(capital.value)*2);capital.listeners.input();
+ assert.notEqual(out.children[0],prior,'changed input recalculates');
+ const changed=out.children[0];capital.listeners.input();assert.equal(out.children[0],changed);
+ strategy.instance.unmount();
+});
+
+test('legacy market scenario remains optional and does not refresh with default strategy entry',async()=>{
+ const x=environment();x.root.InvestWorkflow.select('SERV',{name:'Serve Robotics',mode:'swing'});
+ const strategy=x.mount('strategy');await strategy.entry;await flush();
+ const details=desc(strategy.container).find(n=>n.dataset.module==='strategy-legacy-market-reference');
+ assert.ok(details);assert.equal(x.scenarioRefreshes.length,0);
+ details.open=true;details.listeners.toggle();await flush();assert.deepEqual(x.scenarioRefreshes,[false]);
+ details.open=false;details.listeners.toggle();await strategy.instance.refresh(x.ctx,false);
+ assert.deepEqual(x.scenarioRefreshes,[false]);strategy.instance.unmount();
 });

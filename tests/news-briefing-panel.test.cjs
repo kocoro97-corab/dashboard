@@ -10,7 +10,8 @@ test('AI morning briefing panel is scrollable on desktop and mobile',()=>{
  assert.match(src,/@media\(max-width:900px\)\{\.nev5-brief-scroll\{height:clamp\(220px,34vh,320px\)/);
 });
 test('briefing is labeled user-provided and does not falsely claim automation',()=>{
- assert.match(src,/오전 7시 ChatGPT 브리핑 · 자동 전달 미연결/);
+ assert.match(src,/공개 가능한 수동 등록 자료 · 비공개 원문과 별도/);
+ assert.match(src,/비공개 원문은 상단 AI 브리핑의 연결·저장 상태에 따라 확인하세요/);
  assert.match(src,/직접 등록/);
 });
 test('pasted briefing content is rendered as text, not HTML',()=>{

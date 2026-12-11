@@ -249,3 +249,14 @@ test('prior reference is withheld on exact revision requests, wrong identity and
  notify({...value,symbol:'MSFT'});notify({...value,currency:'KRW'});notify({...value,receivedAt:Date.now()-86400000});
  assert.equal(shown.length,0);api.clear();notify(value);assert.equal(shown.length,0);finish(data());await assert.rejects(next,/SESSION_CHANGED/);
 });
+
+test('common holding eligibility rejects wrong market and currency, draft, and unverified identity',()=>{
+ const {api}=setup(),base={code:'AAPL',market:'overseas',currency:'USD',instrumentId:'US:XNAS:AAPL',quantity:2,avgPrice:90};
+ const details=[base,{...base,market:'domestic'},{...base,currency:'KRW'},{...base,draft:true},{...base,quantity:0},{...base,avgPrice:0},{...base,currency:'EUR',instrumentId:'DE:XETR:AAPL'},base,{...base,code:'MSFT'}];
+ const rows=details.map((h,i)=>({identity:true,issues:i===7?['IDENTITY_UNKNOWN']:[]}));
+ let reads=0;const ctx={snapshot(){reads++;return {details,result:{rows}}}};
+ const found=api.holdingRows(ctx,{symbol:'AAPL'});
+ assert.equal(reads,1);assert.equal(found.ready,true);assert.equal(found.rows.length,2);assert.equal(found.excluded,6);
+ assert.equal(api.holdings(ctx,{symbol:'AAPL'},data()).length,1);
+ assert.equal(api.holdingRows({snapshot:()=>null},{symbol:'AAPL'}).ready,false);
+});

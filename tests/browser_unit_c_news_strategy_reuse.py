@@ -48,6 +48,15 @@ async def news(browser,artifact,tmp,candidate):
         await h.login('news')
         links=p.locator('#nl_mk .nev5-news-links')
         await links.wait_for()
+        if candidate:
+            # Wrap, rather than mutate, the frozen directory interface.
+            # Load both real fixture directories before measuring reuse.
+            await p.evaluate("""async()=>{
+              const svc=InstrumentNames;await svc.load();await loadExternalMaster();
+              if(!EXT_MASTER.byCode.size)throw Error('fixture KR directory unavailable');
+              window.fixtureTitleSearches=0;
+              window.InstrumentNames={...svc,search:(...args)=>{window.fixtureTitleSearches++;return svc.search(...args)}};
+            }""")
         await p.evaluate("""()=>{
           window.fixtureNodes=[document.querySelector('#nl_mk .news'),document.querySelector('#nl_mk .nev5-news-links'),document.querySelector('[data-news-block="symbols"] h3')];
         }""")
@@ -58,11 +67,18 @@ async def news(browser,artifact,tmp,candidate):
         ].map((n,i)=>n===window.fixtureNodes[i])""")
         assert node_results==[candidate]*3,node_results
         if candidate:
+            assert await p.evaluate('fixtureTitleSearches')==0,'unchanged titles must reuse matches'
+            await p.evaluate("()=>window.dispatchEvent(new Event('myinvest:instrument-names'))")
+            await p.get_by_role('button',name='현재 페이지 갱신',exact=True).click()
+            await p.wait_for_function("()=>document.getElementById('pageStatus')?.textContent.startsWith('갱신 요청 완료')")
+            assert await p.evaluate('fixtureTitleSearches')>0,'directory changes must invalidate title cache'
+            await p.evaluate('window.fixtureTitleSearches=0')
             for url in source_urls:
                 h.overrides[url]={**feeds[url],'text':feeds[url]['text'].replace('synthetic news','new fixture update')}
             await p.get_by_role('button',name='현재 페이지 갱신',exact=True).click()
             await p.locator('#nl_mk .news').get_by_text('삼성전자 new fixture update',exact=True).wait_for()
             await p.wait_for_function("()=>document.getElementById('pageStatus')?.textContent.startsWith('갱신 요청 완료')")
+            assert await p.evaluate('fixtureTitleSearches')>0,'new title must be analyzed'
         await p.evaluate("""()=>{const svc=MYInvestEventContext;window.fixtureEvents=[];
           window.MYInvestEventContext={...svc,refreshAll:()=>new Promise(resolve=>window.fixtureEvents.push(resolve))};
           MYInvestCalendar.open();

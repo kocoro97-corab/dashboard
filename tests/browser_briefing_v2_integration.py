@@ -59,16 +59,30 @@ async def main():
        assert not await h.page.evaluate('window.__BRIEF_V2_CANARY===true')
        assert h.multi==['latest'],h.multi
        await h.go('strategy')
-       strategy=h.page.locator('[data-strategy-block="private-original"]')
-       await strategy.get_by_text('SHA-256 대조 완료 · 읽기 전용').wait_for()
-       assert '수시 합성 원문' in await strategy.inner_text()
+       assert await h.page.locator('[data-strategy-block="private-original"]').count()==0
        assert h.multi==['latest'],h.multi
-       await strategy.get_by_role('combobox',name='정기·수시 브리핑 선택').select_option('regular:'+DAY)
-       await strategy.get_by_text(REG,exact=True).wait_for()
+       await h.go('news')
+       view=h.page.locator('[data-news-block="private-original"]')
+       await view.get_by_text('SHA-256 대조 완료 · 읽기 전용').wait_for()
+       assert h.multi==['latest'],h.multi
+       await view.get_by_role('combobox',name='정기·수시 브리핑 선택').select_option('regular:'+DAY)
+       await view.get_by_text(REG,exact=True).wait_for()
        assert h.multi==['latest','id'],h.multi
        await h.page.evaluate('MYInvestPrivateBriefingHost.clearSessionCache()')
-       assert REG not in await strategy.inner_text()
+       assert REG not in await view.inner_text()
       print(json.dumps({'width':width,'preview':enabled,'result':'PASS'}),flush=True)
      finally:await h.close()
+   # A verified non-admin login must not even request the V2 archive.
+   h=await MultiHarness(browser,public,synthetic_feeds(),344,capability=True).start_browser(tmp)
+   h.owner_allowed=False;h.reported_admin=False
+   try:
+    await h.login('news')
+    view=h.page.locator('[data-news-block="private-original"]')
+    await view.locator('.mipr1').wait_for()
+    assert await h.page.evaluate("LS('invest_is_admin')")== 'false'
+    assert not h.multi
+    assert PAYLOAD not in await view.inner_text()
+    print(json.dumps({'width':344,'nonAdminUsesLegacy':True,'v2Requests':0}))
+   finally:await h.close()
    await browser.close()
 if __name__=='__main__':asyncio.run(main())

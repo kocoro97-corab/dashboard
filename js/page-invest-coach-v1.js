@@ -360,7 +360,7 @@ else {
   }).catch(()=>false).then(ok=>{if(!ok)reviewAsset=null;return ok;});
   return reviewAsset;
  }
- root.DashboardPages.register('coach',()=>{const legacy=create();let panel=null,ctx=null,host=null,scope=null,active=false,dormant=false,reviewTiming=null,reviewTarget=null,loadEpoch=0,pendingAttach=null;
+ root.DashboardPages.register('coach',()=>{const legacy=create();let panel=null,ctx=null,host=null,scope=null,active=false,dormant=false,reviewTiming=null,reviewTarget=null,loadEpoch=0,pendingAttach=null,initialView='overview';
  const current=()=>{try{return active&&!dormant&&root.document.hidden!==true&&ctx?.authenticated?.()===true&&root.MYInvestReviewHostV1===host&&host?.enabled===true&&host.currentScope()===scope}catch{return false}};
  const cancelAttach=()=>{loadEpoch++;pendingAttach?.cancel();};
  const hide=()=>{dormant=true;cancelAttach();reviewTiming?.end('cancelled');reviewTiming=null;panel?.invalidate();};const wake=()=>{if(root.document.hidden!==true)dormant=false;};
@@ -372,11 +372,11 @@ else {
   if(!reviewTarget||!current()||!root.MYInvestReviewPanelV1)return false;
   if(panel)return true;
   const node=reviewTarget.ownerDocument.createElement('div');
-  panel=root.MYInvestReviewPanelV1.mount(node,{isCurrent:current,readSaved:async options=>{if(!current())return null;const v=await host.readSaved(options);if(current()&&v)reviewTiming?.mark('savedSnapshotMs');return current()?v:null;},subscribeInvalidation:fn=>host.subscribeInvalidation(fn)});
+  panel=root.MYInvestReviewPanelV1.mount(node,{initialView,isCurrent:current,readSaved:async options=>{if(!current())return null;const v=await host.readSaved(options);if(current()&&v)reviewTiming?.mark('savedSnapshotMs');return current()?v:null;},subscribeInvalidation:fn=>host.subscribeInvalidation(fn)});
   reviewTarget.replaceChildren(node);
   return true;
  }
- return {mount(container,context){ctx=context;host=root.MYInvestReviewHostV1;active=true;
+ return {setRoute(route){initialView=route?.tab||'overview'},mount(container,context){ctx=context;host=root.MYInvestReviewHostV1;active=true;
   try{if(ctx.authenticated()===true&&host?.enabled===true&&typeof host.currentScope==='function'&&typeof host.readSaved==='function'&&typeof host.subscribeInvalidation==='function'&&(reviewUrl||root.MYInvestReviewPanelV1)){
     dormant=root.document.hidden===true;scope=host.currentScope();
     if(typeof scope==='string'&&scope.length>0&&scope.length<=256){

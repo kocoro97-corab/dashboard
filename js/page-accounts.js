@@ -80,8 +80,15 @@
     return box;
   }
   window.MYInvestPortfolioProfitContributionV1=Object.freeze({project:profitContribution});
+  // One display-only label index shared by the charts and detailed tables.
+  // Preserve the first matching account label, including an empty label.
+  function accountLabelIndex(details){
+    const labels=new Map();
+    for(const row of details||[])if(!labels.has(row.accountKey))labels.set(row.accountKey,row.accountLabel);
+    return labels;
+  }
   // Read-only portfolio visuals: use calculated KRW values, never recompute FX or account cost basis.
-  function portfolioVisuals(target,snap){
+  function portfolioVisuals(target,snap,labels){
     const result=snap.result||{},summary=result.summary||{};
     const section=node('section',null,'card');section.classList.add('portfolio-visuals');
     const style=node('style');style.textContent=`
@@ -105,7 +112,7 @@
     const panels=node('div',null,'pv-panels');
     const colors=['#69a7e9','#67c6a4','#e7bd70','#bb9de6','#e58b8b','#84c8d8','#a9bc7b'];
     function rowsFor(list){return(Array.isArray(list)?list:[]).filter(x=>x&&Number.isFinite(x.valueKrw)&&x.valueKrw>0)}
-    function labelFor(x){if(x.key===null||x.key===undefined)return '미확인';return snap.details?.find(d=>d.accountKey===x.key)?.accountLabel||String(x.key)}
+    function labelFor(x){if(x.key===null||x.key===undefined)return '미확인';return labels.get(x.key)||String(x.key)}
     function panel(title,list,mode){const box=node('section',null,'pv-panel');box.append(node('h3',title));const rows=(mode==='profit'?(Array.isArray(list)?list:[]).filter(x=>x&&Number.isFinite(x.profitKrw)).slice().sort((a,b)=>Math.abs(b.profitKrw)-Math.abs(a.profitKrw)):rowsFor(list).slice().sort((a,b)=>b.valueKrw-a.valueKrw));if(!rows.length){box.append(node('p','확인된 평가액 없음 · 미보유를 뜻하지 않습니다.','pv-muted'));return box}
       const sum=rows.reduce((a,x)=>a+x.valueKrw,0);
       if(mode==='donut'){const donut=node('div',null,'pv-donut');donut.setAttribute('role','img');donut.setAttribute('aria-label',title+' · '+rows.map(x=>labelFor(x)+' '+(x.valueKrw/sum*100).toFixed(1)+'%').join(', '));let pos=0;const stops=rows.map((x,i)=>{const from=pos;pos+=x.valueKrw/sum*100;return colors[i%colors.length]+' '+from.toFixed(3)+'% '+pos.toFixed(3)+'%'});donut.style.background='conic-gradient('+stops.join(',')+')';box.append(donut);const legend=node('div',null,'pv-legend');rows.forEach((x,i)=>{const item=node('div',null,'pv-legend-item'),dot=node('span',null,'pv-dot');dot.style.background=colors[i%colors.length];item.append(dot,node('span',labelFor(x)+' · '+(x.valueKrw/sum*100).toFixed(1)+'%'));legend.append(item)});box.append(legend)}
@@ -120,16 +127,21 @@
     const result=snap.result;target.replaceChildren();
     if(snap.testRows.length)target.append(note('합성 저장 검증자료 '+snap.testRows.length+'행은 실제 자산 합계·통합 수량·손익에서 제외했습니다.'));
     if(tab==='overview'||tab==='analysis'){
-      portfolioVisuals(target,snap);
+      const labels=accountLabelIndex(snap.details);
+      portfolioVisuals(target,snap,labels);
       target.append(note((snap.complete?'조회된 계좌 범위의 합계':'부분 합계 · 미조회 계좌/누락 시세 제외')+(snap.draft?' · 외부계좌 임시 검토값 포함':'')));
+      const breakdown=node('details',null,'card account-breakdown');
+      breakdown.open=tab==='analysis';
+      breakdown.append(node('summary','세부 평가금액·계좌·통화·종목별 표'));
       const summary=node('div',null,'tw'),summaryTable=node('table'),summaryHead=node('tr'),summaryBody=node('tr');
-      for(const [title,value] of [['확인된 평가금액(KRW)',snap.knownSubtotal],['조회자료 매입금액(KRW)',result.summary.costKrw],['조회자료 평가손익(KRW)',result.summary.profitKrw],['수익률(%)',result.summary.returnPct]]){summaryHead.append(node('th',title));summaryBody.append(node('td',format(value)))}const summaryThead=node('thead'),summaryTbody=node('tbody');summaryThead.append(summaryHead);summaryTbody.append(summaryBody);summaryTable.append(summaryThead,summaryTbody);summary.append(summaryTable);target.append(summary);
+      for(const [title,value] of [['확인된 평가금액(KRW)',snap.knownSubtotal],['조회자료 매입금액(KRW)',result.summary.costKrw],['조회자료 평가손익(KRW)',result.summary.profitKrw],['수익률(%)',result.summary.returnPct]]){summaryHead.append(node('th',title));summaryBody.append(node('td',format(value)))}const summaryThead=node('thead'),summaryTbody=node('tbody');summaryThead.append(summaryHead);summaryTbody.append(summaryBody);summaryTable.append(summaryThead,summaryTbody);summary.append(summaryTable);breakdown.append(summary);
       target.append(note('NH 마지막 조회: '+(NH_ACCOUNT_UPDATED||'미조회')+' · 외부계좌 저장자료: '+(snap.externalLoaded?'조회됨':'미조회')+' · 서로 다른 통화의 금액을 임의 환산하지 않습니다.'));
       target.append(note('보유종목 평가 기준입니다. 예수금·현금과 미연결 계좌를 포함한 전체 순자산으로 간주하지 않습니다.'));
       for(const [title,list] of [['계좌별 비중·평가손익',result.accounts],['국내·해외 비중',snap.byMarket],['보유 통화별 원화 평가액',result.byCurrency],['종목별 집중도·평가손익',result.exposures]]){
         const section=node('section',null,'card');section.append(node('h2',title));if(!list.length)section.append(note('미조회'));
-        if(list.length){const wrap=node('div',null,'tw'),table=node('table'),thead=node('thead'),head=node('tr');for(const h of ['구분','평가금액(KRW)','평가손익(KRW)','비중(%)'])head.append(node('th',h));thead.append(head);table.append(thead);const tbody=node('tbody');for(const row of list){const label=row.key===null?'미확인':snap.details.find(x=>x.accountKey===row.key)?.accountLabel||row.key;const tr=node('tr');for(const value of [label,format(row.valueKrw),format(row.profitKrw),row.weight===null?'미확인':format(row.weight*100)])tr.append(presentCell(value));tbody.append(tr)}table.append(tbody);wrap.append(table);section.append(wrap)}target.append(section);
+        if(list.length){const wrap=node('div',null,'tw'),table=node('table'),thead=node('thead'),head=node('tr');for(const h of ['구분','평가금액(KRW)','평가손익(KRW)','비중(%)'])head.append(node('th',h));thead.append(head);table.append(thead);const tbody=node('tbody');for(const row of list){const label=row.key===null?'미확인':labels.get(row.key)||row.key;const tr=node('tr');for(const value of [label,format(row.valueKrw),format(row.profitKrw),row.weight===null?'미확인':format(row.weight*100)])tr.append(presentCell(value));tbody.append(tr)}table.append(tbody);wrap.append(table);section.append(wrap)}breakdown.append(section);
       }
+      target.append(breakdown);
       target.append(note(result.risk.unknownExposure?'종목 집중 위험: 식별자 미확인 종목이 있어 확정할 수 없습니다.':result.risk.incomplete?'종목 집중 위험: 조회 범위가 불완전합니다.':result.risk.concentrated.length?'종목 집중 위험: 확인된 평가액의 25% 이상을 차지하는 종목이 있습니다.':'조회된 범위에서 25% 이상 단일 종목 집중 없음'));
       target.append(note('실현손익·과거 자산 이력·기간 수익률: 데이터 미연결. 평가손익을 실현손익으로 대체하거나 과거 그래프를 생성하지 않습니다.'));
     }else if(tab==='holdings'){
@@ -180,7 +192,7 @@
     return ctx.accountReads()?'기존 인증된 계좌 경로입니다. '+(window.MYINVEST_TRANSPORT_CONFIG?.externalStore?'OCR·수동 입력 자료는 저장 전 검토 후 저장·복구할 수 있습니다. 이전 버전은 복구 이력으로 유지합니다.':window.MYINVEST_TRANSPORT_CONFIG?.externalTestStore?'선택한 합성 테스트 모드에서는 고정 합성자료만 저장·복구합니다.':'현재 중계는 조회 모드입니다. 저장·복구는 계좌관리 옵션으로 연결하세요.'):'현재 중계는 계좌관리 모드로 시작되지 않았습니다. 계좌관리 옵션으로 연결한 뒤 이용하세요.';
   }
   DashboardPages.register('accounts',()=>{
-    let tab='overview',route=null,priorSpecial=null,lastReport=null,tradeView=null;
+    let tab='overview',route=null,priorSpecial=null,lastReport=null,lastPortfolioTab=null,tradeView=null;
     const page=DashboardPages.legacy({
       build(view,ctx,attach){
         const diagnostic=node('section',null,'card'),connection=node('p','계좌 API 연결 상태는 아래 버튼으로 확인할 수 있습니다.','mini');connection.id='accountConnectionStatus';connection.setAttribute('role','status');
@@ -206,7 +218,11 @@
           }catch{if(session===LS('invest_session_token'))connection.textContent='합성 검증자료를 준비하지 못했습니다. 기존 자료는 변경하지 않았습니다.'}
         });loadTest.id='loadAccountTestData';actions.append(loadTest);diagnostic.append(node('h2','계좌 API 연결 진단'),actions,connection);view.append(diagnostic);
         const nav=node('nav',null,'account-nav');nav.setAttribute('aria-label','계좌관리 하위 메뉴');nav.dataset.shellControl='true';for(const [key,title] of tabs){const link=node('a',title);link.href='#/accounts/'+key;link.dataset.accountTab=key;nav.append(link)}
-        const progress=node('p','계좌 자료 연결 상태 확인 중…','mini');progress.id='accountFetchProgress';progress.setAttribute('role','status');view.append(nav,progress,node('div',null,'account-report'));attach('nhAccountSection');attach('externalAssetSection');
+        const progress=node('p','계좌 자료 연결 상태 확인 중…','mini');progress.id='accountFetchProgress';progress.setAttribute('role','status');const coachNav=node('section',null,'card');
+        coachNav.dataset.module='account-trade-review-link';
+        const coachLink=node('a','거래 패턴·실현손익·보유종목 투자코치');coachLink.href='#/coach/holding';
+        const performanceLink=node('a','실현손익·투자성과');performanceLink.href='#/coach/performance';const habitsLink=node('a','매매습관');habitsLink.href='#/coach/habits';coachNav.append(coachLink,node('span',' · '),performanceLink,node('span',' · '),habitsLink,note('체결내역 기반 투자코치와 현재 계좌 평가손익은 별개입니다. 검증된 거래원장과 기초잔고가 연결된 범위에서만 실현손익·매매 습관을 분석합니다.'));
+        view.append(nav,progress,coachNav,node('div',null,'account-report'));attach('nhAccountSection');attach('externalAssetSection');
       },
       refresh:async(ctx,force)=>{
         const progress=document.getElementById('accountFetchProgress');
@@ -230,14 +246,14 @@
         const report=view.querySelector('.account-report'),developmentNote=getDevelopmentNote(ctx);
         const testButton=view.querySelector('#loadAccountTestData');if(testButton){testButton.disabled=window.MYINVEST_TRANSPORT_CONFIG?.externalTestStore!==true;testButton.hidden=window.MYINVEST_TRANSPORT_CONFIG?.externalTestStore!==true}
         if(tab==='trades'){
-          lastReport=null;priorSpecial=null;
+          lastReport=null;priorSpecial=null;lastPortfolioTab=null;
           if(!tradeView&&window.MYInvestAccountTradeHistoryV1)tradeView=window.MYInvestAccountTradeHistoryV1.create({host:report,context:ctx});
           if(tradeView)tradeView.check();else report.replaceChildren(note('거래내역 화면 모듈이 연결되지 않았습니다.'));
           return;
         }
         if(tradeView){tradeView.destroy();tradeView=null;}
         if(tab==='special'){
-          lastReport=null;
+          lastReport=null;lastPortfolioTab=null;
           // Only keep the last mounted display projection, not source account data.
           const input=specialReportInput(ctx,developmentNote);
           if(!sameSpecialReport(input,priorSpecial)){priorSpecial=null;renderSpecialReport(report,input);priorSpecial=input}
@@ -247,7 +263,8 @@
           // needed to show either tab. Keep only one previous projection.
           const snap=(tab==='nh'||tab==='ocr')?null:ctx.snapshot();
           const testCount=snap?snap.testRows.length:EXT_ASSETS.filter(row=>row.source==='synthetic-test').length;
-          const key=JSON.stringify([tab,developmentNote,testCount,snap&&NH_ACCOUNT_UPDATED,snap]);
+          const portfolioTab=tab==='overview'||tab==='analysis';
+          const key=JSON.stringify([portfolioTab?'portfolio':tab,developmentNote,testCount,snap&&NH_ACCOUNT_UPDATED,snap]);
           if(lastReport!==key){
             if(snap)renderReport(report,snap,tab);
             else{
@@ -257,9 +274,16 @@
             if(developmentNote)report.append(note(developmentNote));
             lastReport=key;
           }
+          // Overview and analysis share one report. Only the disclosure changes
+          // on explicit tab navigation; repeated data notifications preserve it.
+          if(portfolioTab&&lastPortfolioTab!==tab){
+            const breakdown=report.querySelector?.('.account-breakdown');
+            if(breakdown)breakdown.open=tab==='analysis';
+          }
+          lastPortfolioTab=portfolioTab?tab:null;
         }
       }
     });
-    return {...page,resume(ctx){if(tab==='ocr')renderExternalAssets();else ctx.emit();return ctx.resumeAccount()},setRoute(next){route=next},mount(container,ctx){page.mount(container,ctx);if(tab==='ocr')renderExternalAssets();applyExternalAutoRefresh()},unmount(){if(tradeView){tradeView.destroy();tradeView=null;}stopExternalAutoRefresh();if(window.ExternalAccountUI)ExternalAccountUI.closeImport();page.unmount()}};
+    return {...page,resume(ctx){if(tab==='ocr')renderExternalAssets();else ctx.emit();return ctx.resumeAccount()},setRoute(next){route=next},mount(container,ctx){page.mount(container,ctx);if(tab==='ocr')renderExternalAssets();applyExternalAutoRefresh()},unmount(){lastReport=null;priorSpecial=null;lastPortfolioTab=null;if(tradeView){tradeView.destroy();tradeView=null;}stopExternalAutoRefresh();if(window.ExternalAccountUI)ExternalAccountUI.closeImport();page.unmount()}};
   });
 })();

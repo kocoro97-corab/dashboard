@@ -63,7 +63,7 @@ test('v2 exact host keeps previous verified DOM only for confirmed transient exc
  let failure=null,rendered=0;
  const ctx=vm.createContext({
   Date:class extends Date{static now(){return now()}}, crypto:webcrypto,TextEncoder,setTimeout,clearTimeout,AbortController,addEventListener(){},
-  LS:()=> 'a'.repeat(64),MYINVEST_TRANSPORT_CONFIG:{privateBriefingsV2:true},MYInvestPrivateOriginalBriefing:{available:()=>true,clearSessionCache(){}},
+  LS:key=>key==='invest_is_admin'?'true':key==='invest_session_token'?'a'.repeat(64):null,MYINVEST_TRANSPORT_CONFIG:{privateBriefingsV2:true},MYInvestPrivateOriginalBriefing:{available:()=>true,clearSessionCache(){}},
   MYInvestPrivateBriefingViewer:{render:(_d,body)=>{rendered++;return {...el('verified'),textContent:body}}},
   DashboardTransport:{post:async(payload,opts)=>{
    assert.equal(payload.action,'privateMorningBriefing');assert.equal(payload.schemaVersion,2);assert.equal(opts.waitForCooldown,false);
