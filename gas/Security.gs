@@ -74,16 +74,36 @@ function securityFindUser_(user,fresh) {
 // write back, so a logout for an unknown token stores nothing and does no pruning.
 // A marker only has to outlive requests already in flight (GAS caps one execution at 6 minutes),
 // so it is kept for SECURITY_REVOKE_MARK_MS (1 hour) and pruned on the next revoke.
+// Hardening (2026-12-11): a marker write can fail when script-property storage is full. The
+// session is then still deleted, early-expired markers are pruned, and the marker is written and
+// the session deleted once more. With delete -> mark -> delete, a touch written before the second
+// delete is removed by it and a touch written after the mark sees the marker, so a revoked session
+// cannot return. Only if the retry also fails does the old (pre-marker) race window remain, and the
+// session is still deleted. Under pressure, or past SECURITY_REVOKE_MARK_SOFT_MAX markers, markers
+// older than SECURITY_REVOKE_MARK_MIN_MS are pruned: still above the 6-minute execution cap.
+// No lock is taken here (callers may already hold the script lock; normal requests take none).
 const SECURITY_REVOKE_MARK_MS = 60 * 60 * 1000;
+const SECURITY_REVOKE_MARK_MIN_MS = 10 * 60 * 1000;
+const SECURITY_REVOKE_MARK_SOFT_MAX = 2000;
+function securityRevokePrune_(props,ageMs) {
+  try{const all=props.getProperties(),limit=Date.now()-ageMs;let kept=0;
+    Object.keys(all).forEach(function(k){if(!k.startsWith('X_'))return;if(Number(all[k])>limit)kept++;else props.deleteProperty(k)});
+    return kept}catch(e){return -1}
+}
 function securityRevokeSessions_(tokens,known) {
   const props=PropertiesService.getScriptProperties(),now=String(Date.now());
   tokens=tokens.filter(function(t){return typeof t==='string'&&/^[a-f0-9]{64}$/i.test(t)&&(known||props.getProperty('S_'+t)!==null)});
   if(!tokens.length)return;
-  tokens.forEach(function(t){props.setProperty('X_'+t,now)});
+  const unmarked=[];
+  tokens.forEach(function(t){try{props.setProperty('X_'+t,now)}catch(e){unmarked.push(t)}});
   tokens.forEach(function(t){props.deleteProperty('S_'+t)});
+  if(unmarked.length){
+    securityRevokePrune_(props,SECURITY_REVOKE_MARK_MIN_MS);
+    unmarked.forEach(function(t){try{props.setProperty('X_'+t,String(Date.now()))}catch(e){}});
+    unmarked.forEach(function(t){props.deleteProperty('S_'+t)});
+  }
   securitySessionsChanged_();
-  try{const all=props.getProperties(),limit=Date.now()-SECURITY_REVOKE_MARK_MS;
-    Object.keys(all).forEach(function(k){if(k.startsWith('X_')&&!(Number(all[k])>limit))props.deleteProperty(k)})}catch(e){}
+  if(securityRevokePrune_(props,SECURITY_REVOKE_MARK_MS)>SECURITY_REVOKE_MARK_SOFT_MAX)securityRevokePrune_(props,SECURITY_REVOKE_MARK_MIN_MS);
 }
 function securityWithLock_(fn) {
   const lock=LockService.getScriptLock();lock.waitLock(20000);

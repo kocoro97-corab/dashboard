@@ -27,10 +27,12 @@ function env(rev='repo',shared){
   const count={open:0,usersRead:0,propGetS:0,propSetS:0,propDelS:0,propGetX:0,propSetX:0,getAll:0,cachePerf:0};
   const props=shared?shared.props:new Map([['APP_ENV','nh-staging'],['STAGING_SHEET_ID',SHEET],['NH_V2_FRESH_TEST','false'],['MYINVEST_PRIVATE_BRIEFING_OWNER_USER','owner']]);
   const rows=shared?shared.rows:[['userId','password','status','isAdmin','createdAt'],['owner','x','approved','true',''],['viewer','x','approved','false','']];
-  const hooks={beforeSetS:null,failSetX:false};
+  const hooks={beforeSetS:null,failSetX:false,failX:null,quota:0,onOp:null};const lock={wait:0,held:0,maxHeld:0};
   const store={get:k=>{if(k.startsWith('S_'))count.propGetS++;if(k.startsWith('X_'))count.propGetX++;return props.has(k)?props.get(k):null},
-    setProperty:(k,v)=>{if(k.startsWith('X_')&&hooks.failSetX)throw new Error('Exceeded maximum properties storage');if(k.startsWith('X_'))count.propSetX++;if(k.startsWith('S_')){count.propSetS++;if(hooks.beforeSetS){const h=hooks.beforeSetS;hooks.beforeSetS=null;h(k)}}props.set(k,String(v))},
-    deleteProperty:k=>{if(k.startsWith('S_'))count.propDelS++;props.delete(k)},getProperties:()=>{count.getAll++;return Object.fromEntries(props)}};
+    setProperty:(k,v)=>{if(k.startsWith('X_')&&(hooks.failSetX||(hooks.failX&&hooks.failX(k))))throw new Error('Exceeded maximum properties storage');
+      if(hooks.quota){let n=0;for(const [a,b] of props)if(a!==k)n+=a.length+b.length;if(n+k.length+String(v).length>hooks.quota)throw new Error('Exceeded maximum properties storage')}
+      if(hooks.onOp)hooks.onOp('set',k);if(k.startsWith('X_'))count.propSetX++;if(k.startsWith('S_')){count.propSetS++;if(hooks.beforeSetS){const h=hooks.beforeSetS;hooks.beforeSetS=null;h(k)}}props.set(k,String(v))},
+    deleteProperty:k=>{if(k.startsWith('S_'))count.propDelS++;props.delete(k);if(hooks.onOp)hooks.onOp('del',k)},getProperties:()=>{count.getAll++;return Object.fromEntries(props)}};
   const usersSheet={getDataRange:()=>({getValues:()=>{count.usersRead++;return rows.map(r=>r.slice())}}),
     getRange:(r,c)=>({getValue:()=>rows[r-1][c-1],setValue:v=>{rows[r-1][c-1]=v}}),appendRow:r=>rows.push(r)};
   const cache=new Map();
@@ -41,7 +43,7 @@ function env(rev='repo',shared){
     Utilities:{DigestAlgorithm:{SHA_256:'sha256'},computeDigest:(_,v)=>[...crypto.createHash('sha256').update(String(v)).digest()].map(n=>n>127?n-256:n),
       getUuid:()=>crypto.randomUUID(),newBlob:t=>({getBytes:()=>[...Buffer.from(String(t))]})},
     CacheService:{getScriptCache:()=>({get:k=>{if(k.startsWith('perf_'))count.cachePerf++;return cache.get(k)??null},put:(k,v)=>{if(k.startsWith('perf_'))count.cachePerf++;cache.set(k,v)},remove:k=>cache.delete(k),_keys:()=>cache.keys()})},
-    LockService:{getScriptLock:()=>({waitLock(){},releaseLock(){}})},
+    LockService:{getScriptLock:()=>({waitLock(){lock.wait++;lock.held++;lock.maxHeld=Math.max(lock.maxHeld,lock.held)},tryLock(){lock.wait++;lock.held++;lock.maxHeld=Math.max(lock.maxHeld,lock.held);return true},releaseLock(){lock.held=Math.max(0,lock.held-1)}})},
     ContentService:{MimeType:{JSON:'json'},createTextOutput:t=>({setMimeType:()=>({text:t})})},
     Logger:{log(){}},NH_SNAPSHOT_OLD_SCRIPT:'old-script',NH_SNAPSHOT_OLD_SHEET:'old-sheet'});
   const bridge=read(SOURCES[rev].bridge).replace('__SCRIPT_ID__',SCRIPT).replace('__REVISION__','0'.repeat(40)).replace('__SOURCE_DIGEST__','0'.repeat(64));
@@ -64,7 +66,7 @@ function env(rev='repo',shared){
   const mint=(user,extra={})=>{const t=TOKEN(user+Math.random());props.set('S_'+t,JSON.stringify({u:user,t:Date.now(),c:Date.now(),v:2,p:false,...extra}));return t};
   const post=body=>{const out=ctx.doPost({postData:{contents:JSON.stringify({stagingBinding:binding,...body})}});return JSON.parse(out.text)};
   const reset=()=>{for(const k of Object.keys(count))count[k]=0};
-  return {ctx,count,props,rows,mint,post,reset,hooks};
+  return {ctx,count,props,rows,mint,post,reset,hooks,lock};
 }
 
 const ACTIONS=[
@@ -345,10 +347,79 @@ for(const variant of ['repo','testgas']){
     assert.ok(bytes()<peak,'after '+toks.length+' logouts: '+bytes()+' < '+peak+' bytes');
   });
 }
-test('current behavior: when the marker cannot be stored the logout fails and the session stays (reported, not changed)',()=>{
-  for(const variant of ['repo','testgas']){
-    const e=env(variant),t=e.mint('viewer');e.hooks.failSetX=true;
-    assert.equal(e.post({action:'logout',token:t}).success,false,variant);
-    assert.equal(e.props.has('S_'+t),true,variant+': session not deleted when the marker write throws');
-  }
-});
+// ---- Revocation hardening (2026-12-11): marker write failures, storage pressure, locks ----
+const PW_STUB='securityVerifyPassword_=(p,s)=>p==="current-password-1";securityNewPassword_=p=>"pbkdf2-sha256$600000$"+"a".repeat(32)+"$"+"b".repeat(64)';
+const xCount=e=>[...e.props.keys()].filter(k=>k.startsWith('X_')).length;
+const used=e=>[...e.props].reduce((n,[k,v])=>n+k.length+String(v).length,0);
+// An in-flight touch is: write S_ (its copy, read before the revoke), then read X_, then delete S_ if marked.
+function touchSteps(e,t){const rec=e.props.get('S_'+t);return [()=>e.props.set('S_'+t,rec),()=>{if(e.props.has('X_'+t))e.props.delete('S_'+t)}]}
+for(const variant of ['repo','testgas']){
+  test(variant+': marker write failure: logout still deletes the session and retries the marker after freeing space',()=>{
+    const e=env(variant),t=e.mint('viewer');let tries=0;e.hooks.failX=k=>k==='X_'+t&&++tries===1;
+    assert.equal(e.post({action:'logout',token:t}).success,true);
+    assert.equal(e.props.has('S_'+t),false);assert.equal(e.props.has('X_'+t),true,'marker written on the retry');
+    assert.equal(e.post({action:'externalHoldings',token:t}).success,false);
+    // Both attempts fail: the session is still deleted (only the pre-marker race window remains).
+    const f=env(variant),u=f.mint('viewer');f.hooks.failSetX=true;
+    assert.equal(f.post({action:'logout',token:u}).success,true);assert.equal(f.props.has('S_'+u),false);assert.equal(f.post({action:'externalHoldings',token:u}).success,false);
+  });
+  test(variant+': every interleaving of an in-flight touch with a revoke whose first marker write fails ends revoked',()=>{
+    // Revoker ops on the failure path: set X_ (fails) -> del S_ -> set X_ -> del S_ (+ prune). Place the
+    // touch's write and marker read at every pair of positions (write before read).
+    let cases=0;
+    for(let w=0;w<=6;w++)for(let r=w;r<=6;r++){
+      const e=env(variant),t=e.mint('viewer'),[write,check]=touchSteps(e,t);let first=true,op=0;
+      e.hooks.failX=k=>{if(k==='X_'+t&&first){first=false;return true}return false};
+      const at=()=>{if(op===w)write();if(op===r)check();op++};
+      e.hooks.onOp=(kind,k)=>{if(k==='S_'+t||k==='X_'+t)at()};
+      at();vm.runInContext(`securityRevokeSessions_(['${t}'],true)`,e.ctx);e.hooks.onOp=null;while(op<=6)at();
+      assert.equal(e.props.has('S_'+t),false,'w='+w+' r='+r);
+      assert.equal(e.post({action:'externalHoldings',token:t}).success,false);cases++;
+    }
+    assert.ok(cases>=20);
+  });
+  test(variant+': password change with several sessions where some marker writes fail revokes every old session',()=>{
+    const e=env(variant);vm.runInContext(PW_STUB,e.ctx);
+    const olds=Array.from({length:6},()=>e.mint('viewer')),changer=olds[0],other=e.mint('owner');const seen=new Set();
+    e.hooks.failX=k=>{if([olds[1],olds[3],olds[4]].some(t=>k==='X_'+t)&&!seen.has(k)){seen.add(k);return true}return false};
+    const r=e.post({action:'changePassword',token:changer,currentPass:'current-password-1',newPass:'new-password-123'});assert.equal(r.success,true);
+    for(const t of olds){assert.equal(e.props.has('S_'+t),false);assert.equal(e.props.has('X_'+t),true);assert.equal(e.post({action:'externalHoldings',token:t}).success,false)}
+    assert.equal(e.post({action:'externalHoldings',token:r.token}).success,true);assert.equal(e.post({action:'externalHoldings',token:other}).success,true,'other users untouched');
+  });
+  test(variant+': storage full: early-expired markers are pruned, the logout completes and storage recovers',()=>{
+    const e=env(variant),t=e.mint('viewer'),keep=e.mint('owner');
+    for(let i=0;i<40;i++)e.props.set('X_'+TOKEN('old'+i),String(Date.now()-20*60000));
+    for(let i=0;i<5;i++)e.props.set('X_'+TOKEN('young'+i),String(Date.now()-2*60000));
+    e.hooks.quota=used(e);
+    assert.equal(e.post({action:'logout',token:t}).success,true);
+    assert.equal(e.props.has('S_'+t),false);assert.equal(e.props.has('X_'+t),true);
+    for(let i=0;i<5;i++)assert.equal(e.props.has('X_'+TOKEN('young'+i)),true,'markers younger than 10 min are kept');
+    assert.equal([...e.props.keys()].filter(k=>k.includes(TOKEN('old0'))).length,0,'20-minute-old markers pruned under pressure');
+    assert.ok(used(e)<e.hooks.quota,'space recovered');
+    assert.equal(e.post({action:'externalHoldings',token:keep}).success,true,'live sessions keep working (touch fits)');
+  });
+  test(variant+': repeated login/logout: markers stay bounded and the soft cap never drops a marker under 10 minutes',()=>{
+    const e=env(variant);
+    for(let i=0;i<300;i++){const t=e.mint('viewer');e.post({action:'logout',token:t})}
+    assert.equal(xCount(e),300);assert.ok(used(e)<=300*79+2000,'300 cycles: '+used(e)+' bytes');
+    // Past the soft cap, only markers older than 10 minutes are pruned.
+    for(let i=0;i<2100;i++)e.props.set('X_'+TOKEN('aged'+i),String(Date.now()-15*60000));
+    const t=e.mint('viewer');e.post({action:'logout',token:t});
+    assert.equal(xCount(e),301,'all aged markers pruned, every marker under 10 minutes kept');
+    for(let i=0;i<2100;i++)e.props.set('X_'+TOKEN('young'+i),String(Date.now()-60000));
+    const u=e.mint('viewer');e.post({action:'logout',token:u});assert.equal(xCount(e),2402,'young markers are never dropped');
+  });
+  test(variant+': locks: normal requests and logout take none; password change takes exactly one, never nested',()=>{
+    const e=env(variant);vm.runInContext(PW_STUB,e.ctx);const t=e.mint('viewer'),o=e.mint('owner');
+    for(const body of [{action:'externalHoldings'},{action:'sessionInfo'},{action:'nhQuotes',items:[{k:'k4',t:'fut',c:'A06'}]}]){e.lock.wait=0;e.post({...body,token:o});assert.equal(e.lock.wait,0,body.action)}
+    e.lock.wait=0;e.post({action:'logout',token:t});assert.equal(e.lock.wait,0,'logout');
+    const p=e.mint('viewer');e.lock.wait=0;e.lock.maxHeld=0;let fails=0;e.hooks.failX=k=>k.startsWith('X_')&&fails++<1;
+    assert.equal(e.post({action:'changePassword',token:p,currentPass:'current-password-1',newPass:'new-password-123'}).success,true);
+    assert.equal(e.lock.maxHeld,1,'no nested lock even on the failure path');assert.equal(e.lock.held,0,'released');
+  });
+  test(variant+': the normal path costs what phase 2 cost: one marker read per request, one scan per logout',()=>{
+    const e=env(variant),t=e.mint('viewer');e.reset();e.post({action:'externalHoldings',token:t});
+    assert.deepEqual([e.count.propGetX,e.count.getAll,e.count.propSetX],[1,0,0]);
+    e.reset();e.post({action:'logout',token:t});assert.deepEqual([e.count.propSetX,e.count.getAll],[1,1]);
+  });
+}
