@@ -162,3 +162,76 @@ class DevStylesCacheTest(unittest.TestCase):
             tool.version_local_styles('<link rel="stylesheet" href="css/unknown.css?v=1">', 'a'*40, {})
         with self.assertRaisesRegex(tool.Stop, 'CSS_CACHE_IDENTIFIER_UNEXPECTED'):
             tool.version_local_styles('<link rel="stylesheet" href="css/a.css?v=1&dev=bad">', 'a'*40, {'css/a.css':'x'})
+
+
+class AddedScriptPublishTest(unittest.TestCase):
+    """Source index.html may only gain defer script lines for brand-new files."""
+    A = '<script defer src="js/a.js?v=1"></script>'
+    B = '<script defer src="js/b.js?v=1"></script>'
+    N = '<script defer src="js/n.js?v=1"></script>'
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = self.tmp.name
+        self.src, self.pages, self.remote = (os.path.join(t, n) for n in ('src', 'pages', 'remote.git'))
+        run(t, 'init', '-q', self.src)
+        self.old = commit(self.src, {'js/a.js': b'a1', 'js/b.js': b'b1', 'index.html': ('<head>\n%s\n%s\n</head>\n' % (self.A, self.B)).encode()})
+        tag = '&dev=' + self.old[:12]
+        html = '<head>\n%s\n%s\n</head>\n' % (tool.with_dev(self.A, tag), tool.with_dev(self.B, tag))
+        files = {'js/a.js': b'a1', 'js/b.js': b'b1', 'index.html': html.encode(),
+                 tool.META: json.dumps({'sourceBranch': 'x', 'sourceCommit': self.old}).encode()}
+        files[tool.MANIFEST] = json.dumps({p: hashlib.sha256(b).hexdigest() for p, b in files.items()}, sort_keys=True).encode()
+        run(t, 'init', '-q', '--bare', self.remote)
+        run(t, 'init', '-q', '-b', 'dev-pages', self.pages)
+        self.base = commit(self.pages, files)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def source(self, index, extra=None):
+        return commit(self.src, {'index.html': index.encode(), **(extra or {})})
+
+    def test_new_script_file_is_added_after_its_anchor_with_new_identifier(self):
+        new = self.source('<head>\n%s\n%s\n%s\n</head>\n' % (self.A, self.N, self.B), {'js/n.js': b'n1', 'js/a.js': b'a2'})
+        p = tool.plan(self.pages, self.src, new, self.base, self.base)
+        self.assertEqual(p['add'], {'js/n.js': b'n1'})
+        cand = tool.build(self.pages, p, new, self.base, self.src)
+        html = tool.blob(self.pages, cand, 'index.html').decode()
+        tag = '&dev=' + new[:12]
+        self.assertEqual(html, '<head>\n%s\n%s\n%s\n</head>\n' % tuple(tool.with_dev(x, tag) for x in (self.A, self.N, self.B)))
+        self.assertEqual(tool.blob(self.pages, cand, 'js/n.js'), b'n1')
+        self.assertEqual(tool.blob(self.pages, cand, 'js/a.js'), b'a2')
+        self.assertEqual(tool.tree(self.pages, cand)['js/n.js'][0], '100644')
+        manifest = json.loads(tool.blob(self.pages, cand, tool.MANIFEST))
+        self.assertEqual(manifest['js/n.js'], hashlib.sha256(b'n1').hexdigest())
+
+    def test_other_index_changes_still_require_full_build(self):
+        for index in ('<head>\n%s\n%s\n<meta x>\n</head>\n' % (self.A, self.B),        # non-script insert
+                      '<head>\n%s\n</head>\n' % self.A,                               # removal
+                      '<head>\n%s\n%s\n</head>\n' % (self.A, self.B.replace('v=1', 'v=2')),  # replace
+                      '%s\n<head>\n%s\n%s\n</head>\n' % (self.N, self.A, self.B),        # insert at top
+                      '<head>\n%s\n%s\n%s\n</head>\n' % (self.N, self.A, self.B),        # anchor not a script
+                      '<head>\n%s\n%s\n%s\n%s\n</head>\n' % (self.A, self.N, self.N, self.B)):  # duplicate
+            new = self.source(index, {'js/n.js': b'n1'})
+            with self.assertRaises(tool.Stop) as e:
+                tool.plan(self.pages, self.src, new, self.base, self.base)
+            self.assertEqual(str(e.exception), 'SOURCE_INDEX_CHANGED_FULL_BUILD_REQUIRED', index)
+
+    def test_script_must_be_new_and_present(self):
+        missing = self.source('<head>\n%s\n%s\n%s\n</head>\n' % (self.A, self.N, self.B))
+        with self.assertRaisesRegex(tool.Stop, 'ADDED_SCRIPT_NOT_NEW: js/n.js'):
+            tool.plan(self.pages, self.src, missing, self.base, self.base)
+        existing = self.source('<head>\n%s\n%s\n%s\n</head>\n' % (self.A, self.A.replace('v=1', 'v=7'), self.B))
+        with self.assertRaisesRegex(tool.Stop, 'ADDED_SCRIPT_NOT_NEW: js/a.js'):
+            tool.plan(self.pages, self.src, existing, self.base, self.base)
+
+    def test_anchor_must_exist_once_in_published_html(self):
+        new = self.source('<head>\n%s\n%s\n%s\n</head>\n' % (self.A, self.N, self.B), {'js/n.js': b'n1'})
+        html = tool.blob(self.pages, self.base, 'index.html').decode().replace('js/a.js?v=1', 'js/a.js?v=9')
+        files = {'index.html': html.encode()}
+        m = json.loads(tool.blob(self.pages, self.base, tool.MANIFEST))
+        m['index.html'] = hashlib.sha256(files['index.html']).hexdigest()
+        files[tool.MANIFEST] = json.dumps(m, sort_keys=True).encode()
+        base = commit(self.pages, files)
+        with self.assertRaisesRegex(tool.Stop, 'INDEX_ANCHOR_NOT_UNIQUE'):
+            tool.plan(self.pages, self.src, new, base, base)

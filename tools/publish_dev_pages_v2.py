@@ -17,7 +17,7 @@ only its sourceCommit, and asset-manifest.json is recomputed for the same path s
 Stops on: remote dev-pages != B, CI run not success for exactly C, preserved file or
 mode change, unexpected manifest set, identifier count mismatch.
 """
-import argparse, hashlib, json, os, re, subprocess, sys
+import argparse, difflib, hashlib, json, os, re, subprocess, sys
 
 BRANCH = 'dev-pages'
 META = 'development-only.json'
@@ -43,6 +43,41 @@ TRANSFORMS = {'js/auth.js': dev_auth}
 
 class Stop(Exception):
     pass
+
+
+SCRIPT_LINE = re.compile(r'<script defer src="(js/[A-Za-z0-9._-]+\.js)\?v=[A-Za-z0-9._-]+"></script>')
+
+
+def added_scripts(source, old, commit, old_index, new_index, published_paths):
+    """The only accepted source index.html change: pure insertion of defer script
+    lines for files that are new in the source and absent from the published site.
+    Anything else still requires a separately reviewed full build."""
+    try:
+        a, b = old_index.decode('utf-8').split('\n'), new_index.decode('utf-8').split('\n')
+    except UnicodeDecodeError:
+        raise Stop('SOURCE_INDEX_CHANGED_FULL_BUILD_REQUIRED')
+    inserts = []
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(a=a, b=b, autojunk=False).get_opcodes():
+        if op == 'equal':
+            continue
+        if op != 'insert' or i1 == 0 or not SCRIPT_LINE.fullmatch(a[i1 - 1]):
+            raise Stop('SOURCE_INDEX_CHANGED_FULL_BUILD_REQUIRED')
+        for line in b[j1:j2]:
+            m = SCRIPT_LINE.fullmatch(line)
+            if not m:
+                raise Stop('SOURCE_INDEX_CHANGED_FULL_BUILD_REQUIRED')
+            path = m.group(1)
+            if path in published_paths or blob(source, old, path) is not None or blob(source, commit, path) is None:
+                raise Stop('ADDED_SCRIPT_NOT_NEW: ' + path)
+        inserts.append((a[i1 - 1], b[j1:j2]))
+    paths = [SCRIPT_LINE.fullmatch(l).group(1) for _, lines in inserts for l in lines]
+    if not paths or len(set(paths)) != len(paths):
+        raise Stop('SOURCE_INDEX_CHANGED_FULL_BUILD_REQUIRED')
+    return inserts, paths
+
+
+def with_dev(line, tag):
+    return line[:-len('"></script>')] + tag + '"></script>'
 
 
 def git(repo, *args, data=None, env=None):
@@ -123,8 +158,9 @@ def plan(pages, source, commit, base, remote_head):
     # A changed source entrypoint needs a separately reviewed full build; otherwise
     # new scripts or removed links can silently be absent while sourceCommit advances.
     old_index, new_index = blob(source, old, INDEX), blob(source, commit, INDEX)
-    if old_index is None or new_index is None or old_index != new_index:
+    if old_index is None or new_index is None:
         raise Stop('SOURCE_INDEX_CHANGED_FULL_BUILD_REQUIRED')
+    inserts, added_paths = ([], []) if old_index == new_index else added_scripts(source, old, commit, old_index, new_index, files)
     manifest = json.loads(blob(pages, base, MANIFEST))
     for path, digest in manifest.items():
         b = blob(pages, base, path)
@@ -161,17 +197,25 @@ def plan(pages, source, commit, base, remote_head):
     count = html.count(tag_old)
     if count == 0 or old[:12] in html.replace(tag_old, ''):
         raise Stop('INDEX_IDENTIFIERS_UNEXPECTED')
-    versioned = version_local_styles(html.replace(tag_old, tag_new), commit, manifest)
+    html = html.replace(tag_old, tag_new)
+    for anchor, lines in inserts:
+        published_anchor = with_dev(anchor, tag_new)
+        if html.count(published_anchor + '\n') != 1:
+            raise Stop('INDEX_ANCHOR_NOT_UNIQUE: ' + anchor[:80])
+        html = html.replace(published_anchor + '\n', published_anchor + '\n' + ''.join(with_dev(l, tag_new) + '\n' for l in lines))
+    add = {path: blob(source, commit, path) for path in added_paths}
+    versioned = version_local_styles(html, commit, {**manifest, **add})
     derived = {INDEX: versioned.encode('utf-8')}
     raw_meta = blob(pages, base, META)
     if json.dumps(meta).encode() != raw_meta:
         raise Stop('META_FORMAT_CHANGED')
     derived[META] = json.dumps({**meta, 'sourceCommit': commit}).encode()
     new_manifest = {p: sha256(replace.get(p) or derived.get(p) or blob(pages, base, p)) for p in manifest}
+    new_manifest.update({p: sha256(b) for p, b in add.items()})
     if json.dumps(manifest, sort_keys=True).encode() != blob(pages, base, MANIFEST):
         raise Stop('MANIFEST_FORMAT_CHANGED')
     derived[MANIFEST] = json.dumps(new_manifest, sort_keys=True).encode()
-    return {'files': files, 'old': old, 'replace': replace, 'derived': derived, 'preserve': preserve,
+    return {'files': files, 'old': old, 'replace': replace, 'derived': derived, 'preserve': preserve, 'add': add,
             'identifiers': count, 'manifest_entries': len(manifest), 'total_files': len(files)}
 
 
@@ -180,10 +224,10 @@ def build(pages, p, commit, base, source):
     env = {'GIT_INDEX_FILE': index}
     try:
         git(pages, 'read-tree', base, env=env)
-        for path, data in {**p['replace'], **p['derived']}.items():
-            mode = p['files'][path][0]
+        for path, data in {**p['replace'], **p['derived'], **p.get('add', {})}.items():
+            mode = p['files'][path][0] if path in p['files'] else '100644'
             oid = git(pages, 'hash-object', '-w', '--no-filters', '--stdin', data=data).decode().strip()
-            git(pages, 'update-index', '--cacheinfo', f'{mode},{oid},{path}', env=env)
+            git(pages, 'update-index', *(['--add'] if path in p.get('add', {}) else []), '--cacheinfo', f'{mode},{oid},{path}', env=env)
         new_tree = git(pages, 'write-tree', env=env).decode().strip()
     finally:
         if os.path.exists(index):
@@ -198,8 +242,12 @@ def build(pages, p, commit, base, source):
 
 def audit(pages, p, base, cand):
     before, after = p['files'], tree(pages, cand)
-    if set(before) != set(after):
+    add = p.get('add', {})
+    if set(after) != set(before) | set(add) or set(add) & set(before):
         raise Stop('PATH_SET_CHANGED')
+    for path, data in add.items():
+        if blob(pages, cand, path) != data or after[path][0] != '100644':
+            raise Stop('ADDED_OBJECT_MISMATCH: ' + path)
     changed = sorted(k for k in before if before[k] != after[k])
     expected = sorted(set(p['replace']) | {k for k in p['derived'] if p['derived'][k] != blob(pages, base, k)})
     if changed != expected:
