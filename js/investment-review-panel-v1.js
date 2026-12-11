@@ -35,13 +35,13 @@ function validate(s,t){
  if(p!=null&& (p.status!=='ready'||p.orderPermitted!==false||!goodTime(p.asOf)||p.asOf>s.asOf||!goodTime(p.expiresAt)||p.expiresAt<s.expiresAt||p.actual?.basis!=='FIFO_ANALYTICAL_NOT_BROKER'||!list(p.actual.groups,100000)))return false;
  return true;
 }
-function mount(container,{readSaved,now=Date.now,subscribeInvalidation,allowSynthetic=false,isCurrent=()=>true}={}){
+function mount(container,{readSaved,now=Date.now,subscribeInvalidation,allowSynthetic=false,isCurrent=()=>true,initialView='overview'}={}){
  if(!container||typeof readSaved!=='function'||typeof subscribeInvalidation!=='function'||typeof isCurrent!=='function')throw Error('REVIEW_HOST_REQUIRED');
  const d=container.ownerDocument,el=(tag,text,cls)=>{const e=d.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;};
  const base=el('section',undefined,'miv7');base.setAttribute('aria-label','투자 판단 및 코치');container.append(base);
  const top=el('header',undefined,'miv7-top'),h=el('h2','투자 판단 및 코치'),status=el('p','저장자료 확인 전','miv7-muted');status.setAttribute('role','status');const reload=el('button','저장자료 다시 확인');reload.type='button';top.append(h,reload,status);base.append(top);
  const nav=el('nav',undefined,'miv7-nav');nav.setAttribute('aria-label','분석 화면');const content=el('div',undefined,'miv7-content');base.append(nav,content);
- let snap=null,active=true,epoch=0,controller=null,timer=null,view='overview',market='ALL',mode='ALL';
+ let snap=null,active=true,epoch=0,controller=null,timer=null,view=['overview','holding','performance','habits','risk','new'].includes(initialView)?initialView:'overview',market='ALL',mode='ALL';
  const choices=[['overview','종합'],['new','신규 후보'],['holding','보유 대응'],['performance','투자성과'],['habits','매매습관'],['risk','위험관리']];
  function tabButtons(){nav.replaceChildren();for(const [id,name] of choices){const b=el('button',name);b.type='button';b.setAttribute('aria-pressed',String(view===id));b.addEventListener('click',()=>{view=id;draw();});nav.append(b);}}
  const para=(x,cls)=>el('p',x,cls),section=(title)=>{const s=el('section',undefined,'miv7-section');s.append(el('h3',title));content.append(s);return s;};
