@@ -140,3 +140,22 @@ test('v1 read payload matches the PR #85 contract', () => {
   assert.equal(p.report.format, 'verbatim-text');
   assert.equal(p.private, true); assert.equal(p.cacheable, false);
 });
+
+test('CLI row/readback never print the original and detect a changed readback', () => {
+  const { execFileSync } = require('node:child_process'), fs = require('node:fs'), os = require('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-')), cli = path.join(__dirname, '../tools/claude-briefing/briefing-original-check.cjs');
+  const marker = 'UNIQUE-BODY-MARKER-7f3';
+  fs.writeFileSync(path.join(dir, 'o.txt'), wrap(body({ extra: marker })));
+  const r = execFileSync('node', [cli, 'row', path.join(dir, 'o.txt'), D, String(Date.parse('2026-12-10T22:10:00Z')), path.join(dir, 'row.json')], { encoding: 'utf8' });
+  assert.ok(!r.includes(marker)); const meta = JSON.parse(r);
+  assert.equal(meta.ok, true); assert.equal(meta.status, 'PENDING');
+  const row = JSON.parse(fs.readFileSync(path.join(dir, 'row.json'), 'utf8'));
+  assert.equal(row[4], meta.sha256); assert.equal((fs.statSync(path.join(dir, 'row.json')).mode & 0o777), 0o600);
+  fs.writeFileSync(path.join(dir, 'same.json'), JSON.stringify(row));
+  assert.equal(JSON.parse(execFileSync('node', [cli, 'readback', path.join(dir, 'row.json'), path.join(dir, 'same.json')], { encoding: 'utf8' })).shaMatch, true);
+  row[6] = row[6].slice(0, -1); fs.writeFileSync(path.join(dir, 'cut.json'), JSON.stringify(row));
+  assert.throws(() => execFileSync('node', [cli, 'readback', path.join(dir, 'row.json'), path.join(dir, 'cut.json')], { stdio: 'pipe' }));
+  fs.writeFileSync(path.join(dir, 'bad.txt'), 'MYINVEST_GENERATION_INCOMPLETE\n검색 실패 사유 기록');
+  assert.throws(() => execFileSync('node', [cli, 'row', path.join(dir, 'bad.txt'), D, '1', path.join(dir, 'x.json')], { stdio: 'pipe' }));
+  assert.ok(!fs.existsSync(path.join(dir, 'x.json')));
+});

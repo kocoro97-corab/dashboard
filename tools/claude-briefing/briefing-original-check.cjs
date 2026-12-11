@@ -128,10 +128,30 @@ function readPayload(body, { date, savedAtMs, dates }) {
 module.exports = { LIMITS, PROFILES, DEFAULT_PROFILE, checkOriginal, archiveRow, verifyReadback, readPayload, sha256 };
 
 if (require.main === module) {
-  const [file, date, profile] = process.argv.slice(2);
-  const text = require('node:fs').readFileSync(file, 'utf8');
-  const r = checkOriginal(text, { date, profile: profile || DEFAULT_PROFILE });
-  // Never print the original itself; only the verdict and counts.
-  console.log(JSON.stringify({ ok: r.ok, state: r.state, errors: r.errors, warnings: r.warnings, stats: r.stats }, null, 1));
-  process.exitCode = r.ok ? 0 : 1;
+  // Never prints the original itself; only verdicts, counts and hashes.
+  const fs = require('node:fs');
+  const [cmd, ...args] = process.argv.slice(2);
+  const out = o => console.log(JSON.stringify(o, null, 1));
+  if (cmd === 'row') {
+    // row <original> <date> <savedAtMs> <rowOut.json>: checked Archive PENDING row for the connector write.
+    const [file, date, savedAt, rowOut] = args;
+    const r = checkOriginal(fs.readFileSync(file, 'utf8'), { date });
+    if (!r.ok) { out({ ok: false, state: r.state, errors: r.errors }); process.exitCode = 1; }
+    else {
+      const row = archiveRow(r.body, { date, savedAtMs: Number(savedAt) });
+      fs.writeFileSync(rowOut, JSON.stringify(row), { mode: 0o600 });
+      out({ ok: true, date, status: row[1], savedAt: row[2], utf8Bytes: Number(row[3]), sha256: row[4], parts: Number(row[5]), warnings: r.warnings });
+    }
+  } else if (cmd === 'readback') {
+    // readback <expectedRow.json> <readbackRow.json>: compares a separate read with what was written.
+    const [a, b] = args.map(f => JSON.parse(fs.readFileSync(f, 'utf8')));
+    const v = verifyReadback(a, b);
+    out({ ...v, expectedSha256: a[4] }); process.exitCode = v.rowIdentical && v.shaMatch ? 0 : 1;
+  } else {
+    // check <original> <date> [profile]
+    const [file, date, profile] = cmd === 'check' ? args : [cmd, ...args];
+    const r = checkOriginal(fs.readFileSync(file, 'utf8'), { date, profile: profile || DEFAULT_PROFILE });
+    out({ ok: r.ok, state: r.state, errors: r.errors, warnings: r.warnings, stats: r.stats });
+    process.exitCode = r.ok ? 0 : 1;
+  }
 }
