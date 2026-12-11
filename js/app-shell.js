@@ -21,6 +21,25 @@
     },Math.min(2147483647,Math.max(0,remaining)+25));
   }
   const publicReadDeferred=()=>{if(!deferredRetryUsed){deferredPublic=true;resumeDeferredPublic()}};
+  // Shared public datasets warmed in the background through the existing shared jobs,
+  // so a later menu reuses them instead of reading again. Accounts are never warmed here.
+  async function warmDataset(id,signal,onReuse){
+    const hub=root.MYInvestDataHub;
+    if(signal?.aborted||!ctx.publicConnected())return 'skipped';
+    if(id==='themes.day'){
+      const fresh=typeof THM_STATUS!=='undefined'&&THM_STATUS?.kind==='ready'&&typeof THM!=='undefined'&&THM.length>0&&Date.now()-THM_AT<(hub?.datasets?.[id]?.ttl??600000);
+      if(fresh){onReuse?.();hub?.count(id,'reused');return true}
+      hub?.count(id,'requests');
+      const kind=await ctx.sectors(false);
+      return kind==='ready'?true:kind==='partial'?'partial':false;
+    }
+    if(id==='news.feed'){
+      hub?.count(id,'requests');
+      const result=await ctx.news(false);
+      return result===undefined||result===false?false:true;
+    }
+    return 'skipped';
+  }
   // Only development builds load the idle policy. Production has no prefetch.
   const idlePrefetch=root.MYInvestIdlePrefetch?.create({
     state:()=>{
@@ -41,6 +60,7 @@
     load:async(item,signal,onReuse)=>{
       if(item.kind==='benchmark')return root.MYInvestSectorWarm?.benchmark(ctx,item.market,signal,onReuse);
       if(item.kind==='market-inputs')return root.MYInvestSectorWarm?.inputs(ctx,item.market,signal,onReuse);
+      if(item.kind==='dataset')return warmDataset(item.id,signal,onReuse);
       const value=await root.InvestWorkflow?.ensure({symbol:item.symbol},false,{signal,background:true,onReuse});
       return value?.symbol===item.symbol&&Array.isArray(value.bars)&&value.bars.length>=21;
     }
@@ -115,6 +135,7 @@
     if(current){const keepSharedPublic=ctx.development()&&ctx.publicConnected();root.DashboardTransport?.cancelReads?.({keepSharedPublic,destinationPage:route.page,keepAccountRead:ctx.canWarmAccount?.()===true});ctx.cancelPending?.({keepSharedPublic});scrolls.set(current.path,viewport.scrollTop);unmount(current.page)}
     if(navMeasure!==null)root.MYInvestWebPerformance?.finish(navMeasure,'cancelled');
     navMeasure=root.MYInvestWebPerformance?.begin(route.page,'navigation')??null;
+    root.MYInvestDataHub?.recordVisit(route.page);
     current=route;manualJob=null;const epoch=++revision,presentation=++statusVersion;title.textContent=titles[route.page];title.focus({preventScroll:true});
     for(const a of nav.querySelectorAll('a')){if(a.dataset.page===route.page)a.setAttribute('aria-current','page');else if(privateReport(route.page)&&a.dataset.page==='strategy')a.setAttribute('aria-current','location');else a.removeAttribute('aria-current')}
     setStatus('loading','페이지 연결 중');root.DevelopmentDiagnostics?.pageResult(route.page,'mounted');
@@ -193,7 +214,7 @@
     prepare();if(!LS('invest_session_token')||$('appContainer').style.display!=='block')return;
     if(started)return;if(root.DevelopmentDiagnostics){root.DevelopmentDiagnostics.synchronize();$('errBar')?.remove()}started=true;sessionListeners(true);root.MYInvestGoogleCalendarTransport?.initialize();clock();startTimers();manualRefresh=()=>refreshPage(true);router.start();
   }
-  function stop(){root.MYInvestPrivateBriefingHost?.clearSessionCache?.();root.MYInvestPrivateOriginalBriefing?.clearSessionCache?.();if(!started)return;clearDeferredRetry();root.MYInvestMarketSavedPanelV1?.clearSessionCache?.();sessionListeners(false);idlePrefetch?.clear();root.MYInvestSectorWarm?.clear();root.MYInvestWebPerformance?.clear();navMeasure=null;manualJob=null;started=false;revision++;root.DashboardTransport?.cancelReads?.();root.MYInvestCalendar?.close();root.MYInvestIcsCalendar?.clear();root.MYInvestGoogleCalendarSync?.disconnect();root.MYInvestGoogleCalendarAuth?.disconnect();root.MYInvestGoogleCalendarTransport?.clear();root.MYInvestCalendarPending=false;root.InvestWorkflow?.clear();root.ReadStatus?.clear();root.DevelopmentDiagnostics?.clear();router?.stop();unmount(current?.page);try{root.MYInvestCoachSourceV1?.clear?.()}catch{}try{root.MYInvestStrategyPerformanceSourceV1?.clear?.()}catch{}instances.clear();scrolls.clear();current=null;ctx.clear();viewport?.replaceChildren();
+  function stop(){root.MYInvestPrivateBriefingHost?.clearSessionCache?.();root.MYInvestPrivateOriginalBriefing?.clearSessionCache?.();if(!started)return;clearDeferredRetry();root.MYInvestMarketSavedPanelV1?.clearSessionCache?.();sessionListeners(false);idlePrefetch?.clear();root.MYInvestDataHub?.clear();root.MYInvestSectorWarm?.clear();root.MYInvestWebPerformance?.clear();navMeasure=null;manualJob=null;started=false;revision++;root.DashboardTransport?.cancelReads?.();root.MYInvestCalendar?.close();root.MYInvestIcsCalendar?.clear();root.MYInvestGoogleCalendarSync?.disconnect();root.MYInvestGoogleCalendarAuth?.disconnect();root.MYInvestGoogleCalendarTransport?.clear();root.MYInvestCalendarPending=false;root.InvestWorkflow?.clear();root.ReadStatus?.clear();root.DevelopmentDiagnostics?.clear();router?.stop();unmount(current?.page);try{root.MYInvestCoachSourceV1?.clear?.()}catch{}try{root.MYInvestStrategyPerformanceSourceV1?.clear?.()}catch{}instances.clear();scrolls.clear();current=null;ctx.clear();viewport?.replaceChildren();
 
     // Detached page views are discarded on logout; original account clear logic
     // remains the authority for holdings, OCR, drafts and server session cleanup.

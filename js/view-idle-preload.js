@@ -12,16 +12,20 @@ function targets({page,market,selection}){
  return result;
 }
 // Extend only the already connected public loaders; no hidden page mounts.
+// Shared datasets follow, most used menus first, on every page (not only market routes).
+function datasetTargets(s){const hub=root.MYInvestDataHub;if(!hub||typeof hub.order!=='function'||typeof s?.page!=='string')return [];try{return hub.order(s.page).map(id=>({kind:'dataset',id}))}catch{return []}}
 function rotationTargets(s,partial){
  const base=targets(s);if(partial)return base.filter(t=>t.kind==='benchmark');
- if(!routes.has(s.page)||!['KR','US'].includes(s.market))return [];
+ if(!routes.has(s.page)||!['KR','US'].includes(s.market))return datasetTargets(s);
  const other=s.market==='KR'?'US':'KR',all=[...base,{kind:'market-inputs',market:s.market},{kind:'benchmark',market:other},{kind:'market-inputs',market:other}];
- const keys=new Set();return all.filter(t=>{const k=JSON.stringify(t);if(keys.has(k))return false;keys.add(k);return true});
+ const keys=new Set();return [...all,...datasetTargets(s)].filter(t=>{const k=JSON.stringify(t);if(keys.has(k))return false;keys.add(k);return true});
 }
-const COOLDOWN=Object.freeze({benchmark:600000,stock:600000,'market-inputs':300000});
+const COOLDOWN=Object.freeze({benchmark:600000,stock:600000,'market-inputs':300000,dataset:600000});
+// Background repeats of a dataset are spaced by at least 10 minutes; foreground reads keep their own TTL.
+const cooldown=item=>item.kind==='dataset'?Math.max(600000,root.MYInvestDataHub?.datasets?.[item.id]?.ttl??0):COOLDOWN[item.kind];
 function create({state,readState,load,loadAccount,later=(fn,ms)=>setTimeout(fn,ms),clearLater=id=>clearTimeout(id),now=Date.now,idleDelayMs=750,
- freshnessFor=(item,s,t)=>root.MYInvestDataFreshnessPolicyV1?.observationScope?.(item.market,t)??s.freshness??null,
- closedFor=(item,t)=>item.market==='KR'?root.MyInvestKrxSavedClosePanel?.sessionState?.(t)==='closed':!!root.MYInvestSectorClosedPreviewV1?.session?.('US',t)}){
+ freshnessFor=(item,s,t)=>item.kind==='dataset'?'dataset':root.MYInvestDataFreshnessPolicyV1?.observationScope?.(item.market,t)??s.freshness??null,
+ closedFor=(item,t)=>item.kind==='dataset'?false:item.market==='KR'?root.MyInvestKrxSavedClosePanel?.sessionState?.(t)==='closed':!!root.MYInvestSectorClosedPreviewV1?.session?.('US',t)}){
  let timer=null,timerDue=null,run=null,ready=null,session=null,accountScope=null,accountJob=null,accountArmed=false,suspended=false;const holds=new Set(),recent=new Map();
  const counters=()=>({scheduled:0,started:0,completed:0,partial:0,unavailable:0,failed:0,cancelled:0,skipped:0,reused:0,recentSkips:0,partialScheduled:0,rateLimited:0,followups:0});
  let observed=counters(),activeMetric=null,terminal=[];
@@ -40,7 +44,7 @@ function create({state,readState,load,loadAccount,later=(fn,ms)=>setTimeout(fn,m
  function stopWork(){stopTimer();if(run&&!run.signal.aborted){outcome(activeMetric,'cancelled');run.abort()}}
  function cancel(){stopWork();ready=null;holds.clear();accountArmed=false;suspended=false}
  function clear(){cancel();recent.clear();session=null;accountScope=null;observed=counters();terminal=[]}
- const key=item=>JSON.stringify([item.kind,item.market,item.symbol??null]);
+ const key=item=>JSON.stringify([item.kind,item.market??item.id??null,item.symbol??null]);
  function candidates(s){
   const at=now();
   // Prune expired market windows, never an active window's failure history.
@@ -70,7 +74,7 @@ function create({state,readState,load,loadAccount,later=(fn,ms)=>setTimeout(fn,m
   }
   const route=ready,next=candidates(s)[0];if(!next||next.due>now()){queue();return}
   const {item,k,window,failures}=next,controller=new AbortController();run=controller;
-  const metric={ended:false,kind:item.kind,market:item.market,started:now()};activeMetric=metric;observed.started++;if(failures>0)observed.followups++;
+  const metric={ended:false,kind:item.kind,market:item.market??item.id,started:now()};activeMetric=metric;observed.started++;if(failures>0)observed.followups++;
   const current=()=>{const latest=state();return !controller.signal.aborted&&!suspended&&ready===route&&same(latest,route)&&freshnessFor(item,latest,now())===window&&rotationTargets(latest,route.partial).some(x=>key(x)===k)};
   const remember=v=>recent.set(k,{...v,item,window});
   function failed(kind){
@@ -82,15 +86,15 @@ function create({state,readState,load,loadAccount,later=(fn,ms)=>setTimeout(fn,m
   try{
    let reused=false;const result=await load(item,controller.signal,()=>{reused=true});
    if(current()){
-    if(result==='skipped'){outcome(metric,'skipped');remember({failures:0,done:true,due:now()+COOLDOWN[item.kind]})}
-    else if(result===true){outcome(metric,reused?'reused':'completed');remember({failures:0,done:true,due:now()+COOLDOWN[item.kind]})}
+    if(result==='skipped'){outcome(metric,'skipped');remember({failures:0,done:true,due:now()+cooldown(item)})}
+    else if(result===true){outcome(metric,reused?'reused':'completed');remember({failures:0,done:true,due:now()+cooldown(item)})}
     else failed(result==='partial'?'partial':result==='rate-limited'?'rateLimited':'unavailable');
    }else outcome(metric,'cancelled');
   }catch(error){if(current())failed(error?.status===429||error?.code==='RELAY_RATE_LIMIT'?'rateLimited':'failed');else outcome(metric,'cancelled')}
   finally{if(run===controller){run=null;activeMetric=null;capacity()}}
  }
  function schedule(page,{partial=false}={}){
-  const s=state();if(!authorized(s)||s.page!==page||!routes.has(page))return false;
+  const s=state();if(!authorized(s)||s.page!==page||(!routes.has(page)&&!datasetTargets(s).length))return false;
   if(session!==s.scope){stopWork();recent.clear();observed=counters();terminal=[];session=s.scope}
   else if(ready&&(ready.page!==page||ready.revision!==s.revision||ready.partial!==(partial===true)))stopWork();
   observed.scheduled++;if(partial)observed.partialScheduled++;
