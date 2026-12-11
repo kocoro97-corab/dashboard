@@ -178,20 +178,34 @@
       const headBackground=background(head);
       // Idle warming may use only one physical lease; leave another for the visible screen.
       // A promoted/shared request becomes foreground when its page is visible.
-      if(headBackground&&[...running].some(j=>background(j)))return;
-      if(running.size>=Math.min(head.limit,readClock()<throttleUntil?1:Infinity))return;
+      // Batch riders share their leader's single physical request and lease.
+      if(headBackground&&[...running].some(j=>!j.rider&&background(j)))return;
+      if(leases()>=Math.min(head.limit,readClock()<throttleUntil?1:Infinity))return;
       const job=waiting.shift();if(job.cancelled||!job.current()){job.cancel(failure('SESSION_CHANGED'));continue}
+      if(job.batch){
+        // Same endpoint/auth/access only; every rider keeps its own scope check.
+        const urls=new Set([job.batch.url]),max=batchMax(config()),riders=[];
+        for(let i=0;i<waiting.length;){
+          const j=waiting[i];
+          if(j.batch?.key===job.batch.key&&!j.cancelled&&j.current()&&(urls.has(j.batch.url)||urls.size<max)){waiting.splice(i,1);urls.add(j.batch.url);j.rider=true;riders.push(j)}else i++;
+        }
+        start(job);riders.forEach(start);continue;
+      }
+      start(job);
+    }
+  }
+  function leases(){let n=0;for(const j of running)if(!j.rider)n++;return n}
+  function start(job){
       running.add(job);job.started=true;job.metric?.dispatch();job.startedAt=readClock();maxQueueWaitMs=Math.max(maxQueueWaitMs,elapsed(job.enqueuedAt));
       // Do not abort a physical request on navigation: Worker lease release may
       // lag a browser abort. Keep its slot until the server response settles.
       Promise.resolve().then(job.run).then(value=>{if(job.current()&&!job.cancelled){job.metric?.finish(value?.ok===true?'response':'http_error');job.resolve(value)}else{job.cancel(failure('SESSION_CHANGED'));job.metric?.finish('cancelled',job.cancelReason)}},error=>{const abandoned=job.cancelled||!job.current()||error?.code==='READ_CANCELLED';job.metric?.finish(abandoned?'cancelled':'transport_error',job.cancelReason??(abandoned?'scope_invalidated':undefined));job.reject(error)})
         .finally(()=>{maxPhysicalReadMs=Math.max(maxPhysicalReadMs,elapsed(job.startedAt));job.detach();running.delete(job);completed++;pump();root.dispatchEvent?.(new Event('myinvest:read-capacity'))});
-    }
   }
-  function enqueueRead(run,current,signal,limit,sharedTag=null,accountRead=false,waitForCooldown=true,privateRead=false,metric=null,priority=false){
+  function enqueueRead(run,current,signal,limit,sharedTag=null,accountRead=false,waitForCooldown=true,privateRead=false,metric=null,priority=false,batch=null){
     if(waiting.length>=128)return Promise.reject(failure('READ_QUEUE_FULL'));
     return new Promise((resolve,reject)=>{
-      const job={run,current,resolve,reject,limit,priority,sharedPublic:sharedTag!==null,sharedTag,accountRead,waitForCooldown,privateRead,metric,cancelled:false,started:false,enqueuedAt:readClock(),startedAt:null,detach(){signal?.removeEventListener('abort',onAbort)},cancel(error,reason='scope_invalidated'){if(this.cancelled)return;this.cancelled=true;this.cancelReason=reason;this.metric?.consumeCancel?.();if(!this.started)this.metric?.finish(error.code==='READ_COOLDOWN'?'deferred':'cancelled',reason);cancelled++;this.detach();reject(error)}};
+      const job={run,current,resolve,reject,limit,priority,batch,rider:false,sharedPublic:sharedTag!==null,sharedTag,accountRead,waitForCooldown,privateRead,metric,cancelled:false,started:false,enqueuedAt:readClock(),startedAt:null,detach(){signal?.removeEventListener('abort',onAbort)},cancel(error,reason='scope_invalidated'){if(this.cancelled)return;this.cancelled=true;this.cancelReason=reason;this.metric?.consumeCancel?.();if(!this.started)this.metric?.finish(error.code==='READ_COOLDOWN'?'deferred':'cancelled',reason);cancelled++;this.detach();reject(error)}};
       const onAbort=()=>{job.cancel(abortError(),'consumer_abort');pump()};
       if(signal?.aborted){job.cancel(abortError(),'consumer_abort');return}
       signal?.addEventListener('abort',onAbort,{once:true});
@@ -200,14 +214,63 @@
       if(priority){const position=waiting.findIndex(x=>!x.priority);if(position>=0)waiting.splice(position,0,job);else waiting.push(job)}
       else if(sharedTag===null&&!accountRead){const position=waiting.findIndex(x=>x.sharedPublic||x.accountRead);if(position>=0)waiting.splice(position,0,job);else waiting.push(job)}
       else waiting.push(job);
-      pump();
+      // Let reads issued in the same synchronous turn join one batch before a lease starts.
+      if(batch){if(!batchPumpQueued){batchPumpQueued=true;Promise.resolve().then(()=>{batchPumpQueued=false;pump()})}}
+      else pump();
     });
+  }
+  // publicFetchBatch v1: requests started in the same microtask turn for one
+  // endpoint/session become one physical POST. Each caller still receives a
+  // Response shaped exactly like a single publicFetch, so cooldown, salvage,
+  // de-duplication and late-response scope checks run per item unchanged.
+  const batchQueues=new Map();let batches=0,batchedItems=0,batchPumpQueued=false;
+  function batchMax(c){return c?.publicBatch===true&&Number.isInteger(c.publicBatchMax)?Math.max(1,Math.min(12,c.publicBatchMax)):1}
+  function batchFetch(key,endpoint,headers,url,c){
+    return new Promise((resolve,reject)=>{
+      let group=batchQueues.get(key);
+      if(!group){group={endpoint,headers:{...headers},c,callers:[],flushed:false};batchQueues.set(key,group);Promise.resolve().then(()=>flushBatch(key,group))}
+      group.callers.push({url,resolve,reject});
+      if(new Set(group.callers.map(x=>x.url)).size>=batchMax(c))flushBatch(key,group);
+    });
+  }
+  function jsonResponse(status,body,extra){
+    return new root.Response(typeof body==='string'?body:JSON.stringify(body),{status,headers:{'Content-Type':'application/json',...extra}});
+  }
+  function itemResponse(item){
+    if(item?.ok===true&&typeof item.text==='string')
+      return jsonResponse(200,{success:true,text:item.text,...(['gas','direct'].includes(item.source)?{source:item.source}:{}),...(Number.isFinite(item.receivedAt)?{receivedAt:item.receivedAt}:{})});
+    const code=typeof item?.code==='string'&&/^[A-Z][A-Z0-9_]{2,63}$/.test(item.code)?item.code:'RELAY_PUBLIC_FAILED';
+    const upstream=code==='RELAY_PUBLIC_FAILED'&&Number.isInteger(item?.upstreamHttp)&&item.upstreamHttp>=100&&item.upstreamHttp<=599?{upstreamHttp:item.upstreamHttp}:{};
+    return jsonResponse(code==='AUTH_REQUIRED'?401:code==='RELAY_PUBLIC_URL_DENIED'?403:502,{success:false,code,layer:'relay',...upstream});
+  }
+  function flushBatch(key,group){
+    if(batchQueues.get(key)===group)batchQueues.delete(key);
+    if(group.flushed)return;group.flushed=true;
+    const urls=[...new Set(group.callers.map(x=>x.url))];
+    const controller=typeof root.AbortController==='function'?new root.AbortController():null;
+    const timer=controller&&root.setTimeout?root.setTimeout(()=>controller.abort(),35000):null;
+    const single=urls.length===1;
+    const body=single?{action:'publicFetch',url:urls[0]}:{action:'publicFetchBatch',urls};
+    if(!single){batches++;batchedItems+=urls.length}
+    root.fetch(group.endpoint,{method:'POST',headers:group.headers,body:JSON.stringify(body),credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'strict-origin-when-cross-origin',signal:controller?.signal}).then(async response=>{
+      if(single){for(const x of group.callers)x.resolve(response.clone());return}
+      const text=await response.text();
+      let data=null;try{data=JSON.parse(text)}catch{}
+      const valid=response.status===200&&data?.success===true&&Array.isArray(data.items)&&data.items.length===urls.length&&data.items.every((x,i)=>x&&x.url===urls[i]);
+      if(!valid){
+        // Batch-level outcome (auth, quota, busy, malformed) reaches every caller as-is.
+        const hint=response.headers?.get?.('Retry-After');
+        for(const x of group.callers)x.resolve(response.status===200?jsonResponse(502,{success:false,code:'RELAY_RESPONSE_INVALID',layer:'relay'}):jsonResponse(response.status,text,hint!=null?{'Retry-After':hint}:{}));
+        return;
+      }
+      for(const x of group.callers)x.resolve(itemResponse(data.items[urls.indexOf(x.url)]));
+    }).catch(error=>{for(const x of group.callers)x.reject(error)}).finally(()=>{if(timer!==null)root.clearTimeout(timer)});
   }
   function readState(){
     const queue=waiting.filter(j=>!j.cancelled);
     // In-flight requests continue occupying a physical relay slot after route cancellation.
     const active=[...running];
-    return {generation:epoch,active:running.size,queued:queue.length,completed,cancelled,
+    return {generation:epoch,active:running.size,leases:leases(),batchRiders:active.filter(j=>j.rider).length,batches,batchedItems,queued:queue.length,completed,cancelled,
       limit:config().persistentRelay===true&&readClock()>=throttleUntil?2:1,
       backpressureMs:Math.max(0,Math.ceil(Math.max(pauseUntil,throttleUntil)-readClock())),
       pausedMs:Math.max(0,Math.ceil(pauseUntil-readClock())),
@@ -289,6 +352,9 @@
     const sharedPublic=queued&&data.action==='publicFetch'&&options.sharedPublic===true&&c.devSession===true&&c.publicMarket===true&&['sectors','news',marketTag,dailyTag].includes(options.sharedTag)&& (options.sharedTag!==dailyTag||typeof options[dailyConsumerKey]==='function')&&(options.sharedTag!==marketTag||typeof options[marketConsumerKey]==='function')&&isSharedPublicUrl(data.url,options.sharedTag)&&!options.signal;
     const sharedSaved=options[sharedSavedKey]===true&&c.publicMarket===true&&(savedRead&&data.dataset==='indices'&&data.market==='KR'||data.action==='krxSavedClose');
     if(options.sharedPublic===true&&!sharedPublic||options[sharedSavedKey]===true&&!sharedSaved)throw failure('RELAY_CONFIG_INVALID');
+    const batch=queued&&data.action==='publicFetch'&&batchMax(c)>1&&c.mode==='relay'&&c.persistentRelay===true&&c.devSession===true&&endpoint===c.endpoint&&
+      typeof root.Response==='function'&&typeof data.url==='string'&&typeof headers.Authorization==='string'&&Object.keys(data).sort().join(',')==='action,url'?
+      {key:endpoint+'\n'+headers.Authorization+'\n'+(headers['X-MyInvest-Dev-Key']||''),url:data.url}:null;
     const accountRead=options.sessionAccountRead===true,accountGeneration=accountEpoch,investmentRevision=c.investmentReadRevision;
     const current=()=>(options.sharedTag!==marketTag||marketPage()!==null&&root.document?.hidden!==true)&&(options.sharedTag!==dailyTag||dailyVisible())&&(accountRead?accountGeneration===accountEpoch&&accountSession(c):sharedPublic||sharedSaved?sharedGeneration===sharedEpoch:generation===epoch&&route===root.location?.hash)&&c===root.MYINVEST_TRANSPORT_CONFIG&&c.endpoint===primaryEndpoint&&c.mode==='relay'&&c.devAccessCode===access&&(!investmentAction(data.action)||investmentReadAllowed(c)&&c.investmentReadRevision===investmentRevision)&&(!savedRead||savedReadAllowed(c))&&(!sharedSaved||root.document?.hidden!==true)&&!options.signal?.aborted&&(token==null||token===(typeof LS==='function'?LS('invest_session_token'):null));
     const diagnosticFamily=({publicFetch:'public',nhQuotes:'nh',krxSavedClose:'krx',privateMorningBriefing:'briefing'})[data.action];
@@ -304,7 +370,7 @@
       let observedHttp=null, readingBody=false, observedBody=null;
       const controller=queued&&typeof root.AbortController==='function'?new root.AbortController():null;
       const timer=controller&&root.setTimeout?root.setTimeout(()=>controller.abort(),35000):null;
-      return root.fetch(endpoint,{method:'POST',headers,body:JSON.stringify(data),credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:savedRead?'no-referrer':'strict-origin-when-cross-origin',signal:queued?controller?.signal:options.signal}).then(async response=>{
+      return (batch?batchFetch(batch.key,endpoint,headers,batch.url,c):root.fetch(endpoint,{method:'POST',headers,body:JSON.stringify(data),credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:savedRead?'no-referrer':'strict-origin-when-cross-origin',signal:queued?controller?.signal:options.signal})).then(async response=>{
       observedHttp=response.status;metric?.headers?.(observedHttp);
       if(queued&&typeof response.arrayBuffer==='function'&&typeof response.clone==='function'){
         readingBody=true;const bytes=await response.clone().arrayBuffer();readingBody=false;if(observeBriefing)observedBody=bytes;
@@ -355,7 +421,7 @@
     const metricKind=data.action==='publicFetch'?'public_read':data.action==='nhQuotes'?'nh_quote':data.action==='krxSavedClose'?'krx_saved_close':null;
     const metric=c.devSession===true&&queued&&metricRoute&&metricKind&&(!sharedPublic||options.sharedTag===marketTag)&&!accountRead
       ?root.MYInvestWebPerformance?.marketRead?.(metricRoute,metricKind,options.savedSampleId,futureMeta(data)):null;
-    return queued?enqueueRead(send,current,options.signal,c.persistentRelay===true?2:1,sharedSaved?savedTag:sharedPublic?options.sharedTag:null,accountRead,investmentAction(data.action)?false:['publicFetch','privateMorningBriefing','krxSavedClose','marketSavedV1'].includes(data.action)?options.waitForCooldown!==false:true,data.action==='privateMorningBriefing',metric,data.action==='publicFetch'&&headlineIndexUrls.has(data.url)):send();
+    return queued?enqueueRead(send,current,options.signal,c.persistentRelay===true?2:1,sharedSaved?savedTag:sharedPublic?options.sharedTag:null,accountRead,investmentAction(data.action)?false:['publicFetch','privateMorningBriefing','krxSavedClose','marketSavedV1'].includes(data.action)?options.waitForCooldown!==false:true,data.action==='privateMorningBriefing',metric,data.action==='publicFetch'&&headlineIndexUrls.has(data.url),batch):send();
   }
 
   // Reuse a physical read only for compatible Home/Market subscribers.
@@ -454,7 +520,7 @@
       const response=await post({action:'publicFetch',url,token},
         shared?{sharedPublic:true,sharedTag:tag,waitForCooldown,...(consumerShared?{[dailyShared?dailyConsumerKey:marketConsumerKey]:()=>[...consumers].some(check=>check())}:{})}:options.sharedPublic===true?{signal:options.signal,waitForCooldown}:options);let data;try{data=await response.json()}catch{const e=failure('RELAY_RESPONSE_INVALID');e.http=response.status;throw e}
       if(!response.ok||!data||data.success!==true||typeof data.text!=='string'){
-        const safe=new Set(['AUTH_REQUIRED','RELAY_PUBLIC_URL_DENIED','RELAY_PUBLIC_FAILED','RELAY_RATE_LIMIT','RELAY_BUSY','RELAY_UPSTREAM_NETWORK','RELAY_REDIRECT_DENIED','RELAY_GAS_ACCESS_REQUIRED','RELAY_TARGET_MISMATCH','RELAY_ACCESS_CLOSED']);const e=failure(safe.has(data?.code)?data.code:'RELAY_PUBLIC_FAILED');e.http=response.status;const hint=response.headers?.get?.('Retry-After');if(hint!=null)e.retryAfter=String(hint).slice(0,128);if(['relay','gas','nh'].includes(data?.layer))e.verifiedLayer=data.layer;if(e.code==='RELAY_PUBLIC_FAILED'&&Number.isInteger(data?.upstreamHttp)&&data.upstreamHttp>=100&&data.upstreamHttp<=599)e.upstreamHttp=data.upstreamHttp;throw e;
+        const safe=new Set(['AUTH_REQUIRED','RELAY_PUBLIC_URL_DENIED','RELAY_PUBLIC_FAILED','RELAY_RATE_LIMIT','RELAY_BUSY','RELAY_UPSTREAM_NETWORK','RELAY_REDIRECT_DENIED','RELAY_GAS_ACCESS_REQUIRED','RELAY_TARGET_MISMATCH','RELAY_ACCESS_CLOSED','RELAY_RESPONSE_TOO_LARGE']);const e=failure(safe.has(data?.code)?data.code:'RELAY_PUBLIC_FAILED');e.http=response.status;const hint=response.headers?.get?.('Retry-After');if(hint!=null)e.retryAfter=String(hint).slice(0,128);if(['relay','gas','nh'].includes(data?.layer))e.verifiedLayer=data.layer;if(e.code==='RELAY_PUBLIC_FAILED'&&Number.isInteger(data?.upstreamHttp)&&data.upstreamHttp>=100&&data.upstreamHttp<=599)e.upstreamHttp=data.upstreamHttp;throw e;
       }
       return {ok:true,status:response.status,text:async()=>data.text};
     };
