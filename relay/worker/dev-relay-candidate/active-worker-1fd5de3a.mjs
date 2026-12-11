@@ -1,0 +1,1288 @@
+import {createKrxSavedCloseRead} from "./myinvest-index-close-worker-local/worker/krx-saved-close-read.mjs";
+var __create = Object.create;
+var __defProp = Object.defineProperty;
+var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __getProtoOf = Object.getPrototypeOf;
+var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __esm = (fn, res) => function __init() {
+  return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+};
+var __commonJS = (cb, mod) => function __require() {
+  return mod || (0, cb[__getOwnPropNames(cb)[0]])((mod = { exports: {} }).exports, mod), mod.exports;
+};
+var __export = (target, all) => {
+  for (var name in all)
+    __defProp(target, name, { get: all[name], enumerable: true });
+};
+var __copyProps = (to, from, except, desc) => {
+  if (from && typeof from === "object" || typeof from === "function") {
+    for (let key of __getOwnPropNames(from))
+      if (!__hasOwnProp.call(to, key) && key !== except)
+        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+  }
+  return to;
+};
+var __reExport = (target, mod, secondTarget) => (__copyProps(target, mod, "default"), secondTarget && __copyProps(secondTarget, mod, "default"));
+var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(
+  // If the importer is in node compatibility mode or this is not an ESM
+  // file that has been converted to a CommonJS file using a Babel-
+  // compatible transform (i.e. "__esModule" has not been set), then set
+  // "default" to the CommonJS "module.exports" for node compatibility.
+  isNodeMode || !mod || !mod.__esModule ? __defProp(target, "default", { value: mod, enumerable: true }) : target,
+  mod
+));
+var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
+
+// ../../tmp/myinvest-calendar.ZaC0JO/source/tools/calendar-worker-node-globals.mjs
+import { Buffer as Buffer2 } from "node:buffer";
+var init_calendar_worker_node_globals = __esm({
+  "../../tmp/myinvest-calendar.ZaC0JO/source/tools/calendar-worker-node-globals.mjs"() {
+  }
+});
+
+// calendar-native:crypto
+var crypto_exports = {};
+import * as node_crypto_star from "node:crypto";
+const KRX_SESSION_OK = new Map();
+// Public market/news/KRX-close reads only: reuse a positive GAS session check for 60s in this
+// isolate (keyed by token SHA-256, bounded). Login, sessionInfo, private and account reads never use it.
+const hex64 = async (text) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(text)))), (x) => x.toString(16).padStart(2, "0")).join("");
+async function memoGet(gate, keys, session = false) {
+  try { const r = await gate.fetch("https://gate/memo-get", { method: "POST", body: JSON.stringify({ keys, ...(session ? { session: true } : {}) }) }); if (!r.ok) return {}; const j = await r.json(); return { ...(j.values || {}), ...(j.reuseOff === true ? { __reuseOff: true } : {}) }; } catch { return {}; }
+}
+async function memoPut(gate, key, ttl, value, extra = {}) {
+  try { const r = await gate.fetch("https://gate/memo-put", { method: "POST", body: JSON.stringify({ key, ttl, value, ...extra }) }); return r.ok ? await r.json() : null; } catch { return null; }
+}
+// Logout through this relay revokes the token's public-read reuse at once, in every isolate:
+// a durable "revoked" key (120s, longer than any positive entry written by a check already in
+// flight) is stored in the gate before the logout reaches GAS, and the positive entry is dropped.
+const PUBLIC_REVOKE_MS = 12e4;
+async function publicSessionKeys(token) {
+  const key = await hex64(String(token));
+  return { key, skey: await hex64("public-session-v1|" + key), rkey: await hex64("public-revoked-v1|" + key) };
+}
+// Isolate-local revocations: used only when the gate could not store one (both attempts failed).
+const PUBLIC_REVOKED_LOCAL = new Map();
+async function revokePublicSession(token, gate) {
+  const { key, skey, rkey } = await publicSessionKeys(token);
+  KRX_SESSION_OK.delete(key);
+  let r = await memoPut(gate, rkey, PUBLIC_REVOKE_MS, true, { revoke: true });
+  if (r?.revoked !== true) r = await memoPut(gate, rkey, PUBLIC_REVOKE_MS, true, { revoke: true });
+  const forgot = await memoPut(gate, skey, 1, null, { forget: true });
+  if (r?.revoked === true) return "ok";
+  // Gate unreachable: no isolate can reuse a check without the gate, so only this isolate's own
+  // record matters; keep it, and report the residual (a gate that recovers with an old positive).
+  if (PUBLIC_REVOKED_LOCAL.size >= 1024) PUBLIC_REVOKED_LOCAL.clear();
+  PUBLIC_REVOKED_LOCAL.set(key, Date.now() + PUBLIC_REVOKE_MS);
+  return forgot ? "forgot" : "fail";
+}
+async function publicSessionOk(token, post, marks = null, shared = null) {
+  const { key, skey, rkey } = await publicSessionKeys(token), now = Date.now();
+  if ((PUBLIC_REVOKED_LOCAL.get(key) || 0) > now) { marks?.push("sess;desc=revoked;dur=0"); return false; }
+  // A request is authorised at one point: a shared positive read without a revoke key, or a GAS
+  // check whose positive entry the gate accepted. Requests authorised before a revoke complete;
+  // every decision after it is refused.
+  if (shared) {
+    // With the shared gate there is no isolate-local reuse: every reuse also reads the revoke key.
+    const v = await memoGet(shared, [skey, rkey], true);
+    if (v[rkey] === true) { marks?.push("sess;desc=revoked;dur=" + (Date.now() - now)); return false; }
+    if (v[skey] === true && v.__reuseOff !== true) { marks?.push("sess;desc=shared;dur=" + (Date.now() - now)); return true; }
+  } else if ((KRX_SESSION_OK.get(key) || 0) > now) { marks?.push("sess;desc=hit;dur=0"); return true; }
+  const t0 = Date.now(), r = await post({ action: "sessionInfo", token });
+  marks?.push("sess;desc=gas;dur=" + (Date.now() - t0));
+  const ok = r?.success === true && !r.mustChangePassword;
+  if (ok) {
+    if (shared) {
+      // Revoked while GAS was being asked: the gate refuses the entry, and so does this request.
+      const put = await memoPut(shared, skey, 6e4, true, { unlessRevoked: rkey });
+      if (put?.refused === true) { marks?.push("sess;desc=revoked-late;dur=0"); return false; }
+    } else { if (KRX_SESSION_OK.size >= 256) KRX_SESSION_OK.clear(); KRX_SESSION_OK.set(key, now + 6e4); }
+  } else KRX_SESSION_OK.delete(key);
+  return ok;
+}
+var init_crypto = __esm({
+  "calendar-native:crypto"() {
+    init_calendar_worker_node_globals();
+    __reExport(crypto_exports, node_crypto_star);
+  }
+});
+
+// ../../tmp/myinvest-calendar.ZaC0JO/source/server/google-calendar-http.cjs
+var require_google_calendar_http = __commonJS({
+  "../../tmp/myinvest-calendar.ZaC0JO/source/server/google-calendar-http.cjs"(exports, module) {
+    "use strict";
+    init_calendar_worker_node_globals();
+    var ACTIONS = /* @__PURE__ */ new Set(["googleCalendarStatus", "googleCalendarBegin", "googleCalendarList", "googleCalendarEvents", "googleCalendarRevoke"]);
+    var CODES = /* @__PURE__ */ new Set(["AUTH_REQUIRED", "CALENDAR_ACCESS_DENIED", "CALENDAR_RANGE_INVALID", "GOOGLE_NOT_CONNECTED", "GOOGLE_CONNECTION_CHANGED", "GOOGLE_CALENDAR_LIMIT", "GOOGLE_EVENT_LIMIT", "GOOGLE_PAGINATION_INCOMPLETE", "OAUTH_ACCOUNT_MISMATCH", "OAUTH_STATE_REPLAY_OR_EXPIRED", "OAUTH_STATE_EXPIRED"]);
+    function calendarHttp({ backend, origin, callbackPath = "/oauth/google/callback", callbackSession } = {}) {
+      if (!backend?.handle || !backend?.callback || new URL(origin).protocol !== "https:") throw Error("CALENDAR_HTTP_CONFIGURATION_REQUIRED");
+      const headers = { "Access-Control-Allow-Origin": origin, "Vary": "Origin", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "Content-Type": "application/json", "X-Content-Type-Options": "nosniff" };
+      const reply = (body, status = 200) => new Response(JSON.stringify(body), { status, headers });
+      return async (request) => {
+        const u = new URL(request.url);
+        if (u.protocol !== "https:") return reply({ success: false, code: "HTTPS_REQUIRED" }, 400);
+        if (request.method === "GET" && u.pathname === callbackPath) {
+          if (typeof callbackSession !== "function") return reply({ success: false, code: "CALLBACK_AUTH_CONFIGURATION_REQUIRED" }, 503);
+          try {
+            const token = await callbackSession(request);
+            await backend.callback({ state: u.searchParams.get("state"), code: u.searchParams.get("code") }, token);
+            return reply({ success: true, connected: true });
+          } catch {
+            return reply({ success: false, code: "OAUTH_CALLBACK_REJECTED" }, 403);
+          }
+        }
+        if (request.headers.get("Origin") !== origin || u.search) return reply({ success: false, code: "ORIGIN_OR_ROUTE_DENIED" }, 403);
+        if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: { ...headers, "Access-Control-Allow-Methods": "POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type" } });
+        if (request.method !== "POST" || !["/api", callbackPath].includes(u.pathname)) return reply({ success: false, code: "ROUTE_DENIED" }, 405);
+        if (!/^application\/json(?:;|$)/i.test(request.headers.get("Content-Type") || "")) return reply({ success: false, code: "JSON_REQUIRED" }, 400);
+        try {
+          const text = await request.text();
+          if (text.length > 16384) throw Error("BODY_INVALID");
+          const p = JSON.parse(text);
+          if (!p || typeof p !== "object" || Array.isArray(p)) throw Error("BODY_INVALID");
+          if (u.pathname === callbackPath) {
+            if (Object.keys(p).some((k) => !["token", "state", "code"].includes(k))) throw Error("BODY_INVALID");
+            return reply(await backend.callback({ state: p.state, code: p.code }, p.token));
+          }
+          if (!ACTIONS.has(p.action) || Object.keys(p).some((k) => !["action", "token", "year", "month", "calendarIds"].includes(k))) throw Error("ACTION_UNSUPPORTED");
+          return reply(await backend.handle(p.action, p.token, { year: p.year, month: p.month, calendarIds: p.calendarIds }));
+        } catch (e) {
+          const code = CODES.has(e?.code) ? e.code : "CALENDAR_REQUEST_REJECTED";
+          return reply({ success: false, code }, code === "AUTH_REQUIRED" ? 401 : 400);
+        }
+      };
+    }
+    module.exports = { calendarHttp, ACTIONS };
+  }
+});
+
+// ../../tmp/myinvest-calendar.ZaC0JO/source/server/google-calendar-settings.cjs
+var require_google_calendar_settings = __commonJS({
+  "../../tmp/myinvest-calendar.ZaC0JO/source/server/google-calendar-settings.cjs"(exports, module) {
+    "use strict";
+    init_calendar_worker_node_globals();
+    function calendarSettings(env = {}) {
+      if (env.GOOGLE_CALENDAR_ENABLED !== "true") return null;
+      const fail = () => {
+        throw Error("CALENDAR_SETTINGS_INCOMPLETE");
+      };
+      const key = (name) => {
+        const value = env[name];
+        if (typeof value !== "string" || !/^[a-f0-9]{64}$/.test(value)) return fail();
+        return Buffer2.from(value, "hex");
+      };
+      const clientId = env.GOOGLE_CALENDAR_CLIENT_ID, clientSecret = env.GOOGLE_CALENDAR_CLIENT_SECRET;
+      if (typeof clientId !== "string" || !/^[A-Za-z0-9_-]{5,200}\.apps\.googleusercontent\.com$/.test(clientId) || typeof clientSecret !== "string" || clientSecret.length < 16 || clientSecret.length > 512 || /[^\x21-\x7e]/.test(clientSecret)) return fail();
+      let metadata;
+      try {
+        metadata = JSON.parse(env.MYINVEST_EXPECTED_METADATA);
+      } catch {
+        return fail();
+      }
+      if (!metadata || metadata.freshTestEnvironment !== true || metadata.testEnvironment !== "nh-staging" || ![metadata.scriptHash, metadata.sheetHash].every((v) => typeof v === "string" && /^[a-f0-9]{64}$/.test(v))) return fail();
+      return { clientId, clientSecret, bridgeKey: key("CALENDAR_IDENTITY_BRIDGE_KEY"), encryptionKey: key("GOOGLE_CALENDAR_ENCRYPTION_KEY"), scriptHash: metadata.scriptHash, sheetHash: metadata.sheetHash };
+    }
+    module.exports = { calendarSettings };
+  }
+});
+
+// ../../tmp/myinvest-calendar.ZaC0JO/source/server/google-calendar-session-authority.cjs
+var require_google_calendar_session_authority = __commonJS({
+  "../../tmp/myinvest-calendar.ZaC0JO/source/server/google-calendar-session-authority.cjs"(exports, module) {
+    "use strict";
+    init_calendar_worker_node_globals();
+    var crypto2 = (init_crypto(), __toCommonJS(crypto_exports));
+    var AUDIENCE = "myinvest-calendar-private-v1";
+    var ACTION = "calendarPrivateIdentityV1";
+    var fail = () => Object.assign(new Error("AUTH_REQUIRED"), { code: "AUTH_REQUIRED" });
+    var hash = (value) => crypto2.createHash("sha256").update(value).digest("hex");
+    var mac = (key, value) => crypto2.createHmac("sha256", key).update(value).digest("hex");
+    var responseText = (r) => ["MYINVEST_CALENDAR_IDENTITY_V1", r.audience, r.scriptHash, r.sheetHash, r.subject, r.challenge, r.issuedAt, r.expiresAt].join("\n");
+    function sessionAuthority({ gateway, bridgeKey, scriptHash, sheetHash, now = () => Date.now(), random = () => crypto2.randomBytes(32).toString("hex") } = {}) {
+      if (!gateway || typeof gateway.verify !== "function" || typeof gateway.post !== "function" || !Buffer2.isBuffer(bridgeKey) || bridgeKey.length !== 32 || ![scriptHash, sheetHash].every((v) => typeof v === "string" && /^[a-f0-9]{64}$/.test(v))) throw Error("CALENDAR_AUTHORITY_CONFIG_REQUIRED");
+      return async (token) => {
+        if (typeof token !== "string" || !token || token.length > 2048 || /[\u0000-\u0020\u007f]/.test(token)) throw fail();
+        try {
+          const metadata = await gateway.verify();
+          if (metadata?.freshTestEnvironment !== true || metadata.testEnvironment !== "nh-staging" || metadata.scriptHash !== scriptHash || metadata.sheetHash !== sheetHash) throw fail();
+          const challenge = random(), issuedAt = Math.floor(now() / 1e3);
+          if (!/^[a-f0-9]{64}$/.test(challenge)) throw fail();
+          const proof = mac(bridgeKey, ["MYINVEST_CALENDAR_REQUEST_V1", AUDIENCE, scriptHash, sheetHash, challenge, issuedAt, hash(token)].join("\n"));
+          const result = await gateway.post({ action: ACTION, token, identityAudience: AUDIENCE, identityChallenge: challenge, identityIssuedAt: issuedAt, identityProof: proof });
+          const r = result?.identity, fields = ["schemaVersion", "audience", "scriptHash", "sheetHash", "subject", "challenge", "issuedAt", "expiresAt", "signature"];
+          if (result?.success !== true || !r || Array.isArray(r) || Object.keys(r).length !== fields.length || Object.keys(r).some((k) => !fields.includes(k))) throw fail();
+          const receivedAt = Math.floor(now() / 1e3);
+          if (r.schemaVersion !== 1 || r.audience !== AUDIENCE || r.scriptHash !== scriptHash || r.sheetHash !== sheetHash || r.challenge !== challenge || !/^[a-f0-9]{64}$/.test(r.subject) || !/^[a-f0-9]{64}$/.test(r.signature) || !Number.isInteger(r.issuedAt) || !Number.isInteger(r.expiresAt) || r.issuedAt < issuedAt - 30 || r.issuedAt > receivedAt + 30 || r.expiresAt <= receivedAt || r.expiresAt - r.issuedAt !== 60) throw fail();
+          const expected = Buffer2.from(mac(bridgeKey, responseText(r)), "hex"), actual = Buffer2.from(r.signature, "hex");
+          if (actual.length !== expected.length || !crypto2.timingSafeEqual(actual, expected)) throw fail();
+          return r.subject;
+        } catch {
+          throw fail();
+        }
+      };
+    }
+    module.exports = { sessionAuthority, AUDIENCE, ACTION };
+  }
+});
+
+// ../../tmp/myinvest-calendar.ZaC0JO/source/server/google-calendar-oauth-service.cjs
+var require_google_calendar_oauth_service = __commonJS({
+  "../../tmp/myinvest-calendar.ZaC0JO/source/server/google-calendar-oauth-service.cjs"(exports, module) {
+    "use strict";
+    init_calendar_worker_node_globals();
+    var crypto2 = (init_crypto(), __toCommonJS(crypto_exports));
+    var SCOPE = "https://www.googleapis.com/auth/calendar.readonly";
+    var MAX_EVENTS = 300;
+    var MAX_CALENDARS = 30;
+    var STATE_TTL = 600;
+    var fail = (code) => {
+      const error = new Error(code);
+      error.code = code;
+      return error;
+    };
+    var hexHash = (s) => crypto2.createHash("sha256").update(s).digest("hex");
+    var safeDate = (s) => {
+      if (typeof s !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+      const d = /* @__PURE__ */ new Date(s + "T00:00:00Z");
+      return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+    };
+    var identityHash = (s) => hexHash("MYINVEST_GCAL_IDENTITY|" + s);
+    var allowedId = (s) => typeof s === "string" && s.length > 0 && s.length <= 200 && /^[\w.@+#-]+$/.test(s);
+    function service({ verifySession, store, google, clientId, redirectUri, secretKey, now = () => Date.now() }) {
+      if (typeof verifySession !== "function" || !store || !google || typeof clientId !== "string" || !clientId.trim()) throw fail("CONFIG_INVALID");
+      if (!/^https:\/\//.test(redirectUri || "")) throw fail("REDIRECT_INVALID");
+      if (!Buffer2.isBuffer(secretKey) || secretKey.length !== 32) throw fail("ENCRYPTION_KEY_INVALID");
+      for (const m of ["putPending", "takePending", "getAccount", "putAccount", "deleteAccount", "compareAccount"]) if (typeof store[m] !== "function") throw fail("STORE_CONTRACT_INVALID");
+      for (const m of ["exchange", "refresh", "revoke", "calendars", "events"]) if (typeof google[m] !== "function") throw fail("GOOGLE_CONTRACT_INVALID");
+      const encrypt = (obj) => {
+        const iv = crypto2.randomBytes(12), cipher = crypto2.createCipheriv("aes-256-gcm", secretKey, iv);
+        const raw = Buffer2.from(JSON.stringify(obj), "utf8"), body = Buffer2.concat([cipher.update(raw), cipher.final()]);
+        return Buffer2.concat([iv, cipher.getAuthTag(), body]).toString("base64");
+      };
+      const decrypt = (value) => {
+        if (typeof value !== "string") throw fail("STORE_INVALID");
+        const raw = Buffer2.from(value, "base64");
+        if (raw.length < 29) throw fail("STORE_INVALID");
+        const decipher = crypto2.createDecipheriv("aes-256-gcm", secretKey, raw.subarray(0, 12));
+        decipher.setAuthTag(raw.subarray(12, 28));
+        return JSON.parse(Buffer2.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString("utf8"));
+      };
+      if (decrypt(encrypt({ privateRuntimeCheck: true })).privateRuntimeCheck !== true) throw fail("CONFIG_INVALID");
+      const principal = async (token) => {
+        if (typeof token !== "string" || !token) throw fail("AUTH_REQUIRED");
+        const id = await verifySession(token);
+        if (typeof id !== "string" || !id || id.length > 200) throw fail("AUTH_REQUIRED");
+        return identityHash(id);
+      };
+      const checkedToken = async (user) => {
+        const stored = await store.getAccount(user);
+        if (!stored) throw fail("GOOGLE_NOT_CONNECTED");
+        const record = decrypt(stored);
+        if (record.user !== user) throw fail("GOOGLE_ACCOUNT_BINDING_INVALID");
+        if (record.scope !== SCOPE || typeof record.accessToken !== "string" || typeof record.refreshToken !== "string") throw fail("GOOGLE_SCOPE_INVALID");
+        if (record.expiresAt > now() + 6e4) return record.accessToken;
+        const updated = await google.refresh(record.refreshToken);
+        if (!updated || typeof updated.accessToken !== "string" || !Number.isFinite(updated.expiresIn) || updated.expiresIn <= 60) throw fail("GOOGLE_REFRESH_FAILED");
+        if (updated.scope && updated.scope !== SCOPE) throw fail("GOOGLE_SCOPE_INVALID");
+        const newRecord = { ...record, accessToken: updated.accessToken, refreshToken: updated.refreshToken || record.refreshToken, expiresAt: now() + updated.expiresIn * 1e3 };
+        if (!await store.compareAccount(user, stored, encrypt(newRecord))) throw fail("GOOGLE_CONNECTION_CHANGED");
+        return newRecord.accessToken;
+      };
+      async function begin(token) {
+        const user = await principal(token), state = crypto2.randomBytes(32).toString("base64url"), verifier = crypto2.randomBytes(32).toString("base64url");
+        const challenge = crypto2.createHash("sha256").update(verifier).digest("base64url");
+        await store.putPending(hexHash(state), encrypt({ user, verifier, expiresAt: now() + STATE_TTL * 1e3 }), STATE_TTL);
+        const u = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+        u.searchParams.set("client_id", clientId);
+        u.searchParams.set("redirect_uri", redirectUri);
+        u.searchParams.set("response_type", "code");
+        u.searchParams.set("scope", SCOPE);
+        u.searchParams.set("state", state);
+        u.searchParams.set("code_challenge", challenge);
+        u.searchParams.set("code_challenge_method", "S256");
+        u.searchParams.set("access_type", "offline");
+        u.searchParams.set("prompt", "consent");
+        return { success: true, authorizationUrl: u.href };
+      }
+      async function callback({ state, code }, sessionToken) {
+        const user = await principal(sessionToken);
+        if (typeof state !== "string" || state.length > 256 || typeof code !== "string" || !code || code.length > 2048) throw fail("OAUTH_CALLBACK_INVALID");
+        const saved = await store.takePending(hexHash(state));
+        if (!saved) throw fail("OAUTH_STATE_REPLAY_OR_EXPIRED");
+        const pending = decrypt(saved);
+        if (pending.user !== user) throw fail("OAUTH_ACCOUNT_MISMATCH");
+        if (pending.expiresAt <= now() || typeof pending.user !== "string" || typeof pending.verifier !== "string") throw fail("OAUTH_STATE_EXPIRED");
+        const data = await google.exchange({ code, codeVerifier: pending.verifier, redirectUri });
+        if (!data || data.scope !== SCOPE || typeof data.accessToken !== "string" || typeof data.refreshToken !== "string" || !Number.isFinite(data.expiresIn) || data.expiresIn <= 60) throw fail("OAUTH_SCOPE_OR_TOKEN_INVALID");
+        await store.putAccount(pending.user, encrypt({ user: pending.user, scope: SCOPE, accessToken: data.accessToken, refreshToken: data.refreshToken, expiresAt: now() + data.expiresIn * 1e3 }));
+        return { success: true };
+      }
+      async function status(token) {
+        const user = await principal(token), stored = await store.getAccount(user);
+        if (!stored) return { success: true, connected: false, readOnly: true, scopes: [] };
+        const record = decrypt(stored);
+        if (record.user !== user) throw fail("GOOGLE_ACCOUNT_BINDING_INVALID");
+        const ok = record.scope === SCOPE;
+        return { success: true, connected: ok, readOnly: ok, scopes: ok ? [SCOPE] : [] };
+      }
+      async function calendars(token) {
+        const user = await principal(token), accessToken = await checkedToken(user);
+        const raw = await google.calendars(accessToken);
+        if (!Array.isArray(raw)) throw fail("GOOGLE_RESPONSE_INVALID");
+        const seen = /* @__PURE__ */ new Set(), result = [];
+        for (const r of raw) {
+          if (!r || !allowedId(r.id) || seen.has(r.id)) continue;
+          if (result.length >= MAX_CALENDARS) throw fail("GOOGLE_CALENDAR_LIMIT");
+          seen.add(r.id);
+          result.push({ id: r.id, name: typeof r.name === "string" ? r.name.slice(0, 70) : "\uB0B4 \uCE98\uB9B0\uB354", primary: r.primary === true });
+        }
+        return { success: true, calendars: result };
+      }
+      async function events(token, { year, month, calendarIds } = {}) {
+        if (!Number.isInteger(year) || year < 2020 || year > 2100 || !Number.isInteger(month) || month < 1 || month > 12 || !Array.isArray(calendarIds) || calendarIds.length > MAX_CALENDARS || calendarIds.some((id) => !allowedId(id))) throw fail("CALENDAR_RANGE_INVALID");
+        const user = await principal(token), accessToken = await checkedToken(user);
+        const available = await google.calendars(accessToken);
+        if (!Array.isArray(available)) throw fail("GOOGLE_RESPONSE_INVALID");
+        const allowed = new Set(available.filter((c) => allowedId(c?.id)).map((c) => c.id));
+        if (calendarIds.some((id) => !allowed.has(id))) throw fail("CALENDAR_ACCESS_DENIED");
+        const months = String(year) + "-" + String(month).padStart(2, "0"), unique = /* @__PURE__ */ new Map();
+        for (const calendarId of new Set(calendarIds)) {
+          const data = await google.events(accessToken, { calendarId, year, month, maxResults: MAX_EVENTS });
+          if (!Array.isArray(data)) throw fail("GOOGLE_RESPONSE_INVALID");
+          for (const e of data) {
+            if (!e || !allowedId(e.id) || !safeDate(e.date) || e.date.slice(0, 7) !== months || typeof e.title !== "string" || !e.title.trim()) continue;
+            const key = calendarId + "|" + e.id;
+            if (!unique.has(key)) {
+              if (unique.size >= MAX_EVENTS) throw fail("GOOGLE_EVENT_LIMIT");
+              unique.set(key, { id: e.id, date: e.date, title: e.title.trim().slice(0, 100), calendarId });
+            }
+          }
+        }
+        return { success: true, events: [...unique.values()].sort((a, b) => a.date.localeCompare(b.date)) };
+      }
+      async function revoke(token) {
+        const user = await principal(token), stored = await store.getAccount(user);
+        await store.deleteAccount(user);
+        if (stored) {
+          try {
+            const record = decrypt(stored);
+            if (record.user === user) await google.revoke(record.accessToken);
+          } catch {
+          }
+        }
+        return { success: true };
+      }
+      async function handle(action, token, payload = {}) {
+        switch (action) {
+          case "googleCalendarStatus":
+            return status(token);
+          case "googleCalendarBegin":
+            return begin(token);
+          case "googleCalendarList":
+            return calendars(token);
+          case "googleCalendarEvents":
+            return events(token, payload);
+          case "googleCalendarRevoke":
+            return revoke(token);
+          default:
+            throw fail("ACTION_UNSUPPORTED");
+        }
+      }
+      return Object.freeze({ handle, callback });
+    }
+    module.exports = { service, SCOPE };
+  }
+});
+
+// ../../tmp/myinvest-calendar.ZaC0JO/source/server/google-calendar-google-api.cjs
+var require_google_calendar_google_api = __commonJS({
+  "../../tmp/myinvest-calendar.ZaC0JO/source/server/google-calendar-google-api.cjs"(exports, module) {
+    "use strict";
+    init_calendar_worker_node_globals();
+    var ENDPOINT = "https://oauth2.googleapis.com/token";
+    var CALENDAR = "https://www.googleapis.com/calendar/v3";
+    var READ_SCOPE = "https://www.googleapis.com/auth/calendar.readonly";
+    var failure2 = (code) => Object.assign(new Error(code), { code });
+    function googleApi({ clientId, clientSecret, fetchImpl = globalThis.fetch, timeoutMs = 1e4 }) {
+      if (typeof clientId !== "string" || !clientId || typeof clientSecret !== "string" || !clientSecret || typeof fetchImpl !== "function") throw failure2("GOOGLE_CONFIG_INVALID");
+      const read = async (url, options = {}) => {
+        const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), timeoutMs);
+        try {
+          const response = await fetchImpl(url, { ...options, signal: ctrl.signal, redirect: "error", cache: "no-store" });
+          if (!response.ok) throw failure2("GOOGLE_HTTP_" + (response.status >= 400 && response.status <= 599 ? response.status : "ERROR"));
+          const text = await response.text();
+          if (text.length > 2e6) throw failure2("GOOGLE_RESPONSE_TOO_LARGE");
+          let data;
+          try {
+            data = JSON.parse(text);
+          } catch {
+            throw failure2("GOOGLE_JSON_INVALID");
+          }
+          if (!data || typeof data !== "object" || Array.isArray(data)) throw failure2("GOOGLE_RESPONSE_INVALID");
+          return data;
+        } catch (error) {
+          if (error?.name === "AbortError") throw failure2("GOOGLE_TIMEOUT");
+          throw error;
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+      const token = (body) => read(ENDPOINT, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(body).toString() });
+      const headers = (accessToken) => ({ Authorization: "Bearer " + accessToken, Accept: "application/json" });
+      const kstDate = (datetime) => {
+        if (typeof datetime !== "string" || !Number.isFinite(Date.parse(datetime))) return null;
+        return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(datetime));
+      };
+      return Object.freeze({
+        exchange: async ({ code, codeVerifier, redirectUri }) => {
+          const d = await token({ code, code_verifier: codeVerifier, client_id: clientId, client_secret: clientSecret, redirect_uri: redirectUri, grant_type: "authorization_code" });
+          return { accessToken: d.access_token, refreshToken: d.refresh_token, expiresIn: d.expires_in, scope: d.scope };
+        },
+        refresh: async (refreshToken) => {
+          const d = await token({ client_id: clientId, client_secret: clientSecret, refresh_token: refreshToken, grant_type: "refresh_token" });
+          return { accessToken: d.access_token, refreshToken: d.refresh_token || null, expiresIn: d.expires_in, scope: d.scope || null };
+        },
+        revoke: async (accessToken) => {
+          if (typeof accessToken !== "string" || !accessToken) return;
+          const response = await fetchImpl("https://oauth2.googleapis.com/revoke", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ token: accessToken }).toString(), redirect: "error", cache: "no-store", signal: AbortSignal.timeout(timeoutMs) });
+          if (!response.ok) throw failure2("GOOGLE_REVOKE_FAILED");
+        },
+        calendars: async (accessToken) => {
+          const results = [], seen = /* @__PURE__ */ new Set(), tokens = /* @__PURE__ */ new Set();
+          let pageToken = "";
+          for (let page = 0; page < 4; page++) {
+            const u = new URL(CALENDAR + "/users/me/calendarList");
+            u.searchParams.set("maxResults", "100");
+            if (pageToken) u.searchParams.set("pageToken", pageToken);
+            const d = await read(u.href, { headers: headers(accessToken) });
+            if (!Array.isArray(d.items)) throw failure2("GOOGLE_RESPONSE_INVALID");
+            for (const it of d.items) {
+              if (typeof it?.id !== "string" || seen.has(it.id)) continue;
+              if (results.length >= 30) throw failure2("GOOGLE_CALENDAR_LIMIT");
+              seen.add(it.id);
+              results.push({ id: it.id, name: typeof it.summary === "string" ? it.summary : "\uB0B4 \uCE98\uB9B0\uB354", primary: it.primary === true });
+            }
+            if (d.nextPageToken != null && typeof d.nextPageToken !== "string") throw failure2("GOOGLE_RESPONSE_INVALID");
+            if (!d.nextPageToken) return results;
+            if (tokens.has(d.nextPageToken) || page === 3) throw failure2("GOOGLE_PAGINATION_INCOMPLETE");
+            tokens.add(d.nextPageToken);
+            pageToken = d.nextPageToken;
+          }
+        },
+        events: async (accessToken, { calendarId, year, month, maxResults = 300 }) => {
+          if (typeof calendarId !== "string" || !calendarId || !Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) throw failure2("GOOGLE_RANGE_INVALID");
+          const pad = (n) => String(n).padStart(2, "0"), ym = year + "-" + pad(month), next = new Date(Date.UTC(year, month, 1));
+          const beginning = ym + "-01T00:00:00+09:00", end = next.toISOString().slice(0, 7) + "-01T00:00:00+09:00";
+          const u = new URL(CALENDAR + "/calendars/" + encodeURIComponent(calendarId) + "/events");
+          u.searchParams.set("timeMin", beginning);
+          u.searchParams.set("timeMax", end);
+          u.searchParams.set("timeZone", "Asia/Seoul");
+          u.searchParams.set("singleEvents", "true");
+          u.searchParams.set("orderBy", "startTime");
+          u.searchParams.set("maxResults", String(Math.min(300, Math.max(1, maxResults))));
+          const results = [], seen = /* @__PURE__ */ new Set(), tokens = /* @__PURE__ */ new Set(), limit = Math.min(300, Math.max(1, maxResults));
+          for (let page = 0; page < 4; page++) {
+            const d = await read(u.href, { headers: headers(accessToken) });
+            if (!Array.isArray(d.items)) throw failure2("GOOGLE_RESPONSE_INVALID");
+            for (const item of d.items) {
+              if (item?.status === "cancelled") continue;
+              const start = item?.start?.date || kstDate(item?.start?.dateTime);
+              if (typeof item?.id !== "string" || typeof start !== "string" || start.slice(0, 7) !== ym || seen.has(item.id)) continue;
+              if (results.length >= limit) throw failure2("GOOGLE_EVENT_LIMIT");
+              seen.add(item.id);
+              results.push({ id: item.id, date: start, title: item.summary || "\uC77C\uC815", calendarId });
+            }
+            if (d.nextPageToken != null && typeof d.nextPageToken !== "string") throw failure2("GOOGLE_RESPONSE_INVALID");
+            if (!d.nextPageToken) return results;
+            if (tokens.has(d.nextPageToken) || page === 3) throw failure2("GOOGLE_PAGINATION_INCOMPLETE");
+            tokens.add(d.nextPageToken);
+            u.searchParams.set("pageToken", d.nextPageToken);
+          }
+        }
+      });
+    }
+    module.exports = { googleApi, READ_SCOPE };
+  }
+});
+
+// ../../tmp/myinvest-calendar.ZaC0JO/source/server/google-calendar-durable-store.cjs
+var require_google_calendar_durable_store = __commonJS({
+  "../../tmp/myinvest-calendar.ZaC0JO/source/server/google-calendar-durable-store.cjs"(exports, module) {
+    "use strict";
+    init_calendar_worker_node_globals();
+    function durableStore(storage, { now = () => Date.now() } = {}) {
+      if (!storage || typeof storage.transaction !== "function") throw Error("PRIVATE_DURABLE_STORAGE_REQUIRED");
+      const key = (kind, id) => {
+        if (typeof id !== "string" || !/^\w{64}$/.test(id)) throw Error("PRIVATE_STORAGE_KEY_INVALID");
+        return "calendar-private:" + kind + ":" + id;
+      };
+      return Object.freeze({
+        putPending: async (id, value, ttl) => {
+          if (typeof value !== "string" || !Number.isFinite(ttl) || ttl <= 0 || ttl > 600) throw Error("PRIVATE_PENDING_INVALID");
+          await storage.put(key("pending", id), { value, expires: now() + ttl * 1e3 });
+        },
+        takePending: (id) => storage.transaction(async (tx) => {
+          const k = key("pending", id), row = await tx.get(k);
+          await tx.delete(k);
+          return row && row.expires > now() ? row.value : null;
+        }),
+        getAccount: (id) => storage.get(key("account", id)),
+        putAccount: (id, value) => storage.put(key("account", id), value),
+        deleteAccount: (id) => storage.delete(key("account", id)),
+        compareAccount: (id, previous, value) => storage.transaction(async (tx) => {
+          const k = key("account", id);
+          if (await tx.get(k) !== previous) return false;
+          await tx.put(k, value);
+          return true;
+        })
+      });
+    }
+    module.exports = { durableStore };
+  }
+});
+
+// ../../tmp/myinvest-calendar.ZaC0JO/source/server/google-calendar-callback-session.cjs
+var require_google_calendar_callback_session = __commonJS({
+  "../../tmp/myinvest-calendar.ZaC0JO/source/server/google-calendar-callback-session.cjs"(exports, module) {
+    "use strict";
+    init_calendar_worker_node_globals();
+    var crypto2 = (init_crypto(), __toCommonJS(crypto_exports));
+    var NAME = "__Host-myInvestCalendarCallback";
+    var AAD = Buffer2.from("MYINVEST_CALENDAR_CALLBACK_V1");
+    function callbackSessions({ key, now = () => Date.now() } = {}) {
+      if (!Buffer2.isBuffer(key) || key.length !== 32) throw Error("CALENDAR_CALLBACK_KEY_REQUIRED");
+      const clear = () => NAME + "=; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=0";
+      function issue(token) {
+        if (typeof token !== "string" || !token || token.length > 2048 || /[\u0000-\u0020\u007f]/.test(token)) throw Error("AUTH_REQUIRED");
+        const iv = crypto2.randomBytes(12), cipher = crypto2.createCipheriv("aes-256-gcm", key, iv);
+        cipher.setAAD(AAD);
+        const body = Buffer2.concat([cipher.update(JSON.stringify({ token, expiresAt: now() + 6e5 }), "utf8"), cipher.final()]);
+        const value = Buffer2.concat([iv, cipher.getAuthTag(), body]).toString("base64url");
+        return NAME + "=" + value + "; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=600";
+      }
+      function resolve(request) {
+        try {
+          const cookies = (request.headers.get("Cookie") || "").split(";").map((s) => s.trim()).filter((s) => s.startsWith(NAME + "="));
+          if (cookies.length !== 1) throw Error();
+          const value = cookies[0].slice(NAME.length + 1);
+          if (!/^[A-Za-z0-9_-]{40,3500}$/.test(value)) throw Error();
+          const raw = Buffer2.from(value, "base64url"), decipher = crypto2.createDecipheriv("aes-256-gcm", key, raw.subarray(0, 12));
+          decipher.setAAD(AAD);
+          decipher.setAuthTag(raw.subarray(12, 28));
+          const r = JSON.parse(Buffer2.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString("utf8"));
+          if (typeof r.token !== "string" || !r.token || !Number.isFinite(r.expiresAt) || r.expiresAt <= now() || r.expiresAt > now() + 6e5) throw Error();
+          return r.token;
+        } catch {
+          throw Object.assign(new Error("AUTH_REQUIRED"), { code: "AUTH_REQUIRED" });
+        }
+      }
+      return { issue, resolve, clear };
+    }
+    module.exports = { callbackSessions, NAME };
+  }
+});
+
+// ../../tmp/myinvest-calendar.ZaC0JO/source/server/google-calendar-runtime.cjs
+var require_google_calendar_runtime = __commonJS({
+  "../../tmp/myinvest-calendar.ZaC0JO/source/server/google-calendar-runtime.cjs"(exports, module) {
+    "use strict";
+    init_calendar_worker_node_globals();
+    var { sessionAuthority } = require_google_calendar_session_authority();
+    var { service } = require_google_calendar_oauth_service();
+    var { googleApi } = require_google_calendar_google_api();
+    var { durableStore } = require_google_calendar_durable_store();
+    var { calendarHttp } = require_google_calendar_http();
+    var { callbackSessions } = require_google_calendar_callback_session();
+    function calendarRuntime({ gateway, storage, bridgeKey, encryptionKey, scriptHash, sheetHash, clientId, clientSecret, fetchImpl = globalThis.fetch, now = () => Date.now() } = {}) {
+      const cookies = callbackSessions({ key: encryptionKey, now });
+      const verifySession = sessionAuthority({ gateway, bridgeKey, scriptHash, sheetHash, now });
+      const backend = service({ verifySession, store: durableStore(storage, { now }), google: googleApi({ clientId, clientSecret, fetchImpl }), clientId, redirectUri: "https://myinvest-v2-dev-relay.kocoro97.workers.dev/oauth/google/callback", secretKey: encryptionKey, now });
+      const origin = "https://kocoro97-corab.github.io", handler = calendarHttp({ backend, origin, callbackSession: cookies.resolve });
+      return async (request) => {
+        const url = new URL(request.url), headers = { "Content-Type": "application/json", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" };
+        if (url.origin !== "https://myinvest-v2-dev-relay.kocoro97.workers.dev") return new Response(JSON.stringify({ success: false, code: "ROUTE_DENIED" }), { status: 403, headers });
+        if (url.pathname === "/oauth/google/start") {
+          if (request.method !== "POST" || request.headers.get("Origin") !== origin || url.search || !/^application\/x-www-form-urlencoded(?:;|$)/i.test(request.headers.get("Content-Type") || "")) return new Response(JSON.stringify({ success: false, code: "OAUTH_START_REJECTED" }), { status: 403, headers });
+          try {
+            const text = await request.text();
+            if (text.length > 4096) throw Error();
+            const form = new URLSearchParams(text);
+            if ([...form.keys()].length !== 1 || !form.has("token")) throw Error();
+            const token = form.get("token"), result = await backend.handle("googleCalendarBegin", token);
+            return new Response(null, { status: 303, headers: { ...headers, Location: result.authorizationUrl, "Set-Cookie": cookies.issue(token) } });
+          } catch {
+            return new Response(JSON.stringify({ success: false, code: "OAUTH_START_REJECTED" }), { status: 403, headers });
+          }
+        }
+        if (url.pathname === "/oauth/google/callback" && request.method === "GET") {
+          const result = await handler(request), copy = new Headers(result.headers);
+          copy.set("Set-Cookie", cookies.clear());
+          if (result.status === 200) {
+            copy.set("Location", "https://kocoro97-corab.github.io/dashboard-v2-dev/index.html#/news");
+            return new Response(null, { status: 303, headers: copy });
+          }
+          return new Response(result.body, { status: result.status, headers: copy });
+        }
+        return handler(request);
+      };
+    }
+    function calendarRuntimeFromSettings({ env, gateway, storage, fetchImpl, now } = {}) {
+      const settings = require_google_calendar_settings().calendarSettings(env);
+      if (!settings) return null;
+      return calendarRuntime({ ...settings, gateway, storage, fetchImpl, now });
+    }
+    module.exports = { calendarRuntime, calendarRuntimeFromSettings };
+  }
+});
+
+// ../../tmp/myinvest-calendar.ZaC0JO/source/server/google-calendar-relay-overlay.cjs
+var require_google_calendar_relay_overlay = __commonJS({
+  "../../tmp/myinvest-calendar.ZaC0JO/source/server/google-calendar-relay-overlay.cjs"(exports, module) {
+    "use strict";
+    init_calendar_worker_node_globals();
+    var crypto2 = (init_crypto(), __toCommonJS(crypto_exports));
+    var { ACTIONS } = require_google_calendar_http();
+    var { calendarSettings } = require_google_calendar_settings();
+    var { calendarRuntimeFromSettings } = require_google_calendar_runtime();
+    var ORIGIN2 = "https://kocoro97-corab.github.io";
+    var HOST = "https://myinvest-v2-dev-relay.kocoro97.workers.dev";
+    var PRIVATE_OBJECT = "isolated-calendar-private-v1";
+    var QUOTA_OBJECT = "isolated-relay-gate-v1";
+    var oauthPaths = /* @__PURE__ */ new Set(["/oauth/google/start", "/oauth/google/callback"]);
+    async function bodyText(request, max) {
+      const reader = request.body?.getReader();
+      if (!reader) return "";
+      const chunks = [];
+      let size = 0;
+      try {
+        for (; ; ) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          size += value.byteLength;
+          if (size > max) throw Error("BODY_LIMIT");
+          chunks.push(Buffer2.from(value));
+        }
+        return Buffer2.concat(chunks).toString("utf8");
+      } catch (e) {
+        reader.cancel().catch(() => {
+        });
+        throw e;
+      }
+    }
+    function createCalendarRelayOverlay({ legacy, runtimeFactory = calendarRuntimeFromSettings } = {}) {
+      if (typeof legacy?.default?.fetch !== "function" || typeof legacy.RelayGate !== "function" || typeof legacy.configuration !== "function" || typeof legacy.createGateway !== "function") throw Error("CURRENT_WORKER_EXPORTS_REQUIRED");
+      class RelayGate3 extends legacy.RelayGate {
+        constructor(state, env) {
+          super(state, env);
+          this.calendarStorage = state.storage;
+          this.calendarEnv = env;
+          this.calendarProof = {};
+        }
+        async fetch(request) {
+          if (new URL(request.url).origin !== HOST) return super.fetch(request);
+          if (this.calendarEnv.GOOGLE_CALENDAR_ENABLED !== "true") return new Response(null, { status: 503 });
+          try {
+            const config = legacy.configuration(this.calendarEnv), gateway = legacy.createGateway(config, fetch, this.calendarProof, AbortSignal.timeout(1e4));
+            const handler = runtimeFactory({ env: this.calendarEnv, gateway, storage: this.calendarStorage });
+            if (!handler) throw Error();
+            return await handler(request);
+          } catch {
+            return new Response(JSON.stringify({ success: false, code: "CALENDAR_RUNTIME_UNAVAILABLE" }), { status: 503, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "Access-Control-Allow-Origin": ORIGIN2, "Vary": "Origin" } });
+          }
+        }
+      }
+      const worker = { async fetch(request, env, ctx) {
+        const enabled = env.GOOGLE_CALENDAR_ENABLED === "true";
+        const url = new URL(request.url);
+        let body = null;
+        if (url.pathname === "/api" && request.method === "POST") {
+          try {
+            body = JSON.parse(await bodyText(request.clone(), 16384));
+          } catch {
+          }
+        }
+        const privateRequest = enabled && (oauthPaths.has(url.pathname) || body && ACTIONS.has(body.action));
+        if (!privateRequest) {
+          const response = await legacy.default.fetch(request, env, ctx);
+          if (url.origin === HOST && body?.action === "appVersion" && response.ok) {
+            try {
+              const data = await response.clone().json();
+              if (data.success === true) {
+                let ready = false;
+                try {
+                  ready = enabled && !!calendarSettings(env) && data.calendarIdentityVersion === 1 && data.calendarIdentityConfigured === true;
+                } catch {
+                }
+                const headers2 = new Headers(response.headers);
+                headers2.delete("Content-Length");
+                headers2.delete("ETag");
+                return new Response(JSON.stringify({ ...data, developmentGoogleCalendarOverlayVersion: 1, developmentGoogleCalendarReadOnly: ready }), { status: response.status, headers: headers2 });
+              }
+            } catch {
+            }
+          }
+          return response;
+        }
+        const headers = { "Content-Type": "application/json", "Cache-Control": "no-store", "Vary": "Origin", "Referrer-Policy": "no-referrer" };
+        if (request.headers.get("Origin") === ORIGIN2) headers["Access-Control-Allow-Origin"] = ORIGIN2;
+        const reply = (code, status) => new Response(JSON.stringify({ success: false, code }), { status, headers });
+        let gate, lease;
+        try {
+          if (url.origin !== HOST) return reply("RELAY_PATH_DENIED", 403);
+          const config = legacy.configuration(env);
+          if (config.host !== new URL(HOST).hostname) throw Error();
+          calendarSettings(env);
+          let forwarded = request;
+          if (url.pathname === "/api") {
+            if (url.search || request.headers.get("Origin") !== ORIGIN2 || request.headers.get("X-MyInvest-Dev-Client") !== "dashboard-v2-dev") return reply("DEV_PAGE_REQUIRED", 403);
+            if (!/^application\/json(?:;|$)/i.test(request.headers.get("Content-Type") || "")) return reply("JSON_REQUIRED", 400);
+            if (!body || Array.isArray(body) || typeof body !== "object" || "token" in body) return reply("RELAY_BAD_REQUEST", 400);
+            const bearer = request.headers.get("Authorization");
+            if (!/^Bearer [a-fA-F0-9]{64}$/.test(bearer || "")) return reply("AUTH_REQUIRED", 401);
+            const copy = new Headers(request.headers);
+            copy.delete("Content-Length");
+            copy.delete("Authorization");
+            forwarded = new Request(request.url, { method: "POST", headers: copy, body: JSON.stringify({ ...body, token: bearer.slice(7) }) });
+          } else if (url.pathname === "/oauth/google/start") {
+            if (request.method !== "POST" || url.search || request.headers.get("Origin") !== ORIGIN2) return reply("OAUTH_START_REJECTED", 403);
+            if (!/^application\/x-www-form-urlencoded(?:;|$)/i.test(request.headers.get("Content-Type") || "")) return reply("OAUTH_START_REJECTED", 403);
+            try {
+              await bodyText(request.clone(), 4096);
+            } catch {
+              return reply("RELAY_REQUEST_SIZE", 413);
+            }
+          } else if (request.method !== "GET") return reply("OAUTH_CALLBACK_REJECTED", 403);
+          const ip = request.headers.get("CF-Connecting-IP");
+          if (!ip) throw Error();
+          const ipHash = crypto2.createHash("sha256").update(config.expected.scriptHash + "|" + ip).digest("hex");
+          gate = env.GATE.get(env.GATE.idFromName(QUOTA_OBJECT));
+          const quota = await gate.fetch("https://gate/acquire", { method: "POST", body: JSON.stringify({ ipHash, login: false }) });
+          if (!quota.ok) return reply(quota.status === 429 ? "RELAY_RATE_LIMIT" : "RELAY_BUSY", quota.status === 429 ? 429 : 503);
+          lease = (await quota.json()).lease;
+          if (typeof lease !== "string" || !lease) throw Error();
+          const target = env.GATE.get(env.GATE.idFromName(PRIVATE_OBJECT));
+          return await target.fetch(forwarded);
+        } catch {
+          return reply("CALENDAR_RUNTIME_UNAVAILABLE", 503);
+        } finally {
+          if (gate && lease) await gate.fetch("https://gate/release", { method: "POST", body: JSON.stringify({ lease }) }).catch(() => {
+          });
+        }
+      } };
+      return { worker, RelayGate: RelayGate3 };
+    }
+    module.exports = { createCalendarRelayOverlay, PRIVATE_OBJECT, QUOTA_OBJECT };
+  }
+});
+
+// ../../tmp/myinvest-calendar.ZaC0JO/source/private-calendar-entry.mjs
+init_calendar_worker_node_globals();
+
+// myinvest-v2-fresh-private-r2/calendar-connect-052d6adaeb99/legacy-worker.mjs
+var legacy_worker_exports = {};
+__export(legacy_worker_exports, {
+  RelayGate: () => RelayGate,
+  allowedMarketUrl: () => allowedMarketUrl,
+  configuration: () => configuration,
+  createGateway: () => createGateway,
+  createHandler: () => createHandler,
+  default: () => legacy_worker_default
+});
+init_calendar_worker_node_globals();
+var policy = { "auth": ["appVersion", "login", "logout", "sessionInfo"], "newsQueries": ["(\uC0BC\uC131\uC804\uC790 OR SK\uD558\uC774\uB2C9\uC2A4 OR \uD55C\uBBF8\uBC18\uB3C4\uCCB4 OR \uC54C\uD14C\uC624\uC820) when:2d", "\uCF54\uC2A4\uD53C OR \uC99D\uC2DC OR \uB098\uC2A4\uB2E5 when:2d"], "productionDeployment": "AKfycbxySfUKUai418Ar7C8RI6gwBJpjSZXH4y8EX2JhJZG9nGz7RVB0WCZGl3H1wHxOWGVd", "productionSheetHash": "a151f7f6339a9f699aa24cc0d8b968e7c11777c374942250dda33bed11a52c95", "reads": ["externalAccounts", "externalHistory", "externalHoldings", "nhAccounts", "nhExternalQuotes"], "writes": ["restoreExternalHoldings", "saveExternalAccounts", "saveExternalHoldings"] };
+var ORIGIN = "https://kocoro97-corab.github.io";
+var TOKEN = /^[a-fA-F0-9]{64}$/;
+var MAX_RESPONSE = 2 * 1024 * 1024;
+// publicFetchBatch (candidate 2026-12-11): one relay request for up to 12 allow-listed public URLs.
+// One session check, gate units = URL count, per-provider parallelism, total size and deadline caps.
+var PUBLIC_BATCH_MAX = 12, PUBLIC_BATCH_PARALLEL = 6, PUBLIC_BATCH_BYTES = 4 * 1024 * 1024, PUBLIC_BATCH_DEADLINE = 22e3;
+var PUBLIC_BATCH_LANES = { "news.google.com": 2, "query1.finance.yahoo.com": 2, "finance.daum.net": 1, "polling.finance.naver.com": 3, "stock.naver.com": 3, "m.stock.naver.com": 3 };
+var failure = (code, status = 502) => Object.assign(new Error(code), { code, status });
+var auth = new Set(policy.auth);
+var reads = new Set(policy.reads);
+var writes = new Set(policy.writes);
+var safeMessages = /* @__PURE__ */ new Set(["\uB85C\uADF8\uC778 \uC815\uBCF4 \uB610\uB294 \uACC4\uC815 \uC2B9\uC778 \uC0C1\uD0DC\uB97C \uD655\uC778\uD558\uC138\uC694.", "\uC18C\uC720\uC790 NH \uACC4\uC88C \uC794\uACE0\uB294 \uAD00\uB9AC\uC790\uB9CC \uC870\uD68C\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4.", "12\uC790 \uC774\uC0C1 \uBE44\uBC00\uBC88\uD638\uB85C \uBCC0\uACBD\uD55C \uD6C4 \uC774\uC6A9\uD558\uC138\uC694.", "\uB85C\uADF8\uC778 \uC2DC\uB3C4\uAC00 \uB9CE\uC2B5\uB2C8\uB2E4. 15\uBD84 \uD6C4 \uB2E4\uC2DC \uC2DC\uB3C4\uD558\uC138\uC694.", "\uACC4\uC815 \uC815\uBCF4\uAC00 \uBCC0\uACBD\uB410\uC2B5\uB2C8\uB2E4. \uB2E4\uC2DC \uB85C\uADF8\uC778\uD558\uC138\uC694.", "\uB2E4\uC2DC \uB85C\uADF8\uC778\uD558\uC138\uC694."]);
+var safeCode = /* @__PURE__ */ new Set(["AUTH_REQUIRED", "STORE_CONFLICT", "STORE_CONFIRM", "STORE_INVALID", "STORE_DUPLICATE", "STORE_NOT_FOUND", "STORE_SCHEMA", "STORE_WRITE_FAILED", "STORE_RECOVERY_REQUIRED", "STORE_ACCOUNT_IN_USE", "STORE_CATALOG_LIMIT", "STORE_CLIENT_UPGRADE_REQUIRED"]);
+var publicCodes = /* @__PURE__ */ new Set(["AUTH_REQUIRED", "DEV_PAGE_REQUIRED", "INVALID_CODES", "RELAY_ACCESS_CLOSED", "RELAY_BAD_REQUEST", "RELAY_BAD_RESPONSE", "RELAY_BUSY", "RELAY_CONFIG_INVALID", "RELAY_CONTENT_TYPE", "RELAY_GAS_ACCESS_REQUIRED", "RELAY_HTTPS_REQUIRED", "RELAY_ISOLATION_REQUIRED", "RELAY_METHOD_DENIED", "RELAY_NON_JSON", "RELAY_ORIGIN_DENIED", "RELAY_PATH_DENIED", "RELAY_PREFLIGHT_DENIED", "RELAY_PUBLIC_FAILED", "RELAY_PUBLIC_URL_DENIED", "RELAY_RATE_LIMIT", "RELAY_REDIRECT_DENIED", "RELAY_REQUEST_SIZE", "RELAY_RESPONSE_INVALID", "RELAY_RESPONSE_TOO_LARGE", "RELAY_SCOPE_BLOCKED", "RELAY_TARGET_MISMATCH", "RELAY_UPSTREAM_HTTP", "RELAY_UPSTREAM_NETWORK", "RELAY_WRITE_OUTCOME_UNKNOWN", "STORE_CONFIRM"]);
+function equalKeys(value, keys) {
+  return Object.keys(value).sort().join("|") === [...keys].sort().join("|");
+}
+function configuration(env) {
+  if (env.MYINVEST_ENABLED !== "true") throw failure("RELAY_ACCESS_CLOSED", 503);
+  let expected;
+  try {
+    expected = JSON.parse(env.MYINVEST_EXPECTED_METADATA);
+  } catch {
+    throw failure("RELAY_CONFIG_INVALID", 503);
+  }
+  const match = /^https:\/\/script\.google\.com\/macros\/s\/([A-Za-z0-9_-]+)\/exec$/.exec(env.MYINVEST_GAS_URL || "");
+  if (!match || match[1] === policy.productionDeployment || expected.freshTestEnvironment !== true || expected.testEnvironment !== "nh-staging" || expected.gatewayVersion !== 2 || expected.storeEngine !== "account-store-v2" || expected.sheetHash === policy.productionSheetHash || ["scriptHash", "sheetHash", "sourceDigest"].some((k) => !TOKEN.test(expected[k]))) throw failure("RELAY_ISOLATION_REQUIRED", 503);
+  if (!/^[a-z0-9][a-z0-9-]{0,62}\.[a-z0-9][a-z0-9-]{0,62}\.workers\.dev$/.test(env.MYINVEST_PUBLIC_HOST || "")) throw failure("RELAY_CONFIG_INVALID", 503);
+  for (const k of ["MYINVEST_PUBLIC_MARKET", "MYINVEST_ACCOUNT_READS", "MYINVEST_EXTERNAL_STORE"]) if (!["true", "false"].includes(env[k])) throw failure("RELAY_CONFIG_INVALID", 503);
+  if (env.MYINVEST_EXTERNAL_STORE === "true" && env.MYINVEST_ACCOUNT_READS !== "true" || !env.GATE) throw failure("RELAY_CONFIG_INVALID", 503);
+  return { upstream: env.MYINVEST_GAS_URL, host: env.MYINVEST_PUBLIC_HOST, expected, market: env.MYINVEST_PUBLIC_MARKET === "true", futures: env.MYINVEST_PUBLIC_MARKET === "true" && env.MYINVEST_PUBLIC_FUTURES === "true", accounts: env.MYINVEST_ACCOUNT_READS === "true", store: env.MYINVEST_EXTERNAL_STORE === "true" };
+}
+function allowedMarketUrl(value) {
+  if (value === "https://query1.finance.yahoo.com/v8/finance/chart/AAPL?interval=5m&range=1d") return true;
+  if (typeof value !== "string" || value.length > 2048 || !/^https:\/\/[^/?#]+\//i.test(value) || /[\x00-\x20\\]/.test(value) || /%(?![a-fA-F0-9]{2})/.test(value)) return false;
+  try {
+    const u = new URL(value);
+    const rawPath = value.match(/^https:\/\/[^/?#]+([^?#]*)/i)?.[1] || "/";
+    if (decodeURIComponent(rawPath).split("/").some((x) => x === "." || x === "..") || /(?:&&|&$|^\?&)/.test(u.search)) return false;
+    if (u.protocol !== "https:" || u.port || u.username || u.password || u.hash) return false;
+    const entries = [...u.searchParams];
+    if (new Set(entries.map((x) => x[0])).size !== entries.length) return false;
+    const q = Object.fromEntries(entries), p = decodeURIComponent(u.pathname), host = u.hostname;
+    if (/[%\\?#\x00-\x20]/.test(p)) return false;
+    const shape = (expected) => JSON.stringify(Object.entries(q).sort()) === JSON.stringify(Object.entries(expected).sort());
+    if (host === "polling.finance.naver.com") return !entries.length && /^\/api\/realtime\/domestic\/(?:index\/(?:KOSPI|KOSDAQ)|stock\/[0-9][0-9A-Z]{5}(?:,[0-9][0-9A-Z]{5}){0,19})$/.test(p);
+    if (host === "stock.naver.com") {
+      if (p === "/api/polling/worldstock/index") return equalKeys(q, ["reutersCodes"]) && /^\.(?:INX|IXIC|DJI|SOX|VIX)(?:,\.(?:INX|IXIC|DJI|SOX|VIX)){0,4}$/.test(q.reutersCodes);
+      if (["/api/securityService/marketindex/majors/rpc", "/api/securityService/marketindex/majors/bond", "/api/securityService/marketindex/energy", "/api/securityFe/api/index/KOSPI/integration"].includes(p)) return !entries.length;
+      if (p === "/api/domestic/market/theme/list") return shape({ startIdx: "0", pageSize: "100", sortType: "changeRate" });
+      if (/^\/api\/domestic\/market\/theme\/[0-9]{1,6}\/stocklist$/.test(p)) return shape({ marketType: "ALL", orderType: "priceTop", startIdx: "0", pageSize: "100" });
+    }
+    if (host === "m.stock.naver.com") {
+      // The theme list has more than 100 entries (263 on 2026-12-10): pages 1..5 of 100.
+      if (p === "/api/stocks/theme") return equalKeys(q, ["page", "pageSize"]) && q.pageSize === "100" && /^[1-5]$/.test(q.page);
+      if (p === "/api/stocks/industry") return shape({ page: "1", pageSize: "100" });
+      if (/^\/api\/(?:stock\/[0-9][0-9A-Z]{5}|index\/(?:KOSPI|KOSDAQ))\/price$/.test(p)) return equalKeys(q, ["pageSize", "page"]) && q.pageSize === "60" && /^(?:[1-9]|1[0-2])$/.test(q.page);
+      if (/^\/api\/stocks\/(?:theme|industry)\/[0-9]{1,6}$/.test(p)) return shape({ page: "1", pageSize: "100" });
+    }
+    if (host === "query1.finance.yahoo.com") return /^\/v8\/finance\/chart\/[A-Za-z0-9^=.-]{1,32}$/.test(p) && equalKeys(q, ["interval", "range"]) && ["1d", "1wk", "1mo"].includes(q.interval) && ["1d", "3mo", "1y", "2y", "5y", "10y", "max"].includes(q.range);
+    if (host === "news.google.com" && p === "/rss/search") return equalKeys(q, ["q", "hl", "gl", "ceid"]) && policy.newsQueries.includes(q.q) && q.hl === "ko" && q.gl === "KR" && q.ceid === "KR:ko";
+    return host === "finance.daum.net" && p === "/api/home/sec" && equalKeys(q, ["path"]) && /^\/api\/futures\/KR[A-Z0-9]{10}$/.test(q.path);
+  } catch {
+    return false;
+  }
+}
+async function bounded(response, limit = MAX_RESPONSE) {
+  const reader = response.body?.getReader();
+  if (!reader) return "";
+  const chunks = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) throw failure("RELAY_RESPONSE_TOO_LARGE");
+      chunks.push(value);
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => {
+    });
+    throw error;
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.length;
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw failure("RELAY_RESPONSE_INVALID");
+  }
+}
+function createGateway(config, fetcher = fetch, proof = {}, readSignal = null, marks = null, shared = null) {
+  async function post(payload) {
+    let url = config.upstream, options = { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8", "Accept": "application/json" }, body: JSON.stringify({ ...payload, stagingBinding: config.expected.sheetHash }), redirect: "manual", signal: readSignal || AbortSignal.timeout(12e4) };
+    for (let hop = 0; hop < 4; hop++) {
+      let response;
+      try {
+        response = await fetcher(url, options);
+      } catch {
+        throw failure("RELAY_UPSTREAM_NETWORK");
+      }
+      if (response.status >= 300 && response.status < 400) {
+        const location = response.headers.get("Location");
+        response.body?.cancel().catch(() => {
+        });
+        let next;
+        try {
+          next = new URL(location);
+        } catch {
+          throw failure("RELAY_REDIRECT_DENIED");
+        }
+        if (next.hostname === "accounts.google.com") throw failure("RELAY_GAS_ACCESS_REQUIRED");
+        if (![301, 302, 303].includes(response.status) || hop === 3 || next.protocol !== "https:" || next.hostname !== "script.googleusercontent.com" || next.pathname !== "/macros/echo" || next.username || next.password || next.port || next.hash) throw failure("RELAY_REDIRECT_DENIED");
+        url = location;
+        options = { method: "GET", headers: { Accept: "application/json" }, redirect: "manual", signal: readSignal || AbortSignal.timeout(12e4) };
+        continue;
+      }
+      if (response.status !== 200) throw failure("RELAY_UPSTREAM_HTTP");
+      if (response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/json") throw failure("RELAY_NON_JSON");
+      let result;
+      try {
+        result = JSON.parse(await bounded(response));
+      } catch (error) {
+        if (error.code) throw error;
+        throw failure("RELAY_RESPONSE_INVALID");
+      }
+      if (!result || Array.isArray(result) || typeof result.success !== "boolean") throw failure("RELAY_RESPONSE_INVALID");
+      return result;
+    }
+    throw failure("RELAY_REDIRECT_DENIED");
+  }
+  return { post, async verify() {
+    const key = config.upstream + "|" + JSON.stringify(config.expected);
+    if (proof.key === key && proof.until > Date.now()) return proof.data;
+    if (proof.key === key && proof.pending) return proof.pending;
+    const memoKey = shared ? await hex64("gas-proof-v1|" + key) : null;
+    if (shared) {
+      const hit = (await memoGet(shared, [memoKey]))[memoKey];
+      if (hit && typeof hit === "object" && Object.entries(config.expected).every(([k, v]) => hit[k] === v)) { proof.key = key; proof.data = hit; proof.until = Date.now() + 3e4; return hit; }
+    }
+    proof.key = key;
+    proof.pending = (async () => {
+      const data = await post({ action: "appVersion" });
+      if (data.success !== true || Object.entries(config.expected).some(([k, v]) => data[k] !== v)) throw failure("RELAY_TARGET_MISMATCH", 503);
+      proof.data = data;
+      proof.until = Date.now() + 3e4;
+      if (shared) await memoPut(shared, memoKey, 12e4, data);
+      return data;
+    })();
+    try {
+      return await proof.pending;
+    } finally {
+      proof.pending = null;
+    }
+  }, async public(url, token) {
+    if (!allowedMarketUrl(url)) throw failure("RELAY_PUBLIC_URL_DENIED", 403);
+    if (!await publicSessionOk(token, post, marks, shared)) throw failure("AUTH_REQUIRED", 401);
+    return readPublic(url, token, marks);
+  }, async publicBatch(urls, token) {
+    if (!Array.isArray(urls) || urls.length < 1 || urls.length > PUBLIC_BATCH_MAX || new Set(urls).size !== urls.length || !urls.every((u) => allowedMarketUrl(u))) throw failure("RELAY_PUBLIC_URL_DENIED", 403);
+    if (!await publicSessionOk(token, post, marks, shared)) throw failure("AUTH_REQUIRED", 401);
+    const b0 = Date.now(), out = urls.map(() => void 0), lanes = {}, queue = urls.map((url, i) => ({ url, i, host: new URL(url).hostname }));
+    let active = 0, bytes = 0, closed = false, finish;
+    const done = new Promise((resolve) => { finish = resolve; });
+    const timer = setTimeout(() => { closed = true; finish(); }, PUBLIC_BATCH_DEADLINE);
+    const settle = (item, value) => { if (out[item.i] === void 0) out[item.i] = value; };
+    const pump = () => {
+      if (closed) return;
+      if (!queue.length && !active) { closed = true; finish(); return; }
+      for (let k = 0; k < queue.length && active < PUBLIC_BATCH_PARALLEL; ) {
+        const item = queue[k], lane = PUBLIC_BATCH_LANES[item.host] || 1;
+        if ((lanes[item.host] || 0) >= lane) { k++; continue; }
+        queue.splice(k, 1); active++; lanes[item.host] = (lanes[item.host] || 0) + 1;
+        const info = {};
+        readPublic(item.url, token, null, info).then((text) => {
+          if (bytes + text.length > PUBLIC_BATCH_BYTES) settle(item, { url: item.url, ok: false, code: "RELAY_RESPONSE_TOO_LARGE" });
+          else { bytes += text.length; settle(item, { url: item.url, ok: true, text, source: info.source || "direct", receivedAt: (/* @__PURE__ */ new Date()).toISOString() }); }
+        }, (error) => settle(item, { url: item.url, ok: false, code: publicCodes.has(error.code) ? error.code : "RELAY_PUBLIC_FAILED", ...(Number.isInteger(error.upstreamHttp) && error.upstreamHttp >= 100 && error.upstreamHttp <= 599 ? { upstreamHttp: error.upstreamHttp } : {}) })).finally(() => { active--; lanes[item.host]--; pump(); });
+      }
+    };
+    pump();
+    await done;
+    clearTimeout(timer);
+    marks?.push("batch;desc=n" + urls.length + ";dur=" + (Date.now() - b0));
+    // Unfinished reads at the deadline fail on their own; finished ones are kept.
+    return urls.map((url, i) => out[i] ?? { url, ok: false, code: "RELAY_UPSTREAM_NETWORK" });
+  } };
+  async function readPublic(url, token, marks, info = {}) {
+    // Approved 2026-12-10: Google News answers Cloudflare with intermittent 429/503, so a TEST GAS
+    // that advertises developmentNewsRss fetches it (UrlFetchApp). Any GAS-side failure falls back
+    // to the direct read once; the query was already checked by allowedMarketUrl.
+    const target = new URL(url);
+    if (target.hostname === "news.google.com" && proof.data?.developmentNewsRss === 1) {
+      const g0 = Date.now();
+      let viaGas = null;
+      try {
+        viaGas = await post({ action: "devNewsRss", token, q: target.searchParams.get("q") });
+      } catch {
+        viaGas = null;
+      }
+      marks?.push("src;desc=gas;dur=" + (Date.now() - g0));
+      if (viaGas?.success === true && typeof viaGas.body === "string" && viaGas.body.length > 0 && viaGas.body.length <= MAX_RESPONSE) { info.source = "gas"; return viaGas.body; }
+      if (viaGas?.code === "DEV_NEWS_UPSTREAM_HTTP") marks?.push("gasnews;desc=http" + (Number.isInteger(viaGas.upstreamHttp) ? viaGas.upstreamHttp : 0));
+    }
+    let r;
+    try {
+      const host = new URL(url).hostname, referer = host === "news.google.com" ? "https://news.google.com/" : host === "query1.finance.yahoo.com" ? "https://finance.yahoo.com/" : host === "finance.daum.net" ? "https://finance.daum.net/" : "https://stock.naver.com/";
+      const u0 = Date.now();
+      r = await fetcher(url, { method: "GET", headers: { Accept: "*/*", "User-Agent": "Mozilla/5.0", "Referer": referer }, redirect: "manual", signal: readSignal ? AbortSignal.any([readSignal, AbortSignal.timeout(2e4)]) : AbortSignal.timeout(2e4) });
+      marks?.push("src;dur=" + (Date.now() - u0));
+    } catch {
+      throw failure("RELAY_UPSTREAM_NETWORK");
+    }
+    if (r.status >= 300 && r.status < 400) throw failure("RELAY_REDIRECT_DENIED");
+    if (r.status !== 200) throw Object.assign(failure("RELAY_PUBLIC_FAILED"), { upstreamHttp: r.status });
+    info.source = "direct";
+    return bounded(r);
+  }
+}
+function validatePayload(body) {
+  const action = body.action, keys = ["action"];
+  if (action === "login") {
+    keys.push("user", "pass");
+    if (typeof body.user !== "string" || body.user.length > 64 || typeof body.pass !== "string" || body.pass.length > 256) throw failure("RELAY_BAD_REQUEST", 400);
+  } else if (!["appVersion"].includes(action)) keys.push("token");
+  if (action === "publicFetch") {
+    keys.push("url");
+    if (!allowedMarketUrl(body.url)) throw failure("RELAY_PUBLIC_URL_DENIED", 403);
+  }
+  if (action === "publicFetchBatch") {
+    keys.push("urls");
+    if (!Array.isArray(body.urls) || body.urls.length < 1 || body.urls.length > PUBLIC_BATCH_MAX || new Set(body.urls).size !== body.urls.length) throw failure("RELAY_BAD_REQUEST", 400);
+    if (!body.urls.every((u) => allowedMarketUrl(u))) throw failure("RELAY_PUBLIC_URL_DENIED", 403);
+  }
+  if (action === "krxSavedClose") {
+    keys.push("tradingDay", "indexIds");
+    if (typeof body.tradingDay !== "string" || !Array.isArray(body.indexIds) || body.indexIds.length < 1 || body.indexIds.length > 2) throw failure("RELAY_BAD_REQUEST", 400);
+  }
+  if (action === "nhQuotes") {
+    keys.push("items");
+    if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 2 || new Set(body.items.map((x) => x?.k)).size !== body.items.length || body.items.some((x) => !x || !equalKeys(x, ["k", "t", "c"]) || x.t !== "fut" || !{ k3: "A01", k4: "A06" }[x.k] || x.c !== { k3: "A01", k4: "A06" }[x.k])) throw failure("RELAY_BAD_REQUEST", 403);
+  }
+  if (action === "nhExternalQuotes") {
+    keys.push("codes");
+    if (!Array.isArray(body.codes) || body.codes.length < 1 || body.codes.length > 40 || body.codes.some((x) => typeof x !== "string" || !/^[A-Z0-9]{6}$/.test(x))) throw failure("INVALID_CODES", 403);
+  }
+  if (action === "saveExternalAccounts") keys.push("accounts", "brokers", "expectedRevision", "confirmReplace");
+  if (action === "saveExternalHoldings") {
+    keys.push("holdings", "expectedRevision", "confirmReplace");
+    if (body.externalAccountsVersion === 1) keys.push("externalAccountsVersion");
+  }
+  if (action === "restoreExternalHoldings") keys.push("snapshotId", "expectedRevision", "confirmReplace");
+  if (!equalKeys(body, keys)) throw failure("RELAY_BAD_REQUEST", 400);
+  if (writes.has(action) && (body.confirmReplace !== true || typeof body.expectedRevision !== "string" || !body.expectedRevision)) throw failure("STORE_CONFIRM", 403);
+}
+function futureExpiry(q) {
+  if (!/^\d{8}$/.test(q?.expiry || "")) return false;
+  const y = Number(q.expiry.slice(0, 4)), m = Number(q.expiry.slice(4, 6)), d = Number(q.expiry.slice(6, 8)), date = new Date(Date.UTC(y, m - 1, d)), today = new Date(Date.now() + 9 * 36e5).toISOString().slice(0, 10).replace(/-/g, "");
+  return date.toISOString().slice(0, 10).replace(/-/g, "") === q.expiry && q.expiry >= today && String(y % 10) === q.code?.[3] && "123456789ABC"[m - 1] === q.code?.[4];
+}
+// NH names the KOSPI200 front contract in a short form ("선물 2703월(kp)"). Accept it for A01 only
+// when its YYMM equals the verified expiry (TEST GAS v16 applies the same rule before this check).
+function futureNameOk(prefix, name, expiry) {
+  if (prefix === "A06") return /코스닥150|KOSDAQ150/i.test(name);
+  if (/코스피200|KOSPI200/i.test(name)) return true;
+  const m = /^선물(\d{4})월(?:kp|\(kp\)|\[kp\])$/i.exec(name);
+  return !!m && /^\d{8}$/.test(expiry || "") && m[1] === expiry.slice(2, 6);
+}
+function futureResult(result, items) {
+  if (result?.success !== true) return result;
+  const data = {}, errors = {};
+  for (const item of items) {
+    const q = result.data?.[item.k], prefix = item.c, name = String(q?.name || "").replace(/\s/g, "");
+    const observed = Number.isFinite(q?.observedAt) && q.observedAt > 0 && q.observedAt <= Date.now() + 3e5 && Date.now() - q.observedAt <= 4 * 864e5 ? q.observedAt : null;
+    if (q && (item.k !== "k4" || observed !== null) && q.contractVerified === true && futureExpiry(q) && Number.isFinite(q.p) && q.p > 0 && Number.isFinite(q.prev) && q.prev > 0 && new RegExp("^" + prefix + "[0-9][1-9ABC]000$").test(q.code || "") && futureNameOk(prefix, name, q.expiry)) {
+      data[item.k] = { p: q.p, prev: q.prev, basis: Number.isFinite(q.basis) ? q.basis : null, code: q.code, name: prefix === "A06" ? "\uCF54\uC2A4\uB2E5150 \uC120\uBB3C" : "\uCF54\uC2A4\uD53C200 \uC120\uBB3C", t: /^[0-9:]{6,8}$/.test(q.t || "") ? q.t : "", expiry: /^\d{8}$/.test(q.expiry || "") ? q.expiry : null, contractVerified: q.contractVerified === true && futureExpiry(q), observedAt: observed, observationKind: observed ? "trade" : null, marketState: "UNVERIFIED", delayStatus: "UNVERIFIED", receivedAt: (/* @__PURE__ */ new Date()).toISOString(), volume: Number.isFinite(q.volume) ? q.volume : null, turnover: Number.isFinite(q.turnover) ? q.turnover : null };
+    } else {
+      const raw = String(result.errors?.[item.k] || ""), match = /^(NH_(?:TOKEN|CONFIG|NETWORK|JSON|HTTP|RSP|NO_PRICE|CONTRACT|CONTRACT_CODE|CONTRACT_NAME|CONTRACT_EXPIRY|OBSERVATION|STALE|UNSUPPORTED|UPSTREAM|SYMBOL_MISMATCH))(?: \/ HTTP ([1-5][0-9]{2}))?$/.exec(raw);
+      errors[item.k] = match ? match[1] + (match[2] ? " / HTTP " + match[2] : "") : q && !futureNameOk(prefix, name, q.expiry) ? "NH_CONTRACT_NAME" : "NH_NO_PRICE";
+    }
+  }
+  return { success: true, data, errors };
+}
+async function readWithin(operation, signal) {
+  if (!signal) return operation();
+  if (signal.aborted) throw failure("RELAY_UPSTREAM_NETWORK");
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(failure("RELAY_UPSTREAM_NETWORK"));
+    signal.addEventListener("abort", abort, { once: true });
+    Promise.resolve().then(() => {
+      if (signal.aborted) throw failure("RELAY_UPSTREAM_NETWORK");
+      return operation();
+    }).then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
+}
+function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDeadline = () => AbortSignal.timeout(25e3) } = {}) {
+  const proof = {};
+  return async function(request, env) {
+    let lease = null, gate = null, attemptedWrite = false;
+    const origin = request.headers.get("Origin") === ORIGIN;
+    const headers = { "Content-Type": "application/json;charset=utf-8", "Cache-Control": "no-store", "Pragma": "no-cache", "Vary": "Origin", "X-Content-Type-Options": "nosniff", "Strict-Transport-Security": "max-age=31536000" };
+    if (origin) {
+      headers["Access-Control-Allow-Origin"] = ORIGIN;
+      headers["Access-Control-Expose-Headers"] = "Retry-After, Server-Timing";
+    }
+    // Diagnostics: durations only (ms), no identifiers or payload data.
+    const marks = [], started = Date.now();
+    const reply = (status, value) => { if (status !== 204) headers["Server-Timing"] = [...marks, "total;dur=" + (Date.now() - started)].join(", "); return new Response(status === 204 ? null : JSON.stringify(value), { status, headers }); };
+    try {
+      const url = new URL(request.url);
+      if (url.protocol !== "https:") throw failure("RELAY_HTTPS_REQUIRED", 403);
+      const config = configuration(env);
+      if (url.hostname !== config.host || url.pathname !== "/api" || url.search) throw failure("RELAY_PATH_DENIED", 404);
+      if (!origin) throw failure("RELAY_ORIGIN_DENIED", 403);
+      if (request.method === "OPTIONS") {
+        const requested = (request.headers.get("Access-Control-Request-Headers") || "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
+        if (request.headers.get("Access-Control-Request-Method") !== "POST" || requested.some((x) => !["authorization", "content-type", "x-myinvest-dev-client"].includes(x))) throw failure("RELAY_PREFLIGHT_DENIED", 403);
+        headers["Access-Control-Allow-Methods"] = "POST, OPTIONS";
+        headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-MyInvest-Dev-Client";
+        return reply(204, {});
+      }
+      if (request.method !== "POST") throw failure("RELAY_METHOD_DENIED", 405);
+      if (request.headers.get("X-MyInvest-Dev-Client") !== "dashboard-v2-dev") throw failure("DEV_PAGE_REQUIRED", 403);
+      if (request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/json") throw failure("RELAY_CONTENT_TYPE", 415);
+      const declared = request.headers.get("Content-Length");
+      if (declared && (!/^\d+$/.test(declared) || Number(declared) > 65536)) throw failure("RELAY_REQUEST_SIZE", 413);
+      let raw;
+      try {
+        raw = await bounded(request, 65536);
+      } catch (error) {
+        if (error.code === "RELAY_RESPONSE_TOO_LARGE") throw failure("RELAY_REQUEST_SIZE", 413);
+        throw error;
+      }
+      let body;
+      try {
+        body = JSON.parse(raw);
+      } catch {
+        throw failure("RELAY_BAD_REQUEST", 400);
+      }
+      if (!body || Array.isArray(body) || typeof body !== "object" || ["token", "backendUrl", "gasUrl", "targetUrl", "stagingBinding"].some((k) => k in body)) throw failure("RELAY_BAD_REQUEST", 400);
+      const action = body.action, allowed = auth.has(action) || config.market && (action === "publicFetch" || action === "publicFetchBatch" || env.MYINVEST_KRX_DISPLAY_ENABLED === "true" && action === "krxSavedClose") || config.futures && action === "nhQuotes" || config.accounts && reads.has(action) || config.store && writes.has(action);
+      if (!allowed) throw failure("RELAY_SCOPE_BLOCKED", 403);
+      const bearer = request.headers.get("Authorization");
+      if (["appVersion", "login"].includes(action)) {
+        if (bearer) throw failure("RELAY_BAD_REQUEST", 400);
+      } else {
+        if (!/^Bearer [a-fA-F0-9]{64}$/.test(bearer || "")) throw failure("AUTH_REQUIRED", 401);
+        body.token = bearer.slice(7);
+      }
+      validatePayload(body);
+      gate = env.GATE.get(env.GATE.idFromName("isolated-relay-gate-v1"));
+      const ip = request.headers.get("CF-Connecting-IP");
+      if (!ip) throw failure("RELAY_CONFIG_INVALID", 503);
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(config.expected.scriptHash + "|" + ip));
+      const ipHash = Array.from(new Uint8Array(digest), (x) => x.toString(16).padStart(2, "0")).join("");
+      const g0 = Date.now(), quota = await gate.fetch("https://gate/acquire", { method: "POST", body: JSON.stringify({ ipHash, login: action === "login", ...(action === "publicFetchBatch" ? { units: body.urls.length } : {}) }) });
+      marks.push("gate;dur=" + (Date.now() - g0));
+      if (!quota.ok) {
+        headers["Retry-After"] = quota.status === 429 ? "60" : "5";
+        throw failure(quota.status === 429 ? "RELAY_RATE_LIMIT" : "RELAY_BUSY", quota.status);
+      }
+      lease = (await quota.json()).lease;
+      if (typeof lease !== "string") throw failure("RELAY_CONFIG_INVALID", 503);
+      const readSignal = (action === "publicFetch" || action === "publicFetchBatch" || action === "krxSavedClose") ? readDeadline() : null, gateway = gatewayFactory(config, fetcher, proof, readSignal, marks, gate), v0 = Date.now(), metadata = await readWithin(() => gateway.verify(), readSignal);
+      marks.push("verify;dur=" + (Date.now() - v0));
+      let result;
+      if (action === "appVersion") result = { ...metadata, relayProfile: "persistent", developmentPublicMarket: config.market, developmentPublicFutures: config.futures, developmentIndustryMarket: config.market, developmentFuturesReadVersion: 2, developmentReadResilienceVersion: 1, developmentFiveMinuteReferenceVersion: config.market ? 1 : 0, developmentPublicBatchVersion: config.market ? 1 : 0, developmentPublicBatchMax: config.market ? PUBLIC_BATCH_MAX : 0, developmentAccountReads: config.accounts, developmentExternalStore: config.store, developmentExternalTestStore: false };
+      else if (action === "krxSavedClose") {
+        const read = createKrxSavedCloseRead({db:env.MARKET_D1, authorizeSession: (token) => publicSessionOk(token, gateway.post, marks, gate)});
+        const value = await readWithin(() => read(body.token, body), readSignal);
+        if (value.status === "denied") throw failure("AUTH_REQUIRED", 401);
+        if (value.status === "invalid") throw failure("RELAY_BAD_REQUEST", 400);
+        if (value.status !== "ok") throw failure("RELAY_BUSY", 503);
+        result = { success: true, items: value.items };
+      }
+      else if (action === "publicFetch") result = { success: true, text: await readWithin(() => gateway.public(body.url, body.token), readSignal) };
+      else if (action === "publicFetchBatch") result = { success: true, items: await gateway.publicBatch(body.urls, body.token) };
+      else {
+        attemptedWrite = writes.has(action);
+        if (action === "logout") marks.push("revoke;desc=" + await revokePublicSession(body.token, gate));
+        result = await gateway.post(body);
+        if (action === "nhQuotes") result = futureResult(result, body.items);
+      }
+      if (result.success !== true) result = { success: false, code: safeCode.has(result.code) ? result.code : "GAS_REJECTED", layer: ["gas", "storage", "nh"].includes(result.layer) ? result.layer : "gas", ...safeMessages.has(result.message) ? { message: result.message } : {}, mustChangePassword: result.mustChangePassword === true };
+      return reply(200, result);
+    } catch (error) {
+      const code = attemptedWrite ? "RELAY_WRITE_OUTCOME_UNKNOWN" : publicCodes.has(error.code) ? error.code : "RELAY_BAD_RESPONSE";
+      return reply(Number.isInteger(error.status) && error.status >= 400 && error.status <= 599 ? error.status : 502, { success: false, code, layer: "relay", ...(code === "RELAY_PUBLIC_FAILED" && Number.isInteger(error.upstreamHttp) && error.upstreamHttp >= 100 && error.upstreamHttp <= 599 ? { upstreamHttp: error.upstreamHttp } : {}) });
+    } finally {
+      if (lease && gate) await gate.fetch("https://gate/release", { method: "POST", body: JSON.stringify({ lease }) }).catch(() => {
+      });
+    }
+  };
+}
+var RelayGate = class {
+  constructor(state) {
+    this.state = state;
+  }
+  async fetch(request) {
+    let input;
+    try {
+      input = await request.json();
+    } catch {
+      return new Response(null, { status: 400 });
+    }
+    const memoPath = new URL(request.url).pathname;
+    if (memoPath === "/memo-get" || memoPath === "/memo-put") {
+      // Shared short-lived memo for all isolates: GAS identity proof and positive public-read
+      // session checks. In-memory only (lost on eviction = safe miss), bounded, hex64 keys.
+      this.memo ??= new Map();
+      const t = Date.now();
+      for (const [k, v] of this.memo) if (v.until <= t) this.memo.delete(k);
+      const json = (v) => new Response(JSON.stringify(v), { headers: { "Content-Type": "application/json" } });
+      // Revocations are durable (survive eviction); everything else in the memo is a safe miss.
+      if (!this.revoked) { this.revoked = await this.state.storage.get("public-revoked-v1") || {}; this.reuseOffUntil = await this.state.storage.get("public-reuse-off-v1") || 0; }
+      for (const k of Object.keys(this.revoked)) if (this.revoked[k] <= t) delete this.revoked[k];
+      const reuseOff = this.reuseOffUntil > t;
+      if (memoPath === "/memo-get") {
+        if (!Array.isArray(input?.keys) || input.keys.length > 4 || !input.keys.every((k) => /^[a-f0-9]{64}$/.test(k))) return new Response(null, { status: 400 });
+        const values = {};
+        for (const k of input.keys) if (this.revoked[k] > t) values[k] = true; else if (this.memo.has(k)) values[k] = this.memo.get(k).value;
+        return json({ values, ...(input.session === true && reuseOff ? { reuseOff: true } : {}) });
+      }
+      const raw = JSON.stringify(input?.value ?? null);
+      if (!/^[a-f0-9]{64}$/.test(input?.key || "") || !Number.isSafeInteger(input?.ttl) || input.ttl < 1 || input.ttl > 3e5 || raw.length > 8192 || input.unlessRevoked !== void 0 && !/^[a-f0-9]{64}$/.test(input.unlessRevoked)) return new Response(null, { status: 400 });
+      if (input.revoke === true) {
+        if (Object.keys(this.revoked).length >= 4096) {
+          // Cap reached: stop all public-session reuse for the revoke window instead of dropping a
+          // revocation. Every public read then asks GAS, which already refuses the token.
+          this.reuseOffUntil = Math.max(this.reuseOffUntil || 0, t + input.ttl);
+          await this.state.storage.put("public-reuse-off-v1", this.reuseOffUntil);
+          for (const [k, v] of this.memo) if (v.value === true) this.memo.delete(k);
+          return json({ revoked: true, reuseOff: true });
+        }
+        this.revoked[input.key] = Math.max(this.revoked[input.key] || 0, t + input.ttl);
+        await this.state.storage.put("public-revoked-v1", this.revoked);
+        return json({ revoked: true });
+      }
+      if (input.unlessRevoked && this.revoked[input.unlessRevoked] > t) return json({ refused: true });
+      if (input.unlessRevoked && reuseOff) return json({ skipped: true });
+      if (input.forget === true) this.memo.delete(input.key);
+      else { if (this.memo.size >= 512) this.memo.clear(); this.memo.set(input.key, { until: t + input.ttl, value: input.value ?? null }); }
+      return json({});
+    }
+    const now = Date.now(), release = new URL(request.url).pathname === "/release";
+    return this.state.storage.transaction(async (tx) => {
+      let state = await tx.get("quota") || { start: now, total: 0, login: 0, ips: {}, leases: {} };
+      if (now - state.start >= 6e4) state = { ...state, start: now, total: 0, login: 0, ips: {} };
+      for (const [id, expiry] of Object.entries(state.leases)) if (expiry <= now) delete state.leases[id];
+      if (release) {
+        if (typeof input.lease === "string") delete state.leases[input.lease];
+        await tx.put("quota", state);
+        return new Response("{}", { headers: { "Content-Type": "application/json" } });
+      }
+      if (!/^[a-f0-9]{64}$/.test(input.ipHash) || typeof input.login !== "boolean" || input.units !== void 0 && (!Number.isInteger(input.units) || input.units < 1 || input.units > 12 || input.login)) return new Response(null, { status: 400 });
+      const units = input.units ?? 1;
+      if (state.total + units > 240 || input.login && state.login >= 30) return new Response("{}", { status: 429 });
+      const ip = state.ips[input.ipHash] || { total: 0, login: 0 };
+      state.total += units;
+      ip.total += units;
+      if (input.login) {
+        state.login++;
+        ip.login++;
+      }
+      state.ips[input.ipHash] = ip;
+      let status = 200;
+      if (state.total > 240 || ip.total > 120 || state.login > 30 || ip.login > 6) status = 429;
+      else if (Object.keys(state.leases).length >= 4) status = 503;
+      const lease = status === 200 ? crypto.randomUUID() : null;
+      if (lease) state.leases[lease] = now + 13e4;
+      await tx.put("quota", state);
+      return new Response(JSON.stringify({ lease }), { status, headers: { "Content-Type": "application/json" } });
+    });
+  }
+};
+var legacy_worker_default = { fetch: createHandler() };
+
+// ../../tmp/myinvest-calendar.ZaC0JO/source/private-calendar-entry.mjs
+var import_google_calendar_relay_overlay = __toESM(require_google_calendar_relay_overlay(), 1);
+var applied = import_google_calendar_relay_overlay.default.createCalendarRelayOverlay({ legacy: legacy_worker_exports });
+var RelayGate2 = applied.RelayGate;
+var private_calendar_entry_default = applied.worker;
+export {
+  RelayGate2 as RelayGate,
+  allowedMarketUrl,
+  configuration,
+  createGateway,
+  createHandler,
+  private_calendar_entry_default as default
+};

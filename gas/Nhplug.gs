@@ -403,6 +403,16 @@ function nhFutCacheStats(){
   }
   Logger.log('NH_FUT_CACHE_STATS / '+(rows.join(' | ')||'none'));
 }
+// Contract name check. A06 and the long A01 form are unchanged. NH names the KOSPI200 front
+// contract in a short form, e.g. '선물 2703월(kp)' (confirmed by nhFutDiag on TEST GAS,
+// 2026-12-11): it is accepted for A01 only when its YYMM equals the verified expiry's YYMM.
+// The product code (A01, returned code equal) and the expiry/month checks still apply.
+function nhFutNameOk_(prefix,name,expiry){
+  if(prefix==='A06')return /코스닥150|KOSDAQ150/i.test(name);
+  if(/코스피200|KOSPI200/i.test(name))return true;
+  const m=/^선물(\d{4})월(?:kp|\(kp\)|\[kp\])$/i.exec(name);
+  return !!m&&/^\d{8}$/.test(expiry)&&m[1]===expiry.slice(2,6);
+}
 function nhFutQuoteFresh_(prefix,expectedCode) {
   if(!/^(A01|A06)$/.test(prefix))throw nhFailure_('NH_UNSUPPORTED');
   if(expectedCode!=null&&!new RegExp('^'+prefix+'[0-9][1-9ABC]000$').test(String(expectedCode)))throw nhFailure_('NH_CONTRACT_CODE');
@@ -416,15 +426,55 @@ function nhFutQuoteFresh_(prefix,expectedCode) {
     throw nhFailure_('NH_HTTP',r.http);
   }
   const nd = nhFutNorm_(o0, r.body.Output_1);
-  if (!nd) throw nhFailure_('NH_NO_PRICE');
+  if (!nd) { nhFutNoPriceDiag_(code,o0,r.body.Output_1); throw nhFailure_('NH_NO_PRICE'); }
   const name=String(o0.iem_nm||'').replace(/\s/g,''),expiry=String(o0.last_tr_date||'').trim();
+  const nameOk=nhFutNameOk_(prefix,name,expiry);
+  // The contract month must agree with the code: year digit at [3], month 1-9/A/B/C at [4].
+  const monthOk=/^\d{8}$/.test(expiry)&&expiry.charAt(3)===code.charAt(3)&&'123456789ABC'.charAt(Number(expiry.slice(4,6))-1)===code.charAt(4);
+  nhFutDiagRecord_(code,{codeOk:nd.code===code,nameOk:nameOk,monthOk:monthOk,expiry:/^\d{8}$/.test(expiry)?expiry:'',name:name,returnedCode:nd.code});
   if(nd.code!==code)throw nhFailure_('NH_CONTRACT_CODE');
-  if(!(prefix==='A06'?/코스닥150|KOSDAQ150/i:/코스피200|KOSPI200/i).test(name))throw nhFailure_('NH_CONTRACT_NAME');
+  if(!nameOk)throw nhFailure_('NH_CONTRACT_NAME');
   if(!/^\d{8}$/.test(expiry))throw nhFailure_('NH_CONTRACT_EXPIRY');
   const expiryDate=new Date(Date.UTC(Number(expiry.slice(0,4)),Number(expiry.slice(4,6))-1,Number(expiry.slice(6,8))));
   if(expiryDate.toISOString().slice(0,10).replace(/-/g,'')!==expiry||expiry<Utilities.formatDate(new Date(),'Asia/Seoul','yyyyMMdd'))throw nhFailure_('NH_CONTRACT_EXPIRY');
+  if(!monthOk)throw nhFailure_('NH_CONTRACT_EXPIRY');
   nd.expiry=expiry;nd.requestCode=requestCode;nd.product=prefix==='A06'?'KOSDAQ150_FUTURE':'KOSPI200_FUTURE';nd.contractVerified=true;nd.observedAt=null;nd.observationKind=null;nd.marketState='UNVERIFIED';nd.delayStatus='UNVERIFIED';nd.volume=nhNum_(o0.acml_vol);nd.turnover=nhNum_(o0.acml_tr_pbmn);if(prefix==='A06'){nd.observedAt=nhFutObserved_(requestCode,nd);nd.observationKind='trade'}nd.receivedAt=new Date().toISOString();
   return nd;
+}
+
+// Contract-identity diagnostic for public index futures (no account, token or user data).
+// The instrument name is reduced to Hangul/Latin/digits and 32 chars; codes are public product codes.
+function nhFutDiagRecord_(code,d){
+  try{
+    const clean=v=>String(v==null?'':v).replace(/[^가-힣A-Za-z0-9]/g,'').slice(0,32);
+    CacheService.getScriptCache().put('nhq_diag_v1_'+clean(code).slice(0,8),JSON.stringify({at:new Date().toISOString(),code:clean(code).slice(0,8),returnedCode:clean(d.returnedCode).slice(0,8),
+      codeOk:!!d.codeOk,nameOk:!!d.nameOk,monthOk:!!d.monthOk,expiry:clean(d.expiry).slice(0,8),name:clean(d.name)}),21600);
+  }catch(e){}
+}
+// TEST diagnostics for NH_NO_PRICE: only field presence and value class (never a value, the
+// response text, account data or credentials). Classes: absent, null, empty, pos, zero, neg, text.
+function nhFutFieldClass_(o,k){
+  if(!o||typeof o!=='object'||!Object.prototype.hasOwnProperty.call(o,k))return 'absent';
+  const v=o[k];if(v==null)return 'null';
+  const t=typeof v,s=String(v).trim();if(!s)return t.charAt(0)+':empty';
+  const n=nhNum_(v);if(n==null)return t.charAt(0)+':text'+Math.min(s.length,99);
+  return t.charAt(0)+':'+(n>0?'pos':n<0?'neg':'zero');
+}
+function nhFutNoPriceDiag_(code,o0,o1){
+  try{
+    const c=String(code||'').replace(/[^A-Z0-9]/g,'').slice(0,8),f={};
+    ['prpr','vrss','sign','sdpr','mrkt_basis','bsop_hour','last_tr_date','iem_cd'].forEach(k=>{f[k]=nhFutFieldClass_(o0,k)});
+    const sg=o0&&o0.sign!=null?String(o0.sign).trim():'';
+    f.signKnown=/^(0|1|2|3|4|5|6|7|8|9|\+|-|▼|▲|하락|하한|상승|상한|보합)$/.test(sg);
+    f.o1=o1&&typeof o1==='object'?'object':o1==null?'absent':'other';f.o1unas=nhFutFieldClass_(o1,'unas_prpr');
+    f.codeOk=!!o0&&String(o0.iem_cd||'').trim()===c;f.fields=o0&&typeof o0==='object'?Object.keys(o0).length:0;
+    CacheService.getScriptCache().put('nhq_nop_v1_'+c,JSON.stringify({at:new Date().toISOString(),code:c,f:f}),21600);
+  }catch(e){}
+}
+function nhFutDiag(){
+  const cache=CacheService.getScriptCache(),rows=[];
+  ['A01','A06'].forEach(p=>{const code=nhFutCode_(p),raw=cache.get('nhq_diag_v1_'+code),nop=cache.get('nhq_nop_v1_'+code);rows.push(code+' '+(raw||'none')+' noPrice='+(nop||'none'))});
+  Logger.log('NH_FUT_DIAG / '+rows.join(' | '));
 }
 
 // 대시보드 요청 처리: 로그인한 사용자만. items = [{k:'k3', t:'fut', c:'A01'}, ...]
