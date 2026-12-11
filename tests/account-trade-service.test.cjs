@@ -21,7 +21,7 @@ function fixture(t){
   },
   attestPages:async(scope,proof)=>{const ref=sha(proof);state.proofs.set(ref,sha({start:proof.start,end:proof.end,openingFlat:proof.openingFlat,fills:proof.fills}));return ref;},
   attestWindow:async(scope,w)=>state.proofs.get(w.proofRef)===sha({start:w.start,end:w.end,openingFlat:w.openingFlat,fills:w.fills}),
-  attestCorrection:async()=>state.correction,proveOpening:async()=>state.opening};
+  attestCorrection:async()=>{if(state.correctionHook)await state.correctionHook();return state.correction;},proveOpening:async()=>state.opening};
  const service=createAccountTradeService({storage,provider,now:()=>T+1000,
   resolveScope:async session=>session==='synthetic-session'?state.scope:null,
   authorize:async(scope,op)=>!state.denied.has(op),
@@ -114,4 +114,9 @@ test('existing holding strategy is linked to proven remaining fills without orde
 test('provider exception messages never leak through the service boundary',async t=>{
  const {service,state,count}=fixture(t);state.hook=()=>{throw Error('synthetic-secret-do-not-expose');};
  const r=await service.sync('synthetic-session');assert.equal(r.status,'unavailable');assert.doesNotMatch(JSON.stringify(r),/synthetic-secret/);assert.equal(await count(),0);
+});
+test('revoking correction permission during attestation prevents replacement',async t=>{
+ const {service,state}=fixture(t);await service.sync('synthetic-session');state.rows=[buy,{...sell,grossMinor:'280'}];
+ state.correctionHook=()=>state.denied.add('TRADE_HISTORY_CORRECT');
+ assert.equal((await service.sync('synthetic-session')).status,'unavailable');assert.equal((await service.report('synthetic-session')).status,'unavailable');
 });

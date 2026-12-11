@@ -29,7 +29,7 @@ function createAccountTradeService({storage,resolveScope,authorize,loadPolicy,pr
    authorize:async(owner,account,op)=>await scoped(owner,account,'TRADE_HISTORY_READ')&&(op!=='ingest'||await scoped(owner,account,'TRADE_HISTORY_STORE')),
    authorizeAnalysis:(owner,account)=>scoped(owner,account,'COACH_ANALYSIS_READ'),
    attestWindow:async(owner,account,window)=>await current()&&await provider.attestWindow(scope,window)===true&&await current(),
-   attestCorrection:async(owner,account,change)=>typeof provider.attestCorrection==='function'&&await allowed('TRADE_HISTORY_CORRECT')&&await provider.attestCorrection(scope,change)===true&&await current()
+   attestCorrection:async(owner,account,change)=>typeof provider.attestCorrection==='function'&&await allowed('TRADE_HISTORY_CORRECT')&&await provider.attestCorrection(scope,change)===true&&await allowed('TRADE_HISTORY_CORRECT')
   });
   return {scope,current,allowed,scoped,ledger};
  }
