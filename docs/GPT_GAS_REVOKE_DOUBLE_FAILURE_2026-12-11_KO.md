@@ -41,3 +41,10 @@
 - 운영 적용 금지 유지.
 
 파일 sha256: gas/Security.gs `e6cea231595be8c63198eb50544d5ea1ab834032a5966e26e978f140307c2934`, tests/staging/Security.test-gas-v14-phase2.gs `931d44a87b088e2f267d587188598a3ebee2ac7cf27fbcaaff283c6e9877016d`
+
+## 7. TEST GAS 적용 (2026-12-11, 사용자 승인)
+- v17 → v18, Security 1파일만 (089c4899… → 931d44a8…), 배포 진입점 불변, 다른 파일 불변. 백업은 작업공간에만(600).
+- 적용 도구: `tools/apply_revoke_epoch_test_gas.py` (운영 ID 거부, 기준 해시 불일치 시 중단).
+- 실측: 로그인 → sessionInfo 성공 → 로그아웃 성공 → 즉시 재사용 거부, 65초 후(중계 60초 재사용 경과) 거부.
+- 비밀번호 변경은 점검 계정 비밀번호를 바꾸게 되어 실측하지 않음(합성 시험으로 검증).
+- 복구: backup-before-v18 내용으로 Security 복원 후 새 버전 배포.
