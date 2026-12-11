@@ -1,4 +1,4 @@
-"""Apply the GPT-approved A01 contract-name fix (Nhplug only) to the isolated TEST GAS: v15 -> v16.
+"""Apply the GPT-approved A01 contract-name fix (Nhplug only) to the isolated TEST GAS (v15 -> v16 name fix, v16 -> v17 NH_NO_PRICE diagnostics).
 
 Approved 2026-12-11 on condition (brackets must pair). Only Nhplug changes. Before any write the
 live project must be exactly v15 (Security, StagingBridge, Nhplug hashes) and the new Nhplug must
@@ -24,7 +24,11 @@ PRODUCTION_DEPLOYMENT_ID = "AKfycbxySfUKUai418Ar7C8RI6gwBJpjSZXH4y8EX2JhJZG9nGz7
 V15 = {"Security": "089c4899763fbd382b3c17495ebb6796c13a50a066db1e47eacde186075d2e2c",
        "StagingBridge": "f7a561e3ae80a3625f1a1bdfc91905138bcbc2a49793cc31945b066dfc9408bf",
        "Nhplug": "9a36c7a789b373568b08dd9c3d2702186ce364ef34d387da682eeab9ffff35e6"}
-APPROVED_NHPLUG = "1f6cabc99c4a92ca57b982099230952282214a9de497148cd56cdd8b3bce21d9"
+# Approved Nhplug steps on TEST GAS: deployed version -> (live Nhplug sha256, approved new Nhplug sha256).
+STEPS = {15: ("9a36c7a789b373568b08dd9c3d2702186ce364ef34d387da682eeab9ffff35e6",
+              "1f6cabc99c4a92ca57b982099230952282214a9de497148cd56cdd8b3bce21d9"),
+         16: ("1f6cabc99c4a92ca57b982099230952282214a9de497148cd56cdd8b3bce21d9",
+              "6efeda45f31898eff2dc369fd9bf6ff0a51679d92a6ed879249e61e273557a67")}
 
 
 class Stop(Exception):
@@ -57,6 +61,7 @@ def main():
     ap.add_argument("--commit", required=True)
     ap.add_argument("--backup", type=Path, required=True)
     ap.add_argument("--description", required=True)
+    ap.add_argument("--from-version", type=int, required=True, choices=sorted(STEPS))
     ap.add_argument("--apply", action="store_true")
     a = ap.parse_args()
     try:
@@ -64,6 +69,8 @@ def main():
             raise Stop("PRODUCTION_REFUSED")
         wanted = subprocess.run(["git", "show", f"{a.commit}:gas/Nhplug.gs"], cwd=ROOT, check=True,
                                 capture_output=True, text=True).stdout
+        live_nh, APPROVED_NHPLUG = STEPS[a.from_version]
+        expect = dict(V15, Nhplug=live_nh)
         if sha(wanted) != APPROVED_NHPLUG:
             raise Stop("APPROVED_HASH_MISMATCH_Nhplug")
         content = call("GET", a.script_id + "/content")
@@ -71,17 +78,17 @@ def main():
         by = {f["name"]: f for f in files}
         if "StagingBridge" not in by:
             raise Stop("NOT_A_STAGING_PROJECT")
-        for n, h in V15.items():
+        for n, h in expect.items():
             if n not in by or by[n].get("type") != "SERVER_JS":
                 raise Stop("TARGET_FILE_MISSING_" + n)
             if sha(by[n].get("source", "")) != h:
-                raise Stop("LIVE_NOT_V15_" + n)
+                raise Stop("LIVE_NOT_EXPECTED_" + n)
         dep = call("GET", a.script_id + "/deployments/" + a.deployment_id)
         if not any(e.get("entryPointType") == "WEB_APP" for e in dep.get("entryPoints", [])):
             raise Stop("NOT_A_WEB_APP_DEPLOYMENT")
         current = dep.get("deploymentConfig", {}).get("versionNumber")
-        if current != 15:
-            raise Stop("DEPLOYMENT_NOT_V15")
+        if current != a.from_version:
+            raise Stop("DEPLOYMENT_NOT_V%d" % a.from_version)
         before = {f["name"]: sha(f.get("source", "")) for f in files}
         summary = {"commit": a.commit, "Nhplug": {"before": before["Nhplug"][:12], "approved": APPROVED_NHPLUG[:12]},
                    "deployment": a.deployment_id[:12] + "…", "currentVersion": current}
