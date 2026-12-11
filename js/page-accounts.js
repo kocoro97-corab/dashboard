@@ -228,6 +228,7 @@
         if(window.ExternalAccountUI)ExternalAccountUI.mount();
         initBrokerSelector();const nh=document.getElementById('nhAccountSection'),ext=document.getElementById('externalAssetSection');nh.hidden=tab!=='nh';ext.hidden=tab!=='ocr';document.getElementById('nhAccountCards').hidden=true;document.getElementById('externalSummaryCards').hidden=true;
         const report=view.querySelector('.account-report'),developmentNote=getDevelopmentNote(ctx);
+        const testButton=view.querySelector('#loadAccountTestData');if(testButton){testButton.disabled=window.MYINVEST_TRANSPORT_CONFIG?.externalTestStore!==true;testButton.hidden=window.MYINVEST_TRANSPORT_CONFIG?.externalTestStore!==true}
         if(tab==='trades'){
           lastReport=null;priorSpecial=null;
           if(!tradeView&&window.MYInvestAccountTradeHistoryV1)tradeView=window.MYInvestAccountTradeHistoryV1.create({host:report,context:ctx});
@@ -257,7 +258,6 @@
             lastReport=key;
           }
         }
-        const testButton=view.querySelector('#loadAccountTestData');if(testButton){testButton.disabled=window.MYINVEST_TRANSPORT_CONFIG?.externalTestStore!==true;testButton.hidden=window.MYINVEST_TRANSPORT_CONFIG?.externalTestStore!==true}
       }
     });
     return {...page,resume(ctx){if(tab==='ocr')renderExternalAssets();else ctx.emit();return ctx.resumeAccount()},setRoute(next){route=next},mount(container,ctx){page.mount(container,ctx);if(tab==='ocr')renderExternalAssets();applyExternalAutoRefresh()},unmount(){if(tradeView){tradeView.destroy();tradeView=null;}stopExternalAutoRefresh();if(window.ExternalAccountUI)ExternalAccountUI.closeImport();page.unmount()}};
