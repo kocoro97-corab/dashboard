@@ -23,3 +23,7 @@ asyncio.run(main())
 # Keep article-filter recovery in the existing synthetic news CI entry point.
 from browser_news_feed_controls import main as news_controls_main
 asyncio.run(news_controls_main())
+
+# Keep private original visualization regression in the existing synthetic CI entry.
+from browser_private_briefing_visual import main as private_visual_main
+private_visual_main()

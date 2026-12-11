@@ -123,7 +123,8 @@ function markdown(d,host,text){
 }
 function svgAttributes(el,attrs){
  const numeric={x:'x',y:'y',x1:'x1',x2:'x2',y1:'y1',y2:'y2',width:'width',height:'height',rx:'rx',ry:'ry',cx:'cx',cy:'cy',r:'r',fontsize:'font-size',strokewidth:'stroke-width'};
- for(const [key,value] of Object.entries(attrs||{})){
+ for(const [rawKey,value] of Object.entries(attrs||{})){
+  const key=({'font-size':'fontsize','stroke-width':'strokewidth','text-anchor':'textanchor','font-weight':'fontweight'})[rawKey]??rawKey;
   if(numeric[key]&&/^-?\d+(?:\.\d+)?$/.test(value)&&Math.abs(Number(value))<=100000)el.setAttribute(numeric[key],value);
   else if(key==='viewbox'&&/^[-\d. ,]+$/.test(value)&&value.trim().split(/[ ,]+/).length===4&&value.trim().split(/[ ,]+/).every(v=>Number.isFinite(Number(v))&&Math.abs(Number(v))<=100000))el.setAttribute('viewBox',value);
   else if(['fill','stroke'].includes(key)&&/^(?:#[\da-f]{3,8}|none|currentColor|white|black|red|blue|green|orange|gray|grey|transparent)$/i.test(value))el.setAttribute(key,value);
@@ -151,14 +152,22 @@ function parseChart(token){
  if(!Array.isArray(c.series)||c.series.length<1||c.series.length>4)return null;
  if(type==='pie'&&(c.series.length!==1||!axisKey(c.nameKey)||!axisKey(c.valueKey)||c.series[0]?.dataKey!==c.valueKey))return null;
  const xkey=type==='pie'?c.nameKey:c.xKey;if(!axisKey(xkey))return null;
- const series=[];
+ const series=[],legacySuffixes=[];
  for(const e of c.series){
-  if(!keys(e,['dataKey','label','valueFormat','valuePrefix'])||!axisKey(e.dataKey)||e.dataKey===xkey||series.some(v=>v.key===e.dataKey)||
+  if(!keys(e,['dataKey','label','valueFormat','valuePrefix','valueSuffix'])||!axisKey(e.dataKey)||e.dataKey===xkey||series.some(v=>v.key===e.dataKey)||
      (own(e,'label')&&!label(e.label))||(own(e,'valuePrefix')&&(!label(e.valuePrefix)||e.valuePrefix.length>12))||
      (own(e,'valueFormat')&&!['integer','decimal','compact','percent','number','currency'].includes(e.valueFormat)))return null;
+  if(own(e,'valueSuffix')&&(!label(e.valueSuffix)||e.valueSuffix.length>12))return null;
+  legacySuffixes.push(e.valueSuffix??null);
   series.push({key:e.dataKey,label:e.label??e.dataKey,prefix:e.valuePrefix??''});
  }
  for(const k of ['xAxisLabel','axisLabel','valueSuffix'])if(own(c,k)&&!label(c[k]))return null;
+ // Historical reports placed the shared unit inside series. Normalize only
+ // an unambiguous identical unit; never combine axes with different units.
+ const legacy=legacySuffixes.filter(v=>v!==null);
+ if(legacy.length&&(legacy.some(v=>v!==legacy[0])||
+     (own(c,'valueSuffix')?c.valueSuffix!==legacy[0]:legacy.length!==series.length)))return null;
+ const suffix=c.valueSuffix??legacy[0]??'';
  if(own(c,'xAxisScale')&&(c.xAxisScale!=='linear'||type!=='line'))return null;
  if(own(c,'layout')&&(c.layout!=='vertical'||type!=='bar'))return null;
  if(type==='pie'&&(own(c,'yAxisMin')||own(c,'yAxisMax')))return null;
@@ -174,7 +183,7 @@ function parseChart(token){
     (own(c,'yAxisMin')&&own(c,'yAxisMax')&&c.yAxisMax<=c.yAxisMin))return null;
  // A bar chart must have a zero baseline; refuse deceptive bounds.
  if(type==='bar'&&((c.yAxisMin??0)>0||(c.yAxisMax??0)<0))return null;
- return {type,series,rows,xkey,xLabel:c.xAxisLabel??xkey,yLabel:c.axisLabel??'',suffix:c.valueSuffix??'',min:c.yAxisMin,max:c.yAxisMax,linear:c.xAxisScale==='linear'||type==='scatter',horizontal:c.layout==='vertical'};
+ return {type,series,rows,xkey,xLabel:c.xAxisLabel??xkey,yLabel:c.axisLabel??'',suffix,min:c.yAxisMin,max:c.yAxisMax,linear:c.xAxisScale==='linear'||type==='scatter',horizontal:c.layout==='vertical'};
 }
 const palette=['#60a5fa','#fbbf24','#34d399','#f472b6','#a78bfa','#fb923c','#22d3ee','#e879f9'];
 function visualNote(d,parent){const n=d.createElement('p');n.className='mipr-visual-note';n.textContent='일부 시각화 형식은 안전하게 재현할 수 없습니다. 아래 원문 보기에서 확인하세요.';parent.append(n)}
@@ -221,6 +230,12 @@ function renderChart(d,c){
      n=add('rect',c.horizontal?{x:Math.min(z,y),y:x+offset-w/2,width:Math.abs(z-y),height:w,fill:color}:{x:x+offset-w/2,y:Math.min(z,y),width:w,height:Math.abs(z-y),fill:color});
     }else{if(c.type==='line'&&prev)add('line',{x1:prev.x,y1:prev.y,x2:x,y2:y,stroke:color,'stroke-width':2,fill:'none'});n=add('circle',{cx:x,cy:y,r:3.2,fill:color});prev={x,y};}
     tip(n,r,j);
+    // Small comparison charts should show exact values without hover on phones.
+    if(c.type==='bar'&&c.rows.length*c.series.length<=6){
+     const w=Math.max(.6,group*.75/c.series.length),offset=(j-(c.series.length-1)/2)*w;
+     if(c.horizontal){const end=v>=0?Math.min(right-2,y+5):Math.max(left+2,y-5);add('text',{x:end,y:x+offset+4,'text-anchor':v>=0?(y+48>right?'end':'start'):(y-48<left?'start':'end'),'font-size':12},fmt(v,j));}
+     else{const labelY=v>=0?Math.max(top+12,y-6):Math.min(bottom-4,y+14);add('text',{x:x+offset,y:labelY,'text-anchor':'middle','font-size':12},fmt(v,j));}
+    }
    });
   }
  }
