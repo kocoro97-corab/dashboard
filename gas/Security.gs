@@ -112,7 +112,7 @@ function securityRevokeSessions_(tokens,known) {
     if(typeof t!=='string'||!/^[a-f0-9]{64}$/i.test(t))return false;
     if(known)return true;
     const raw=props.getProperty('S_'+t);if(raw===null)return false;
-    try{owners[t]=JSON.parse(raw).u}catch(e){}
+    try{const r=JSON.parse(raw);owners[t]={u:r.u,c:Number(r.c)}}catch(e){}
     return true});
   if(!tokens.length)return;
   const unmarked=[],lost=[];
@@ -126,9 +126,20 @@ function securityRevokeSessions_(tokens,known) {
   securitySessionsChanged_();
   // known: the caller (password change) already wrote the owner's column F before revoking.
   if(lost.length&&!known){
-    const at=Date.now(),users={};
-    lost.forEach(function(t){if(typeof owners[t]!=='string')throw new Error('REVOKE_UNCONFIRMED');users[owners[t]]=true});
-    Object.keys(users).forEach(function(u){const found=securityFindUser_(u,true);if(found)securitySetNotBefore_(found,at)});
+    // Rare path only. The lock serialises every column F writer (password change holds the same
+    // lock), so the cut-off never moves backwards. The cut-off is at least the revoked session's own
+    // creation time, so clock skew between GAS servers cannot leave the revoked session valid.
+    const cuts={};
+    lost.forEach(function(t){const o=owners[t];if(!o||typeof o.u!=='string')throw new Error('REVOKE_UNCONFIRMED');cuts[o.u]=Math.max(cuts[o.u]||0,Number.isFinite(o.c)?o.c:0)});
+    securityWithLock_(function(){
+      const at=Date.now();
+      Object.keys(cuts).forEach(function(u){cuts[u]=Math.max(at,cuts[u]);const found=securityFindUser_(u,true);if(found)securitySetNotBefore_(found,cuts[u])});
+      // Remove every session the cut-off invalidates now, then retry the markers in the space
+      // that frees, so a later rollback to marker-only code still refuses these tokens.
+      const all=props.getProperties();
+      Object.keys(all).forEach(function(k){if(!k.startsWith('S_'))return;try{const r=JSON.parse(all[k]);if(Object.prototype.hasOwnProperty.call(cuts,r.u)&&!(r.c>cuts[r.u]))props.deleteProperty(k)}catch(e){}});
+      lost.forEach(function(t){try{props.setProperty('X_'+t,String(Date.now()))}catch(e){}});
+    });
   }
   if(securityRevokePrune_(props,SECURITY_REVOKE_MARK_MS)>SECURITY_REVOKE_MARK_SOFT_MAX)securityRevokePrune_(props,SECURITY_REVOKE_MARK_MIN_MS);
 }
@@ -231,11 +242,12 @@ function securityChangePassword_(token,current,password) {
   const hash=securityNewPassword_(password);
   return securityWithLock_(function(){
     if(String(found.sheet.getRange(found.index,2).getValue())!==String(found.row[1]))throw new Error('계정 정보가 변경됐습니다. 다시 로그인하세요.');
+    const props=PropertiesService.getScriptProperties(),all=props.getProperties(),mine=[];let newest=0;
+    Object.keys(all).filter(function(k){return k.startsWith('S_')}).forEach(function(k){try{const r=JSON.parse(all[k]);if(r.u===session.u){mine.push(k.slice(2));if(Number(r.c)>newest)newest=Number(r.c)}}catch(e){}});
     // Column F before the hash: if it cannot be written, nothing changes and the caller sees an error.
-    const cut=Date.now();securitySetNotBefore_(found,cut);
+    // At least the newest old session's creation time, whatever clock the server that made it had.
+    const cut=Math.max(Date.now(),newest);securitySetNotBefore_(found,cut);
     found.sheet.getRange(found.index,2).setValue(hash);securityUsersChanged_();
-    const props=PropertiesService.getScriptProperties(),all=props.getProperties(),mine=[];
-    Object.keys(all).filter(function(k){return k.startsWith('S_')}).forEach(function(k){try{if(JSON.parse(all[k]).u===session.u)mine.push(k.slice(2))}catch(e){}});
     securityRevokeSessions_(mine,true);
     // Caller receives a fresh token; every old session is revoked.
     const next=(Utilities.getUuid()+Utilities.getUuid()).replace(/-/g,'');

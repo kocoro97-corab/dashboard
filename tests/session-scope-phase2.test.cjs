@@ -11,6 +11,7 @@ const PINNED={
   'base-c4f3196-Security.gs.txt':{sha256:'47f37bb55263e3b1554047290b0c58e1c49969aace79f607ad5e5cfb20cc8dd1',blob:'ae069753acc149d6d8d661c65cd9468894c78fbd'},
   'base-c4f3196-StagingBridge.gs.txt':{sha256:'1cb242342f0b4c616e6052a9b241df87386c093ef3789e0cca2d1b9dfd7cd01e',blob:'33d423f6b2293f01f239ba68044bf7940dd84f3c'},
   'test-gas-v14-Security.gs.txt':{sha256:'a9ab5c96d66b702aa6a2a39dd933cd9d30f68871bee3d8392eef7274033931f9'},
+  'test-gas-v17-Security.gs.txt':{sha256:'089c4899763fbd382b3c17495ebb6796c13a50a066db1e47eacde186075d2e2c'},
 };
 const SCRIPT='synthetic-staging-script-id-0123456789abcdef',SHEET='synthetic-staging-sheet-id';
 const read=path=>fs.readFileSync(path,'utf8');
@@ -19,6 +20,7 @@ const SOURCES={
   repo:{security:'gas/Security.gs',bridge:'tests/staging/StagingBridge.gs'},
   v14:{security:FIX+'test-gas-v14-Security.gs.txt',bridge:FIX+'base-c4f3196-StagingBridge.gs.txt'},
   testgas:{security:'tests/staging/Security.test-gas-v14-phase2.gs',bridge:'tests/staging/StagingBridge.gs'},
+  v17:{security:FIX+'test-gas-v17-Security.gs.txt',bridge:'tests/staging/StagingBridge.gs'},
 };
 const hex=b=>[...b].map(x=>('0'+(x&255).toString(16)).slice(-2)).join('');
 const TOKEN=n=>crypto.createHash('sha256').update('t'+n).digest('hex');
@@ -494,9 +496,9 @@ for(const variant of ['repo','testgas']){
     assert.ok(col(e,'viewer')>=cut,'column F never moves backwards');
     for(const t of [a,b,fresh])assert.equal(e.post({action:'externalHoldings',token:t}).success,false);
   });
-  test(variant+': locks unchanged on the fallback: logout none, password change one, never nested',()=>{
+  test(variant+': locks: fallback logout takes exactly one, password change one, never nested',()=>{
     const e=env(variant);vm.runInContext(PW_STUB,e.ctx);e.hooks.failSetX=true;const t=e.mint('viewer'),p=e.mint('owner');
-    e.lock.wait=0;e.post({action:'logout',token:t});assert.equal(e.lock.wait,0);
+    e.lock.wait=0;e.lock.maxHeld=0;e.post({action:'logout',token:t});assert.equal(e.lock.wait,1);assert.equal(e.lock.maxHeld,1);assert.equal(e.lock.held,0);
     e.lock.maxHeld=0;assert.equal(e.post({action:'changePassword',token:p,currentPass:'current-password-1',newPass:'new-password-123'}).success,true);
     assert.equal(e.lock.maxHeld,1);assert.equal(e.lock.held,0);
   });
@@ -515,4 +517,55 @@ test('rollback to v14 ignores column F; candidate sessions created after a cut-o
   const shared={props:e.props,rows:e.rows},old=env('v14',shared),s=old.mint('viewer',{c:Date.now()+5,t:Date.now()+5});
   assert.equal(old.post({action:'externalHoldings',token:s}).success,true,'v14 reads only columns A-E');
   const back=env('testgas',shared);assert.equal(back.post({action:'externalHoldings',token:s}).success,true,'created after the cut-off');
+});
+
+// ---- v19 candidate: column F concurrency, clock skew, rollback (2026-12-11 GPT follow-up) ----
+for(const variant of ['repo','testgas']){
+  test(variant+': every column F write happens under the script lock and never moves it backwards',()=>{
+    const e=env(variant);vm.runInContext(PW_STUB,e.ctx);e.hooks.failSetX=true;const held=[];
+    e.hooks.onOp=(kind,c)=>{if(kind==='sheet'&&c===6)held.push(e.lock.held)};
+    const a=e.mint('viewer');e.post({action:'logout',token:a});
+    const p=e.mint('viewer',{c:Date.now()+5,t:Date.now()+5});e.post({action:'changePassword',token:p,currentPass:'current-password-1',newPass:'new-password-123'});
+    e.hooks.onOp=null;assert.ok(held.length>=2&&held.every(h=>h===1),JSON.stringify(held));
+    // A slower writer arriving with an older time (stale clock) cannot lower the cut-off.
+    const far=Date.now()+60000;e.rows[2][5]=far;const b=e.mint('viewer',{c:far+1,t:Date.now()});e.post({action:'logout',token:b});
+    assert.ok(e.rows[2][5]>=far+1,'cut-off kept and raised to the revoked session');
+  });
+  test(variant+': clock skew: a session stamped ahead by another server is still revoked',()=>{
+    const e=env(variant);e.hooks.failSetX=true;const ahead=Date.now()+4000;
+    const t=e.mint('viewer',{c:ahead,t:Date.now()}),rec=e.props.get('S_'+t);
+    assert.equal(e.post({action:'logout',token:t}).success,true);e.props.set('S_'+t,rec);
+    assert.ok(col(e,'viewer')>=ahead);assert.equal(e.post({action:'externalHoldings',token:t}).success,false);
+    const f=env(variant);vm.runInContext(PW_STUB,f.ctx);f.hooks.failSetX=true;
+    const old=f.mint('viewer',{c:ahead,t:Date.now()}),orec=f.props.get('S_'+old),ch=f.mint('viewer');
+    const r=f.post({action:'changePassword',token:ch,currentPass:'current-password-1',newPass:'new-password-123'});assert.equal(r.success,true);
+    f.props.set('S_'+old,orec);assert.equal(f.post({action:'externalHoldings',token:old}).success,false,'skewed old session refused');
+    assert.equal(f.post({action:'externalHoldings',token:r.token}).success,true,'new token issued after the cut-off');
+  });
+  test(variant+': fallback purges the user\'s invalid sessions and retries markers in the freed space',()=>{
+    const e=env(variant),t=e.mint('viewer'),s2=e.mint('viewer'),o=e.mint('owner');
+    let failing=true;e.hooks.failX=k=>failing&&k==='X_'+t;
+    e.hooks.onOp=(kind)=>{if(kind==='sheet')failing=false};   // storage recovers once the purge starts
+    assert.equal(e.post({action:'logout',token:t}).success,true);e.hooks.onOp=null;
+    assert.equal(e.props.has('S_'+s2),false,'sibling session removed at once');assert.equal(e.props.has('S_'+o),true);
+    assert.equal(e.props.has('X_'+t),true,'marker stored after the purge');
+  });
+}
+test('rollback after v19 revocations: which versions still refuse a revoked token',()=>{
+  // Scenario A: markers stored (normal, or retried after the purge) -> v17 and v14 refuse; the
+  // late-touch race is closed on v17 (marker) but open on v14 (no markers, the pre-phase-2 race).
+  // Scenario B: every marker write failed and a late touch wrote the session back -> only code
+  // with the column F check refuses it. Rollback below v19 must not be used in that state.
+  const results={};
+  for(const scenario of ['A','B']){
+    const e=env('testgas'),t=e.mint('viewer'),rec=e.props.get('S_'+t);
+    if(scenario==='B')e.hooks.failSetX=true;
+    e.post({action:'logout',token:t});e.hooks.failSetX=false;e.props.set('S_'+t,rec);   // late touch
+    for(const rev of ['v17','v14','testgas']){
+      const shared={props:new Map(e.props),rows:e.rows.map(r=>r.slice())};
+      results[scenario+':'+rev]=env(rev,shared).post({action:'externalHoldings',token:t}).success;
+    }
+  }
+  console.log('ROLLBACK_MATRIX '+JSON.stringify(results));
+  assert.deepEqual(results,{'A:v17':false,'A:v14':true,'A:testgas':false,'B:v17':true,'B:v14':true,'B:testgas':false});
 });
