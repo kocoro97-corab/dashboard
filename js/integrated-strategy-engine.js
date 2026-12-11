@@ -6,13 +6,13 @@
  * Every observation is evidence-gated. A risk veto takes precedence over
  * positive setup observations. "Candidate" never means a buy order.
  */
-const SYMBOL=/^(?:[0-9]{6}|[A-Z][A-Z0-9.=-]{0,14})$/;
+const SYMBOL=/^(?:[0-9][0-9A-Z]{5}|[A-Z][A-Z0-9.=-]{0,14})$/;
 const safeNumber=v=>typeof v==='number'&&Number.isFinite(v);
 const positive=v=>safeNumber(v)&&v>0;
 const validDay=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s+'T00:00:00Z'))&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s;
 const dayDiff=(a,b)=>(Date.parse(a+'T00:00:00Z')-Date.parse(b+'T00:00:00Z'))/86400000;
 const round=n=>safeNumber(n)?Math.round(n*10000)/10000:null;
-function region(symbol){return /^\d{6}$/.test(symbol)?'KR':'US'}
+function region(symbol){return /^[0-9][0-9A-Z]{5}$/.test(symbol)?'KR':'US'}
 function validateStock(stock,mode){
  if(!stock||typeof stock!=='object'||stock.status!=='descriptive'||!SYMBOL.test(stock.symbol||'')||!['KR','US'].includes(stock.market)||
   stock.market!==region(stock.symbol)||stock.mode!==mode||!validDay(stock.asOf)||stock.evidence?.symbol!==stock.symbol||

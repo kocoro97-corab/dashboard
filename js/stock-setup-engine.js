@@ -4,7 +4,7 @@
  * Independent read-only engine. No prices/orders/accounts/API calls.
  * A setup is an OBSERVED technical condition, NOT an entry signal.
  */
-const SYMBOL=/^(?:[0-9]{6}|[A-Z][A-Z0-9.=-]{0,14})$/;
+const SYMBOL=/^(?:[0-9][0-9A-Z]{5}|[A-Z][A-Z0-9.=-]{0,14})$/;
 const DATE=/^\d{4}-\d{2}-\d{2}$/;
 const finite=x=>typeof x==='number'&&Number.isFinite(x);
 const positive=x=>finite(x)&&x>0;
@@ -124,7 +124,7 @@ function sectorSummary(sector,market){
 function assess({symbol,market,currency,bars,benchmark=null,mode='swing',source,verified=false,regime=null,sector=null,nowDay=null}={}){
  if(!['KR','US'].includes(market)||!SYMBOL.test(symbol||'')||!['day','swing'].includes(mode)||currency!==(market==='KR'?'KRW':'USD')||
  !verified||typeof source!=='string'||!source.trim())return {status:'unavailable',reason:'시장·종목·통화·출처 신원 검증 실패'};
- if(market==='KR'&&!/^\d{6}$/.test(symbol)||market==='US'&&/^\d{6}$/.test(symbol))
+ if(market==='KR'&&!/^[0-9][0-9A-Z]{5}$/.test(symbol)||market==='US'&&/^[0-9][0-9A-Z]{5}$/.test(symbol))
   return {status:'unavailable',reason:'시장·종목 코드 불일치'};
  const checked=normalizeBars(bars);
  if(checked.status!=='ready')return {status:'unavailable',reason:checked.reason};
