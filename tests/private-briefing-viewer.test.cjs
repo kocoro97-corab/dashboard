@@ -51,3 +51,18 @@ test('chart count and total cells are bounded, plain reports remain plain',()=>{
  const t=viewer.parse(chartMarkup(line).repeat(13));assert.equal(t.children.filter(n=>n.tag==='chart').length,12);assert.equal(t.children.at(-1).tag,'visual-unavailable');
  const plain=viewer.parse('# 원문\n| 지수 | 값 |\n|---|---|\n|A|1|');assert.equal(plain.children.length,1);assert.equal(typeof plain.children[0],'string');
 });
+
+test('legacy identical series units are normalized only for presentation',()=>{
+ const base={chartType:'bar',xKey:'index',series:[{dataKey:'change',label:'등락률',valueSuffix:'%'}],data:[{index:'A',change:-2.9},{index:'B',change:1.71}]};
+ const source=chartMarkup(base),before=Buffer.from(source);
+ const c=viewer.parse(source).children[0].chart;
+ assert.equal(c.suffix,'%');assert.deepEqual(c.rows,[{x:'A',values:[-2.9]},{x:'B',values:[1.71]}]);assert.deepEqual(Buffer.from(source),before);
+ assert.equal(viewer.parseChart(chartMarkup({...base,valueSuffix:'%'})).suffix,'%');
+ assert.equal(viewer.parseChart(chartMarkup({...base,valueSuffix:'원'})),null);
+ const dual={...base,series:[...base.series,{dataKey:'other',valueSuffix:'%'}],data:[{index:'A',change:1,other:2}]};
+ assert.equal(viewer.parseChart(chartMarkup(dual)).suffix,'%');
+ for(const other of [{dataKey:'other',valueSuffix:'원'},{dataKey:'other'},{dataKey:'other',valueSuffix:'<script>'}]){
+  assert.equal(viewer.parseChart(chartMarkup({...dual,series:[base.series[0],other]})),null);
+ }
+ assert.equal(viewer.parseChart(chartMarkup({...base,series:[{...base.series[0],valueSuffix:'x'.repeat(13)}]})),null);
+});
