@@ -74,16 +74,74 @@ function securityFindUser_(user,fresh) {
 // write back, so a logout for an unknown token stores nothing and does no pruning.
 // A marker only has to outlive requests already in flight (GAS caps one execution at 6 minutes),
 // so it is kept for SECURITY_REVOKE_MARK_MS (1 hour) and pruned on the next revoke.
+// Hardening (2026-12-11): a marker write can fail when script-property storage is full. The
+// session is then still deleted, early-expired markers are pruned, and the marker is written and
+// the session deleted once more. With delete -> mark -> delete, a touch written before the second
+// delete is removed by it and a touch written after the mark sees the marker, so a revoked session
+// cannot return. Only if the retry also fails does the old (pre-marker) race window remain, and the
+// session is still deleted. Under pressure, or past SECURITY_REVOKE_MARK_SOFT_MAX markers, markers
+// older than SECURITY_REVOKE_MARK_MIN_MS are pruned: still above the 6-minute execution cap.
+// No lock is taken here (callers may already hold the script lock; normal requests take none).
+// Double failure (2026-12-11): if the retried marker write fails too, the revoke falls back to the
+// owner's Users row: column F holds a cut-off (ms): sessions created at or before it are invalid. Every
+// session check already reads that row fresh, so the fallback costs the normal path nothing and a
+// session written back by a late touch is refused by the next request that reads the row. The
+// fallback is fail-closed: it ends every session of that user, not only the revoked one. If even
+// that write fails the revoke throws, so the caller reports failure instead of claiming success.
+// Password change always writes column F first (inside its lock), so its revocation never depends
+// on marker storage at all.
+const SECURITY_NOT_BEFORE_COL = 6;
+function securityNotBefore_(row){const n=Number(row&&row[SECURITY_NOT_BEFORE_COL-1]);return Number.isFinite(n)&&n>0?n:0}
+function securitySetNotBefore_(found,at){
+  const cell=found.sheet.getRange(found.index,SECURITY_NOT_BEFORE_COL),prev=Number(cell.getValue())||0;
+  if(!(prev>=at))cell.setValue(at);
+  securityUsersChanged_();
+}
 const SECURITY_REVOKE_MARK_MS = 60 * 60 * 1000;
+const SECURITY_REVOKE_MARK_MIN_MS = 10 * 60 * 1000;
+const SECURITY_REVOKE_MARK_SOFT_MAX = 2000;
+function securityRevokePrune_(props,ageMs) {
+  try{const all=props.getProperties(),limit=Date.now()-ageMs;let kept=0;
+    Object.keys(all).forEach(function(k){if(!k.startsWith('X_'))return;if(Number(all[k])>limit)kept++;else props.deleteProperty(k)});
+    return kept}catch(e){return -1}
+}
 function securityRevokeSessions_(tokens,known) {
   const props=PropertiesService.getScriptProperties(),now=String(Date.now());
-  tokens=tokens.filter(function(t){return typeof t==='string'&&/^[a-f0-9]{64}$/i.test(t)&&(known||props.getProperty('S_'+t)!==null)});
+  const owners={};
+  tokens=tokens.filter(function(t){
+    if(typeof t!=='string'||!/^[a-f0-9]{64}$/i.test(t))return false;
+    if(known)return true;
+    const raw=props.getProperty('S_'+t);if(raw===null)return false;
+    try{const r=JSON.parse(raw);owners[t]={u:r.u,c:Number(r.c)}}catch(e){}
+    return true});
   if(!tokens.length)return;
-  tokens.forEach(function(t){props.setProperty('X_'+t,now)});
+  const unmarked=[],lost=[];
+  tokens.forEach(function(t){try{props.setProperty('X_'+t,now)}catch(e){unmarked.push(t)}});
   tokens.forEach(function(t){props.deleteProperty('S_'+t)});
+  if(unmarked.length){
+    securityRevokePrune_(props,SECURITY_REVOKE_MARK_MIN_MS);
+    unmarked.forEach(function(t){try{props.setProperty('X_'+t,String(Date.now()))}catch(e){lost.push(t)}});
+    unmarked.forEach(function(t){props.deleteProperty('S_'+t)});
+  }
   securitySessionsChanged_();
-  try{const all=props.getProperties(),limit=Date.now()-SECURITY_REVOKE_MARK_MS;
-    Object.keys(all).forEach(function(k){if(k.startsWith('X_')&&!(Number(all[k])>limit))props.deleteProperty(k)})}catch(e){}
+  // known: the caller (password change) already wrote the owner's column F before revoking.
+  if(lost.length&&!known){
+    // Rare path only. The lock serialises every column F writer (password change holds the same
+    // lock), so the cut-off never moves backwards. The cut-off is at least the revoked session's own
+    // creation time, so clock skew between GAS servers cannot leave the revoked session valid.
+    const cuts={};
+    lost.forEach(function(t){const o=owners[t];if(!o||typeof o.u!=='string')throw new Error('REVOKE_UNCONFIRMED');cuts[o.u]=Math.max(cuts[o.u]||0,Number.isFinite(o.c)?o.c:0)});
+    securityWithLock_(function(){
+      const at=Date.now();
+      Object.keys(cuts).forEach(function(u){cuts[u]=Math.max(at,cuts[u]);const found=securityFindUser_(u,true);if(found)securitySetNotBefore_(found,cuts[u])});
+      // Remove every session the cut-off invalidates now, then retry the markers in the space
+      // that frees, so a later rollback to marker-only code still refuses these tokens.
+      const all=props.getProperties();
+      Object.keys(all).forEach(function(k){if(!k.startsWith('S_'))return;try{const r=JSON.parse(all[k]);if(Object.prototype.hasOwnProperty.call(cuts,r.u)&&!(r.c>cuts[r.u]))props.deleteProperty(k)}catch(e){}});
+      lost.forEach(function(t){try{props.setProperty('X_'+t,String(Date.now()))}catch(e){}});
+    });
+  }
+  if(securityRevokePrune_(props,SECURITY_REVOKE_MARK_MS)>SECURITY_REVOKE_MARK_SOFT_MAX)securityRevokePrune_(props,SECURITY_REVOKE_MARK_MIN_MS);
 }
 function securityWithLock_(fn) {
   const lock=LockService.getScriptLock();lock.waitLock(20000);
@@ -111,17 +169,27 @@ function securityLogin_(user,password) {
   // Count attempts before password hashing so parallel requests cannot bypass the limit.
   if(securityLimited_(rate,8,900,true))return jsonResponse({success:false,message:'로그인 시도가 많습니다. 15분 후 다시 시도하세요.'});
   if(securityBlockedBootstrap_(user,password))return jsonResponse({success:false,message:'초기 관리자 비밀번호는 사용할 수 없습니다. 소유자가 Users 시트에서 12자 이상 새 비밀번호를 설정한 후 로그인하세요.'});
-  const found=securityFindUser_(user,true);
+  const started=Date.now(),found=securityFindUser_(user,true);
   if(!found||!securityVerifyPassword_(password,found.row[1])||String(found.row[2])!=='approved')return jsonResponse({success:false,message:'로그인 정보 또는 계정 승인 상태를 확인하세요.'});
+  let expected=String(found.row[1]);
   if(!String(found.row[1]).startsWith('pbkdf2-sha256$')){
     const hashed=securityNewPassword_(password);
     securityWithLock_(function(){
       if(String(found.sheet.getRange(found.index,2).getValue())!==String(found.row[1]))throw new Error('계정 정보가 변경됐습니다. 다시 로그인하세요.');
       found.sheet.getRange(found.index,2).setValue(hashed);securityUsersChanged_();
     });
+    expected=hashed;
   }
   CacheService.getScriptCache().remove(rate);
   const reset=password.length<12,token=securityCreateSession_(user,reset);
+  // Verification takes seconds. A password change (or approval removal) that landed meanwhile must
+  // not leave a session issued for the old password: re-read the row after the session exists.
+  // A change that reads sessions after this point revokes this one itself (see change password).
+  const after=securityFindUser_(user,true);
+  if(!after||String(after.row[1])!==expected||String(after.row[2])!=='approved'||securityNotBefore_(after.row)>=started){
+    PropertiesService.getScriptProperties().deleteProperty('S_'+token);securitySessionsChanged_();
+    return jsonResponse({success:false,message:'계정 정보가 변경됐습니다. 다시 로그인하세요.'});
+  }
   return jsonResponse({success:true,token:token,isAdmin:String(found.row[3])==='true',mustChangePassword:reset});
 }
 function securityRegister_(user,password) {
@@ -169,7 +237,7 @@ function securitySessionCheck_(token) {
   if(!s)return null;
   if(s.v!==2||typeof s.u!=='string'||!Number.isFinite(s.t)||!Number.isFinite(s.c)||Date.now()-s.t>securitySessionIdleMs_(s)||Date.now()-s.c>SECURITY_MAX_SESSION_MS||s.t>Date.now()+1000){props.deleteProperty('S_'+token);return null}
   const user=securityFindUser_(s.u);
-  if(!user||String(user.row[2])!=='approved'){props.deleteProperty('S_'+token);return null}
+  if(!user||String(user.row[2])!=='approved'||s.c<=securityNotBefore_(user.row)){props.deleteProperty('S_'+token);return null}
   s.t=Date.now();props.setProperty('S_'+token,JSON.stringify(s));
   if(securityTimed_('revokeCheck',function(){return props.getProperty('X_'+token)})){props.deleteProperty('S_'+token);return null}
   return s;
@@ -184,13 +252,20 @@ function securityChangePassword_(token,current,password) {
   const hash=securityNewPassword_(password);
   return securityWithLock_(function(){
     if(String(found.sheet.getRange(found.index,2).getValue())!==String(found.row[1]))throw new Error('계정 정보가 변경됐습니다. 다시 로그인하세요.');
+    // Column F, then the hash, then the session scan: a login that issued its session before the scan
+    // is revoked here, one that issued after it sees the new hash on its own re-read and refuses.
+    // Column F first: if it cannot be written, nothing changes and the caller sees an error.
+    let cut=Date.now();securitySetNotBefore_(found,cut);
     found.sheet.getRange(found.index,2).setValue(hash);securityUsersChanged_();
-    const props=PropertiesService.getScriptProperties(),all=props.getProperties(),mine=[];
-    Object.keys(all).filter(function(k){return k.startsWith('S_')}).forEach(function(k){try{if(JSON.parse(all[k]).u===session.u)mine.push(k.slice(2))}catch(e){}});
+    const props=PropertiesService.getScriptProperties(),all=props.getProperties(),mine=[];let newest=0;
+    Object.keys(all).filter(function(k){return k.startsWith('S_')}).forEach(function(k){try{const r=JSON.parse(all[k]);if(r.u===session.u){mine.push(k.slice(2));if(Number(r.c)>newest)newest=Number(r.c)}}catch(e){}});
+    // At least the newest old session's creation time, whatever clock the server that made it had.
+    if(newest>=cut){cut=newest;securitySetNotBefore_(found,cut)}
     securityRevokeSessions_(mine,true);
     // Caller receives a fresh token; every old session is revoked.
     const next=(Utilities.getUuid()+Utilities.getUuid()).replace(/-/g,'');
-    props.setProperty('S_'+next,JSON.stringify(securitySessionRecord_(session.u,false)));
+    const record=securitySessionRecord_(session.u,false);if(record.c<=cut)record.c=cut+1;
+    props.setProperty('S_'+next,JSON.stringify(record));
     return jsonResponse({success:true,token:next,isAdmin:String(found.row[3])==='true'});
   });
 }
