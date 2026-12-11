@@ -93,6 +93,7 @@ function review(table,{mapping,moneyUnit,buyValue='BUY',sellValue='SELL'}={}){
   const at=Date.parse(raw.at),day=Date.parse(raw.at.slice(0,10)+'T00:00:00Z');if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(raw.at)||!Number.isFinite(at)||!Number.isFinite(day)||new Date(day).toISOString().slice(0,10)!==raw.at.slice(0,10)||at>Date.now())errors.push('TIME_ZONE_OR_FORMAT');
   if(!/^[1-9]\d{0,14}$/.test(raw.quantity)||!Number.isSafeInteger(Number(raw.quantity)))errors.push('QUANTITY');
   if(!raw.listingId||raw.listingId.length>128)errors.push('LISTING');
+  if(raw.listingId.startsWith('KR:')&&raw.currency!=='KRW'||raw.listingId.startsWith('US:')&&raw.currency!=='USD')errors.push('LISTING_CURRENCY_CONFLICT');
   const amounts={};for(const f of ['priceMinor','grossMinor','feeMinor','taxMinor']){
    if(!raw[f]){amounts[f]=null;if(f==='grossMinor')errors.push('GROSS_REQUIRED');else warnings.push(f.toUpperCase()+'_UNKNOWN');continue;}
    const decimals=moneyUnit==='minor'||raw.currency==='KRW'?0:2,pattern=decimals?/^(0|[1-9]\d*)(?:\.(\d{1,2}))?$/:/^(0|[1-9]\d*)$/;
@@ -100,7 +101,8 @@ function review(table,{mapping,moneyUnit,buyValue='BUY',sellValue='SELL'}={}){
    const n=BigInt(m[1])*10n**BigInt(decimals)+BigInt((m[2]||'').padEnd(decimals,'0')||'0');
    if(n.toString().length>20||['priceMinor','grossMinor'].includes(f)&&n===0n)errors.push(f.toUpperCase()+'_RANGE');amounts[f]=n.toString();
   }
-  if(raw.correctionId)warnings.push('CORRECTION_REVIEW_REQUIRED');
+  if(amounts.priceMinor!==null&&amounts.grossMinor!==null&&/^[1-9]\d*$/.test(raw.quantity)&&BigInt(amounts.priceMinor)*BigInt(raw.quantity)!==BigInt(amounts.grossMinor))errors.push('PRICE_GROSS_MISMATCH');
+  if(raw.correctionId){warnings.push('CORRECTION_REVIEW_REQUIRED');if(raw.correctionId===raw.id)errors.push('CORRECTION_SELF_REFERENCE');}
   return {row:index+2,status:errors.length?'invalid':'review-required',raw,normalized:{id:raw.id,at,listingId:raw.listingId,currency:raw.currency,side,quantity:Number(raw.quantity),...amounts,correctionId:raw.correctionId||null},errors,warnings};
  });
  return {status:'REVIEW_REQUIRED',basis:'USER_FILE_UNVERIFIED_NOT_BROKER_HISTORY',storageAllowed:false,analysisAllowed:false,total:items.length,invalid:items.filter(x=>x.errors.length).length,items};

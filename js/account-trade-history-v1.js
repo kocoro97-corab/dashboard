@@ -56,7 +56,7 @@ function create({host,context,source=root.MYInvestTradeHistorySourceV1,now=Date.
  const first=()=>load(),advance=()=>next===null?undefined:load(next);
  refresh.addEventListener('click',first);more.addEventListener('click',advance);
  const resetFilters=()=>clear('필터가 바뀌었습니다. 첫 페이지부터 조회하세요.');for(const el of [from,to,side,market,listing])el.addEventListener('change',resetFilters);
- function mappings(){mappingBox.replaceChildren();for(const field of root.MYInvestOfficialTradeFileV1.fields){const label=node('label',field+' '),select=node('select');select.dataset.field=field;select.setAttribute('aria-label','열 '+field);const empty=node('option','미지정');empty.value='';select.append(empty);for(const header of previewTable.headers){const o=node('option',header);o.value=header;select.append(o);}if(previewTable.headers.includes(field))select.value=field;label.append(select);mappingBox.append(label);}reviewButton.disabled=false;}
+ function mappings(){mappingBox.replaceChildren();for(const field of root.MYInvestOfficialTradeFileV1.fields){const label=node('label',field+' '),select=node('select');label.style.display='block';select.style.maxWidth='100%';select.dataset.field=field;select.setAttribute('aria-label','열 '+field);const empty=node('option','미지정');empty.value='';select.append(empty);for(const header of previewTable.headers){const o=node('option',header);o.value=header;select.append(o);}if(previewTable.headers.includes(field))select.value=field;label.append(select);mappingBox.append(label);}reviewButton.disabled=false;}
  async function prepareFile(file){
   clearPreview();if(!file||!userKey()||!root.MYInvestOfficialTradeFileV1)return;
   const ticket=++previewSerial,u=userKey(),k=current();previewStatus.textContent='파일 형식 확인 중…';
@@ -85,7 +85,7 @@ function create({host,context,source=root.MYInvestTradeHistorySourceV1,now=Date.
   }catch{previewBody.replaceChildren();previewStatus.textContent='필수 열 매핑과 금액 단위·매수/매도 표시값을 확인하세요.';}
  };reviewButton.addEventListener('click',reviewFile);
  const unsubscribe=typeof source?.subscribe==='function'?source.subscribe(check):null;check();
- return Object.freeze({check,destroy(){closed=true;serial++;clearTimeout(timer);clearPreview();if(typeof unsubscribe==='function')unsubscribe();refresh.removeEventListener('click',first);more.removeEventListener('click',advance);for(const el of [from,to,side,market,listing])el.removeEventListener('change',resetFilters);fileInput.removeEventListener('change',selected);sheet.removeEventListener('change',changeSheet);reviewButton.removeEventListener('click',reviewFile);body.replaceChildren();}});
+ return Object.freeze({check,destroy(){closed=true;serial++;clearTimeout(timer);clearPreview();if(typeof unsubscribe==='function')unsubscribe();refresh.removeEventListener('click',first);more.removeEventListener('click',advance);for(const el of [from,to,side,market,listing])el.removeEventListener('change',resetFilters);fileInput.removeEventListener('change',selected);sheet.removeEventListener('change',changeSheet);reviewButton.removeEventListener('click',reviewFile);host.replaceChildren();}});
 }
 root.MYInvestAccountTradeHistoryV1=Object.freeze({create});
 })(globalThis);

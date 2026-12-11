@@ -11,18 +11,18 @@ const buy={id:'synthetic-buy',listingId:'KR:KRX:123456',currency:'KRW',side:'BUY
 const sell={...buy,id:'synthetic-sell',side:'SELL',at:start+3100,grossMinor:'260',taxMinor:'1'};
 function fixture(t){
  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'trade-service-'));let store=openPrivateMarketStore(directory);
- const state={scope:{owner:'synthetic-owner',account:'synthetic-account-a',generation:'g1'},denied:new Set(),contract:true,correction:true,opening:true,end:T-1000,rows:[buy,sell],reads:[],proofs:new Map(),hook:null,factsHook:null,editFacts:null};
- const storage={transaction:fn=>store.transaction(fn)};
+ const state={scope:{owner:'synthetic-owner',account:'synthetic-account-a',generation:'g1'},denied:new Set(),contract:true,correction:true,opening:true,end:T-1000,rows:[buy,sell],reads:[],proofs:new Map(),hook:null,factsHook:null,editFacts:null,clock:T+1000,fillReads:0};
+ const storage={transaction:fn=>store.transaction(tx=>fn({...tx,get:async k=>{if(k.includes(':fill:'))state.fillReads++;return tx.get(k);}}))};
  const provider={verifyContract:async()=>state.contract,
   readPage:async(scope,request)=>{
    state.reads.push({account:scope.account,start:request.start});if(state.hook)await state.hook();
-   const fills=scope.account==='synthetic-account-a'?state.rows.filter(f=>f.at>=request.start&&f.at<request.end):[];
+   const fills=(state.accountRows?.[scope.account]??(scope.account==='synthetic-account-a'?state.rows:[])).filter(f=>f.at>=request.start&&f.at<request.end);
    return {snapshot:'synthetic-snapshot',total:fills.length,fills,next:null};
   },
   attestPages:async(scope,proof)=>{const ref=sha(proof);state.proofs.set(ref,sha({start:proof.start,end:proof.end,openingFlat:proof.openingFlat,fills:proof.fills}));return ref;},
   attestWindow:async(scope,w)=>state.proofs.get(w.proofRef)===sha({start:w.start,end:w.end,openingFlat:w.openingFlat,fills:w.fills}),
   attestCorrection:async()=>{if(state.correctionHook)await state.correctionHook();return state.correction;},proveOpening:async()=>state.opening};
- const service=createAccountTradeService({storage,provider,now:()=>T+1000,
+ const service=createAccountTradeService({storage,provider,now:()=>state.clock,
   resolveScope:async session=>session==='synthetic-session'?state.scope:null,
   authorize:async(scope,op)=>!state.denied.has(op),
   loadPolicy:async()=>({initialStart:start,end:state.end,windowMs:3000,reviewWindows:2,maxWindows:10}),
@@ -137,4 +137,30 @@ test('history rejects invalid pages, other accounts and revoked access',async t=
  assert.equal((await service.history('bad-session')).reason,'DENIED');
  state.scope={...state.scope,account:'synthetic-account-b',generation:'g2'};assert.equal((await service.history('synthetic-session')).reason,'NO_HISTORY');
  state.denied.add('COACH_ANALYSIS_READ');assert.equal((await service.history('synthetic-session')).reason,'DENIED');
+});
+test('pages and filter changes reuse the verified snapshot; only checkpoint metadata is read',async t=>{
+ const {service,state}=fixture(t);await service.sync('synthetic-session');state.fillReads=0;
+ const first=await service.history('synthetic-session',{pageSize:1});assert.equal(state.fillReads,2);
+ await service.history('synthetic-session',{offset:1,pageSize:1,revision:first.revision});assert.equal(state.fillReads,2);
+ const sellOnly=await service.history('synthetic-session',{filters:{side:'SELL',market:'KR',from:start+3000,to:T,listingId:buy.listingId}});assert.equal(sellOnly.total,1);assert.equal(sellOnly.rows[0].side,'SELL');assert.equal(state.fillReads,2);
+ assert.equal((await service.history('synthetic-session',{offset:1,revision:first.revision,filters:{side:'SELL'}})).reason,'REVISION_CHANGED');
+});
+test('expired or explicitly invalidated history snapshots are revalidated from existing storage',async t=>{
+ const {service,state}=fixture(t);await service.sync('synthetic-session');state.fillReads=0;await service.history('synthetic-session');assert.equal(state.fillReads,2);
+ state.clock+=30001;await service.history('synthetic-session');assert.equal(state.fillReads,4);service.invalidate('synthetic-session');await service.history('synthetic-session');assert.equal(state.fillReads,6);
+});
+test('invalid filters fail before any full ledger read',async t=>{
+ const {service,state}=fixture(t);await service.sync('synthetic-session');state.fillReads=0;
+ for(const filters of [{side:'ORDER'},{market:'EU'},{from:10,to:1},{owner:'other'},{listingId:'<img>'}])assert.equal((await service.history('synthetic-session',{filters})).reason,'FILTER_INVALID');assert.equal(state.fillReads,0);
+});
+test('account FIFO, currency and costs remain separate even with identical fill ids',async t=>{
+ const {service,state}=fixture(t);await service.sync('synthetic-session');const kr=await service.report('synthetic-session');
+ state.scope={...state.scope,account:'synthetic-account-b',generation:'g2'};state.accountRows={'synthetic-account-b':[{...buy,listingId:'US:XNAS:MOCK',currency:'USD'},{...sell,listingId:'US:XNAS:MOCK',currency:'USD',grossMinor:'560'}]};
+ await service.sync('synthetic-session');const us=await service.report('synthetic-session');assert.equal(kr.report.fillSummary[0].currency,'KRW');assert.equal(us.report.fillSummary[0].currency,'USD');assert.equal(kr.report.fillSummary[0].netMinor,55);assert.equal(us.report.fillSummary[0].netMinor,355);
+ const history=await service.history('synthetic-session',{filters:{market:'KR'}});assert.equal(history.total,0);
+});
+test('another account cannot inherit a proven flat opening or known costs',async t=>{
+ const {service,state}=fixture(t);await service.sync('synthetic-session');assert.equal((await service.report('synthetic-session')).status,'ready');
+ state.scope={...state.scope,account:'synthetic-account-b',generation:'g2'};state.opening=false;state.accountRows={'synthetic-account-b':[{...buy,feeMinor:null},{...sell,feeMinor:null}]};
+ await service.sync('synthetic-session');assert.equal((await service.report('synthetic-session')).status,'unavailable');
 });
