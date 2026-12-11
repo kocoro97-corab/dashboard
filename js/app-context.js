@@ -4,7 +4,7 @@
   const retainedKeys=new Set(['protected-holdings','chart','tick-widget','future-inspection:k4']);
   function create(){
     function marketLane(){return {tail:Promise.resolve(),waiters:new Set()}}
-    let scope=null,revision=0,lane=marketLane();const jobs=new Map(),listeners=new Set();
+    let scope=null,revision=0,lane=marketLane(),portfolioMemo=null;const jobs=new Map(),listeners=new Set();
     function releaseMarketLane(){
       const obsolete=lane;lane=marketLane();
       for(const cancel of obsolete.waiters)cancel();
@@ -23,7 +23,7 @@
       return job;
     }
     const emit=()=>listeners.forEach(fn=>{try{fn()}catch{}});
-    function synchronize(){const next=LS('invest_session_token');if(scope!==next){scope=next;revision++;jobs.clear();releaseMarketLane()}return scope}
+    function synchronize(){const next=LS('invest_session_token');if(scope!==next){scope=next;revision++;jobs.clear();portfolioMemo=null;releaseMarketLane()}return scope}
     function pruneJobs(now=Date.now()){
       const eligible=[];
       for(const [key,job] of jobs){
@@ -63,15 +63,37 @@
     const publicConnected=()=>!development()||window.MYINVEST_TRANSPORT_CONFIG.publicMarket===true;
     const accountReads=()=>!development()||window.MYINVEST_TRANSPORT_CONFIG.accountReads===true;
     const canWarmAccount=()=>{const c=root.MYINVEST_TRANSPORT_CONFIG;return !!synchronize()&&c?.devSession===true&&c?.persistentRelay===true&&c?.accountReads===true&&LS('invest_is_admin')==='true'&&LS('invest_password_change')!==true};
+    // Cache only the deterministic calculation, not the time-sensitive snapshot.
+    // AccountOverview still evaluates every receipt and quote expiry on each read.
+    // One session-local entry; callers receive independent copies.
+    function analyzePortfolio(input){
+      const token=synchronize(),config=root.MYINVEST_TRANSPORT_CONFIG;
+      const allowed=!!token&&accountReads()&&LS('invest_password_change')!==true&&
+        root.MYINVEST_SESSION_PROVISIONAL!==true&&(typeof root.sessionLeftMs!=='function'||root.sessionLeftMs()>0);
+      const analyze=WorkPortfolio.analyze;
+      if(!allowed||typeof root.structuredClone!=='function'){portfolioMemo=null;return analyze(input)}
+      let key;
+      try{key=JSON.stringify(input)}catch{portfolioMemo=null;return analyze(input)}
+      if(typeof key!=='string'||key.length>524288){portfolioMemo=null;return analyze(input)}
+      const endpoint=config?.endpoint,admin=LS('invest_is_admin');
+      if(portfolioMemo?.key===key&&portfolioMemo.config===config&&portfolioMemo.endpoint===endpoint&&
+         portfolioMemo.admin===admin&&portfolioMemo.analyze===analyze)return root.structuredClone(portfolioMemo.result);
+      portfolioMemo=null;
+      const result=analyze(input);
+      if(token===LS('invest_session_token')&&result?.status!=='invalid'){
+        try{portfolioMemo={key,config,endpoint,admin,analyze,result:root.structuredClone(result)}}catch{}
+      }
+      return result;
+    }
     function snapshot(){
-      const token=LS('invest_session_token');
+      const token=synchronize();
       return AccountOverview.build({accounts:NH_ACCOUNT_SESSION===token?NH_ACCOUNTS:[],external:EXT_ASSETS,prices:typeof extValuationPrices==='function'?extValuationPrices():EXT_PRICES,catalog:window.ExternalAccountUI?ExternalAccountUI.list():[],
         nhLoaded:!!token&&NH_ACCOUNT_SESSION===token&&NH_ACCOUNT_FETCHED_AT>0,externalLoaded:!!EXT_SAVED_REV,
         nhPartial:document.getElementById('nhAccountStatus')?.textContent.includes('조회 실패')===true,
         nhReceivedAt:NH_ACCOUNT_UPDATED,
         externalPartial:document.getElementById('externalStatus')?.textContent.includes('외부계좌 자료 조회 실패')===true,
         externalUpdatedAt:window.ExternalAccountUI?ExternalAccountUI.updatedAt():null,
-        draft:JSON.stringify(extRows(EXT_ASSETS.filter(x=>x.source!=='synthetic-test')))!==JSON.stringify(EXT_SAVED_ROWS.filter(x=>x.source!=='synthetic-test')),analyze:WorkPortfolio.analyze});
+        draft:JSON.stringify(extRows(EXT_ASSETS.filter(x=>x.source!=='synthetic-test')))!==JSON.stringify(EXT_SAVED_ROWS.filter(x=>x.source!=='synthetic-test')),analyze:analyzePortfolio});
     }
     return {once,emit,snapshot,development,publicConnected,accountReads,authenticated:()=>!!synchronize(),
       settings:()=>({indicators:JSON.parse(JSON.stringify(CFG)),market:sess()}),
@@ -83,7 +105,7 @@
         for(const [key,job] of jobs)if(job.busy&&(options.keepSharedPublic!==true||!job.sharedPublic)){job.cancelled=true;jobs.delete(key)}
         releaseMarketLane();
       },
-      clear(){scope=null;revision++;jobs.clear();releaseMarketLane();listeners.clear();if(typeof clearMarketFlow==='function')clearMarketFlow()},
+      clear(){scope=null;revision++;jobs.clear();portfolioMemo=null;releaseMarketLane();listeners.clear();if(typeof clearMarketFlow==='function')clearMarketFlow()},
       market(force=false,symbols=[],{homeOnly=false,homeRegion}={}){
         if(!publicConnected())return Promise.resolve({dataState:'degraded'});
         const requested=[...new Set(Array.isArray(symbols)?symbols.filter(x=>typeof x==='string'&&/^[A-Za-z0-9^=.-]{1,32}$/.test(x)).slice(0,24):[])].sort();
