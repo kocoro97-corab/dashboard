@@ -8,15 +8,17 @@ const { createHash } = require('node:crypto');
 const viewer = require(path.join(__dirname, '../../js/private-briefing-viewer.js'));
 const codec = require(path.join(__dirname, '../../server/private-briefing/briefing-multi-contract.cjs'));
 
-// Visual limits differ between PR #85 (3 charts/72 cells/1 SVG) and the stored
-// 07:00 task prompt (6 charts/144 cells/1-3 SVG). The owner has not chosen yet,
-// so both are explicit profiles and the stricter PR #85 one is the default.
+// Owner decision 2026-12-11: up to 10 charts (12 rows x 2 series each) and one
+// static SVG, inside the unchanged 10,000 UTF-16 limit; charts only where data
+// exists. PR #85 and the stored 07:00 prompt limits remain selectable profiles.
 const BASE = { maxUtf16: 10000, targetMin: 7500, targetMax: 9000, chartRows: 12, chartSeries: 2, pieItems: 12, svgElements: 15, svgTargetChars: 700, minSourceUrls: 10 };
 const PROFILES = Object.freeze({
   pr85: Object.freeze({ ...BASE, charts: 3, chartCells: 72, svgs: 1 }),
   task0700: Object.freeze({ ...BASE, charts: 6, chartCells: 144, svgs: 3 }),
+  owner20261211: Object.freeze({ ...BASE, charts: 10, chartCells: 240, svgs: 1 }),
 });
-const LIMITS = PROFILES.pr85;
+const DEFAULT_PROFILE = 'owner20261211';
+const LIMITS = PROFILES[DEFAULT_PROFILE];
 const BEGIN = 'MYINVEST_BRIEFING_BEGIN', END = 'MYINVEST_BRIEFING_END', INCOMPLETE = 'MYINVEST_GENERATION_INCOMPLETE';
 const FORBIDDEN = /<(?:script|iframe|img|image|form|button|input|object|embed|foreignObject|link|style|video|audio)\b|\son[a-z]+\s*=|(?:xlink:)?href\s*=|javascript:/i;
 const SVG_TAGS = /<(svg|line|rect|path|circle|polyline|polygon|g|text|title)\b/gi;
@@ -64,7 +66,7 @@ function checkVisuals(body, errors, warnings, stats, LIMITS) {
 
 // Returns {ok, state:'published'|'incomplete'|'invalid', body, errors, warnings, stats}.
 // body is the text between the markers, i.e. what the existing Archive codec stores.
-function checkOriginal(text, { date, profile = 'pr85' } = {}) {
+function checkOriginal(text, { date, profile = DEFAULT_PROFILE } = {}) {
   const LIMITS = PROFILES[profile];
   if (!LIMITS) throw Error('UNKNOWN_PROFILE');
   const errors = [], warnings = [], stats = {};
@@ -123,12 +125,12 @@ function readPayload(body, { date, savedAtMs, dates }) {
     report: { date, content: body, contentSha256: sha256(body), origin: 'scheduled-task-archive-unverified', format: 'verbatim-text', savedAt: savedAtMs } };
 }
 
-module.exports = { LIMITS, PROFILES, checkOriginal, archiveRow, verifyReadback, readPayload, sha256 };
+module.exports = { LIMITS, PROFILES, DEFAULT_PROFILE, checkOriginal, archiveRow, verifyReadback, readPayload, sha256 };
 
 if (require.main === module) {
   const [file, date, profile] = process.argv.slice(2);
   const text = require('node:fs').readFileSync(file, 'utf8');
-  const r = checkOriginal(text, { date, profile: profile || 'pr85' });
+  const r = checkOriginal(text, { date, profile: profile || DEFAULT_PROFILE });
   // Never print the original itself; only the verdict and counts.
   console.log(JSON.stringify({ ok: r.ok, state: r.state, errors: r.errors, warnings: r.warnings, stats: r.stats }, null, 1));
   process.exitCode = r.ok ? 0 : 1;

@@ -58,17 +58,24 @@ test('sources and as-of times are required', () => {
   assert.ok(C.checkOriginal(noTime, { date: D }).errors.includes('NO_AS_OF_TIME'));
 });
 
-test('pr85 visual profile: 3 charts, 72 cells, 1 svg, 15 elements', () => {
-  assert.equal(C.checkOriginal(wrap(body({ charts: 3 })), { date: D }).ok, true);
-  assert.ok(C.checkOriginal(wrap(body({ charts: 4 })), { date: D }).errors.includes('CHART_COUNT'));
+test('default owner profile: 10 charts, 1 svg, 15 elements, 10,000 limit', () => {
+  assert.equal(C.DEFAULT_PROFILE, 'owner20261211');
+  assert.equal(C.checkOriginal(wrap(body({ charts: 10, pad: 8000 })), { date: D }).ok, true);
+  assert.ok(C.checkOriginal(wrap(body({ charts: 11, pad: 8000 })), { date: D }).errors.includes('CHART_COUNT'));
   assert.ok(C.checkOriginal(wrap(body({ svgs: 2 })), { date: D }).errors.includes('SVG_COUNT'));
   assert.ok(C.checkOriginal(wrap(body({ svgs: 0, extra: svg(16) })), { date: D }).errors.includes('SVG_ELEMENTS'));
   assert.ok(C.checkOriginal(wrap(body({ charts: 0, extra: chart(13) })), { date: D }).errors.includes('CHART_ROWS_1'));
+  assert.equal(C.PROFILES.owner20261211.maxUtf16, 10000);
+});
+
+test('pr85 profile still caps at 3 charts', () => {
+  assert.equal(C.checkOriginal(wrap(body({ charts: 3 })), { date: D, profile: 'pr85' }).ok, true);
+  assert.ok(C.checkOriginal(wrap(body({ charts: 4 })), { date: D, profile: 'pr85' }).errors.includes('CHART_COUNT'));
 });
 
 test('task0700 profile allows 6 charts and 3 svgs but not 7', () => {
   const six = wrap(body({ charts: 6, svgs: 3, pad: 8800 }));
-  assert.ok(C.checkOriginal(six, { date: D }).errors.includes('CHART_COUNT'));
+  assert.ok(C.checkOriginal(six, { date: D }).errors.includes('SVG_COUNT'));
   assert.equal(C.checkOriginal(six, { date: D, profile: 'task0700' }).ok, true);
   assert.ok(C.checkOriginal(wrap(body({ charts: 7 })), { date: D, profile: 'task0700' }).errors.includes('CHART_COUNT'));
   assert.throws(() => C.checkOriginal(six, { date: D, profile: 'x' }), /UNKNOWN_PROFILE/);
