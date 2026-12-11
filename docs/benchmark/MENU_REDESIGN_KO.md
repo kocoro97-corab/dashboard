@@ -91,6 +91,13 @@
 | portfolio.holdings / ledger | 계좌·보유·거래 | ⑤① | account 모듈 | 세션 | 있음(인증·비공유) |
 | data.status | 원천별 상태 | ⑦ 전 메뉴 | 공유 계층이 생성 | 실시간 | 신규 |
 
+조회 순서(사용자 지시) — 기존 선조회 로직 확장
+- 1순위: 현재 메뉴의 보이는 칸 데이터(포그라운드). 진행 중에는 백그라운드 조회 일시 정지(기존 `MYInvestForegroundRead` hold).
+- 2순위: 현재 메뉴 조회 완료 후, 메뉴를 선택하지 않았어도 사용 빈도 높은 데이터셋부터 백그라운드 순차 조회 → 다른 메뉴 진입 시 즉시 게시.
+- 기존 자산: `js/view-idle-preload.js`(MYInvestIdlePrefetch: 포그라운드 완료 후 유휴 750ms 시작, 대상별 재조회 대기시간, 포그라운드 우선 hold, 화면 숨김 시 중단, 결과 통계) + `app-shell.js` 연결 + `MYInvestSectorWarm`(benchmark·market-inputs) + 계좌 예열(warmAccount, 인증 조건 유지).
+- 확장: ① 대상을 페이지 고정 목록 → 데이터셋 목록으로 일반화(themes·industries·calendar·news·candidates 추가) ② 순서 = 메뉴 사용 빈도(브라우저 내 메뉴별 방문 횟수만 저장, 개인정보 없음) × 데이터셋 공유 수 ③ 각 데이터셋 유효시간 내면 건너뜀(재요청 0) ④ 동시 1~2건·장중 시세 우선 등 기존 상한 유지.
+- 측정: 메뉴 첫 게시 시간(선조회 전/후), 백그라운드 요청 수, 재사용률을 ⑦ 시스템 화면과 성능 측정 스크립트에 표시.
+
 계층 동작
 - 화면은 `need(['themes.day','flow.kr'])`처럼 필요 데이터만 선언 → 계층이 유효시간 내 재사용, 진행 중 요청 합류(중복 0), 화면 이탈 시 구독만 해제.
 - 우선순위: 보이는 칸 > 접힌 칸(펼칠 때) > 미리받기(유휴 시간).
@@ -99,7 +106,7 @@
 - 검증: 메뉴 순회(HOME→②→③→HOME) 시 유효시간 내 재요청 0건, data.status로 요청 수·적중률 표시.
 
 ## 진행 순서(각 단계 CI·게시 1회)
-1. D1 공유 데이터 계층 골격 + 기존 데이터셋 어댑터(quotes·themes·industries·flow·calendar) + data.status
+1. D1 공유 데이터 계층 골격 + 기존 데이터셋 어댑터(quotes·themes·industries·flow·calendar) + 기존 선조회(view-idle-preload) 확장: 사용 빈도 순 백그라운드 조회 + data.status
 2. HOME(H1 배치 + H2·H3 데이터 칸) — 계층 사용 첫 화면
 3. ② 글로벌 시장 → ③ 산업·테마 → ④ 종목 → ⑤ 계좌 → ⑥ 전략·뉴스 → ⑦ 시스템
 4. 원천 확인 필요 항목(시장 폭·TICK·국내 채권)은 무료 원천 확인 후 별도 제안
