@@ -128,7 +128,7 @@ async function fetchTopThemes({maxAge=TH_CACHE_MS,force=false,scopeKey=null}={})
     if(listVerified||all.length>=100){
       const byRate=all.slice().sort((a,b)=>b.rate-a.rate),edge=t=>Object.freeze({no:String(t.no),name:t.name,rate:t.rate});
       THM_LIST=Object.freeze({total:all.length,up:all.filter(t=>t.rate>0).length,down:all.filter(t=>t.rate<0).length,verified:listVerified,at:Date.now(),
-        top:Object.freeze(byRate.slice(0,12).map(edge)),bottom:Object.freeze(byRate.slice(-6).reverse().map(edge))});
+        top:Object.freeze(byRate.slice(0,12).map(edge)),bottom:Object.freeze(byRate.slice(-6).reverse().map(edge)),all:Object.freeze(byRate.map(edge))});
     }
     const cand=all.filter(t=>t.rate>0).sort((a,b)=>b.rate-a.rate).slice(0,TH_CAND);
     THM_PREVIEW=cand.map(t=>({name:t.name,rate:t.rate}));
