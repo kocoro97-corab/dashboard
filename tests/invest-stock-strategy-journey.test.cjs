@@ -326,3 +326,38 @@ test('strategy conditional DOM reuses unchanged account notifications and update
  const updated=panel.children.slice();x.notify();updated.forEach((node,i)=>assert.equal(panel.children[i],node));
  strategy.instance.unmount();
 });
+
+test('strategy cached refresh removes status notice and preserves existing controls',async()=>{
+ const x=environment();x.root.InvestWorkflow.select('SERV',{name:'Serve Robotics',mode:'swing'});
+ const strategy=x.mount('strategy');await strategy.entry;await flush();
+ const panel=desc(strategy.container).find(n=>n.className.includes('workflow-conditional')),original=panel.children.slice();
+ assert.match(texts(panel),/현재 판단:/);
+ for(let i=0;i<3;i++){await strategy.instance.refresh(x.ctx,false);assert.equal(panel.children.length,original.length);original.forEach((node,i)=>assert.equal(panel.children[i],node));}
+ assert.doesNotMatch(texts(panel),/최신 자료 확인 중/);
+ strategy.instance.unmount();
+});
+test('strategy refresh failure notice is bounded; successful cached recovery clears it',async()=>{
+ const x=environment();x.root.InvestWorkflow.select('SERV',{name:'Serve Robotics',mode:'swing'});
+ const strategy=x.mount('strategy');await strategy.entry;await flush();
+ const panel=desc(strategy.container).find(n=>n.className.includes('workflow-conditional')),original=panel.children.slice();
+ const workflow=x.root.InvestWorkflow;
+ x.root.InvestWorkflow={...workflow,ensure:async()=>{throw Error('synthetic unavailable')}};
+ for(let i=0;i<3;i++){await strategy.instance.refresh(x.ctx,true);assert.equal(panel.children.length,original.length+1);assert.match(texts(panel),/갱신 실패 · 이전 유효 분석 유지/);}
+ x.root.InvestWorkflow=workflow;await strategy.instance.refresh(x.ctx,false);
+ assert.equal(panel.children.length,original.length);original.forEach((node,i)=>assert.equal(panel.children[i],node));
+ assert.doesNotMatch(texts(panel),/갱신 실패|최신 자료 확인 중/);
+ strategy.instance.unmount();
+});
+test('equivalent new analysis object renews action bindings, old controls cannot apply prices',async()=>{
+ const x=environment();x.root.InvestWorkflow.select('SERV',{name:'Serve Robotics',mode:'swing'});
+ const strategy=x.mount('strategy');await strategy.entry;await flush();
+ const old=byButton(strategy.container,'이 조건값으로 위험한도 계산');assert.ok(old);
+ const workflow=x.root.InvestWorkflow,selection=workflow.current(),data=await workflow.ensure(selection,false);
+ x.root.InvestWorkflow={...workflow,ensure:async()=>({...data})};
+ await strategy.instance.refresh(x.ctx,true);
+ const current=byButton(strategy.container,'이 조건값으로 위험한도 계산');assert.ok(current);assert.notEqual(old,current);
+ const field=desc(strategy.container).find(n=>n.tagName==='LABEL'&&n.children[0]?.textContent==='가정 진입가').children[1];
+ field.value='999999';old.click();assert.equal(field.value,'999999');
+ current.click();assert.notEqual(field.value,'999999');
+ strategy.instance.unmount();
+});
