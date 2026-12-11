@@ -41,7 +41,7 @@ async def main():
            compact=await h.page.evaluate('''()=>[...document.querySelectorAll('#pageViewport .sva-position-table,#pageViewport .str4-price-table')].map(t=>({width:t.getBoundingClientRect().width,parent:t.parentElement.clientWidth,minWidth:getComputedStyle(t).minWidth,scroll:t.scrollWidth,client:t.clientWidth}))''')
            assert all(t['minWidth']=='0px' and t['width']<=t['parent']+1 and t['scroll']<=t['client']+1 for t in compact),compact
 
-          if page=='market' and width==1440 and scale==1:assert metrics['marketCards']==9;assert await h.page.locator('.miv-grid').evaluate('e=>getComputedStyle(e).gridTemplateColumns.split(" ").length')==3
+          if page=='market' and width==1440 and scale==1:assert metrics['marketCards']==9;assert await h.page.locator('.miv-grid').evaluate('e=>getComputedStyle(e).gridTemplateColumns.split(" ").length')==9
           if page=='sectors':assert await h.page.get_by_role('heading',name='내 보유·관심종목 연계',exact=True).count()==0;assert await h.page.get_by_placeholder('국내 6자리 코드 / 미국 티커').count()==0
          path=a.output/(str(width)+'-'+str(scale)+'-'+page.replace('/','-')+'.png');await h.page.screenshot(path=str(path))
         except Exception as e:
