@@ -38,3 +38,5 @@
 #readConnectionStatus .read-status-actions button{min-height:30px;padding:4px 10px}
 #readConnectionStatus .read-status-actions small{font-size:10px;line-height:1.3;color:var(--muted)}
 .shell-heading.shell-heading-hidden{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+.shell-quick{display:flex;gap:6px;align-items:center;margin-left:auto;margin-right:6px;flex-shrink:0}.shell-quick button{white-space:nowrap}
+#appContainer header:has(>.shell-quick){grid-template-columns:minmax(0,1fr) auto auto}

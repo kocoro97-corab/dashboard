@@ -33,7 +33,7 @@ async def check(browser, artifact, tmp, category):
             rotation = panel.locator('.stv2-map-rotation')
             await rotation.locator('summary').click()
             await rotation.evaluate("el => { el.dataset.testOriginalRotation = 'yes' }")
-        for width, columns in [(344, 2), (690, 3), (1440, 4)]:
+        for width, columns in [(344, 2), (690, 5), (1440, 11)]:
             await p.set_viewport_size({'width': width, 'height': 960})
             await days.get_by_role('button', name='지도 5일', exact=True).click()
             await metrics.get_by_role('button', name='상대강도', exact=True).click()
