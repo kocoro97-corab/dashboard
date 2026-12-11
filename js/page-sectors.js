@@ -48,7 +48,11 @@ const SECTOR_MOVERS=(()=>{
     !['regular','afterhours'].includes(s.session)||s.session!==p.state||s.tradingDay!==p.activeTradingDay)return null;
   if(s.saved===true&&!final)return null;
   if(s.source==='KRX'&&(market!=='KR'||!final||c.kind!=='ranked-prefix'||c.productScope!=='krx-equities-ex-etf-etn'||
-   !Number.isSafeInteger(c.inputCount)||c.inputCount<s.rows.length||c.inputCount>30000||s.rows.length>40))return null;
+   c.venues.length!==allowed.length||!allowed.every(v=>c.venues.includes(v))||
+   !Number.isSafeInteger(c.inputCount)||c.inputCount!==c.inputByVenue?.KOSPI+c.inputByVenue?.KOSDAQ||
+   !allowed.every(v=>Number.isSafeInteger(c.inputByVenue?.[v])&&c.inputByVenue[v]>0&&c.inputByVenue[v]<=6000&&
+    s.rows.filter(r=>r?.venue===v).length<=c.inputByVenue[v])||
+   !s.rows.length||s.rows.length>40||s.rows.some(r=>r?.type!=='stock')))return null;
   return {s,p,c,allowed,final,until:p.displayUntil};
  }
  function prepare(input,market,now=Date.now()){
@@ -72,6 +76,7 @@ const SECTOR_MOVERS=(()=>{
     industry:text(x.industry),themes:Array.isArray(x.themes)?[...new Set(x.themes.slice(0,5).map(t=>text(t,64)).filter(Boolean))]:[]});
   }
   const selected=rows.filter(r=>!conflicts.has(r.symbol));
+  if(s.source==='KRX'&&selected.length!==s.rows.length)return null;
   const coverage=c.kind==='census'&&allowed.every(x=>c.venues.includes(x))&&
    Number.isSafeInteger(c.universeSize)&&c.universeSize>0&&
    c.universeSize===s.rows.length&&selected.length===s.rows.length;

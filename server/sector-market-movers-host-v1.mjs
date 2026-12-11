@@ -27,6 +27,16 @@ const requestShape=x=>!!x&&isMarket(x.market)&&SOURCES.has(x.source)&&
 const secureKey=(x,owner)=>JSON.stringify(['sector-movers-v1',owner,x.market,x.source,x.tradingDay,'regular']);
 const equalArray=(a,b)=>a.length===b.length&&a.every((x,i)=>x===b[i]);
 const orderRows=(a,b)=>a.symbol<b.symbol?-1:a.symbol>b.symbol?1:0;
+function krxCoverage(c,rows){
+ const counts=c?.inputByVenue;
+ return c?.kind==='ranked-prefix'&&c.productScope==='krx-equities-ex-etf-etn'&&
+  Array.isArray(c.venues)&&c.venues.length===2&&MK.KR.venues.every(v=>c.venues.includes(v))&&
+  counts&&typeof counts==='object'&&!Array.isArray(counts)&&Object.keys(counts).length===2&&
+  Number.isSafeInteger(c.inputCount)&&c.inputCount>0&&c.inputCount<=MAX&&
+  MK.KR.venues.every(v=>Object.hasOwn(counts,v)&&Number.isSafeInteger(counts[v])&&counts[v]>0&&counts[v]<=6000)&&
+  c.inputCount===counts.KOSPI+counts.KOSDAQ&&Array.isArray(rows)&&rows.length>0&&rows.length<=40&&
+  MK.KR.venues.every(v=>rows.filter(r=>r?.venue===v).length<=counts[v]);
+}
 const hex=async s=>Array.from(new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256',encoder.encode(s))),x=>x.toString(16).padStart(2,'0')).join('');
 function proofFor({clock,authority},x,at){
  let policy,calendar;
@@ -57,7 +67,7 @@ function sanitizeCoverage(c,market){
   new Set(c.venues).size!==c.venues.length||!c.venues.every(v=>MK[market].venues.includes(v)))return null;
  if(c.kind==='census'&&(!Number.isSafeInteger(c.universeSize)||c.universeSize<1||c.universeSize>MAX))return null;
  return freeze({kind:c.kind,venues:freeze(c.venues.slice().sort()),universeSize:c.kind==='census'?c.universeSize:null,
-  ...(market==='KR'&&c.productScope==='krx-equities-ex-etf-etn'?{productScope:c.productScope,inputCount:Number.isSafeInteger(c.inputCount)&&c.inputCount>0&&c.inputCount<=MAX?c.inputCount:null}:{})});
+  ...(market==='KR'&&c.productScope==='krx-equities-ex-etf-etn'?{productScope:c.productScope,inputCount:c.inputCount,inputByVenue:freeze({KOSPI:c.inputByVenue?.KOSPI,KOSDAQ:c.inputByVenue?.KOSDAQ})}:{})});
 }
 function normalized(x,b,prior,resolve,at){
  if(!b||!requestShape(b)||laneOf(x)!==laneOf(b)||b.final!==x.final||!rev(b.revision)||!stamp(b.observedAt)||
@@ -65,7 +75,7 @@ function normalized(x,b,prior,resolve,at){
   (b.final&&!rev(b.finalReceipt))||!Array.isArray(b.rows)||b.rows.length>MAX||!['replace','delta'].includes(b.kind))return null;
  const coverage=sanitizeCoverage(b.coverage,x.market);
  if(!coverage||((b.source==='KRX')!==(coverage.productScope==='krx-equities-ex-etf-etn'))||
-  b.source==='KRX'&&(coverage.kind!=='ranked-prefix'||coverage.inputCount<b.rows.length||b.rows.length>40))return null;
+  b.source==='KRX'&&!krxCoverage(b.coverage,b.rows))return null;
  const rvolBasis=b.rvolBasis===(b.final?'closed-vs-20d':'same-slot-vs-20d')?b.rvolBasis:null;
  const delayMinutes=numeric(b.delayMinutes,0);
  if(prior&&(b.observedAt<prior.observedAt||b.receivedAt<prior.receivedAt))return null;
@@ -83,7 +93,8 @@ function normalized(x,b,prior,resolve,at){
  }
  for(const raw of b.rows){
   const r=rowFor(x.market,raw,resolve,b.observedAt);
-  if(!r||!coverage.venues.includes(r.venue)||seen.has(r.symbol)||removed.has(r.symbol))return null;
+  if(!r||!coverage.venues.includes(r.venue)||seen.has(r.symbol)||removed.has(r.symbol)||
+   b.source==='KRX'&&(r.type!=='stock'||raw.type!==undefined&&raw.type!=='stock'))return null;
   const before=next.get(r.symbol);
   if(before&&(r.observedAt<before.observedAt||r.venue!==before.venue))return null;
   seen.add(r.symbol);next.set(r.symbol,r);

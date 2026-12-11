@@ -67,3 +67,51 @@ test('permission withdrawal during budget reservation blocks actual dispatch',as
  t.opts.withReservedCall=async(_,send)=>{enabled=false;return send()};
  assert.equal(await createKrxEquityMoversCloseReader(t.opts)(request),null);assert.equal(t.calls.length,0);
 });
+
+test('direct KRX accept cannot publish single-venue, forged counts or ETFs even with a valid-looking receipt',async()=>{
+ const {opts}=setup(), dto=await createKrxEquityMoversCloseReader(opts)(request);
+ for(const extra of [
+  {coverage:{...dto.coverage,venues:['KOSPI']}},
+  {coverage:{...dto.coverage,inputCount:dto.coverage.inputCount+1}},
+  {coverage:{...dto.coverage,inputByVenue:{KOSPI:1,KOSDAQ:69}}},
+  {coverage:{...dto.coverage,inputByVenue:{KOSPI:'35',KOSDAQ:35}}},
+  {rows:dto.rows.map((r,i)=>i===0?{...r,type:'etf'}:r)}
+ ]){
+  const h=createKrxEquityMoversCloseHost(opts);
+  assert.equal((await h.accept(request,{...dto,...extra})).status,'invalid-batch');
+  assert.equal(h.peek('KR'),null);
+ }
+ const h=createKrxEquityMoversCloseHost({...opts,resolveInstrument:x=>({...opts.resolveInstrument(x),type:'etf'})});
+ assert.equal((await h.accept(request,dto)).status,'invalid-batch');
+});
+test('restore rejects rehashed malformed KRX coverage or a listing no longer verified as stock',async()=>{
+ const t=setup(),dto=await createKrxEquityMoversCloseReader(t.opts)(request);
+ const h=createKrxEquityMoversCloseHost(t.opts);assert.equal((await h.accept(request,dto)).status,'accepted');
+ assert.equal((await h.saveFinal(request)).status,'stored');
+ const [k]=t.map.keys(),old=t.map.get(k);
+ const {createHash}=await import('node:crypto');
+ for(const change of [s=>{s.coverage.venues=['KOSPI']},s=>{s.coverage.inputCount++},
+   s=>{s.rows[0].type='etf'},s=>{s.coverage.inputByVenue.KOSDAQ=0}]){
+  const bad=JSON.parse(old.payload);change(bad.snapshot);const payload=JSON.stringify(bad);
+  t.map.set(k,{...old,payload,sha256:createHash('sha256').update(payload).digest('hex')});
+  const h2=createKrxEquityMoversCloseHost(t.opts);
+  assert.equal((await h2.restoreFinal(request)).status,'integrity-failed');assert.equal(h2.peek('KR'),null);
+ }
+ t.map.set(k,old);
+ const h3=createKrxEquityMoversCloseHost({...t.opts,resolveInstrument:x=>({...t.opts.resolveInstrument(x),type:'unknown'})});
+ assert.equal((await h3.restoreFinal(request)).status,'integrity-failed');
+});
+test('evidence captures transport size and shape counts without exporting raw KRX rows',async()=>{
+ const t=setup(),report=[];const original=t.opts.fetchImpl;
+ t.opts.onEvidence=x=>report.push(x);
+ t.opts.fetchImpl=async(...args)=>{
+  const source=await original(...args), data=await source.json();
+  const row=data.OutBlock_1[0];row.ACC_TRDVOL='0';row.FLUC_RT='-';
+  return new Response(JSON.stringify(data),{headers:{'content-type':'application/json'}});
+ };
+ assert.equal(await createKrxEquityMoversCloseReader(t.opts)(request),null);
+ assert.equal(report.length,1);
+ assert.deepEqual(report[0].fields,{rows:35,volumeZero:1,volumeMissing:0,changeMissing:1,closeZeroOrMissing:0});
+ assert.equal(report[0].validated,false);assert.ok(report[0].bytes>0&&report[0].durationMs>=0);
+ assert.ok(!JSON.stringify(report).includes('100000')); // no symbol rows
+});

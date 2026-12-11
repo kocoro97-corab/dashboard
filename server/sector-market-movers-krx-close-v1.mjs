@@ -41,8 +41,8 @@ function rowsFor(data,venue,dayNumber,observedAt,resolve){
  return out;
 }
 export function createKrxEquityMoversCloseReader({readKey,loadRights,loadClose,withReservedCall,verifyOfficial,sealFinal,
- resolveInstrument,fetchImpl=globalThis.fetch,now=Date.now,timeoutMs=7500}={}){
- if(![readKey,loadRights,loadClose,withReservedCall,verifyOfficial,sealFinal,resolveInstrument,fetchImpl,now].every(f=>typeof f==='function')||
+ resolveInstrument,fetchImpl=globalThis.fetch,now=Date.now,timeoutMs=7500,onEvidence=()=>{}}={}){
+ if(![readKey,loadRights,loadClose,withReservedCall,verifyOfficial,sealFinal,resolveInstrument,fetchImpl,now,onEvidence].every(f=>typeof f==='function')||
   !Number.isInteger(timeoutMs)||timeoutMs<1||timeoutMs>15000)throw TypeError('KRX_EQUITY_PORTS_REQUIRED');
  return async (x,{since=null,full=true,signal}={})=>{
   if(x?.source!=='KRX'||x.market!=='KR'||x.session!=='regular'||x.final!==true||
@@ -56,7 +56,7 @@ export function createKrxEquityMoversCloseReader({readKey,loadRights,loadClose,w
     r.store===true&&r.display===true&&token(r.ref)&&validTime(r.validUntil)&&t<r.validUntil;
    const rights=await Promise.all(venues.map(venue=>loadRights({venue,series:series[venue],tradingDay:x.tradingDay})));
    if(!rights.every((r,i)=>allowed(r,venues[i],now())))return null;
-   const data=[],seen=new Set(),requestDay=x.tradingDay.replaceAll('-','');
+   const data=[],seen=new Set(),inputByVenue={},requestDay=x.tradingDay.replaceAll('-','');
    let validUntil=calendar.validUntil;
    for(let i=0;i<venues.length;i++){
     const venue=venues[i], ref=rights[i].ref;
@@ -72,12 +72,13 @@ export function createKrxEquityMoversCloseReader({readKey,loadRights,loadClose,w
      const url=new URL('/svc/apis/sto/'+series[venue],'https://data-dbg.krx.co.kr');
      url.searchParams.set('basDd',requestDay);
      const deadline=AbortSignal.timeout(timeoutMs),combined=signal?AbortSignal.any([signal,deadline]):deadline;
+     const started=performance.now();
      const response=await fetchImpl(url,{method:'GET',redirect:'manual',cache:'no-store',signal:combined,
       headers:{AUTH_KEY:key,Accept:'application/json'}});
      if(response.status!==200||response.redirected||!/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type')??'')){
       if(response.body&&!response.bodyUsed)void response.body.cancel().catch(()=>{});return null;
      }
-     return readBody(response);
+     return {...await readBody(response),durationMs:Math.round(performance.now()-started)};
     });
     if(!invoked||!item||!await recheck())return null;
     const verified=await verifyOfficial({venue,series:series[venue],tradingDay:x.tradingDay,rightsRef:ref,
@@ -85,13 +86,28 @@ export function createKrxEquityMoversCloseReader({readKey,loadRights,loadClose,w
     if(verified?.complete!==true||verified?.equitiesOnly!==true||verified?.basis!=='REGULAR_CLOSE'||!validTime(verified.validUntil)||now()>=verified.validUntil)return null;
     validUntil=Math.min(validUntil,verified.validUntil);
     const rows=rowsFor(item.data,venue,requestDay,calendar.closeAt,resolveInstrument);
+    const rawRows=Array.isArray(item.data?.OutBlock_1)?item.data.OutBlock_1:null;
+    const missing=v=>v==null||v===''||v==='-';
+    // Evidence only. Missing/zero fields are not used to infer listing age or a halt.
+    if(rawRows&&rawRows.length<=MAX_ROWS){
+     const counts={rows:rawRows.length,volumeZero:0,volumeMissing:0,changeMissing:0,closeZeroOrMissing:0};
+     for(const r of rawRows){
+      counts.volumeZero+=Number(number(r?.ACC_TRDVOL)===0);
+      counts.volumeMissing+=Number(missing(r?.ACC_TRDVOL));
+      counts.changeMissing+=Number(missing(r?.FLUC_RT));
+      counts.closeZeroOrMissing+=Number(missing(r?.TDD_CLSPRC)||number(r?.TDD_CLSPRC)===0);
+     }
+     try{onEvidence(Object.freeze({venue,series:series[venue],tradingDay:x.tradingDay,bytes:item.bytes,
+      durationMs:item.durationMs,validated:!!rows,fields:Object.freeze(counts)}));}catch{}
+    }
     if(!rows)return null;
+    inputByVenue[venue]=rows.length;
     for(const row of rows){if(seen.has(row.symbol))return null;seen.add(row.symbol);data.push(row);}
    }
    const ordered=(k,include)=>data.filter(include).sort((a,b)=>b[k]-a[k]||(a.symbol<b.symbol?-1:1)).slice(0,TOP);
    const top=[...new Map([...ordered('change',r=>r.change>0),...ordered('turnover',()=>true)].map(r=>[r.symbol,r])).values()]
     .sort((a,b)=>a.symbol<b.symbol?-1:1);
-   const coverage={kind:'ranked-prefix',venues,productScope:'krx-equities-ex-etf-etn',inputCount:data.length};
+   const coverage={kind:'ranked-prefix',venues,productScope:'krx-equities-ex-etf-etn',inputCount:data.length,inputByVenue};
    const revision=hash(JSON.stringify([x.tradingDay,calendar.closeAt,data.sort((a,b)=>a.symbol<b.symbol?-1:1)]));
    const receivedAt=now();
    if(receivedAt>=validUntil||signal?.aborted)return null;
