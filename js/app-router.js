@@ -1,7 +1,7 @@
 (function(root){
   'use strict';
   const routes=Object.freeze(['home','market','sectors','stocks','strategy','performance','coach','news','accounts','settings',...(root.MYINVEST_DEV_DIAGNOSTICS===true?['diagnostics']:[])]);
-  const accountTabs=Object.freeze(['overview','nh','special','ocr','holdings','analysis']);
+  const accountTabs=Object.freeze(['overview','nh','special','ocr','holdings','analysis','trades']);
   function parse(hash){
     const match=/^#\/([a-z]+)(?:\/([a-z]+))?$/.exec(hash||'');
     if(!match||!routes.includes(match[1])||match[2]&&(match[1]!=='accounts'||!accountTabs.includes(match[2])))return null;

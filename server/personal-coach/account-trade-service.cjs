@@ -86,6 +86,21 @@ function createAccountTradeService({storage,resolveScope,authorize,loadPolicy,pr
    return await allowed('TRADE_HISTORY_READ')&&await allowed('COACH_ANALYSIS_READ')?result:unavailable('DENIED');
   }catch{return unavailable('SERVICE_UNAVAILABLE');}
  }
- return Object.freeze({sync,report});
+ async function history(session,{offset=0,pageSize=25,revision}={}){
+  try{
+   if(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(pageSize)||pageSize<1||pageSize>100||offset>0&&!/^[a-f0-9]{64}$/.test(revision||''))return unavailable('PAGE_INVALID');
+   const c=await context(session);if(!c||!await c.allowed('COACH_ANALYSIS_READ'))return unavailable('DENIED');
+   const value=await c.ledger.readForAnalysis(c.scope.owner,c.scope.account);
+   if(value.status!=='available'||!await c.allowed('TRADE_HISTORY_READ'))return unavailable('NO_HISTORY');
+   const pin=hash(value);
+   if(revision!==undefined&&pin!==revision)return unavailable('REVISION_CHANGED');
+   if(offset>value.fills.length)return unavailable('PAGE_INVALID');
+   const rows=value.fills.slice(offset,offset+pageSize).map(f=>({...f,priceMinor:null}));
+   if(!await c.allowed('COACH_ANALYSIS_READ')||!await c.allowed('TRADE_HISTORY_READ'))return unavailable('DENIED');
+   const at=now();
+   return {schemaVersion:1,status:'ready',revision:pin,asOf:at,expiresAt:at+30000,total:value.fills.length,rows,nextOffset:offset+rows.length<value.fills.length?offset+rows.length:null};
+  }catch{return unavailable('SERVICE_UNAVAILABLE');}
+ }
+ return Object.freeze({sync,report,history});
 }
 module.exports=Object.freeze({createAccountTradeService});

@@ -120,3 +120,21 @@ test('revoking correction permission during attestation prevents replacement',as
  state.correctionHook=()=>state.denied.add('TRADE_HISTORY_CORRECT');
  assert.equal((await service.sync('synthetic-session')).status,'unavailable');assert.equal((await service.report('synthetic-session')).status,'unavailable');
 });
+test('authenticated history is paginated and exposes only normalized current fills',async t=>{
+ const {service}=fixture(t);await service.sync('synthetic-session');const first=await service.history('synthetic-session',{pageSize:1});
+ assert.equal(first.status,'ready');assert.equal(first.nextOffset,1);assert.equal(first.rows[0].priceMinor,null);
+ const second=await service.history('synthetic-session',{offset:1,pageSize:1,revision:first.revision});
+ assert.equal(second.rows[0].side,'SELL');assert.equal(second.nextOffset,null);assert.doesNotMatch(JSON.stringify(second),/synthetic-owner|synthetic-account|proofRef/);
+});
+test('history revision pins prevent mixing pre-correction and corrected pages',async t=>{
+ const {service,state}=fixture(t);await service.sync('synthetic-session');const first=await service.history('synthetic-session',{pageSize:1});
+ state.rows=[buy,{...sell,grossMinor:'280'}];await service.sync('synthetic-session');
+ assert.equal((await service.history('synthetic-session',{offset:1,revision:first.revision})).reason,'REVISION_CHANGED');
+});
+test('history rejects invalid pages, other accounts and revoked access',async t=>{
+ const {service,state}=fixture(t);await service.sync('synthetic-session');
+ for(const args of [{offset:1},{offset:-1},{pageSize:101}])assert.equal((await service.history('synthetic-session',args)).reason,'PAGE_INVALID');
+ assert.equal((await service.history('bad-session')).reason,'DENIED');
+ state.scope={...state.scope,account:'synthetic-account-b',generation:'g2'};assert.equal((await service.history('synthetic-session')).reason,'NO_HISTORY');
+ state.denied.add('COACH_ANALYSIS_READ');assert.equal((await service.history('synthetic-session')).reason,'DENIED');
+});
