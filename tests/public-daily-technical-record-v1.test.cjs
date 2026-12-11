@@ -55,3 +55,55 @@ test('normalized input hash ignores receipt and method, but changes if any input
  const b={...a,bars:a.bars.map((v,i)=>i===1?{...v,v:v.v+1}:v)};
  assert.notEqual(await codec.contentHash(b),hash);
 });
+
+test('mixed domestic ticker roundtrips existing public technical cache with exact provider',async()=>{
+ const a={...stock(),symbol:'0130D0',provider:'0130D0.KS',currency:'KRW',exchange:'KSC'};
+ const record=await codec.encode(a,now);
+ assert.ok(record);
+ assert.equal(record.key,codec.FAMILY+'0130D0.KS');
+ const restored=await codec.decode(record.wire,a.symbol,a.provider,now+100);
+ assert.equal(restored.fresh,true);
+ assert.equal(restored.currentMethod,true);
+ assert.deepEqual(restored.data.metrics,a.metrics);
+ assert.equal(restored.sourceContentHash,await codec.contentHash(a));
+ assert.equal(await codec.decode(record.wire,a.symbol,'0130D0.KQ',now+100),null);
+ assert.equal(await codec.decode(record.wire,'005930','005930.KS',now+100),null);
+ assert.equal(await codec.encode({...a,currency:'USD'},now),null);
+ assert.equal(await codec.encode({...a,provider:'0130D0.KQ'},now),null);
+ assert.equal(await codec.encode({...a,exchange:'NMS'},now),null);
+ assert.equal(await codec.encode({...a,symbol:'0130d0'},now),null);
+ assert.equal(await codec.decode(record.wire,a.symbol,a.provider,now+86400000),null);
+});
+test('mixed KOSDAQ and ordinary numeric KR remain disjoint from US cache routes',async()=>{
+ for(const [symbol,provider,exchange] of [['0130D0','0130D0.KQ','KOE'],['005930','005930.KS','KSC']]){
+  const a={...stock(),symbol,provider,currency:'KRW',exchange};
+  const record=await codec.encode(a,now);
+  assert.ok(record);
+  assert.equal((await codec.decode(record.wire,symbol,provider,now+100)).fresh,true);
+  assert.equal(codec.route(symbol,symbol),null);
+ }
+ assert.equal(codec.route('AAPL','AAPL.KS'),null);
+ assert.equal(codec.route('0130D0','0130D0'),null);
+});
+
+function rewriteTechnical(record,changes){
+ const {body}=JSON.parse(record.wire);
+ const rewritten=JSON.stringify({...JSON.parse(body),...changes});
+ const checksum=require('node:crypto').createHash('sha256').update(rewritten).digest('hex');
+ return {...record,wire:JSON.stringify({body:rewritten,checksum})};
+}
+test('method upgrade requires the identical fresh receipt and increases only a known method version',async()=>{
+ const a=stock(),next=await codec.encode(a,now);
+ const prior=rewriteTechnical(next,{analysisVersion:'daily-technical-v0'});
+ assert.equal(await codec.canUpgradeMethod(prior,next,a.symbol,a.provider,now+100),true);
+ assert.equal(await codec.canUpgradeMethod(next,next,a.symbol,a.provider,now+100),false);
+ assert.equal(await codec.canUpgradeMethod(rewriteTechnical(next,{analysisVersion:'daily-technical-v2'}),next,a.symbol,a.provider,now+100),false);
+ assert.equal(await codec.canUpgradeMethod(rewriteTechnical(next,{analysisVersion:'unknown-method'}),next,a.symbol,a.provider,now+100),false);
+ assert.equal(await codec.canUpgradeMethod(prior,next,a.symbol,a.provider,now+300000),false);
+ assert.equal(await codec.canUpgradeMethod({...prior,startedAt:prior.startedAt-1},next,a.symbol,a.provider,now+100),false);
+ assert.equal(await codec.canUpgradeMethod(prior,next,'MSFT','MSFT',now+100),false);
+ const altered=await codec.encode({...a,bars:a.bars.map((bar,i)=>i===1?{...bar,v:bar.v+1}:bar)},now);
+ assert.equal(await codec.canUpgradeMethod(prior,altered,a.symbol,a.provider,now+100),false);
+ assert.equal(await codec.canUpgradeMethod(rewriteTechnical(prior,{legacyCompatible:true}),next,a.symbol,a.provider,now+100),false);
+ assert.equal(await codec.canUpgradeMethod({...prior,wire:prior.wire.replace('NMS','NYQ')},next,a.symbol,a.provider,now+100),false);
+});

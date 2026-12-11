@@ -86,6 +86,29 @@ function classify(bars,mode,ma20=sma(bars,20)){
   closeBreak20:break20,pullbackNearMA20:nearMA20,
   candidates,method:'전일 이전 20봉 고점 비교 · 확정 일봉만 활용 · 추격 매수 판단 아님'};
 }
+// Cache only pure closed-series technical calculations. Current validity,
+// market/sector context and benchmark are evaluated separately on every call.
+// The longest technical window is 60 bars. Older bars still pass validation.
+const technicalMemo=new Map(),TECHNICAL_LIMIT=32;
+function clearTechnicalMemo(){technicalMemo.clear()}
+root.addEventListener?.('myinvest:analysis-scope-cleared',clearTechnicalMemo);
+function technicalFor(values,{symbol,market,currency,source,mode}){
+ const key=source.length<=256?JSON.stringify([symbol,market,currency,source,mode]):null;
+ const indicator=root.MYInvestPublicTechnicalIndicatorsV1;
+ const signature=key?JSON.stringify(values.slice(-60).map(b=>[b.date,b.o,b.h,b.l,b.c,b.v])):null;
+ let cached=key?technicalMemo.get(key):null;
+ if(!cached||cached.signature!==signature||cached.indicator!==indicator){
+  const ma20=sma(values,20),setup=classify(values,mode,ma20),references=riskLevels(values,{mode,ma20});
+  cached={signature,indicator,setup,references};
+ }
+ if(key){
+  technicalMemo.delete(key);technicalMemo.set(key,cached);
+  if(technicalMemo.size>TECHNICAL_LIMIT)technicalMemo.delete(technicalMemo.keys().next().value);
+ }
+ // Never expose mutable memo entries to callers.
+ return {setup:{...cached.setup,candidates:cached.setup.candidates.map(x=>({...x}))},
+  references:{...cached.references}};
+}
 function regimeSummary(regime,market){
  if(!regime||regime.region!==market||!['descriptive','insufficient'].includes(regime.status))return {status:'unknown',reason:'검증된 시장 국면 미연결'};
  if(regime.status!=='descriptive')return {status:'insufficient',reason:'시장 국면 판단 보류'};
@@ -111,7 +134,7 @@ function assess({symbol,market,currency,bars,benchmark=null,mode='swing',source,
   const age=(Date.parse(nowDay+'T00:00:00Z')-Date.parse(checked.asOf+'T00:00:00Z'))/86400000;
   if(age>10)return {status:'unavailable',reason:'오래된 일봉 · 현재 종목 분석 불가'};
  }
- const ma20=sma(values,20),setup=classify(values,mode,ma20),references=riskLevels(values,{mode,ma20});
+ const {setup,references}=technicalFor(values,{symbol,market,currency,source,mode});
  let relative={status:'unavailable',reason:'시장 기준지수 미연결'};
  if(benchmark?.market===market&&benchmark.currency===currency&&benchmark.verified===true&&typeof benchmark.source==='string'&&benchmark.source.trim()&&typeof benchmark.symbol==='string'&&
   (market==='KR'?/^(?:\^KS11|\^KQ11)$/:/^(?:SPY|\^GSPC|\^IXIC)$/).test(benchmark.symbol)){

@@ -131,3 +131,26 @@ class DevAuthTransformTest(unittest.TestCase):
         with self.assertRaises(tool.Stop):
             tool.dev_auth(b'no marker')
         self.assertNotEqual(tool.dev_auth(old), tool.dev_auth(new))
+
+ 
+class DevStylesCacheTest(unittest.TestCase):
+    def test_migrate_legacy_css_and_repeat_publish(self):
+        first, second = 'a' * 40, 'b' * 40
+        html = ('<link rel="stylesheet" href="css/dashboard-dense.css?v=20261119">'
+                '<link rel="stylesheet" href="css/strategy-performance-v1.css?v=1">'
+                '<link rel="stylesheet" href="https://example.invalid/style.css?v=2">')
+        manifest = {'css/dashboard-dense.css': 'x', 'css/strategy-performance-v1.css': 'y'}
+        upgraded = tool.version_local_styles(html, first, manifest)
+        self.assertIn('dashboard-dense.css?v=20261119&dev=' + first[:12], upgraded)
+        self.assertIn('strategy-performance-v1.css?v=1&dev=' + first[:12], upgraded)
+        self.assertIn('https://example.invalid/style.css?v=2"', upgraded)
+        self.assertEqual(tool.version_local_styles(upgraded, first, manifest), upgraded)
+        next_html = tool.version_local_styles(upgraded.replace('&dev=' + first[:12], '&dev=' + second[:12]), second, manifest)
+        self.assertEqual(next_html.count('&dev=' + second[:12]), 2)
+        self.assertNotIn(first[:12], next_html)
+
+    def test_unlisted_and_unexpected_revision_stop(self):
+        with self.assertRaisesRegex(tool.Stop, 'CSS_LINK_NOT_IN_MANIFEST'):
+            tool.version_local_styles('<link rel="stylesheet" href="css/unknown.css?v=1">', 'a'*40, {})
+        with self.assertRaisesRegex(tool.Stop, 'CSS_CACHE_IDENTIFIER_UNEXPECTED'):
+            tool.version_local_styles('<link rel="stylesheet" href="css/a.css?v=1&dev=bad">', 'a'*40, {'css/a.css':'x'})

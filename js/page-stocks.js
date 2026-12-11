@@ -59,7 +59,7 @@ function positionPanel(metrics,currency,observedAt,stale){
 }
 function watchRead(){try{const a=JSON.parse(localStorage.getItem(WATCH_KEY));return Array.isArray(a)?a.filter(x=>typeof x==='string'&&valid(x)).slice(0,100):[]}catch{return []}}
 function watchToggle(symbol){const list=watchRead(),i=list.indexOf(symbol);if(i>=0)list.splice(i,1);else list.push(symbol);try{localStorage.setItem(WATCH_KEY,JSON.stringify(list.slice(0,100)));return i<0}catch{return false}}
-async function publicAnalysis(sym,{signal,force=false}={}){
+async function publicAnalysis(sym,{signal,force=false,onPrior}={}){
  let provider=sym;if(isKrCode(sym)){if(typeof loadExternalMaster==='function')await loadExternalMaster();const listing=typeof EXT_MASTER!=='undefined'?EXT_MASTER?.byCode?.get(sym):null;if(!listing||!['KOSPI','KOSDAQ'].includes(listing.market))throw Error('INVALID_SYMBOL');provider=sym+(listing.market==='KOSPI'?'.KS':'.KQ')}
  if(signal?.aborted)throw Error('READ_CANCELLED');
  const receipts=root.MYInvestPublicOhlcvReceiptsV1,tech=root.MYInvestPublicTechnicalIndicatorsV1;
@@ -83,6 +83,15 @@ async function publicAnalysis(sym,{signal,force=false}={}){
    if(current()){root.MYInvestWebPerformance?.dataUse?.('stock','raw_restored');void store.rememberStockTechnical(data,current).catch(()=>{});}
    return data;
   }
+ }
+ // Already-read, checksum-verified ordinary cache: a prior closed-bar
+ // reference only, never an official final revision or a current strategy.
+ if(!force&&saved&&current()&&saved.data.sessionProof?.status==='ready'){
+  const data=saved.data,proof=data.sessionProof,day=proof.closedDates?.at(-1);
+  const index=proof.dates?.indexOf(day),bar=index>=0?data.bars[index]:null;
+  if(day&&bar&&Number.isFinite(bar.c)&&bar.c>0)try{
+   onPrior?.({kind:'saved-closed-reference',symbol:sym,day,currency:data.currency,last:bar.c,receivedAt:data.receivedAt});
+  }catch{}
  }
  const shared=!force&&scope?receipts.readCompleteDaily?.(url,Date.now(),{requireVolume:true}):null;
  let raw=shared?.raw,j;
@@ -144,7 +153,7 @@ function create(){
  const metric=(name,value)=>{const c=el('div',undefined,'sva-card');c.append(el('small',name),el('h3',value));return c};
  function display(bars,source,sym,stamp,currency,analysis){if(!active||symbol!==sym)return;const tech=root.MYInvestPublicTechnicalIndicatorsV1,start=tech?.clock?.();const m=analysis.metrics??legacyCalculate(bars),last=bars.at(-1),stale=Date.now()-last.t>4*86400000;
  lastAnalysis={symbol:sym,m,barTime:last.t,stale,currency,exchange:analysis.exchange};renderHolding();results.replaceChildren();results.append((()=>{const h=el('h3');h.setAttribute('aria-label',stockLabel(sym)+' · 기술적 분석');h.append(root.InstrumentNames?.node(sym,verifiedName(sym)||sym)||document.createTextNode(stockLabel(sym)));h.append(document.createTextNode(' · 기술적 분석'));return h})(),el('p','원천: '+source+' · 수신: '+stamp+' · 마지막 가격 봉: '+new Date(last.t).toLocaleString('ko-KR')+(stale?' · 오래된 데이터 가능':''),'sva-muted'));
- const selection=root.InvestWorkflow.current()||{symbol:sym,market:isKrCode(sym)?'KR':'US',mode,themeReturn:null},judgment=root.InvestWorkflow.judge(analysis,selection,ctxRef),decision=el('section',undefined,'sva-alert workflow-judgment');decision.append(el('h3','종합 판단 · '+judgment.label),el('p',judgment.basis),el('p','유리한 조건: '+(judgment.favorable.join(' · ')||'확인 자료 없음')),el('p','불리한 조건: '+(judgment.unfavorable.join(' · ')||'확인 자료 없음')),el('p','판단 변경: '+judgment.changes.join(' · ')),el('p','시장 방향: '+(judgment.marketRate==null?'미확인':judgment.marketRate.toFixed(2)+'%')+' · 산업·테마 '+(selection.industry||selection.theme||'미확인')+' · 순위 '+(selection.rank||'미확인')+' · 강도 '+(selection.strength==null?'미확인':selection.strength)),el('p','기준 '+new Date(analysis.observedAt).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+' KST','sva-muted'));const path=root.InvestWorkflow.opportunity(selection,analysis,ctxRef),route=el('section',undefined,'sva-alert workflow-opportunity');route.append(el('h3','산업·테마 → 종목 · '+path.label),el('p','관찰 근거: '+(path.checks.join(' · ')||'관련 산업·테마 근거 미확인')),el('p','추가 검증: '+(path.warnings.join(' · ')||'연결된 자료 범위에서 추가 확인 항목 없음'),'sva-muted'));results.append(route,strategyButton(),decision);
+ const selection=root.InvestWorkflow.current()||{symbol:sym,market:isKrCode(sym)?'KR':'US',mode,themeReturn:null},decisionContext=root.InvestWorkflow.decisionContext(analysis,selection,ctxRef),judgment=decisionContext.judgment,decision=el('section',undefined,'sva-alert workflow-judgment');decision.append(el('h3','종합 판단 · '+judgment.label),el('p',judgment.basis),el('p','유리한 조건: '+(judgment.favorable.join(' · ')||'확인 자료 없음')),el('p','불리한 조건: '+(judgment.unfavorable.join(' · ')||'확인 자료 없음')),el('p','판단 변경: '+judgment.changes.join(' · ')),el('p','시장 방향: '+(judgment.marketRate==null?'미확인':judgment.marketRate.toFixed(2)+'%')+' · 산업·테마 '+(selection.industry||selection.theme||'미확인')+' · 순위 '+(selection.rank||'미확인')+' · 강도 '+(selection.strength==null?'미확인':selection.strength)),el('p','기준 '+new Date(analysis.observedAt).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+' KST','sva-muted'));const path=decisionContext.path,route=el('section',undefined,'sva-alert workflow-opportunity');route.append(el('h3','산업·테마 → 종목 · '+path.label),el('p','관찰 근거: '+(path.checks.join(' · ')||'관련 산업·테마 근거 미확인')),el('p','추가 검증: '+(path.warnings.join(' · ')||'연결된 자료 범위에서 추가 확인 항목 없음'),'sva-muted'));results.append(route,strategyButton(),decision);
  const grid=el('div',undefined,'sva-grid');[['종가',fmt(m.last)],['직전 봉 대비',m.change===null?'미확인':m.change.toFixed(2)+'%'],['MA5 / MA20',fmt(m.ma5)+' / '+fmt(m.ma20)],['MA60',fmt(m.ma60)],['RSI(14)',fmt(m.rsi)],['거래량 / 직전 20봉 평균',m.volumeRatio===null?'미확인':m.volumeRatio.toFixed(2)+'배'],['직전 20봉 고점',fmt(m.high20)],['직전 20봉 저점',fmt(m.low20)]].forEach(([k,v])=>grid.append(metric(k,v)));results.append(grid);const position=positionPanel(m,currency,last.t,stale);if(position)results.append(position);
  results.append(el('h3','시장 해석 · '+m.trend));
  const info=mode==='day'?'단타: 이 일봉 자료만으로는 VWAP·체결강도·분봉 돌파를 검증할 수 없습니다. 실시간 진입 신호를 확정하지 않습니다.':'스윙: 일봉 추세·20봉 고저점을 관찰합니다. 실적·기관 수급·뉴스 촉매는 별도 검증이 필요합니다.';
@@ -169,7 +178,11 @@ function create(){
   const timing=root.MYInvestWebPerformance?.dataStart('stocks',isKrCode(sym)?'KR':'US',mode);
   let outcome='failed';status.textContent=keep?'이전 분석 표시 중 · 최신 자료 확인 중':'실제 일봉 데이터 조회 중 · '+stockLabel(sym);
   try{
-   const work=root.InvestWorkflow.ensure({symbol:sym},force,{signal:controller.signal});
+   const work=root.InvestWorkflow.ensure({symbol:sym},force,{signal:controller.signal,onPrior:prior=>{
+    if(seq!==sequence||!active||symbol!==sym||keep)return;
+    results.replaceChildren(el('p','저장된 완료 일봉 참고 · '+prior.day+' · 종가 '+fmt(prior.last)+' '+prior.currency+
+     ' · 공식 마감 확정자료 아님 · 최신 분석 확인 중','sva-muted'));
+   }});
    prior?.abort();
    const data=await work;if(seq!==sequence||!active)return;
    const known=holdingsFor(sym).rows;

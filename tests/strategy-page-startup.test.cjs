@@ -25,7 +25,8 @@ function fixture(withScenarios=false,initial={}){
   selector:({onSelect})=>{pick=onSelect;return {element:new Element('section'),destroy(){}}},
   ensure(selection,force){requests.push([selection.symbol,Boolean(force)]);return new Promise(resolve=>pending.push(resolve))},
   judge(data,s){evaluated.push([data.symbol,s.mode,s.period]);return {label:'fixture',basis:'fixture',favorable:[],unfavorable:[],changes:[]}},
-  holdings:()=>[],opportunity:()=>({label:'fixture',track:'watch',checks:[],warnings:[]}),scenarios:()=>withScenarios?[sample]:[]
+  holdings:()=>[],opportunity:()=>({label:'fixture',track:'watch',checks:[],warnings:[]}),scenarios:()=>withScenarios?[sample]:[],
+  decisionContext(data,selection,ctx){return {judgment:this.judge(data,selection,ctx),owned:this.holdings(ctx,selection,data),path:this.opportunity(selection,data,ctx)}}
  };
  const root={
   location:{hash:'#/strategy'},

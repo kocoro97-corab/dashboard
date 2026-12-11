@@ -5,10 +5,10 @@ const local=typeof module==='object'&&module.exports,
  policy=local?require('./data-freshness-policy-v1.js'):root.MYInvestDataFreshnessPolicyV1;
 const FAMILY='public-stock-technical:v1:',MAX_WIRE=65536,RETENTION=86400000;
 const symbolOK=(symbol,provider)=>typeof symbol==='string'&&typeof provider==='string'&&
- (/^\d{6}$/.test(symbol)?provider===symbol+'.KS'||provider===symbol+'.KQ':
+ (/^[0-9][0-9A-Z]{5}$/.test(symbol)?provider===symbol+'.KS'||provider===symbol+'.KQ':
  /^[A-Z][A-Z0-9.=-]{0,14}$/.test(symbol)&&provider===symbol);
 const route=(symbol,provider)=>symbolOK(symbol,provider)?FAMILY+provider:null;
-const market=symbol=>/^\d{6}$/.test(symbol)?'KR':'US';
+const market=symbol=>/^[0-9][0-9A-Z]{5}$/.test(symbol)?'KR':'US';
 const finite=x=>typeof x==='number'&&Number.isFinite(x);
 const at=x=>Number.isSafeInteger(x)&&x>0&&x<8640000000000000;
 const date=x=>typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)&&
@@ -112,6 +112,28 @@ function reclaimStamp(record){
   return data.receivedAt;
  }catch{return null}
 }
-const api=Object.freeze({FAMILY,route,contentHash,encode,decode,MAX_WIRE,RETENTION,repairIntegrity,reclaimStamp});
+// Recalculation of a fresh, identical receipt may update only an older known
+// calculation version. Never renew observation/receipt stamps or downgrade
+// an entry written by a newer tab. Caller must CAS the complete old record.
+async function canUpgradeMethod(previous,next,symbol,provider,now=Date.now()){
+ try{
+  const key=route(symbol,provider);
+  if(!key||previous?.key!==key||next?.key!==key||
+   !['startedAt','receivedAt','observedAt'].every(k=>previous[k]===next[k])||
+   reclaimStamp(previous)===null||reclaimStamp(next)===null)return false;
+  const before=await decode(previous.wire,symbol,provider,now);
+  const after=await decode(next.wire,symbol,provider,now);
+  if(!before?.rawFresh||before.currentMethod!==false||!after?.fresh||
+   before.sourceRevision!==after.sourceRevision||
+   before.data.legacyCompatible!==after.data.legacyCompatible)return false;
+  const ordinal=v=>{
+   const m=/^daily-technical-v(0|[1-9]\d{0,8})$/.exec(v);
+   return m?Number(m[1]):null;
+  };
+  const from=ordinal(before.data.analysisVersion),to=ordinal(after.data.analysisVersion);
+  return from!==null&&to!==null&&from<to;
+ }catch{return false}
+}
+const api=Object.freeze({FAMILY,route,contentHash,encode,decode,MAX_WIRE,RETENTION,repairIntegrity,reclaimStamp,canUpgradeMethod});
 if(local)module.exports=api;else root.MYInvestPublicDailyTechnicalRecordV1=api;
 })(globalThis);

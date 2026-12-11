@@ -200,3 +200,52 @@ test('strategy judges the existing benchmark against authenticated same-day KRX 
  assert.equal(evaluate().benchmarkInput.origin,null);
  assert.equal(quote.p,105,'ordinary quote is never overwritten by saved correction');
 });
+
+test('shared decision context reads one account snapshot and keeps stock and path judgments aligned',()=>{
+ const {api}=setup(),d=data(),s={symbol:'AAPL',market:'US',mode:'swing'};
+ let reads=0,owned=true;
+ const ctx={snapshot(){reads++;return {details:owned?[{code:'AAPL',market:'overseas',currency:'USD',instrumentId:'US:XNAS:AAPL',quantity:2,avgPrice:90}]:[],result:{rows:owned?[{identity:true}]:[]}}}};
+ const first=api.decisionContext(d,s,ctx);
+ assert.equal(reads,1);assert.equal(first.owned.length,1);assert.equal(first.judgment.holdingCount,1);assert.equal(first.path.track,'holding');
+ owned=false;
+ const second=api.decisionContext(d,s,ctx);
+ assert.equal(reads,2);assert.equal(second.owned.length,0);assert.equal(second.judgment.holdingCount,0);assert.equal(second.path.track,'candidate_unconfirmed');
+ const third=api.decisionContext(d,{...s,mode:'day'},ctx);
+ assert.equal(reads,3);assert.equal(third.judgment.label,'판단 불가');
+});
+test('shared decision context never reuses another account session or a failed snapshot',()=>{
+ const {api}=setup(),d=data(),s={symbol:'AAPL',market:'US',mode:'swing'};
+ let calls=0;
+ const ctx={snapshot(){calls++;throw Error('unavailable')}};
+ const result=api.decisionContext(d,s,ctx);
+ assert.equal(calls,1);assert.equal(result.owned.length,0);assert.equal(result.judgment.holdingCount,0);assert.equal(result.path.track,'candidate_unconfirmed');
+ assert.equal(api.decisionContext(d,s,ctx).owned.length,0);assert.equal(calls,2);
+});
+
+test('prior closed reference shares one read but never publishes current analysis or leaks private fields',async()=>{
+ const {api}=setup();let notify,finish,calls=0;
+ api.registerAnalyzer((symbol,{onPrior})=>{calls++;notify=onPrior;return new Promise(r=>finish=r)});
+ const a=[],b=[],controller=new AbortController(),s={symbol:'AAPL'};
+ const first=api.ensure(s,false,{onPrior:v=>a.push(v)});
+ const value={kind:'saved-closed-reference',symbol:'AAPL',day:'2026-12-04',currency:'USD',last:100,receivedAt:Date.now()-1000,account:'PRIVATE'};
+ notify(value);assert.equal(a.length,1);assert.equal(a[0].account,undefined);
+ assert.equal(api.retained(s),null);
+ const second=api.ensure(s,false,{signal:controller.signal,onPrior:v=>b.push(v)});
+ assert.equal(calls,1);assert.equal(b.length,1);
+ controller.abort();await assert.rejects(second,/READ_CANCELLED/);
+ notify({...value,last:101});assert.equal(a.length,2);assert.equal(b.length,1);
+ finish(data());await first;assert.equal(api.retained(s).metrics.last,100);
+ notify(value);assert.equal(a.length,2);
+});
+test('prior reference is withheld on exact revision requests, wrong identity and logout',async()=>{
+ const {api}=setup();let notify,finish;
+ api.registerAnalyzer((symbol,{onPrior})=>{notify=onPrior;return new Promise(r=>finish=r)});
+ const shown=[],s={symbol:'AAPL'};
+ const value={kind:'saved-closed-reference',symbol:'AAPL',day:'2026-12-04',currency:'USD',last:100,receivedAt:Date.now()-1000};
+ const first=api.ensure({...s,sourceRevision:'r1'},false,{onPrior:v=>shown.push(v)});
+ notify(value);assert.equal(shown.length,0);finish(data({sourceRevision:'r1'}));await first;
+ api.clear();
+ const next=api.ensure(s,false,{onPrior:v=>shown.push(v)});
+ notify({...value,symbol:'MSFT'});notify({...value,currency:'KRW'});notify({...value,receivedAt:Date.now()-86400000});
+ assert.equal(shown.length,0);api.clear();notify(value);assert.equal(shown.length,0);finish(data());await assert.rejects(next,/SESSION_CHANGED/);
+});

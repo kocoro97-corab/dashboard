@@ -214,8 +214,8 @@ function create(){
  if(evidence)head.append(evidence);
  }else{head.append(make('p','선택된 종목 없음 · 직접 입력한 가격으로도 전략 시나리오를 계산할 수 있습니다.','str4-muted'));head.append(button('섹터·테마에서 종목 선택',()=>root.location.hash='#/sectors'),button('AI 종목분석에서 검색',()=>root.location.hash='#/stocks'))}}
  function conditionalModel(data,selection){return {
-  judgment:root.InvestWorkflow.judge(data,selection,ctxRef),owned:root.InvestWorkflow.holdings(ctxRef,selection,data),
-  path:root.InvestWorkflow.opportunity(selection,data,ctxRef),cases:root.InvestWorkflow.scenarios(data,selection)
+  ...root.InvestWorkflow.decisionContext(data,selection,ctxRef),
+  cases:root.InvestWorkflow.scenarios(data,selection)
  }}
  function drawConditional(data,selection,model){if(!active||!conditional)return;if(!fresh(data,selection)){invalidateExpired();return}const {judgment,owned,path,cases}=model||conditionalModel(data,selection);
  const name=root.InstrumentNames?.label(selection.symbol,selection.name)||selection.symbol;
@@ -286,7 +286,11 @@ function create(){
   const release=root.MYInvestForegroundRead?.()||(()=>{});
   let outcome='failed';
   try{
-   const work=root.InvestWorkflow.ensure(selection,force,{signal:controller.signal});
+   const work=root.InvestWorkflow.ensure(selection,force,{signal:controller.signal,onPrior:saved=>{
+    if(!visible()||existingValid)return;
+    conditional.replaceChildren(waiting,make('p','저장된 완료 일봉 참고 · '+saved.day+' · 종가 '+fmt(saved.last)+' '+saved.currency+
+     ' · 공식 마감 확정자료 아님 · 현재 전략 조건값으로 사용하지 않음','str4-resume-prior'));
+   }});
    oldController?.abort();
    const data=await work;
    if(!visible())return;
