@@ -12,6 +12,218 @@ const saved=()=>{try{const a=JSON.parse(localStorage.getItem(KEY));return Array.
 const safeNumber=v=>typeof v==='number'&&Number.isFinite(v)?v:null;
 const pct=v=>safeNumber(v)===null?'—':(v>=0?'+':'')+v.toFixed(2)+'%';
 
+
+// Separate from theme/industry samples. This is a consumer of policy-verified
+// in-memory snapshots, not an external rank fetcher, provider allowlist or writer.
+const SECTOR_MOVERS=(()=>{
+ const sourceNames={NH:'NH PLUG',NAVER:'Npay 증권',DAUM:'다음 금융',YAHOO:'Yahoo Finance'};
+ const venues={KR:['KOSPI','KOSDAQ'],US:['NYSE','NASDAQ','NYSE_AMERICAN']};
+ const labels={combined:'종합순위',change:'상승률',turnover:'거래대금',relativeVolume:'거래량 급증'};
+ const types={all:'전체',stock:'일반주식',etf:'ETF',leveraged:'레버리지',inverse:'인버스',unknown:'유형 미확인'};
+ const states={regular:'정규장',afterhours:'시간외',preopen:'개장 전',closed:'폐장',holiday:'휴장'};
+ const dates=Object.fromEntries([['KR','Asia/Seoul'],['US','America/New_York']].map(([m,timeZone])=>
+  [m,new Intl.DateTimeFormat('en-CA',{timeZone,year:'numeric',month:'2-digit',day:'2-digit'})]));
+ const formatters=Object.fromEntries([['KR','Asia/Seoul'],['US','America/New_York']].map(([m,timeZone])=>
+  [m,new Intl.DateTimeFormat('ko-KR',{timeZone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'})]));
+ const positive=x=>typeof x==='number'&&Number.isFinite(x)&&x>0;
+ const nonnegative=x=>typeof x==='number'&&Number.isFinite(x)&&x>=0;
+ const stamp=x=>Number.isSafeInteger(x)&&x>0&&x<8640000000000000;
+ const code=(m,s)=>typeof s==='string'&&(m==='KR'?/^[0-9][0-9A-Z]{5}$/.test(s):/^[A-Z][A-Z0-9]{0,9}(?:[.-][A-Z0-9]{1,5})?$/.test(s));
+ const localDay=(market,at)=>{const p=dates[market].formatToParts(at),get=t=>p.find(x=>x.type===t)?.value;return get('year')+'-'+get('month')+'-'+get('day')};
+ const text=(s,n=96)=>typeof s==='string'?s.trim().slice(0,n):'';
+ const date=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s);
+ const money=new Intl.NumberFormat('ko-KR',{maximumFractionDigits:4});
+ const num=v=>v===null?'—':money.format(v);
+ function validated(input,market,now=Date.now()){
+  const p=input?.proof,s=input?.snapshot,allowed=Object.hasOwn(venues,market)?venues[market]:null,c=s?.coverage;
+  if(!allowed||p?.displayAuthorized!==true||p.market!==market||!Object.hasOwn(states,p.state)||
+   !stamp(now)||!stamp(p.displayUntil)||now>=p.displayUntil||!s||s.market!==market||
+   !Object.hasOwn(sourceNames,s.source)||!stamp(s.observedAt)||!stamp(s.receivedAt)||
+   s.observedAt>s.receivedAt||s.receivedAt>now||!date(s.tradingDay)||localDay(market,s.observedAt)!==s.tradingDay||
+   !c||!Array.isArray(c.venues)||!c.venues.length||c.venues.some(v=>!allowed.includes(v))||
+   new Set(c.venues).size!==c.venues.length||!['census','ranked-prefix','partial'].includes(c.kind)||
+   !Array.isArray(s.rows)||s.rows.length>30000)return null;
+  const final=s.final===true;
+  if(final?s.session!=='regular'||!date(p.latestCompletedDay)||s.tradingDay!==p.latestCompletedDay:
+    !['regular','afterhours'].includes(s.session)||s.session!==p.state||s.tradingDay!==p.activeTradingDay)return null;
+  if(s.saved===true&&!final)return null;
+  return {s,p,c,allowed,final,until:p.displayUntil};
+ }
+ function prepare(input,market,now=Date.now()){
+  const v=validated(input,market,now);
+  if(!v)return null;
+  const {s,p,c,allowed,final,until}=v,currency=market==='KR'?'KRW':'USD';
+  const rvolBasis=final?'closed-vs-20d':'same-slot-vs-20d';
+  const rows=[],seen=new Set(),conflicts=new Set();
+  for(const x of s.rows){
+   if(!x||x.identityVerified!==true||!code(market,x.symbol)||!c.venues.includes(x.venue)||x.currency!==currency)continue;
+   if(seen.has(x.symbol)){conflicts.add(x.symbol);continue}
+   const name=text(x.name);
+   if(!name)continue;
+   seen.add(x.symbol);
+   const type=Object.hasOwn(types,x.type)&&x.type!=='all'?x.type:'unknown';
+   rows.push({symbol:x.symbol,venue:x.venue,name,currency,type,price:positive(x.price)?x.price:null,
+    change:safeNumber(x.change),volume:nonnegative(x.volume)?x.volume:null,
+    turnover:nonnegative(x.turnover)?x.turnover:null,
+    relativeVolume:s.rvolBasis===rvolBasis&&nonnegative(x.relativeVolume)?x.relativeVolume:null,
+    industry:text(x.industry),themes:Array.isArray(x.themes)?[...new Set(x.themes.slice(0,5).map(t=>text(t,64)).filter(Boolean))]:[]});
+  }
+  const selected=rows.filter(r=>!conflicts.has(r.symbol));
+  const coverage=c.kind==='census'&&allowed.every(x=>c.venues.includes(x))&&
+   Number.isSafeInteger(c.universeSize)&&c.universeSize>0&&
+   c.universeSize===s.rows.length&&selected.length===s.rows.length;
+  return {rows:selected,coverage,kind:c.kind,venues:[...c.venues],total:s.rows.length,source:sourceNames[s.source],
+   observedAt:s.observedAt,receivedAt:s.receivedAt,tradingDay:s.tradingDay,state:states[p.state],session:states[s.session],final,saved:s.saved===true,until,
+   rvolBasis:s.rvolBasis===rvolBasis?rvolBasis:null};
+ }
+ function scoreMap(rows,metric){
+  const sorted=rows.slice().sort((a,b)=>b[metric]-a[metric]),scores=new Map();
+  for(let i=0;i<sorted.length;){
+   let j=i+1;while(j<sorted.length&&sorted[j][metric]===sorted[i][metric])j++;
+   const score=sorted.length===1?1:1-((i+j-1)/2)/(sorted.length-1);
+   while(i<j)scores.set(sorted[i++].symbol,score);
+  }
+  return scores;
+ }
+ // Each metric is ranked once per verified snapshot; category filters use
+ // the same ordered projection without running price or strategy analysis.
+ const rankings=new WeakMap();
+ function rank(model,metric='combined',filter='all'){
+  if(!model||!Object.hasOwn(labels,metric)||!Object.hasOwn(types,filter))return {rows:[],full:false,available:0,eligible:0};
+  let cache=rankings.get(model);if(!cache)rankings.set(model,cache=new Map());
+  if(!cache.has(metric)){
+   const keys=metric==='combined'?['change','turnover','relativeVolume']:[metric];
+   const valid=model.rows.filter(r=>keys.every(k=>r[k]!==null));
+   const maps=metric==='combined'?keys.map(k=>scoreMap(valid,k)):null;
+   const ordered=valid.filter(r=>metric==='change'||metric==='combined'?r.change>0:metric==='relativeVolume'?r.relativeVolume>1:true)
+    .map(row=>({row,value:maps?maps.reduce((v,m)=>v+m.get(row.symbol),0)/maps.length:row[metric]}))
+    .sort((a,b)=>b.value-a.value||a.row.symbol.localeCompare(b.row.symbol,'en')).map(x=>x.row);
+   cache.set(metric,{ordered,eligible:valid.length});
+  }
+  const {ordered,eligible}=cache.get(metric);
+  const candidates=filter==='all'?ordered:ordered.filter(r=>r.type===filter);
+  return {rows:candidates.slice(0,20),full:model.coverage&&eligible===model.rows.length&&
+   (filter==='all'||model.rows.every(r=>r.type!=='unknown')),available:candidates.length,eligible};
+ }
+ return Object.freeze({prepare,rank,labels,types,formatters,num});
+})();
+root.MYInvestSectorMoversV1=SECTOR_MOVERS;
+
+const moversCss=`
+.stv2-movers{border:1px solid #465775;border-radius:10px;padding:10px;margin:10px 0;min-width:0}
+.stv2-movers>summary{font-weight:700;cursor:pointer;padding:6px 0}
+.stv2-movers-controls{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:end}
+.stv2-movers-controls label{display:grid;gap:4px;min-width:0}
+.stv2-movers :is(select,button,a){min-height:44px}
+.stv2-movers :is(select,button){border:1px solid #465775;border-radius:7px;background:#172238;color:#e7eef9;padding:6px 8px;max-width:100%}
+.stv2-movers :is(summary,select,button,a):focus-visible{outline:2px solid #9bd8ff;outline-offset:2px}
+.stv2-movers-list{padding-inline-start:0;margin:8px 0;list-style:none;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.stv2-movers-row{min-width:0;padding:9px;background:#172238;border:1px solid #465775;border-radius:8px;overflow-wrap:anywhere}
+.stv2-movers-row h4{margin:0;font-size:14px}.stv2-movers-row h4 button{width:100%;text-align:left;overflow-wrap:anywhere}.stv2-movers-row p{margin:6px 0}
+.stv2-movers-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;margin:7px 0}
+.stv2-movers-fields dt{color:#b6c5d9;font-size:11px}.stv2-movers-fields dd{margin:0;font-variant-numeric:tabular-nums}
+.stv2-movers-actions{display:flex;flex-wrap:wrap;gap:5px}.stv2-movers-actions a{display:inline-flex;align-items:center}
+@media(max-width:900px){.stv2-movers-list{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:420px){.stv2-movers-list{grid-template-columns:1fr}.stv2-movers-controls label{flex:1 0 42%}.stv2-movers-actions button{flex:1 0 auto}}
+`;
+function mountSectorMovers(view,ctx,readMarket,selectionMode){
+ const section=make('details',undefined,'stv2-movers'),controls=make('div',undefined,'stv2-movers-controls'),
+  status=make('p',undefined,'stv2-muted stv2-movers-status'),explanation=make('p',undefined,'stv2-muted'),
+  output=make('ol',undefined,'stv2-movers-list'),links=make('div',undefined,'stv2-movers-actions');
+ let active=true,market=readMarket()==='US'?'US':'KR',metric='combined',filter='all',last=null,renderKey=null,expiry=null;
+ const format=SECTOR_MOVERS;
+ const options=(label,entries,initial,change)=>{
+  const wrap=make('label',label),select=make('select');select.setAttribute('aria-label',label);
+  for(const [id,name] of Object.entries(entries)){const option=make('option',name);option.value=id;select.append(option)}
+  select.value=initial;select.addEventListener('change',()=>{change(select.value);draw()});wrap.append(select);controls.append(wrap);
+  return select;
+ };
+ options('주도종목 시장',{KR:'한국',US:'미국'},market,v=>{market=v;last=null});
+ options('주도종목 순위',format.labels,metric,v=>{metric=v});
+ options('주도종목 유형',format.types,filter,v=>{filter=v});
+ status.setAttribute('role','status');
+ output.setAttribute('aria-label','주도종목 목록');
+ section.append(make('summary','시장 주도종목 TOP 20'),controls,status,explanation,output,links);
+ view.append(section);
+ function wipe(){last=null;renderKey=null;output.replaceChildren();if(expiry!==null)clearTimeout(expiry);expiry=null}
+ // No fetch or storage in this view. An authorized host may publish an
+ // immutable already-validated record (same object until data/proof changes).
+ function current(){
+  if(!active||document.hidden||ctx.publicConnected?.()!==true)return null;
+  if(root.MYINVEST_TRANSPORT_CONFIG?.devSession===true&&root.DevelopmentSession?.getStatus?.()?.state!=='VERIFIED')return null;
+  try{return root.MYInvestApprovedMarketMovers?.peek?.(market)??null}catch{return null}
+ }
+ function anchor(label,url){const a=make('a',label);a.href=url;a.target='_blank';a.rel='noopener noreferrer';return a}
+ function external(){
+  const nodes=market==='KR'?
+   [anchor('Npay 증권 국내 랭킹 ↗','https://stock.naver.com/market/stock/kr/stocklist/trading'),
+    anchor('다음 금융 국내 랭킹 ↗','https://finance.daum.net/domestic/ranking')]:
+   [anchor('Yahoo Finance 미국 상승률 ↗','https://finance.yahoo.com/markets/stocks/gainers/'),
+    anchor('TradingView 미국 거래량 급증 ↗','https://www.tradingview.com/markets/stocks-usa/market-movers-unusual-volume/')];
+  links.replaceChildren(...nodes);
+ }
+ function draw(){
+  if(!active||!section.open)return;
+  if(expiry!==null)clearTimeout(expiry);expiry=null;
+  const input=current(),now=Date.now(),newData=!last||last.input!==input||now>=(last.model?.until??Infinity);
+  if(newData)last={input,model:format.prepare(input,market,now),ranked:new Map()};
+  const model=last.model,key=market+':'+metric+':'+filter;
+  if(model)expiry=setTimeout(draw,Math.min(2147483647,Math.max(1,model.until-now+1)));
+  if(!newData&&renderKey===key)return;
+  if(renderKey?.split(':')[0]!==market)external();
+  renderKey=key;output.replaceChildren();
+  if(!model){
+   status.textContent='검증된 '+(market==='KR'?'한국':'미국')+' 시장 순위 미확보 · 승인된 수신 경로가 연결되기 전에는 순위를 표시하지 않습니다.';
+   explanation.textContent='아래 링크는 별도 원본 화면입니다. 기존 테마 구성종목을 시장 순위로 대체하지 않습니다.';
+   return;
+  }
+  if(!last.ranked.has(key))last.ranked.set(key,format.rank(model,metric,filter));
+  const result=last.ranked.get(key);
+  const basis=result.full?'전체 수록 범위 순위':'수신 표본 내 순위 · 전체 시장 아님';
+  const reference=(model.saved?'저장 확정 참고 · ':model.final?'확정 마감 참고 · ':'')+model.session;
+  status.textContent=basis+' · '+model.venues.join(' / ')+' · '+model.source+' · '+model.state+
+   ' · 자료 '+reference+' · '+model.tradingDay+' · 관측 '+format.formatters[market].format(model.observedAt)+
+   ' · 수신 '+format.formatters[market].format(model.receivedAt)+(market==='KR'?' KST':' 뉴욕 현지')+' · '+result.rows.length+'/'+result.available+'개';
+  explanation.textContent='수신 '+model.total+'개 · 검증 '+model.rows.length+'개 · 해당 지표 확인 '+result.eligible+
+   '개. '+(metric==='combined'?'등락률·거래대금·상대거래량 백분위 동일 가중, 세 지표가 확인된 상승 종목만 표시. ':
+    metric==='relativeVolume'?'기준 대비 1배 초과 종목만 표시. ':'')+
+   (model.rvolBasis==='closed-vs-20d'?'상대거래량: 완결 20거래일 평균 대비.':
+    model.rvolBasis==='same-slot-vs-20d'?'상대거래량: 동일 세션·경과시간의 20거래일 평균 대비.':'비교 가능한 상대거래량 미확인.');
+  if(!result.rows.length){output.append(make('li','선택 조건에 맞는 검증 자료 없음 · 누락 지표를 추정하지 않습니다.','stv2-muted'));return}
+  for(const [i,r] of result.rows.entries()){
+   const row=make('li',undefined,'stv2-movers-row'),fields=make('dl',undefined,'stv2-movers-fields'),actions=make('div',undefined,'stv2-movers-actions');
+   const heading=make('h4');
+   row.append(heading,make('p',r.venue+' · '+format.types[r.type],'stv2-muted'));
+   for(const [label,value] of [['기준 가격',r.price===null?'—':format.num(r.price)+' '+r.currency],['등락률',pct(r.change)],
+    ['거래량',r.volume===null?'—':format.num(r.volume)+' 주'],['거래대금',r.turnover===null?'—':format.num(r.turnover)+' '+r.currency],
+    ['상대거래량',r.relativeVolume===null?'—':format.num(r.relativeVolume)+'배'],['산업·테마',[r.industry,...r.themes].filter(Boolean).join(' · ')||'미확인']]){
+    const cell=make('div');cell.append(make('dt',label),make('dd',value));fields.append(cell);
+   }
+   const select=(strategy)=>{
+    if(current()!==input||Date.now()>=model.until)return draw();
+    const opts={name:r.name,source:'search',...selectionMode()};
+    if(strategy){if(root.InvestWorkflow?.select?.(r.symbol,opts))root.location.hash='#/strategy'}
+    else root.MYInvestStockSelection?.open?.(r.symbol,opts);
+   };
+   const stock=button((i+1)+'. '+r.name+' ('+r.symbol+')',()=>select(false));
+   stock.setAttribute('aria-label','AI 종목분석 · '+r.name+' ('+r.symbol+')');heading.append(stock);
+   actions.append(button('투자전략',()=>select(true)));
+   row.append(fields,actions);output.append(row);
+  }
+ }
+ const scopeChanged=()=>{wipe();draw()};
+ const show=()=>{if(section.open)scopeChanged()};
+ const pageHidden=()=>{wipe();status.textContent='세션 검증 대기';explanation.textContent=''};
+ section.addEventListener('toggle',()=>{if(section.open)draw();else{wipe();status.textContent='';explanation.textContent=''}});
+ root.addEventListener?.('myinvest:sector-movers-ready',draw);
+ root.addEventListener?.('myinvest:development-session',scopeChanged);
+ root.addEventListener?.('pagehide',pageHidden);root.addEventListener?.('pageshow',show);
+ document.addEventListener?.('visibilitychange',scopeChanged);
+ return ()=>{active=false;wipe();root.removeEventListener?.('myinvest:sector-movers-ready',draw);
+  root.removeEventListener?.('myinvest:development-session',scopeChanged);root.removeEventListener?.('pagehide',pageHidden);root.removeEventListener?.('pageshow',show);
+  document.removeEventListener?.('visibilitychange',scopeChanged)};
+}
+
 // ETF sector proxies are not complete US industry/theme constituent rankings.
 const US_SECTORS=[['XLK','정보기술'],['XLF','금융'],['XLE','에너지'],['XLV','헬스케어'],['XLI','산업재'],['XLY','경기소비재'],['XLP','필수소비재'],['XLC','커뮤니케이션'],['XLU','유틸리티'],['XLB','소재'],['XLRE','부동산']];
 const defaultMarketAt=(date=new Date())=>{const hour=Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Seoul',hour:'2-digit',hourCycle:'h23'}).format(date));return hour>=7&&hour<21?'KR':'US'};
@@ -280,7 +492,7 @@ function create(){
   else void reload({resume:false});
  }
 
- const css='.stv2-map{margin:12px 0;padding:12px;border:1px solid #465775;border-radius:10px;min-width:0;background:#131d30;color:#e7eef9}.stv2-map-status,.stv2-map-missing{padding:8px 10px;border:1px solid #465775;border-radius:6px;overflow-wrap:anywhere}.stv2-map-missing{margin:6px 0}.stv2-map-missing button{padding:7px 10px}.stv2-map-plot{display:block;width:100%;max-width:640px;margin:8px 0;background:#172238;border-radius:6px}.stv2-map-plot rect,.stv2-map-plot circle{fill:#465775;stroke:#172238;stroke-width:1;vector-effect:non-scaling-stroke}.stv2-map-plot rect[data-selected=true]{stroke:#f9f4bd;stroke-width:2}.stv2-map-plot [data-tone^=up]{fill:#87343d}.stv2-map-plot [data-tone^=down]{fill:#274c83}.stv2-map-plot .stv2-map-zone{fill:#253652;stroke:#374c68}.stv2-map-plot text{fill:#fff;font-size:10px;pointer-events:none}.stv2-map-axis{stroke:#d8e6ff;stroke-width:1;fill:none}.stv2-map-key{font-size:13px;line-height:1.5;padding-inline-start:2em;columns:2}.stv2-map-key li{break-inside:avoid;overflow-wrap:anywhere}@media(max-width:420px){.stv2-map-key{columns:1}.stv2-map-controls .stv2-tabs{gap:4px}.stv2-map-controls .stv2-tabs button{padding-inline:8px}}.stv2-map h3,.stv2-map h4{margin:0 0 6px}.stv2-map-controls{display:flex;flex-wrap:wrap;gap:8px 18px}.stv2-map-controls .stv2-tabs{margin:3px 0}.stv2-map button{min-height:44px;max-width:100%}.stv2-map button:focus-visible{outline:2px solid #9bd8ff;outline-offset:2px}.stv2-map-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}.stv2-map-tile{display:grid;gap:3px;align-content:center;text-align:left;min-height:64px!important;min-width:0;padding:6px;border:1px solid #627389;border-radius:6px;color:#fff;background:#303f56;overflow-wrap:anywhere}.stv2-map-tile[aria-pressed=true]{box-shadow:inset 0 0 0 2px #f9f4bd}.stv2-map-tile[data-tone=up]{background:#63323a;border-color:var(--red,#ff4d4d)}.stv2-map-tile[data-tone=up-strong]{background:#87343d;border-color:var(--red,#ff4d4d)}.stv2-map-tile[data-tone=down]{background:#23416c;border-color:var(--blue,#4d94ff)}.stv2-map-tile[data-tone=down-strong]{background:#274c83;border-color:var(--blue,#4d94ff)}.stv2-map-tile[data-tone=amount]{background:#233d5b}.stv2-map-tile[data-tone=amount-strong]{background:#2d5780}.stv2-map-leaders,.stv2-map-rotation{margin-top:12px}.stv2-map-leaders button{background:#264365;color:#fff;border:1px solid #465775;border-radius:7px;padding:6px 9px;margin:0 5px 5px 0;overflow-wrap:anywhere}.stv2-map-quadrants{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}.stv2-map-quadrants>div{padding:7px;background:#202e47;border-radius:6px;overflow-wrap:anywhere;min-width:0}.stv2-map-quadrants p{margin:5px 0;font-size:12px}@media(max-width:720px){.stv2-map-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}@media(max-width:420px){.stv2-map{padding:8px}.stv2-map-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.stv2-map-controls{gap:5px}.stv2-map-tile{font-size:12px}}.stv2{margin-bottom:18px}.stv2-heading{display:flex;gap:8px;align-items:center;justify-content:space-between}.stv2-heading h2{margin:0;min-width:0}.stv2-heading>button{flex-shrink:0}.stv2-industry-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.stv2-industry-head h3{margin:0}.stv2-mixed{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.stv2-mixed>section{background:#172238;border:1px solid #344158;border-radius:9px;padding:11px;min-width:0}.stv2-mixed button{display:block;text-align:left;width:100%;margin:6px 0}.stv2-period-label{font-size:12px;color:#b6c5d9}.stv2-toolbar{display:flex;gap:7px;align-items:center;flex-wrap:wrap;margin:10px 0}.stv2-toolbar .stv2-tabs{margin:0}.stv2-mode-line{display:flex;align-items:center;gap:6px;flex-wrap:nowrap;max-width:100%;overflow-x:auto;overscroll-behavior-x:contain}.stv2-mode-line .stv2-tabs{display:flex;flex-wrap:nowrap;white-space:nowrap;flex-shrink:0}.stv2-swing-periods{display:inline-flex;flex:0 0 auto;align-items:center;gap:6px}.stv2-region{padding:7px 11px;border:1px solid #72b5ff;border-radius:7px;background:#264365;color:#e7eef9}.stv2-etfs{margin-top:12px}.stv2-status p{overflow-wrap:anywhere}.stv2 button{cursor:pointer}.stv2-tabs{display:flex;flex-wrap:wrap;gap:7px;margin:10px 0}.stv2-tabs button{padding:7px 11px;border:1px solid #465775;border-radius:7px;background:#172238;color:#e7eef9}.stv2-tabs button[aria-pressed="true"]{border-color:#72b5ff;background:#264365}.stv2-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.stv2-card{padding:13px;background:#172238;border:1px solid #344158;border-radius:10px;min-width:0;color:#e7eef9}.stv2-muted{color:#b6c5d9;font-size:12px}.stv2-row{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}.stv2-row input{min-width:140px;max-width:100%}.stv2-table-scroll{width:100%;max-width:100%;overflow-x:auto;overscroll-behavior-x:contain}.stv2-table{width:100%;border-collapse:collapse}.stv2-table-scroll .stv2-table{min-width:max-content}.stv2-table td,.stv2-table th{padding:7px;border-bottom:1px solid #344158;text-align:left}.stv2-table button{color:#e7eef9;background:#264365;border:0;border-radius:5px;padding:5px}.stv2-status{padding:10px;border:1px solid #465775;border-radius:8px}.stv2-card:focus-visible{outline:2px solid #72b5ff}@media(max-width:650px){.stv2-mixed{grid-template-columns:1fr}}@media(max-width:550px){.stv2-grid{grid-template-columns:1fr}.stv2-table{font-size:12px}}';
+ const css='.stv2-map{margin:12px 0;padding:12px;border:1px solid #465775;border-radius:10px;min-width:0;background:#131d30;color:#e7eef9}.stv2-map-status,.stv2-map-missing{padding:8px 10px;border:1px solid #465775;border-radius:6px;overflow-wrap:anywhere}.stv2-map-missing{margin:6px 0}.stv2-map-missing button{padding:7px 10px}.stv2-map-plot{display:block;width:100%;max-width:640px;margin:8px 0;background:#172238;border-radius:6px}.stv2-map-plot rect,.stv2-map-plot circle{fill:#465775;stroke:#172238;stroke-width:1;vector-effect:non-scaling-stroke}.stv2-map-plot rect[data-selected=true]{stroke:#f9f4bd;stroke-width:2}.stv2-map-plot [data-tone^=up]{fill:#87343d}.stv2-map-plot [data-tone^=down]{fill:#274c83}.stv2-map-plot .stv2-map-zone{fill:#253652;stroke:#374c68}.stv2-map-plot text{fill:#fff;font-size:10px;pointer-events:none}.stv2-map-axis{stroke:#d8e6ff;stroke-width:1;fill:none}.stv2-map-key{font-size:13px;line-height:1.5;padding-inline-start:2em;columns:2}.stv2-map-key li{break-inside:avoid;overflow-wrap:anywhere}@media(max-width:420px){.stv2-map-key{columns:1}.stv2-map-controls .stv2-tabs{gap:4px}.stv2-map-controls .stv2-tabs button{padding-inline:8px}}.stv2-map h3,.stv2-map h4{margin:0 0 6px}.stv2-map-controls{display:flex;flex-wrap:wrap;gap:8px 18px}.stv2-map-controls .stv2-tabs{margin:3px 0}.stv2-map button{min-height:44px;max-width:100%}.stv2-map button:focus-visible{outline:2px solid #9bd8ff;outline-offset:2px}.stv2-map-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}.stv2-map-tile{display:grid;gap:3px;align-content:center;text-align:left;min-height:64px!important;min-width:0;padding:6px;border:1px solid #627389;border-radius:6px;color:#fff;background:#303f56;overflow-wrap:anywhere}.stv2-map-tile[aria-pressed=true]{box-shadow:inset 0 0 0 2px #f9f4bd}.stv2-map-tile[data-tone=up]{background:#63323a;border-color:var(--red,#ff4d4d)}.stv2-map-tile[data-tone=up-strong]{background:#87343d;border-color:var(--red,#ff4d4d)}.stv2-map-tile[data-tone=down]{background:#23416c;border-color:var(--blue,#4d94ff)}.stv2-map-tile[data-tone=down-strong]{background:#274c83;border-color:var(--blue,#4d94ff)}.stv2-map-tile[data-tone=amount]{background:#233d5b}.stv2-map-tile[data-tone=amount-strong]{background:#2d5780}.stv2-map-leaders,.stv2-map-rotation{margin-top:12px}.stv2-map-leaders button{background:#264365;color:#fff;border:1px solid #465775;border-radius:7px;padding:6px 9px;margin:0 5px 5px 0;overflow-wrap:anywhere}.stv2-map-quadrants{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}.stv2-map-quadrants>div{padding:7px;background:#202e47;border-radius:6px;overflow-wrap:anywhere;min-width:0}.stv2-map-quadrants p{margin:5px 0;font-size:12px}@media(max-width:720px){.stv2-map-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}@media(max-width:420px){.stv2-map{padding:8px}.stv2-map-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.stv2-map-controls{gap:5px}.stv2-map-tile{font-size:12px}}.stv2{margin-bottom:18px}.stv2-heading{display:flex;gap:8px;align-items:center;justify-content:space-between}.stv2-heading h2{margin:0;min-width:0}.stv2-heading>button{flex-shrink:0}.stv2-industry-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.stv2-industry-head h3{margin:0}.stv2-mixed{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.stv2-mixed>section{background:#172238;border:1px solid #344158;border-radius:9px;padding:11px;min-width:0}.stv2-mixed button{display:block;text-align:left;width:100%;margin:6px 0}.stv2-period-label{font-size:12px;color:#b6c5d9}.stv2-toolbar{display:flex;gap:7px;align-items:center;flex-wrap:wrap;margin:10px 0}.stv2-toolbar .stv2-tabs{margin:0}.stv2-mode-line{display:flex;align-items:center;gap:6px;flex-wrap:nowrap;max-width:100%;overflow-x:auto;overscroll-behavior-x:contain}.stv2-mode-line .stv2-tabs{display:flex;flex-wrap:nowrap;white-space:nowrap;flex-shrink:0}.stv2-swing-periods{display:inline-flex;flex:0 0 auto;align-items:center;gap:6px}.stv2-region{padding:7px 11px;border:1px solid #72b5ff;border-radius:7px;background:#264365;color:#e7eef9}.stv2-etfs{margin-top:12px}.stv2-status p{overflow-wrap:anywhere}.stv2 button{cursor:pointer}.stv2-tabs{display:flex;flex-wrap:wrap;gap:7px;margin:10px 0}.stv2-tabs button{padding:7px 11px;border:1px solid #465775;border-radius:7px;background:#172238;color:#e7eef9}.stv2-tabs button[aria-pressed="true"]{border-color:#72b5ff;background:#264365}.stv2-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.stv2-card{padding:13px;background:#172238;border:1px solid #344158;border-radius:10px;min-width:0;color:#e7eef9}.stv2-muted{color:#b6c5d9;font-size:12px}.stv2-row{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}.stv2-row input{min-width:140px;max-width:100%}.stv2-table-scroll{width:100%;max-width:100%;overflow-x:auto;overscroll-behavior-x:contain}.stv2-table{width:100%;border-collapse:collapse}.stv2-table-scroll .stv2-table{min-width:max-content}.stv2-table td,.stv2-table th{padding:7px;border-bottom:1px solid #344158;text-align:left}.stv2-table button{color:#e7eef9;background:#264365;border:0;border-radius:5px;padding:5px}.stv2-status{padding:10px;border:1px solid #465775;border-radius:8px}.stv2-card:focus-visible{outline:2px solid #72b5ff}@media(max-width:650px){.stv2-mixed{grid-template-columns:1fr}}@media(max-width:550px){.stv2-grid{grid-template-columns:1fr}.stv2-table{font-size:12px}}.stv2-map-filter{min-width:0}.stv2-map-filter>strong{display:block}.stv2-map-rotation-details>summary{cursor:pointer;padding:10px 0;min-height:24px}.stv2-map-rotation-details>summary:focus-visible{outline:2px solid #9bd8ff}@media(max-width:420px){.stv2-map-filter{width:100%}.stv2-map-filter .stv2-tabs button{flex:1 0 auto}.stv2-map-leaders button{display:block;width:100%;text-align:left}}';
  function saveDisplay(){try{localStorage.setItem(UI_KEY,JSON.stringify({market:manualMarket?market:null,mode,period,category}))}catch{}}
  function restoreDisplay(){try{const state=JSON.parse(localStorage.getItem(UI_KEY)||'null');if(!state||typeof state!=='object')return;if(['KR','US','MIX'].includes(state.market)){market=state.market;manualMarket=true}if(['day','swing'].includes(state.mode))mode=state.mode;if(['theme','industry'].includes(state.category))category=state.category;period=mode==='swing'&&['5d','20d','60d'].includes(state.period)?state.period:'1d'}catch{}}
  // An obsolete selection must not block the newest one. The shared transport
@@ -1231,15 +1443,20 @@ function create(){
  function renderMarketMap(){
   const section=make('section',undefined,'stv2-map');
   section.setAttribute('aria-label','산업·테마 시장 지도');
-  section.append(make('h3',(category==='theme'?'테마':'산업')+' 시장 지도'));
+  section.append(make('h3',(category==='theme'?'테마':'산업')+' 시장 지도'),
+   make('p','기존 분석자료를 탐색합니다. 기간·색상·면적 변경은 기존 분석을 변경하거나 다시 조회하지 않습니다.','stv2-muted'));
   if(mapPeriod===null)mapPeriod=period;
   const controls=make('div',undefined,'stv2-map-controls'),content=make('div');
-  section.append(controls,content);list.append(section);
+  const rotationHost=make('div');
+  section.append(controls,content,rotationHost);list.append(section);
+  let rotationKey=null,rotationView=null;
   const filters=[];
   function mapButtons(label,options,get,set){
    const row=make('div',undefined,'stv2-tabs');row.setAttribute('role','group');row.setAttribute('aria-label',label);
    options.forEach(([id,caption])=>{const b=button(caption,()=>{set(id);drawMap()});if(label==='지도 기간')b.setAttribute('aria-label','지도 '+b.textContent);filters.push([b,id,get]);row.append(b)});
-   controls.append(row);
+   const group=make('div',undefined,'stv2-map-filter');
+   group.append(make('strong',{'지도 기간':'기간','지도 지표':'표시 지표','지도 면적':'타일 면적'}[label],'stv2-muted'),row);
+   controls.append(group);
   }
   mapButtons('지도 기간',Object.keys(PERIODS).map(k=>[k,PERIODS[k]+'일']),()=>mapPeriod,v=>{mapPeriod=v;mapSelection=null});
   mapButtons('지도 지표',Object.entries(mapLabels),()=>mapMetric,v=>{mapMetric=v});
@@ -1354,11 +1571,18 @@ function create(){
     content.append(leaders);
    }
    if(category==='industry'){
-    const box=make('div',undefined,'stv2-map-rotation');
-    box.append(make('h4','산업 로테이션 매트릭스'),make('p','가로: 20일 기준 대비 · 세로: 5일 기준 대비 · 사분면은 비교용이며 자금유입/전환 확정 아님','stv2-muted'));
-    const quadrants=make('div',undefined,'stv2-map-quadrants');
     const rotation=mapVerification(snapshot,[5,20]);
     const all=rotation.comparable.map(({row,windows})=>({name:row.name,x:windows[1].relative,y:windows[0].relative}));
+    // Reassess freshness on every interaction, but do not rebuild this
+    // independent 5/20-day plot when period, metric or tile selection changes.
+    const nextKey=JSON.stringify([rotation.state,rotation.day,snapshot.current?.benchmarkSymbol,
+     rotation.count,rotation.complete.length,rotation.fresh,market,all]);
+    if(rotationView&&nextKey===rotationKey)return;
+    const detailsOpen=rotationView?.querySelector('details')?.open===true;
+    const box=make('div',undefined,'stv2-map-rotation');
+    rotationView=box;rotationKey=nextKey;
+    box.append(make('h4','산업 로테이션 매트릭스'),make('p','가로: 20일 기준 대비 · 세로: 5일 기준 대비 · 사분면은 비교용이며 자금유입/전환 확정 아님','stv2-muted'));
+    const quadrants=make('div',undefined,'stv2-map-quadrants');
     const meta=make('p',undefined,'stv2-map-rotation-proof');
     meta.append(make('strong',all.length?rotation.state:'자료 미확보'),make('span',
      ' · 기준 거래일 '+(rotation.day||'미확인')+' · '+(snapshot.current?.benchmarkSymbol||'기준지수 미확인')+
@@ -1375,8 +1599,11 @@ function create(){
      quadrants.append(cell);
     }
     const omitted=all.filter(r=>!r.x||!r.y).length;
-    box.append(quadrants,make('p',all.length?'미확인 또는 0 경계 '+omitted+'개 · 사분면 제외 (검증된 0은 그래프 축에 표시)':'기존 5일·20일 비교 자료 없음 · 자동 조회하지 않습니다.','stv2-muted'));
-    content.append(box);
+    const details=make('details',undefined,'stv2-map-rotation-details');
+    details.open=detailsOpen;details.append(make('summary','사분면별 목록'),quadrants);
+    if(all.length)box.append(details);
+    box.append(make('p',all.length?'미확인 또는 0 경계 '+omitted+'개 · 사분면 제외 (검증된 0은 그래프 축에 표시)':'기존 5일·20일 비교 자료 없음 · 자동 조회하지 않습니다.','stv2-muted'));
+    rotationHost.replaceChildren(box);
    }
   }
   drawMap();
@@ -1467,7 +1694,10 @@ function create(){
   }
  const owned=holdings();
  items.forEach((t,i)=>{const card=button('',()=>detail(t));card.className='stv2-card';card.style.textAlign='left';card.append(make('strong',(i+1)+'위 · '+t.name),make('p','당일 테마 강도 '+Math.round(t.sc)+'/100 · 등락률 '+pct(t.rate)),make('p','구성종목 '+themeRows(t).length+'개 · '+(safeNumber(t.val)===null?'거래대금 미확인':'거래대금 집계 가능'),'stv2-muted'));const m=metrics(t);card.append(make('p','상승 '+m.up+' / 하락 '+m.down+' / 보합 '+m.flat+' · 상승비율 '+(m.breadth===null?'미확인':m.breadth.toFixed(1)+'%'),'stv2-muted'));const matches=themeRows(t).filter(r=>owned.has(r.code)||watch.includes(r.code));if(matches.length)card.append(make('p','내 종목 연계: '+matches.map(r=>displayName(r.code)).join(', '),'stv2-muted'));cards.append(card)});list.append(cards,make('p','순위는 기존 수신 후보 내 상대점수이며 전체 시장의 확정 순위가 아닙니다. 순매수액·기관/외국인 수급·뉴스는 미반영입니다.','stv2-muted'))}
- function mount(container,ctx){active=true;ctxRef=ctx;headerView=overviewView=lastNoticeError=null;detailSelection=null;manualMarket=false;market=defaultMarketAt();period='1d';mode='day';category='theme';restoreDisplay();mapPeriod=period;mapMetric='change';mapSelection=null;mapLayout='equal';mapIndustryProof.clear();unsubscribe=ctx.subscribe?.(()=>{if(active)draw()});root.addEventListener?.('myinvest:theme-preview',previewReady);root.addEventListener?.('pageshow',resumeKrDay);document.addEventListener?.('visibilitychange',resumeKrDay);view=make('section',undefined,'stv2');const style=make('style');style.textContent=css;view.append(style);summary=make('div');list=make('div');notice=make('p',undefined,'stv2-muted');watchArea=make('div');view.append(summary,notice,list);
+ let disposeMovers=null;
+ function mount(container,ctx){active=true;ctxRef=ctx;headerView=overviewView=lastNoticeError=null;detailSelection=null;manualMarket=false;market=defaultMarketAt();period='1d';mode='day';category='theme';restoreDisplay();mapPeriod=period;mapMetric='change';mapSelection=null;mapLayout='equal';mapIndustryProof.clear();unsubscribe=ctx.subscribe?.(()=>{if(active)draw()});root.addEventListener?.('myinvest:theme-preview',previewReady);root.addEventListener?.('pageshow',resumeKrDay);document.addEventListener?.('visibilitychange',resumeKrDay);view=make('section',undefined,'stv2');const style=make('style');style.textContent=css+moversCss;view.append(style);summary=make('div');list=make('div');notice=make('p',undefined,'stv2-muted');watchArea=make('div');view.append(summary,notice);
+ disposeMovers=mountSectorMovers(view,ctx,()=>market,()=>({mode,period}));
+ view.append(list);
  const evidenceDetails=make('details');evidenceDetails.className='stv2-event-evidence';evidenceDetails.style.margin='12px 0';
  evidenceDetails.append(make('summary','시장·산업 분석에 활용할 주요 공식 발표일 근거 펼치기'));
  const evidenceBody=make('div',undefined,'stv2-muted');evidenceBody.style.padding='10px';evidenceDetails.append(evidenceBody);view.append(evidenceDetails);
@@ -1516,7 +1746,7 @@ function create(){
    if(themeDayCache()){await reload({force:!!force,resume:false});return}
    await legacy.refresh(ctx,force);
    if(active){draw();void loadAnalytics(force)}
-  },unmount:()=>{active=false;mapIndustryProof.clear();headerView=overviewView=null;if(savedIndustryDay){industryRows=[];industryReceived=null;industryRead=null}savedIndustryDay=savedThemeDay=null;detailController?.abort();detailController=null;supersedeAnalytics();if(marketTimer!==null){clearTimeout(marketTimer);marketTimer=null}manualMarket=false;analysisVersion++;detailVersion++;analysisBusy=false;root.removeEventListener?.('myinvest:theme-preview',previewReady);root.removeEventListener?.('pageshow',resumeKrDay);document.removeEventListener?.('visibilitychange',resumeKrDay);unsubscribe?.();unsubscribe=null;ctxRef=null;view?.remove();legacy.unmount();legacyHolder?.remove();legacyHolder=null},getStatus:()=>({status:active?'ready':'unmounted',market,period,mode,category})};
+  },unmount:()=>{active=false;disposeMovers?.();disposeMovers=null;mapIndustryProof.clear();headerView=overviewView=null;if(savedIndustryDay){industryRows=[];industryReceived=null;industryRead=null}savedIndustryDay=savedThemeDay=null;detailController?.abort();detailController=null;supersedeAnalytics();if(marketTimer!==null){clearTimeout(marketTimer);marketTimer=null}manualMarket=false;analysisVersion++;detailVersion++;analysisBusy=false;root.removeEventListener?.('myinvest:theme-preview',previewReady);root.removeEventListener?.('pageshow',resumeKrDay);document.removeEventListener?.('visibilitychange',resumeKrDay);unsubscribe?.();unsubscribe=null;ctxRef=null;view?.remove();legacy.unmount();legacyHolder?.remove();legacyHolder=null},getStatus:()=>({status:active?'ready':'unmounted',market,period,mode,category})};
 }
 DashboardPages.register('sectors',create);
 root.MYInvestSectorWarm=Object.freeze({
