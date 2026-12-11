@@ -2,10 +2,10 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
 const src=fs.readFileSync(path.join(__dirname,'../js/page-invest-coach-v1.js'),'utf8');
 function eventTarget(obj={}){const handlers=new Map();return Object.assign(obj,{addEventListener(n,fn){if(!handlers.has(n))handlers.set(n,new Set());handlers.get(n).add(fn)},removeEventListener(n,fn){handlers.get(n)?.delete(fn)},emit(n,e={}){for(const f of [...(handlers.get(n)||[])])f(e)},count(){return [...handlers.values()].reduce((a,b)=>a+b.size,0)}})}
-function fixture(){let factory,options,reads=0,invalidations=0,unmounts=0,ready=false,scope='scope-1',authenticated=true,resolve;
+function fixture(tab){let factory,options,reads=0,invalidations=0,unmounts=0,ready=false,scope='scope-1',authenticated=true,resolve;
  const document=eventTarget({hidden:false,createElement:()=>({})});
  const root=eventTarget({document,DashboardPages:{register(n,f){assert.equal(n,'coach');factory=f}},MYInvestReviewHostV1:{enabled:true,currentScope:()=>scope,readSaved:()=>{reads++;return new Promise(r=>resolve=r)},subscribeInvalidation:()=>()=>{}},MYInvestReviewPanelV1:{mount(node,o){options=o;return {invalidate(){invalidations++;ready=false},refresh(){return o.readSaved({}).then(v=>{ready=v!==null&&o.isCurrent();return ready})},refreshIfNeeded(){return ready||this.refresh()},isReady(){return ready&&o.isCurrent()},unmount(){unmounts++;ready=false}}}}});
- vm.runInContext(src,vm.createContext(root));const page=factory();page.mount({ownerDocument:document,replaceChildren(){}},{authenticated:()=>authenticated});
+ vm.runInContext(src,vm.createContext(root));const page=factory();if(tab)page.setRoute({tab});page.mount({ownerDocument:document,replaceChildren(){}},{authenticated:()=>authenticated});
  return {page,root,document,options,reads:()=>reads,invalidations:()=>invalidations,unmounts:()=>unmounts,finish(v={}){resolve(v)},setScope(s){scope=s},setAuth(a){authenticated=a}};
 }
 test('review route hides on visibility change and pagehide, resumes without an extra request',async()=>{const f=fixture();const p=f.page.refresh();assert.equal(f.reads(),1);f.finish();assert.equal((await p).dataState,'ready');f.document.hidden=true;f.document.emit('visibilitychange');assert.equal(f.invalidations(),1);assert.equal(f.page.refresh().dataState,'unavailable');assert.equal(f.reads(),1);f.document.hidden=false;f.document.emit('visibilitychange');assert.equal(f.page.resume().dataState,'unavailable');assert.equal(f.reads(),1);const p2=f.page.refresh();f.finish();assert.equal((await p2).dataState,'ready');f.root.emit('pagehide');assert.equal(f.page.getStatus().status,'unavailable');f.root.emit('pageshow');assert.equal(f.page.resume().dataState,'unavailable');assert.equal(f.reads(),2)});
@@ -74,3 +74,5 @@ test('an abandoned route cannot prevent an authorized reentry from reusing the p
  const next=f.open(),q=next.refresh();assert.equal(f.appended.length,1);
  f.loaded();await q;assert.equal(f.mounts(),1);assert.equal(f.reads(),1);
 });
+
+test('coach subroute is passed as a presentation-only initial view',async()=>{const f=fixture('holding');assert.equal(f.options.initialView,'holding');assert.equal(f.reads(),0);const p=f.page.refresh();assert.equal(f.reads(),1);f.finish();assert.equal((await p).dataState,'ready');f.page.unmount();});
