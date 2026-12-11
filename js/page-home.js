@@ -3,7 +3,8 @@
 (function(root){
 'use strict';
 const {node,orderedCards,setText,setAttr}=DashboardPages;
-const css=`.homev4{display:grid;gap:9px}.homev4-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.homev4-title{margin:0;font-size:16px}.homev4-sub{font-size:11px;color:#b6c5d9;margin:0}.homev4-switch{display:flex;gap:5px;flex-wrap:wrap}.homev4 button{cursor:pointer}.homev4-switch button,.homev4-actions button{border:1px solid #465775;color:#e7eef9;background:#172238;border-radius:7px;padding:6px 10px;min-height:34px}.homev4-switch button[aria-pressed="true"]{border-color:#72b5ff;background:#264365}.homev4-main{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}.homev4-quote{border:1px solid #35445c;border-radius:9px;background:#172238;padding:10px;min-width:0;display:grid;gap:5px}.homev4-quote dt{font-size:12px;color:#b6c5d9}.homev4-quote dd{font-size:clamp(17px,1.9vw,23px);font-weight:750;letter-spacing:-.3px;margin:0;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.homev4-quote .homev4-provenance{font-size:10px;color:#afc1d6;overflow-wrap:anywhere;line-height:1.35}.homev4-percent{font-size:13px;font-weight:750}.homev4-support{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.homev4-support>div{padding:6px 9px;border:1px solid #35445c;border-radius:7px;min-width:0}.homev4-support strong{display:block;font-size:12px}.homev4-support small{display:block;color:#b6c5d9;font-size:10px}.homev4-bottom{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:7px}.homev4-panel{border:1px solid #35445c;background:#172238;padding:11px;border-radius:9px;min-width:0}.homev4-panel h3{font-size:14px;margin:0 0 6px}.homev4-panel p{font-size:12px;margin:4px 0;line-height:1.5}.homev4-panel .homev4-major{font-size:16px;font-weight:750}.homev4-actions{display:flex;gap:5px;flex-wrap:wrap}.homev4-muted{color:#b6c5d9;font-size:11px!important}.homev4-asset{font-size:19px!important;font-weight:750;font-variant-numeric:tabular-nums}.homev4-insight{font-size:12px;line-height:1.45;color:#b6c5d9}.homev4 .market-up{color:#ff7777}.homev4 .market-down{color:#79b8ff}.homev4 .market-flat{color:#e7eef9}.homev4-editor[hidden]{display:none}.homev4-editor{display:grid;gap:8px}.homev4-editor-rows{display:grid;gap:5px;max-height:240px;overflow:auto}.homev4-editrow{display:flex;gap:5px;align-items:center;flex-wrap:wrap;padding:5px;border:1px solid #344158;border-radius:6px}.homev4-editrow span{flex:1;min-width:120px;font-size:12px}.homev4-editor-add{display:flex;gap:5px;flex-wrap:wrap;max-height:145px;overflow:auto}.homev4-editor-actions{display:flex;gap:6px;flex-wrap:wrap}.homev4-editor button{border:1px solid #465775;color:#e7eef9;background:#172238;border-radius:6px;padding:5px 8px;min-height:34px}.homev4-editor button:disabled{opacity:.35;cursor:default}.homev4-editor-note{font-size:11px;color:#b6c5d9}@media(max-width:650px){.homev4-main{grid-template-columns:repeat(2,minmax(0,1fr))}.homev4-bottom{grid-template-columns:1fr}.homev4-quote{padding:8px}.homev4-quote dd{font-size:17px}.homev4-support{grid-template-columns:repeat(3,minmax(0,1fr))}.homev4-support>div{padding:6px}}`;
+const css=`.homev4{display:grid;gap:9px}.homev4-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.homev4-title{margin:0;font-size:16px}.homev4-sub{font-size:11px;color:#b6c5d9;margin:0}.homev4-switch{display:flex;gap:5px;flex-wrap:wrap}.homev4 button{cursor:pointer}.homev4-switch button,.homev4-actions button{border:1px solid #465775;color:#e7eef9;background:#172238;border-radius:7px;padding:6px 10px;min-height:34px}.homev4-switch button[aria-pressed="true"]{border-color:#72b5ff;background:#264365}.homev4-main{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}.homev4-quote{border:1px solid #35445c;border-radius:9px;background:#172238;padding:10px;min-width:0;display:grid;gap:5px}.homev4-quote dt{font-size:12px;color:#b6c5d9}.homev4-quote dd{font-size:clamp(17px,1.9vw,23px);font-weight:750;letter-spacing:-.3px;margin:0;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.homev4-quote .homev4-provenance{font-size:10px;color:#afc1d6;overflow-wrap:anywhere;line-height:1.35}.homev4-percent{font-size:13px;font-weight:750}.homev4-support{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.homev4-support>div{padding:6px 9px;border:1px solid #35445c;border-radius:7px;min-width:0}.homev4-support strong{display:block;font-size:12px}.homev4-support small{display:block;color:#b6c5d9;font-size:10px}.homev4-bottom{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:7px}.homev4-panel{border:1px solid #35445c;background:#172238;padding:11px;border-radius:9px;min-width:0}.homev4-panel h3{font-size:14px;margin:0 0 6px}.homev4-panel p{font-size:12px;margin:4px 0;line-height:1.5}.homev4-panel .homev4-major{font-size:16px;font-weight:750}.homev4-actions{display:flex;gap:5px;flex-wrap:wrap}.homev4-muted{color:#b6c5d9;font-size:11px!important}.homev4-asset{font-size:19px!important;font-weight:750;font-variant-numeric:tabular-nums}.homev4-insight{font-size:12px;line-height:1.45;color:#b6c5d9}.homev4 .market-up{color:#ff7777}.homev4 .market-down{color:#79b8ff}.homev4 .market-flat{color:#e7eef9}.homev4-editor[hidden]{display:none}.homev4-editor{display:grid;gap:8px}.homev4-editor-rows{display:grid;gap:5px;max-height:240px;overflow:auto}.homev4-editrow{display:flex;gap:5px;align-items:center;flex-wrap:wrap;padding:5px;border:1px solid #344158;border-radius:6px}.homev4-editrow span{flex:1;min-width:120px;font-size:12px}.homev4-editor-add{display:flex;gap:5px;flex-wrap:wrap;max-height:145px;overflow:auto}.homev4-editor-actions{display:flex;gap:6px;flex-wrap:wrap}.homev4-editor button{border:1px solid #465775;color:#e7eef9;background:#172238;border-radius:6px;padding:5px 8px;min-height:34px}.homev4-editor button:disabled{opacity:.35;cursor:default}.homev4-editor-note{font-size:11px;color:#b6c5d9}@media(max-width:650px){.homev4-main{grid-template-columns:repeat(2,minmax(0,1fr))}.homev4-bottom{grid-template-columns:1fr}.homev4-quote{padding:8px}.homev4-quote dd{font-size:17px}.homev4-support{grid-template-columns:repeat(3,minmax(0,1fr))}.homev4-support>div{padding:6px}}
+.homev4-quote dd{font-variant-numeric:tabular-nums}.homev4-coverage{margin:0;color:#b6c5d9;font-size:12px;overflow-wrap:anywhere}.homev4-switch button,.homev4-actions button{min-height:44px}.homev4-support>div{overflow-wrap:anywhere}@media(max-width:420px){.homev4-switch{width:100%}.homev4-switch button{flex:1 0 auto}.homev4-support{grid-template-columns:repeat(2,minmax(0,1fr))}.homev4-actions button{flex:1 0 auto}}`;
 // Reuse formatters on every quote card paint; the locale and options are fixed.
 let kstFormat=null;
 const numberFormats=new Map();
@@ -85,8 +86,8 @@ DashboardPages.register('home',()=>{
   const style=dir(m.valid&&!reference?(m.delta??null):null);if(card.value.className!==style)card.value.className=style;
  }
  function render(view,ctx){
-  savedCloseUnmount?.refresh?.();
   if(!view)return;
+  savedCloseUnmount?.refresh?.();
   const region=effective(),marketPolicy=policy(),now=Date.now();
   setText(view.querySelector('.homev4-title'),(region==='KR'?'한국장':'미국장')+' 중심 · 핵심 지수');
   setText(view.querySelector('.homev4-sub'),scope==='AUTO'?'한국시간 07:00~20:59 한국 우선 / 21:00~06:59 미국 우선 · 자동 전환':'직접 선택 · 다른 시장은 보조 지표에서 확인');
@@ -106,6 +107,10 @@ DashboardPages.register('home',()=>{
   mainCards(main.length?main:[{id:'empty'}],createCard,renderCard);
   const secondary=marketPolicy.SECONDARY[region].filter(([id])=>!preferences[region].includes(id)).map(model);
   supportCards(secondary,createSupport,renderSupport);
+  const classify=({observation:m,expired})=>!m.valid?'missing':m.closeReference||m.savedReference||m.stale||expired?'reference':'current';
+  const counts={current:0,reference:0,missing:0};
+  for(const cell of main)counts[classify(cell)]++;
+  setText(view.querySelector('.homev4-coverage'),'수신 유효 '+counts.current+' · 마감/이전 참고 '+counts.reference+' · 미수신 '+counts.missing+' · 실시간 보장 아님');
   const rendered=[...main,...secondary];
   for(const cell of rendered)if(cell.durableShown)durableRef?.shown(cell.id);
   if(rendered.some(x=>x.observation?.valid&&!x.observation.stale&&!x.observation.closeReference&&!x.expired))durableRef?.currentShown?.();
@@ -130,7 +135,11 @@ DashboardPages.register('home',()=>{
    const top=node('div',null,'homev4-top'),titles=node('div'),buttons=node('div',null,'homev4-switch');
    titles.append(node('h2','한국장 중심 · 핵심 지수','homev4-title'),node('p',null,'homev4-sub'));
    for(const [id,label] of [['AUTO','자동'],['KR','한국'],['US','미국']]){
-    const b=node('button',label);b.type='button';b.dataset.region=id;b.addEventListener('click',()=>{scope=id;render(view,ctxRef);void legacy.refresh(ctxRef,false).catch(()=>{})});buttons.append(b);
+    const b=node('button',label);b.type='button';b.dataset.region=id;b.addEventListener('click',()=>{
+     if(!active||scope===id)return;
+     const before=requestKey();scope=id;lastRegion=effective();
+     render(view,ctxRef);refreshChanged(before);
+    });buttons.append(b);
    }
    buttons.append(editButton('지수 편집',()=>{editing=!editing;draft=editing?policy().selections(preferences):null;renderEditor(view)}));
    top.append(titles,buttons);
@@ -139,14 +148,14 @@ DashboardPages.register('home',()=>{
    editor.append(node('div',null,'homev4-editor-rows'),node('p','추가 가능한 지수','homev4-editor-note'),node('div',null,'homev4-editor-add'));
    const footer=node('div',null,'homev4-editor-actions'),status=node('p',null,'homev4-editor-status homev4-editor-note');
    footer.append(editButton('기본값 복원',()=>{draft[effective()]=policy().MAIN[effective()].map(([id])=>id);renderEditor(view)}),
-    editButton('저장',()=>{if(!persist(draft)){status.textContent='설정을 저장할 수 없습니다. 브라우저 저장 공간을 확인하세요.';return}preferences=policy().selections(draft);editing=false;draft=null;render(view,ctxRef);void legacy.refresh(ctxRef,false).catch(()=>{})}),
+    editButton('저장',()=>{if(!persist(draft)){status.textContent='설정을 저장할 수 없습니다. 브라우저 저장 공간을 확인하세요.';return}const before=requestKey();preferences=policy().selections(draft);editing=false;draft=null;render(view,ctxRef);refreshChanged(before)}),
     editButton('취소',()=>{editing=false;draft=null;renderEditor(view)}));
    editor.append(footer,status);
    const main=node('div',null,'homev4-main'),support=node('div',null,'homev4-support'),bottom=node('div',null,'homev4-bottom'),summary=node('section',null,'homev4-panel homev4-summary'),assets=node('section',null,'homev4-panel homev4-assets');
    mainCards=orderedCards(main);supportCards=orderedCards(support);lastSummary=null;lastAssets=null;
    bottom.append(summary,assets);
    const actions=node('div',null,'homev4-actions');for(const [label,path] of [['시장 상세','market'],['산업·테마','sectors'],['투자전략','strategy']])actions.append(act(label,path));
-   view.append(top,editor,main,node('p','보조 지표 · 다른 시장의 최근 수신값','homev4-muted'),support,bottom,actions);
+   view.append(top,editor,node('p','','homev4-coverage'),main,bottom,node('p','보조 지표 · 다른 시장의 최근 수신값','homev4-muted'),support,actions);
    savedCloseUnmount?.();
    savedCloseUnmount=root.MyInvestKrxSavedClosePanel?.mount(view);
    viewRef=view;
@@ -163,6 +172,10 @@ DashboardPages.register('home',()=>{
     root.DevelopmentSession?.getStatus?.()?.state==='VERIFIED'&&(typeof sessionLeftMs!=='function'||sessionLeftMs()>0);
   return policy().requestIds(effective(),preferences,{publicFutures});
  }
+ // A layout-only change must not restart the market queue. Normal foreground
+ // refresh and expiry checks remain in the existing transport.
+ const requestKey=()=>JSON.stringify([...new Set(requested())].sort());
+ function refreshChanged(before){if(active&&before!==requestKey())void legacy.refresh(ctxRef,false).catch(()=>{})}
  function tick(){if(!active)return;const delay=60000-Date.now()%60000+50;timer=setTimeout(()=>{if(active){const region=effective(),changed=scope==='AUTO'&&region!==lastRegion;lastRegion=region;render(viewRef,ctxRef);if(changed)void legacy.refresh(ctxRef,false).catch(()=>{});tick()}},delay)}
  let lanePaint=null;
  function showMarketLane(){
