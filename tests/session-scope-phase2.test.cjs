@@ -24,17 +24,17 @@ const hex=b=>[...b].map(x=>('0'+(x&255).toString(16)).slice(-2)).join('');
 const TOKEN=n=>crypto.createHash('sha256').update('t'+n).digest('hex');
 
 function env(rev='repo',shared){
-  const count={open:0,usersRead:0,propGetS:0,propSetS:0,propDelS:0,propGetX:0,propSetX:0,getAll:0,cachePerf:0};
+  const count={open:0,usersRead:0,sheetWrite:0,propGetS:0,propSetS:0,propDelS:0,propGetX:0,propSetX:0,getAll:0,cachePerf:0};
   const props=shared?shared.props:new Map([['APP_ENV','nh-staging'],['STAGING_SHEET_ID',SHEET],['NH_V2_FRESH_TEST','false'],['MYINVEST_PRIVATE_BRIEFING_OWNER_USER','owner']]);
   const rows=shared?shared.rows:[['userId','password','status','isAdmin','createdAt'],['owner','x','approved','true',''],['viewer','x','approved','false','']];
-  const hooks={beforeSetS:null,failSetX:false,failX:null,quota:0,onOp:null};const lock={wait:0,held:0,maxHeld:0};
+  const hooks={beforeSetS:null,failSetX:false,failX:null,failCol:null,quota:0,onOp:null};const lock={wait:0,held:0,maxHeld:0};
   const store={get:k=>{if(k.startsWith('S_'))count.propGetS++;if(k.startsWith('X_'))count.propGetX++;return props.has(k)?props.get(k):null},
     setProperty:(k,v)=>{if(k.startsWith('X_')&&(hooks.failSetX||(hooks.failX&&hooks.failX(k))))throw new Error('Exceeded maximum properties storage');
       if(hooks.quota){let n=0;for(const [a,b] of props)if(a!==k)n+=a.length+b.length;if(n+k.length+String(v).length>hooks.quota)throw new Error('Exceeded maximum properties storage')}
       if(hooks.onOp)hooks.onOp('set',k);if(k.startsWith('X_'))count.propSetX++;if(k.startsWith('S_')){count.propSetS++;if(hooks.beforeSetS){const h=hooks.beforeSetS;hooks.beforeSetS=null;h(k)}}props.set(k,String(v))},
     deleteProperty:k=>{if(k.startsWith('S_'))count.propDelS++;props.delete(k);if(hooks.onOp)hooks.onOp('del',k)},getProperties:()=>{count.getAll++;return Object.fromEntries(props)}};
   const usersSheet={getDataRange:()=>({getValues:()=>{count.usersRead++;return rows.map(r=>r.slice())}}),
-    getRange:(r,c)=>({getValue:()=>rows[r-1][c-1],setValue:v=>{rows[r-1][c-1]=v}}),appendRow:r=>rows.push(r)};
+    getRange:(r,c)=>({getValue:()=>rows[r-1][c-1],setValue:v=>{if(hooks.failCol&&hooks.failCol(c))throw new Error('Service error: Spreadsheets');count.sheetWrite++;if(hooks.onOp)hooks.onOp('sheet',c);rows[r-1][c-1]=v}}),appendRow:r=>rows.push(r)};
   const cache=new Map();
   const ctx=vm.createContext({Date,JSON,Math,Number,Object,String,Array,Error,RegExp,Uint8Array,
     ScriptApp:{getScriptId:()=>SCRIPT},
@@ -423,3 +423,96 @@ for(const variant of ['repo','testgas']){
     e.reset();e.post({action:'logout',token:t});assert.deepEqual([e.count.propSetX,e.count.getAll],[1,1]);
   });
 }
+
+// ---- Double marker failure (2026-12-11 follow-up): Users column F "not before" fallback ----
+const col=(e,user)=>e.rows.find(r=>r[0]===user)[5];
+for(const variant of ['repo','testgas']){
+  test(variant+': double marker failure: every touch interleaving ends revoked on the next request',()=>{
+    // Revoker ops: set X_ (fail) -> del S_ -> set X_ (fail) -> del S_ -> Users F write. The touch's
+    // write and marker read go at every pair of positions; the following request must refuse.
+    let cases=0;
+    for(let w=0;w<=5;w++)for(let r=w;r<=5;r++){
+      const e=env(variant),t=e.mint('viewer'),[write,check]=touchSteps(e,t);let op=0;e.hooks.failSetX=true;
+      const at=()=>{if(op===w)write();if(op===r)check();op++};
+      e.hooks.onOp=(kind,k)=>{if(k==='S_'+t||k==='X_'+t||kind==='sheet')at()};
+      at();vm.runInContext(`securityRevokeSessions_(['${t}'])`,e.ctx);e.hooks.onOp=null;while(op<=5)at();
+      assert.ok(col(e,'viewer')>0,'fallback written');
+      assert.equal(e.post({action:'externalHoldings',token:t}).success,false,'w='+w+' r='+r);
+      assert.equal(e.props.has('S_'+t),false,'refused session removed w='+w+' r='+r);cases++;
+    }
+    assert.equal(cases,21);
+  });
+  test(variant+': double marker failure via logout: fail-closed for that user only, new login works',()=>{
+    const e=env(variant),t=e.mint('viewer'),sibling=e.mint('viewer'),other=e.mint('owner');e.hooks.failSetX=true;
+    // A late touch from a request that read the session before the logout writes it back afterwards.
+    const rec=e.props.get('S_'+t);
+    assert.equal(e.post({action:'logout',token:t}).success,true);e.props.set('S_'+t,rec);
+    assert.equal(e.post({action:'externalHoldings',token:t}).success,false,'resurrected session refused');
+    assert.equal(e.post({action:'externalHoldings',token:sibling}).success,false,'fail-closed: other sessions of the same user end too');
+    assert.equal(e.post({action:'externalHoldings',token:other}).success,true,'other users untouched');
+    e.hooks.failSetX=false;const fresh=e.mint('viewer',{c:Date.now()+5,t:Date.now()+5});
+    assert.equal(e.post({action:'externalHoldings',token:fresh}).success,true,'a session created afterwards works');
+  });
+  test(variant+': triple failure (markers and Users row): logout reports failure, session still deleted',()=>{
+    const e=env(variant),t=e.mint('viewer');e.hooks.failSetX=true;e.hooks.failCol=c=>c===6;
+    const r=e.post({action:'logout',token:t});
+    assert.equal(r.success,false,'never claims a guaranteed revoke');
+    assert.equal(e.props.has('S_'+t),false);assert.equal(e.post({action:'externalHoldings',token:t}).success,false);
+  });
+  test(variant+': single marker failure or success never writes the Users row (no extra cost)',()=>{
+    const e=env(variant),t=e.mint('viewer'),u=e.mint('viewer');let n=0;e.hooks.failX=k=>k==='X_'+u&&n++<1;e.reset();
+    e.post({action:'logout',token:t});e.post({action:'logout',token:u});
+    assert.equal(e.count.sheetWrite,0);assert.equal(col(e,'viewer'),undefined);
+    e.reset();const v=e.mint('owner');e.post({action:'externalHoldings',token:v});
+    assert.deepEqual([e.count.usersRead,e.count.sheetWrite,e.count.propGetX],[1,0,1],'normal request unchanged');
+  });
+  test(variant+': password change writes column F before the hash and needs no marker at all',()=>{
+    const e=env(variant);vm.runInContext(PW_STUB,e.ctx);e.hooks.failSetX=true;
+    const olds=Array.from({length:4},()=>e.mint('viewer')),other=e.mint('owner'),order=[];
+    const recs=olds.map(t=>e.props.get('S_'+t));
+    e.hooks.onOp=(kind,k)=>{if(kind==='sheet')order.push(k)};
+    const r=e.post({action:'changePassword',token:olds[0],currentPass:'current-password-1',newPass:'new-password-123'});e.hooks.onOp=null;
+    assert.equal(r.success,true);assert.deepEqual(order,[6,2],'column F first, then the hash');
+    olds.forEach((t,i)=>e.props.set('S_'+t,recs[i]));  // every old session written back by late touches
+    for(const t of olds)assert.equal(e.post({action:'externalHoldings',token:t}).success,false);
+    assert.equal(e.post({action:'externalHoldings',token:r.token}).success,true,'new token valid');
+    assert.equal(e.post({action:'externalHoldings',token:other}).success,true);
+  });
+  test(variant+': password change: column F write failure changes nothing',()=>{
+    const e=env(variant);vm.runInContext(PW_STUB,e.ctx);const t=e.mint('viewer'),hash=e.rows[2][1];e.hooks.failCol=c=>c===6;
+    const r=e.post({action:'changePassword',token:t,currentPass:'current-password-1',newPass:'new-password-123'});
+    assert.equal(r.success,false);assert.equal(e.rows[2][1],hash,'hash unchanged');assert.equal(e.lock.held,0,'lock released');
+    e.hooks.failCol=null;assert.equal(e.post({action:'externalHoldings',token:t}).success,true,'session intact');
+  });
+  test(variant+': password change racing a fallback logout keeps the later cut-off and revokes both',()=>{
+    const e=env(variant);vm.runInContext(PW_STUB,e.ctx);const a=e.mint('viewer'),b=e.mint('viewer');e.hooks.failSetX=true;
+    let fresh;e.hooks.beforeSetS=()=>{fresh=JSON.parse(vm.runInContext(`securityChangePassword_('${b}','current-password-1','new-password-123').text`,e.ctx)).token};
+    // With every marker write failing, the in-flight request (its Users row was read before the
+    // change) may finish; the session it wrote back must not serve any later request.
+    e.post({action:'externalHoldings',token:a});
+    const cut=col(e,'viewer');assert.ok(cut>0);assert.equal(e.post({action:'logout',token:fresh}).success,true);
+    assert.ok(col(e,'viewer')>=cut,'column F never moves backwards');
+    for(const t of [a,b,fresh])assert.equal(e.post({action:'externalHoldings',token:t}).success,false);
+  });
+  test(variant+': locks unchanged on the fallback: logout none, password change one, never nested',()=>{
+    const e=env(variant);vm.runInContext(PW_STUB,e.ctx);e.hooks.failSetX=true;const t=e.mint('viewer'),p=e.mint('owner');
+    e.lock.wait=0;e.post({action:'logout',token:t});assert.equal(e.lock.wait,0);
+    e.lock.maxHeld=0;assert.equal(e.post({action:'changePassword',token:p,currentPass:'current-password-1',newPass:'new-password-123'}).success,true);
+    assert.equal(e.lock.maxHeld,1);assert.equal(e.lock.held,0);
+  });
+  test(variant+': storage full with no prunable markers: logout falls back and later requests refuse',()=>{
+    const e=env(variant),t=e.mint('viewer');const rec=e.props.get('S_'+t);
+    for(let i=0;i<5;i++)e.props.set('X_'+TOKEN('young'+i),String(Date.now()-60000));
+    // Quota so tight that even after deleting the session no marker fits.
+    e.hooks.quota=used(e)-e.props.get('S_'+t).length-('S_'+t).length;
+    assert.equal(e.post({action:'logout',token:t}).success,true);e.hooks.quota=0;
+    assert.equal(e.props.has('X_'+t),false,'no marker could be stored');e.props.set('S_'+t,rec);
+    assert.equal(e.post({action:'externalHoldings',token:t}).success,false);
+  });
+}
+test('rollback to v14 ignores column F; candidate sessions created after a cut-off still work',()=>{
+  const e=env('testgas');e.hooks.failSetX=true;const t=e.mint('viewer');e.post({action:'logout',token:t});
+  const shared={props:e.props,rows:e.rows},old=env('v14',shared),s=old.mint('viewer',{c:Date.now()+5,t:Date.now()+5});
+  assert.equal(old.post({action:'externalHoldings',token:s}).success,true,'v14 reads only columns A-E');
+  const back=env('testgas',shared);assert.equal(back.post({action:'externalHoldings',token:s}).success,true,'created after the cut-off');
+});
