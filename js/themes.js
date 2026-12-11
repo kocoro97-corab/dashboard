@@ -16,18 +16,6 @@ async function themeListDoc(options){
   return {...first,groups:[first.groups,...rest.map(d=>d.groups)].flat(),pagesRead:pages};
 }
 const TH_CAND=12,TH_TOP=6;
-// Restore the last complete public theme read of this login session after a reload.
-// Rows are re-frozen; the original receipt time is kept so freshness checks stay honest.
-function restoreThemes(session){
-  const rec=globalThis.MYInvestDataHub?.restore?.('themes.day');
-  const rows=rec?.value?.rows;
-  if(!session||!Array.isArray(rows)||!rows.length||!rows.every(t=>t&&typeof t.name==='string'&&Number.isFinite(t.rate)&&Array.isArray(t.rows)))return false;
-  const top=rows.map(t=>{t.rows.forEach(Object.freeze);Object.freeze(t.rows);if(Array.isArray(t.top)){t.top.forEach(Object.freeze);Object.freeze(t.top)}return Object.freeze(t)});
-  Object.freeze(top);
-  THM=top;THM_AT=rec.at;THM_SCOPE=session;THM_STATUS={kind:'ready',rows:[]};THM_MSG='';
-  THM_COMPLETE_READ={rows:top,startedAt:Number.isSafeInteger(rec.value.startedAt)?rec.value.startedAt:rec.at,received:rec.at};
-  return true;
-}
 const TH_CACHE_MS=10*60*1000;   // 자동 갱신 아님: 설정 저장 등으로 곧바로 다시 불릴 때 재수신을 막는 캐시 (↻ 버튼은 THM_AT=0 으로 무시)
 let THM=[],THM_MSG='',THM_BUSY=false,THM_AT=0,THM_SCOPE=null,THM_RUN=0,THM_PREVIEW=[],THM_COMPLETE_READ=null,THM_STATUS=null,THM_RECOVERY=null;
 
@@ -96,7 +84,6 @@ async function fetchTopThemes({maxAge=TH_CACHE_MS,force=false,scopeKey=null}={})
   if(THM_SCOPE!==session){
     THM=[];THM_AT=0;THM_COMPLETE_READ=null;THM_STATUS=null;THM_RECOVERY=null;THM_BUSY=false;
   }
-  if(!force&&!THM.length&&!THM_BUSY)restoreThemes(session);
   if(THM_BUSY)return;
   if(!force&&THM_STATUS?.kind==='ready'&&THM.length&&Date.now()-THM_AT<maxAge)return true;
   THM_BUSY=true;THM_SCOPE=session;THM_PREVIEW=[];const run=++THM_RUN,startedAt=Date.now();
@@ -158,8 +145,6 @@ async function fetchTopThemes({maxAge=TH_CACHE_MS,force=false,scopeKey=null}={})
     });
     Object.freeze(top);
     THM=top;THM_AT=Date.now();THM_COMPLETE_READ={rows:top,startedAt:receiptAt,received:THM_AT};
-    // Public snapshot for reloads within the same login session (shared data layer).
-    globalThis.MYInvestDataHub?.save?.('themes.day',{rows:top,startedAt:receiptAt},THM_AT);
     $('thS').textContent=(openKR()?'장중':'장마감')+' · 상승률·거래대금·거래량 종합 · '+new Date().toLocaleTimeString('ko-KR');
     return finish('ready');
   }catch(e){

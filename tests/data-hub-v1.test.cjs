@@ -13,22 +13,9 @@ test('usage order puts datasets of the most visited menus first',()=>{
  hub.recordVisit('unknown-page');assert.equal(hub.usage()['unknown-page'],undefined);
  assert.ok(![...local.m.values()].some(v=>/token|account/i.test(v)),'usage stores menu names and counts only');
 });
-test('public snapshot restores only for the same session within the TTL',()=>{
- let t=1_000_000,token='tok-A';const session=store();
- const hub=Hub.create({session,now:()=>t,scope:()=>token});
- assert.equal(hub.save('themes.day',{rows:[1]},t),true);
- assert.ok(![...session.m.values()].some(v=>v.includes('tok-A')),'token is not stored');
- assert.deepEqual(hub.restore('themes.day').value,{rows:[1]});
- token='tok-B';assert.equal(hub.restore('themes.day'),null,'other login session cannot restore');
- token='tok-A';hub.save('themes.day',{rows:[2]},t);t+=600000;assert.equal(hub.restore('themes.day'),null,'expired snapshot is dropped');
- assert.equal(session.m.size,0);
- assert.equal(hub.save('news.feed',{x:1},t),false,'non-persisted dataset is not saved');
- token=null;assert.equal(hub.save('themes.day',{rows:[3]},t),false,'no session, no snapshot');
-});
-test('clear removes snapshots and counters',()=>{
- const session=store(),hub=Hub.create({session,now:()=>5,scope:()=>'s'});
- hub.save('themes.day',{rows:[1]},5);hub.count('themes.day','requests');hub.clear();
- assert.equal(session.m.size,0);assert.equal(hub.status()['themes.day'].requests,0);
+test('clear resets counters',()=>{
+ const hub=Hub.create({local:store()});hub.count('themes.day','requests');hub.clear();
+ assert.equal(hub.status()['themes.day'].requests,0);
 });
 test('idle rotation appends shared datasets on every page, after market targets',()=>{
  const hub=Hub.create({local:store(),pages});globalThis.MYInvestDataHub=hub;

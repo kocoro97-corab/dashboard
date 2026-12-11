@@ -29,6 +29,14 @@
     if(id==='themes.day'){
       const fresh=typeof THM_STATUS!=='undefined'&&THM_STATUS?.kind==='ready'&&typeof THM!=='undefined'&&THM.length>0&&Date.now()-THM_AT<(hub?.datasets?.[id]?.ttl??600000);
       if(fresh){onReuse?.();hub?.count(id,'reused');return true}
+      // Today's verified theme record in the existing IndexedDB day cache is reused by the
+      // sectors menu after a reload, so it is not read again in the background.
+      if(ctx.development()){
+        const at=Date.now(),session=root.MYInvestDataFreshnessPolicyV1?.observationScope?.('KR',at);
+        const stored=session?await root.MYInvestFinalPublicSeriesIdbV1?.readKrDay?.('theme',session)?.catch?.(()=>null):null;
+        if(signal?.aborted)return 'skipped';
+        if(stored&&root.MYInvestSectorPublicPreviewV1?.krDayFresh?.(stored,session,at)===true){onReuse?.();hub?.count(id,'reused');return true}
+      }
       hub?.count(id,'requests');
       const kind=await ctx.sectors(false);
       return kind==='ready'?true:kind==='partial'?'partial':false;
