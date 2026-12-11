@@ -98,6 +98,8 @@
       config.sessionIdleMs=config.sessionPolicyVersion===1&&[300000,3600000].includes(data.sessionIdleMs)?data.sessionIdleMs:null;
       config.publicMarket=data.developmentPublicMarket===true;
       config.publicFutures=config.publicMarket&&data.developmentPublicFutures===true;config.publicIndustries=config.publicMarket&&data.developmentIndustryMarket===true;
+      // Batch only when the relay advertises the exact contract version; otherwise single publicFetch.
+      config.publicBatch=config.publicMarket&&data.developmentPublicBatchVersion===1&&Number.isInteger(data.developmentPublicBatchMax)&&data.developmentPublicBatchMax>=2;config.publicBatchMax=config.publicBatch?Math.min(12,data.developmentPublicBatchMax):0;
       config.accountReads=data.developmentAccountReads===true;
       config.externalTestStore=config.accountReads&&data.developmentExternalTestStore===true;
       config.externalStore=config.accountReads&&data.developmentExternalStore===true;
