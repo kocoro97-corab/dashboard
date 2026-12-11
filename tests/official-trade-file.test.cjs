@@ -14,3 +14,15 @@ test('precision is never rounded; absent costs never become zero',()=>{const t=t
 test('corrections require separate review and do not overwrite the input',()=>{const t=table();t.rows[0][10]='original-fill';const before=JSON.stringify(t);const r=review(t,profile);a.ok(r.items[0].warnings.includes('CORRECTION_REVIEW_REQUIRED'));a.equal(JSON.stringify(t),before);});
 test('limits and row widths fail closed',()=>{a.throws(()=>csv('a\nx,y'));a.throws(()=>csv('a\n'+'x\n'.repeat(10001)));a.throws(()=>csv('a\n'+'x'.repeat(2001)));});
 test('price/gross and qualified listing/currency contradictions are flagged, never repaired',()=>{const t=table();t.rows[0][6]='8.00';t.rows[0][2]='KR:KRX:123456';t.rows[0][10]='x';const r=review(t,profile);for(const e of ['PRICE_GROSS_MISMATCH','LISTING_CURRENCY_CONFLICT','CORRECTION_SELF_REFERENCE'])a.ok(r.items[0].errors.includes(e));a.equal(r.storageAllowed,false);});
+
+test('rectangular padded grid respects the 300000 cell budget',()=>{
+ const header=Array.from({length:100},(_,i)=>'column'+i).join(',');
+ a.equal(csv(header+'\n'+'x\n'.repeat(2999)).rows.length,2999);
+ a.throws(()=>csv(header+'\n'+'x\n'.repeat(3000)),/CELL_LIMIT/);
+});
+test('24-hour rollover and invalid clock components are not normalized silently',()=>{
+ for(const value of ['2026-01-01T24:00:00Z','2026-01-01T12:60:00Z','2026-01-01T12:00:60Z']){
+  const t=table();t.rows[0][1]=value;
+  a.ok(review(t,profile).items[0].errors.includes('TIME_ZONE_OR_FORMAT'));
+ }
+});
