@@ -426,7 +426,7 @@ function nhFutQuoteFresh_(prefix,expectedCode) {
     throw nhFailure_('NH_HTTP',r.http);
   }
   const nd = nhFutNorm_(o0, r.body.Output_1);
-  if (!nd) throw nhFailure_('NH_NO_PRICE');
+  if (!nd) { nhFutNoPriceDiag_(code,o0,r.body.Output_1); throw nhFailure_('NH_NO_PRICE'); }
   const name=String(o0.iem_nm||'').replace(/\s/g,''),expiry=String(o0.last_tr_date||'').trim();
   const nameOk=nhFutNameOk_(prefix,name,expiry);
   // The contract month must agree with the code: year digit at [3], month 1-9/A/B/C at [4].
@@ -451,9 +451,29 @@ function nhFutDiagRecord_(code,d){
       codeOk:!!d.codeOk,nameOk:!!d.nameOk,monthOk:!!d.monthOk,expiry:clean(d.expiry).slice(0,8),name:clean(d.name)}),21600);
   }catch(e){}
 }
+// TEST diagnostics for NH_NO_PRICE: only field presence and value class (never a value, the
+// response text, account data or credentials). Classes: absent, null, empty, pos, zero, neg, text.
+function nhFutFieldClass_(o,k){
+  if(!o||typeof o!=='object'||!Object.prototype.hasOwnProperty.call(o,k))return 'absent';
+  const v=o[k];if(v==null)return 'null';
+  const t=typeof v,s=String(v).trim();if(!s)return t.charAt(0)+':empty';
+  const n=nhNum_(v);if(n==null)return t.charAt(0)+':text'+Math.min(s.length,99);
+  return t.charAt(0)+':'+(n>0?'pos':n<0?'neg':'zero');
+}
+function nhFutNoPriceDiag_(code,o0,o1){
+  try{
+    const c=String(code||'').replace(/[^A-Z0-9]/g,'').slice(0,8),f={};
+    ['prpr','vrss','sign','sdpr','mrkt_basis','bsop_hour','last_tr_date','iem_cd'].forEach(k=>{f[k]=nhFutFieldClass_(o0,k)});
+    const sg=o0&&o0.sign!=null?String(o0.sign).trim():'';
+    f.signKnown=/^(0|1|2|3|4|5|6|7|8|9|\+|-|▼|▲|하락|하한|상승|상한|보합)$/.test(sg);
+    f.o1=o1&&typeof o1==='object'?'object':o1==null?'absent':'other';f.o1unas=nhFutFieldClass_(o1,'unas_prpr');
+    f.codeOk=!!o0&&String(o0.iem_cd||'').trim()===c;f.fields=o0&&typeof o0==='object'?Object.keys(o0).length:0;
+    CacheService.getScriptCache().put('nhq_nop_v1_'+c,JSON.stringify({at:new Date().toISOString(),code:c,f:f}),21600);
+  }catch(e){}
+}
 function nhFutDiag(){
   const cache=CacheService.getScriptCache(),rows=[];
-  ['A01','A06'].forEach(p=>{const code=nhFutCode_(p),raw=cache.get('nhq_diag_v1_'+code);rows.push(code+' '+(raw||'none'))});
+  ['A01','A06'].forEach(p=>{const code=nhFutCode_(p),raw=cache.get('nhq_diag_v1_'+code),nop=cache.get('nhq_nop_v1_'+code);rows.push(code+' '+(raw||'none')+' noPrice='+(nop||'none'))});
   Logger.log('NH_FUT_DIAG / '+rows.join(' | '));
 }
 
