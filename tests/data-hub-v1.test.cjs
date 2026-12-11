@@ -7,9 +7,9 @@ const store=()=>{const m=new Map();return {m,getItem:k=>m.has(k)?m.get(k):null,s
 const pages=['home','market','sectors','stocks','strategy','news','accounts'];
 test('usage order puts datasets of the most visited menus first',()=>{
  const local=store(),hub=Hub.create({local,pages});
- assert.deepEqual(hub.order('home'),['themes.day','news.feed']);
+ assert.deepEqual(hub.order('home'),['themes.day','news.feed','calendar.near','flow.kr']);
  for(let i=0;i<5;i++)hub.recordVisit('news');
- assert.deepEqual(hub.order('home'),['news.feed','themes.day']);
+ assert.deepEqual(hub.order('home').slice(0,2),['news.feed','calendar.near']);
  hub.recordVisit('unknown-page');assert.equal(hub.usage()['unknown-page'],undefined);
  assert.ok(![...local.m.values()].some(v=>/token|account/i.test(v)),'usage stores menu names and counts only');
 });
@@ -21,9 +21,9 @@ test('idle rotation appends shared datasets on every page, after market targets'
  const hub=Hub.create({local:store(),pages});globalThis.MYInvestDataHub=hub;
  try{
   const home=Idle.rotationTargets({page:'home',market:'KR'},false).map(x=>x.kind+':'+(x.id??x.market));
-  assert.deepEqual(home.slice(-2),['dataset:themes.day','dataset:news.feed']);
+  assert.deepEqual(home.slice(-4),['dataset:themes.day','dataset:news.feed','dataset:calendar.near','dataset:flow.kr']);
   assert.ok(home.indexOf('market-inputs:KR')<home.indexOf('dataset:themes.day'));
-  assert.deepEqual(Idle.rotationTargets({page:'news',market:'KR'},false).map(x=>x.id),['news.feed','themes.day'],'current menu breaks ties');
+  assert.deepEqual(Idle.rotationTargets({page:'news',market:'KR'},false).map(x=>x.id),['news.feed','calendar.near','themes.day','flow.kr'],'current menu breaks ties');
   assert.deepEqual(Idle.rotationTargets({page:'home',market:'KR'},true).filter(x=>x.kind==='dataset'),[],'partial foreground keeps the existing minimum');
  }finally{delete globalThis.MYInvestDataHub}
 });
@@ -35,8 +35,18 @@ test('idle queue warms datasets in usage order and reuses within the TTL',async(
   const idle=Idle.create({state:()=>s,readState:()=>({active:0,queued:0,limit:2,backpressureMs:0}),load:async item=>{loads.push(item.id);return true},
    later:(fn,ms)=>{timers.push({fn,at:clock+ms});return timers.length},clearLater:()=>{},now:()=>clock});
   idle.schedule('news');
-  for(let i=0;i<6;i++){const next=timers.shift();if(!next)break;clock=Math.max(clock,next.at);await next.fn();await new Promise(r=>setImmediate(r))}
-  assert.deepEqual(loads,['news.feed','themes.day']);
-  const stats=idle.publicStats();assert.equal(stats.completed,2);
+  for(let i=0;i<10;i++){const next=timers.shift();if(!next)break;clock=Math.max(clock,next.at);await next.fn();await new Promise(r=>setImmediate(r))}
+  assert.deepEqual(loads,['news.feed','calendar.near','themes.day','flow.kr']);
+  const stats=idle.publicStats();assert.equal(stats.completed,4);
  }finally{delete globalThis.MYInvestDataHub}
+});
+test('need shares one in-flight read per dataset and counts failures',async()=>{
+ const hub=Hub.create({local:store()});let calls=0,release;
+ hub.define('themes.day',({count})=>{calls++;count('requests');return new Promise(r=>{release=r})});
+ const a=hub.need('themes.day'),b=hub.need('themes.day');await new Promise(r=>setImmediate(r));release(true);
+ assert.equal(await a,true);assert.equal(await b,true);assert.equal(calls,1);
+ assert.deepEqual([hub.status()['themes.day'].requests,hub.status()['themes.day'].reused],[1,1]);
+ hub.define('news.feed',()=>{throw Error('x')});assert.equal(await hub.need('news.feed'),false);assert.equal(hub.status()['news.feed'].failed,1);
+ assert.equal(await hub.need('flow.kr'),'skipped','undefined loader');
+ hub.define('accounts.private',()=>true);assert.equal(await hub.need('accounts.private'),'skipped','only registered public datasets');
 });

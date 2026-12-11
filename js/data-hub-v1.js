@@ -7,7 +7,9 @@
 // menus: pages that show the dataset. ttl: reuse window.
 const DATASETS=Object.freeze({
  'themes.day':Object.freeze({menus:Object.freeze(['home','sectors','stocks','strategy']),ttl:600000}),
- 'news.feed':Object.freeze({menus:Object.freeze(['news','home','strategy']),ttl:180000})
+ 'news.feed':Object.freeze({menus:Object.freeze(['news','home','strategy']),ttl:180000}),
+ 'calendar.near':Object.freeze({menus:Object.freeze(['home','news','strategy']),ttl:900000}),
+ 'flow.kr':Object.freeze({menus:Object.freeze(['home','market']),ttl:60000})
 });
 const USAGE_KEY='myinvest_v2_dev:menu_usage_v1',MAX_COUNT=100000;
 function create({local,now=Date.now,pages=[]}={}){
@@ -27,9 +29,19 @@ function create({local,now=Date.now,pages=[]}={}){
   return ids.map((id,i)=>({id,i,s:score(id)})).sort((a,b)=>b.s-a.s||a.i-b.i).map(x=>x.id);
  }
  function count(id,kind){const s=stat(id);s[kind]++;if(kind!=='failed')s.lastAt=now()}
- function clear(){stats.clear()}
+ // Loaders are defined by the host; need() shares one in-flight read per dataset.
+ const loaders=new Map(),inflight=new Map();
+ function define(id,loader){if(Object.hasOwn(DATASETS,id)&&typeof loader==='function')loaders.set(id,loader)}
+ function need(id,options={}){
+  const loader=loaders.get(id);if(!loader)return Promise.resolve('skipped');
+  if(inflight.has(id)){count(id,'reused');return inflight.get(id)}
+  const job=Promise.resolve().then(()=>loader({...options,count:kind=>count(id,kind)})).catch(()=>{count(id,'failed');return false})
+   .finally(()=>{if(inflight.get(id)===job)inflight.delete(id)});
+  inflight.set(id,job);return job;
+ }
+ function clear(){stats.clear();inflight.clear()}
  const status=()=>Object.fromEntries(Object.keys(DATASETS).map(id=>[id,{...stat(id),ttl:DATASETS[id].ttl}]));
- return Object.freeze({datasets:DATASETS,recordVisit,order,count,clear,status,usage});
+ return Object.freeze({datasets:DATASETS,recordVisit,order,count,define,need,clear,status,usage});
 }
 const api=Object.freeze({create,DATASETS});
 if(typeof module==='object'&&module.exports)module.exports=api;

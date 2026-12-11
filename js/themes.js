@@ -31,6 +31,8 @@ async function themeListDoc(options){
 }
 const TH_CAND=12,TH_TOP=6;
 const TH_CACHE_MS=10*60*1000;   // 자동 갱신 아님: 설정 저장 등으로 곧바로 다시 불릴 때 재수신을 막는 캐시 (↻ 버튼은 THM_AT=0 으로 무시)
+// Whole-list breadth and edges from the same list read (no extra request), for the home heatmap.
+let THM_LIST=null;
 let THM=[],THM_MSG='',THM_BUSY=false,THM_AT=0,THM_SCOPE=null,THM_RUN=0,THM_PREVIEW=[],THM_COMPLETE_READ=null,THM_STATUS=null,THM_RECOVERY=null;
 
 const sm=a=>a.reduce((s,x)=>s+(x||0),0);
@@ -96,7 +98,7 @@ const prank=(list,f)=>{const v=list.map(f);return v.map(x=>list.length>1?v.filte
 async function fetchTopThemes({maxAge=TH_CACHE_MS,force=false,scopeKey=null}={}){
   const session=LS('invest_session_token');
   if(THM_SCOPE!==session){
-    THM=[];THM_AT=0;THM_COMPLETE_READ=null;THM_STATUS=null;THM_RECOVERY=null;THM_BUSY=false;
+    THM=[];THM_AT=0;THM_COMPLETE_READ=null;THM_STATUS=null;THM_RECOVERY=null;THM_BUSY=false;THM_LIST=null;
   }
   if(THM_BUSY)return;
   if(!force&&THM_STATUS?.kind==='ready'&&THM.length&&Date.now()-THM_AT<maxAge)return true;
@@ -123,6 +125,11 @@ async function fetchTopThemes({maxAge=TH_CACHE_MS,force=false,scopeKey=null}={})
        new Set(all.map(t=>String(t.no))).size===all.length&&
        (doc.totalCount==null||Number(doc.totalCount)===raw.length);
     if(!all.length){THM_RECOVERY=null;return finish('failed')}
+    if(listVerified||all.length>=100){
+      const byRate=all.slice().sort((a,b)=>b.rate-a.rate),edge=t=>Object.freeze({no:String(t.no),name:t.name,rate:t.rate});
+      THM_LIST=Object.freeze({total:all.length,up:all.filter(t=>t.rate>0).length,down:all.filter(t=>t.rate<0).length,verified:listVerified,at:Date.now(),
+        top:Object.freeze(byRate.slice(0,12).map(edge)),bottom:Object.freeze(byRate.slice(-6).reverse().map(edge))});
+    }
     const cand=all.filter(t=>t.rate>0).sort((a,b)=>b.rate-a.rate).slice(0,TH_CAND);
     THM_PREVIEW=cand.map(t=>({name:t.name,rate:t.rate}));
     renderThemes();

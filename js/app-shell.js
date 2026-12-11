@@ -21,33 +21,42 @@
     },Math.min(2147483647,Math.max(0,remaining)+25));
   }
   const publicReadDeferred=()=>{if(!deferredRetryUsed){deferredPublic=true;resumeDeferredPublic()}};
-  // Shared public datasets warmed in the background through the existing shared jobs,
-  // so a later menu reuses them instead of reading again. Accounts are never warmed here.
-  async function warmDataset(id,signal,onReuse){
-    const hub=root.MYInvestDataHub;
+  // Shared public dataset loaders. Each reuses the existing shared job or cache, so a later
+  // menu (or the background queue) reuses the result instead of reading again.
+  // Account data is never defined here.
+  const hub=root.MYInvestDataHub;
+  hub?.define('themes.day',async({signal,count})=>{
     if(signal?.aborted||!ctx.publicConnected())return 'skipped';
-    if(id==='themes.day'){
-      const fresh=typeof THM_STATUS!=='undefined'&&THM_STATUS?.kind==='ready'&&typeof THM!=='undefined'&&THM.length>0&&Date.now()-THM_AT<(hub?.datasets?.[id]?.ttl??600000);
-      if(fresh){onReuse?.();hub?.count(id,'reused');return true}
-      // Today's verified theme record in the existing IndexedDB day cache is reused by the
-      // sectors menu after a reload, so it is not read again in the background.
-      if(ctx.development()){
-        const at=Date.now(),session=root.MYInvestDataFreshnessPolicyV1?.observationScope?.('KR',at);
-        const stored=session?await root.MYInvestFinalPublicSeriesIdbV1?.readKrDay?.('theme',session)?.catch?.(()=>null):null;
-        if(signal?.aborted)return 'skipped';
-        if(stored&&root.MYInvestSectorPublicPreviewV1?.krDayFresh?.(stored,session,at)===true){onReuse?.();hub?.count(id,'reused');return true}
-      }
-      hub?.count(id,'requests');
-      const kind=await ctx.sectors(false);
-      return kind==='ready'?true:kind==='partial'?'partial':false;
+    const fresh=typeof THM_STATUS!=='undefined'&&THM_STATUS?.kind==='ready'&&typeof THM!=='undefined'&&THM.length>0&&Date.now()-THM_AT<hub.datasets['themes.day'].ttl;
+    if(fresh){count('reused');return true}
+    // Today's verified record in the existing IndexedDB day cache is reused by the sectors menu.
+    if(ctx.development()){
+      const at=Date.now(),session=root.MYInvestDataFreshnessPolicyV1?.observationScope?.('KR',at);
+      const stored=session?await root.MYInvestFinalPublicSeriesIdbV1?.readKrDay?.('theme',session)?.catch?.(()=>null):null;
+      if(signal?.aborted)return 'skipped';
+      if(stored&&root.MYInvestSectorPublicPreviewV1?.krDayFresh?.(stored,session,at)===true){count('reused');return true}
     }
-    if(id==='news.feed'){
-      hub?.count(id,'requests');
-      const result=await ctx.news(false);
-      return result===undefined||result===false?false:true;
-    }
-    return 'skipped';
-  }
+    count('requests');
+    const kind=await ctx.sectors(false);
+    return kind==='ready'?true:kind==='partial'?'partial':false;
+  });
+  hub?.define('news.feed',async({signal,count})=>{
+    if(signal?.aborted||!ctx.publicConnected())return 'skipped';
+    count('requests');const result=await ctx.news(false);return result===undefined||result===false?false:true;
+  });
+  hub?.define('calendar.near',async({signal,count})=>{
+    const events=root.MYInvestEventContext;if(signal?.aborted||!events)return 'skipped';
+    count('requests');await events.refreshAll(false);return true;
+  });
+  hub?.define('flow.kr',async({signal,count})=>{
+    // Investor flow is only read while the KR market is open, through the market page's shared state.
+    if(signal?.aborted||!ctx.publicConnected()||typeof openKR!=='function'||!openKR()||typeof readMarketFlow!=='function')return 'skipped';
+    const state=typeof marketFlowState==='function'?marketFlowState():null;
+    if(state?.status==='ready'){count('reused');return true}
+    count('requests');await readMarketFlow(url=>getJSON(url),()=>started&&ctx.authenticated());
+    return typeof marketFlowState==='function'&&marketFlowState().status==='ready'?true:false;
+  });
+  const warmDataset=(id,signal)=>hub?hub.need(id,{signal}):Promise.resolve('skipped');
   // Only development builds load the idle policy. Production has no prefetch.
   const idlePrefetch=root.MYInvestIdlePrefetch?.create({
     state:()=>{
@@ -68,7 +77,7 @@
     load:async(item,signal,onReuse)=>{
       if(item.kind==='benchmark')return root.MYInvestSectorWarm?.benchmark(ctx,item.market,signal,onReuse);
       if(item.kind==='market-inputs')return root.MYInvestSectorWarm?.inputs(ctx,item.market,signal,onReuse);
-      if(item.kind==='dataset')return warmDataset(item.id,signal,onReuse);
+      if(item.kind==='dataset')return warmDataset(item.id,signal);
       const value=await root.InvestWorkflow?.ensure({symbol:item.symbol},false,{signal,background:true,onReuse});
       return value?.symbol===item.symbol&&Array.isArray(value.bars)&&value.bars.length>=21;
     }

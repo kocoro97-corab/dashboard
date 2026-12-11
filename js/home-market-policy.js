@@ -6,8 +6,8 @@ const MAIN=Object.freeze({
  US:Object.freeze([['^GSPC','S&P 500'],['^IXIC','NASDAQ'],['^DJI','DOW'],['^SOX','SOX'],['NQ=F','나스닥 선물'],['^VIX','VIX']])
 });
 const SECONDARY=Object.freeze({
- KR:Object.freeze([['^IXIC','NASDAQ'],['^VIX','VIX'],['^TNX','미국 10년물']]),
- US:Object.freeze([['KRW=X','달러/원'],['^TNX','미국 10년물'],['^KS11','KOSPI']])
+ KR:Object.freeze([['^IXIC','NASDAQ'],['^VIX','VIX'],['^TNX','미국 10년물'],['GC=F','금 선물'],['CL=F','WTI 원유']]),
+ US:Object.freeze([['KRW=X','달러/원'],['^TNX','미국 10년물'],['^KS11','KOSPI'],['GC=F','금 선물'],['CL=F','WTI 원유']])
 });
 // Home-only presentation preferences. Reuse the market page's verified symbol catalog,
  // not arbitrary user-entered URLs or order/quote sources. TICK remains a separate widget.
