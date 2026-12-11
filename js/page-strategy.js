@@ -187,21 +187,18 @@ function create(){
  function renderHolding(){
   if(!active||!holdingPanel)return;
   const selection=readSelection();
-  let snap;if(selection)try{snap=ctxRef?.snapshot()}catch{}
-  const ready=Array.isArray(snap?.details)&&Array.isArray(snap.result?.rows)&&snap.details.length===snap.result.rows.length;
-  const market=/^[0-9][0-9A-Z]{5}$/.test(selection?.symbol)?'domestic':'overseas',entry=num('entry'),stop=num('stop'),target=num('target');
-  const rows=[];let excluded=0;
-  if(selection&&ready)for(let i=0;i<snap.details.length;i++){
-   const h=snap.details[i],a=snap.result.rows[i];
-   if(String(h?.code||'').trim().toUpperCase()!==selection.symbol)continue;
-   if(h.market!==market||h.draft||!a?.identity||a.issues?.includes('IDENTITY_UNKNOWN')||!Number.isFinite(h.avgPrice)||h.avgPrice<=0||!Number.isFinite(h.quantity)||h.quantity<=0||!((market==='domestic'&&h.currency==='KRW')||(market==='overseas'&&typeof h.currency==='string'&&/^[A-Z]{3}$/.test(h.currency)&&h.currency!=='KRW'))){excluded++;continue}
+  const found=selection?root.InvestWorkflow.holdingRows?.(ctxRef,selection):null;
+  const ready=found?.ready===true,entry=num('entry'),stop=num('stop'),target=num('target');
+  const rows=[],excluded=found?.excluded??0;
+  if(selection&&ready)for(const {h,a} of found.rows){
    const text=['보유 '+fmt(h.quantity)+'주 · 평균매입가 '+fmt(h.avgPrice)+' '+h.currency];
    if(Number.isFinite(a.returnPct))text.push('계좌 평가 기준 수익률 '+a.returnPct.toFixed(2)+'%');
-   if(!latestData||root.InvestWorkflow.compatible(h,latestData.exchange)){
+   if(latestData?.symbol===selection.symbol&&latestData.currency===h.currency&&root.InvestWorkflow.compatible(h,latestData.exchange)||!latestData&&h.market==='domestic'&&h.currency==='KRW'){
     if(Number.isFinite(entry)&&entry>0)text.push('가정 진입가 기준 수익률 '+((entry/h.avgPrice-1)*100).toFixed(2)+'% · 손익 '+fmt((entry-h.avgPrice)*h.quantity)+' '+h.currency);
     if(Number.isFinite(stop)&&stop>0)text.push('손절가 시 매입원가 대비 손익 '+fmt((stop-h.avgPrice)*h.quantity)+' '+h.currency);
     if(Number.isFinite(target)&&target>0)text.push('목표가 시 매입원가 대비 손익 '+fmt((target-h.avgPrice)*h.quantity)+' '+h.currency);
    }
+   else text.push('가정 가격 손익 보류 · 동일 거래소·통화의 분석 근거 확인 필요');
    rows.push([(h.broker||'증권사 미확인')+' · '+(h.accountLabel||'계좌명 미확인'),text]);
   }
   const key=JSON.stringify([selection?.symbol,ready,rows,excluded]);
