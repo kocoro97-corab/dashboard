@@ -9,7 +9,7 @@
     "server/market-collection-host-v1.cjs"
   ],
   "candidateSourceSha256": {
-    "js/integrated-strategy-engine.js": "08ea0ae5819f09f57e3db642d2b37e01afdadc06355d04073541aab7ecf4c26e",
+    "js/integrated-strategy-engine.js": "2b73b3341a2bdfc15b5915670e0393d6d010533d86acc2c9f1ef307c552fe1a1",
     "js/sector-insights.js": "46d02a2fc1b917f0ee082d7edac3963e0ff7ce12a91eb62f8f67d13c19df5015",
     "js/work-personal-news.js": "8f356a7e6ad4fff822d9ed924fbe7a0ea3d1fbbc888ff4ccc8837e6d398f513c",
     "relay/worker/market-index-d1-project.cjs": "2d647d34342f84b1d22912798262d66aa8f1077be99f5d935071ad7a29f8f8ec",
@@ -48,5 +48,5 @@
   },
   "deployedOrEnabled": false,
   "mode": "review-only-not-approved-for-deploy",
-  "reviewSavedBridgeBundleSha256": "07e91145a9160f93848c626ed6b086c04a3e9487f3df057e78201ff22b149bb4"
+  "reviewSavedBridgeBundleSha256": "63139bb6eea6e9b383ddd514e7a05476f66fd598fe88985cec1ff033ed2264bc"
 }
