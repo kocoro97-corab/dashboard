@@ -48,8 +48,8 @@ const KRX_SESSION_OK = new Map();
 // Public market/news/KRX-close reads only: reuse a positive GAS session check for 60s in this
 // isolate (keyed by token SHA-256, bounded). Login, sessionInfo, private and account reads never use it.
 const hex64 = async (text) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(text)))), (x) => x.toString(16).padStart(2, "0")).join("");
-async function memoGet(gate, keys) {
-  try { const r = await gate.fetch("https://gate/memo-get", { method: "POST", body: JSON.stringify({ keys }) }); return r.ok ? (await r.json()).values || {} : {}; } catch { return {}; }
+async function memoGet(gate, keys, session = false) {
+  try { const r = await gate.fetch("https://gate/memo-get", { method: "POST", body: JSON.stringify({ keys, ...(session ? { session: true } : {}) }) }); if (!r.ok) return {}; const j = await r.json(); return { ...(j.values || {}), ...(j.reuseOff === true ? { __reuseOff: true } : {}) }; } catch { return {}; }
 }
 async function memoPut(gate, key, ttl, value, extra = {}) {
   try { const r = await gate.fetch("https://gate/memo-put", { method: "POST", body: JSON.stringify({ key, ttl, value, ...extra }) }); return r.ok ? await r.json() : null; } catch { return null; }
@@ -62,27 +62,42 @@ async function publicSessionKeys(token) {
   const key = await hex64(String(token));
   return { key, skey: await hex64("public-session-v1|" + key), rkey: await hex64("public-revoked-v1|" + key) };
 }
+// Isolate-local revocations: used only when the gate could not store one (both attempts failed).
+const PUBLIC_REVOKED_LOCAL = new Map();
 async function revokePublicSession(token, gate) {
   const { key, skey, rkey } = await publicSessionKeys(token);
   KRX_SESSION_OK.delete(key);
-  const r = await memoPut(gate, rkey, PUBLIC_REVOKE_MS, true, { revoke: true });
-  await memoPut(gate, skey, 1, null, { forget: true });
-  return r?.revoked === true;
+  let r = await memoPut(gate, rkey, PUBLIC_REVOKE_MS, true, { revoke: true });
+  if (r?.revoked !== true) r = await memoPut(gate, rkey, PUBLIC_REVOKE_MS, true, { revoke: true });
+  const forgot = await memoPut(gate, skey, 1, null, { forget: true });
+  if (r?.revoked === true) return "ok";
+  // Gate unreachable: no isolate can reuse a check without the gate, so only this isolate's own
+  // record matters; keep it, and report the residual (a gate that recovers with an old positive).
+  if (PUBLIC_REVOKED_LOCAL.size >= 1024) PUBLIC_REVOKED_LOCAL.clear();
+  PUBLIC_REVOKED_LOCAL.set(key, Date.now() + PUBLIC_REVOKE_MS);
+  return forgot ? "forgot" : "fail";
 }
 async function publicSessionOk(token, post, marks = null, shared = null) {
   const { key, skey, rkey } = await publicSessionKeys(token), now = Date.now();
+  if ((PUBLIC_REVOKED_LOCAL.get(key) || 0) > now) { marks?.push("sess;desc=revoked;dur=0"); return false; }
+  // A request is authorised at one point: a shared positive read without a revoke key, or a GAS
+  // check whose positive entry the gate accepted. Requests authorised before a revoke complete;
+  // every decision after it is refused.
   if (shared) {
     // With the shared gate there is no isolate-local reuse: every reuse also reads the revoke key.
-    const v = await memoGet(shared, [skey, rkey]);
+    const v = await memoGet(shared, [skey, rkey], true);
     if (v[rkey] === true) { marks?.push("sess;desc=revoked;dur=" + (Date.now() - now)); return false; }
-    if (v[skey] === true) { marks?.push("sess;desc=shared;dur=" + (Date.now() - now)); return true; }
+    if (v[skey] === true && v.__reuseOff !== true) { marks?.push("sess;desc=shared;dur=" + (Date.now() - now)); return true; }
   } else if ((KRX_SESSION_OK.get(key) || 0) > now) { marks?.push("sess;desc=hit;dur=0"); return true; }
   const t0 = Date.now(), r = await post({ action: "sessionInfo", token });
   marks?.push("sess;desc=gas;dur=" + (Date.now() - t0));
   const ok = r?.success === true && !r.mustChangePassword;
   if (ok) {
-    if (shared) await memoPut(shared, skey, 6e4, true, { unlessRevoked: rkey });
-    else { if (KRX_SESSION_OK.size >= 256) KRX_SESSION_OK.clear(); KRX_SESSION_OK.set(key, now + 6e4); }
+    if (shared) {
+      // Revoked while GAS was being asked: the gate refuses the entry, and so does this request.
+      const put = await memoPut(shared, skey, 6e4, true, { unlessRevoked: rkey });
+      if (put?.refused === true) { marks?.push("sess;desc=revoked-late;dur=0"); return false; }
+    } else { if (KRX_SESSION_OK.size >= 256) KRX_SESSION_OK.clear(); KRX_SESSION_OK.set(key, now + 6e4); }
   } else KRX_SESSION_OK.delete(key);
   return ok;
 }
@@ -1160,7 +1175,7 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
       else if (action === "publicFetchBatch") result = { success: true, items: await gateway.publicBatch(body.urls, body.token) };
       else {
         attemptedWrite = writes.has(action);
-        if (action === "logout") marks.push("revoke;desc=" + (await revokePublicSession(body.token, gate) ? "ok" : "fail"));
+        if (action === "logout") marks.push("revoke;desc=" + await revokePublicSession(body.token, gate));
         result = await gateway.post(body);
         if (action === "nhQuotes") result = futureResult(result, body.items);
       }
@@ -1195,23 +1210,32 @@ var RelayGate = class {
       for (const [k, v] of this.memo) if (v.until <= t) this.memo.delete(k);
       const json = (v) => new Response(JSON.stringify(v), { headers: { "Content-Type": "application/json" } });
       // Revocations are durable (survive eviction); everything else in the memo is a safe miss.
-      if (!this.revoked) this.revoked = await this.state.storage.get("public-revoked-v1") || {};
+      if (!this.revoked) { this.revoked = await this.state.storage.get("public-revoked-v1") || {}; this.reuseOffUntil = await this.state.storage.get("public-reuse-off-v1") || 0; }
       for (const k of Object.keys(this.revoked)) if (this.revoked[k] <= t) delete this.revoked[k];
+      const reuseOff = this.reuseOffUntil > t;
       if (memoPath === "/memo-get") {
         if (!Array.isArray(input?.keys) || input.keys.length > 4 || !input.keys.every((k) => /^[a-f0-9]{64}$/.test(k))) return new Response(null, { status: 400 });
         const values = {};
         for (const k of input.keys) if (this.revoked[k] > t) values[k] = true; else if (this.memo.has(k)) values[k] = this.memo.get(k).value;
-        return json({ values });
+        return json({ values, ...(input.session === true && reuseOff ? { reuseOff: true } : {}) });
       }
       const raw = JSON.stringify(input?.value ?? null);
       if (!/^[a-f0-9]{64}$/.test(input?.key || "") || !Number.isSafeInteger(input?.ttl) || input.ttl < 1 || input.ttl > 3e5 || raw.length > 8192 || input.unlessRevoked !== void 0 && !/^[a-f0-9]{64}$/.test(input.unlessRevoked)) return new Response(null, { status: 400 });
       if (input.revoke === true) {
-        if (Object.keys(this.revoked).length >= 4096) return new Response(null, { status: 503 });
+        if (Object.keys(this.revoked).length >= 4096) {
+          // Cap reached: stop all public-session reuse for the revoke window instead of dropping a
+          // revocation. Every public read then asks GAS, which already refuses the token.
+          this.reuseOffUntil = Math.max(this.reuseOffUntil || 0, t + input.ttl);
+          await this.state.storage.put("public-reuse-off-v1", this.reuseOffUntil);
+          for (const [k, v] of this.memo) if (v.value === true) this.memo.delete(k);
+          return json({ revoked: true, reuseOff: true });
+        }
         this.revoked[input.key] = Math.max(this.revoked[input.key] || 0, t + input.ttl);
         await this.state.storage.put("public-revoked-v1", this.revoked);
         return json({ revoked: true });
       }
       if (input.unlessRevoked && this.revoked[input.unlessRevoked] > t) return json({ refused: true });
+      if (input.unlessRevoked && reuseOff) return json({ skipped: true });
       if (input.forget === true) this.memo.delete(input.key);
       else { if (this.memo.size >= 512) this.memo.clear(); this.memo.set(input.key, { until: t + input.ttl, value: input.value ?? null }); }
       return json({});
