@@ -10,7 +10,10 @@ SOURCE_REPO_ID = 1440680569
 WORKFLOW_PATH = '.github/workflows/pr-tests.yml'
 WORKFLOW_NAME = 'PR regression tests'
 # Frozen byte review, not a digest computed from an untrusted candidate.
-WORKFLOW_SHA256 = '3882c523c1e6da1dec5e2bf4cedb3a93a40aa8952fbf1e72d3a88833b0af334b'
+# The integration workflow adds mandatory TOP20/trade/briefing tests only.
+# The predecessor is permitted ONLY as a PR base during migration.
+PREVIOUS_WORKFLOW_SHA256 = '3882c523c1e6da1dec5e2bf4cedb3a93a40aa8952fbf1e72d3a88833b0af334b'
+WORKFLOW_SHA256 = '9123f669d78f9610bc9c41c6d1bd3aa1533b8befc66e598c18afec3bdbbf4740'
 EVENTS = ('push', 'pull_request')
 PREFIX = 'repos/' + SOURCE_REPO
 STEPS = (
@@ -39,7 +42,7 @@ def positive(value):
     return type(value) is int and value > 0
 
 
-def review_workflow_bytes(api, sha):
+def review_workflow_bytes(api, sha, *, predecessor_base=False):
     doc = api(PREFIX + '/contents/' + WORKFLOW_PATH + '?' + urlencode({'ref': sha}))
     require(isinstance(doc, dict) and doc.get('path') == WORKFLOW_PATH
             and doc.get('type') == 'file' and doc.get('encoding') == 'base64'
@@ -48,7 +51,9 @@ def review_workflow_bytes(api, sha):
         payload = base64.b64decode(doc['content'].replace('\n', ''), validate=True)
     except (binascii.Error, ValueError) as error:
         raise CIRejected('DEV_CI_NOT_GREEN') from error
-    require(sha256(payload).hexdigest() == WORKFLOW_SHA256)
+    digest = sha256(payload).hexdigest()
+    require(digest == WORKFLOW_SHA256 or
+            (predecessor_base and digest == PREVIOUS_WORKFLOW_SHA256))
 
 
 def entries(doc, key, *, limit=100):
@@ -127,7 +132,7 @@ def verify_pr_source(api, detail, source_sha, source_branch, expected_pr=None):
             and all(isinstance(p, dict) for p in parents)
             and merge.get('sha') == merge_sha
             and [p.get('sha') for p in parents] == [base['sha'], source_sha])
-    review_workflow_bytes(api, base['sha'])
+    review_workflow_bytes(api, base['sha'], predecessor_base=True)
     review_workflow_bytes(api, merge_sha)
     return pr['number'], base['sha'], merge_sha
 
