@@ -308,3 +308,21 @@ test('legacy market scenario remains optional and does not refresh with default 
  details.open=false;details.listeners.toggle();await strategy.instance.refresh(x.ctx,false);
  assert.deepEqual(x.scenarioRefreshes,[false]);strategy.instance.unmount();
 });
+
+test('strategy conditional DOM reuses unchanged account notifications and updates on holding eligibility change',async()=>{
+ const x=environment();x.root.InvestWorkflow.select('SERV',{name:'Serve Robotics',mode:'swing'});
+ const strategy=x.mount('strategy');await strategy.entry;await flush();
+ const panel=desc(strategy.container).find(n=>n.className.includes('workflow-conditional'));
+ assert.ok(panel);assert.match(texts(panel),/현재 판단:/);assert.match(texts(panel),/기존 보유종목 관리/);
+ const original=panel.children.slice(),before=texts(panel),calls=x.root.MYInvestPublicTechnicalIndicatorsV1.stats().calls;
+ for(let i=0;i<8;i++)x.notify();
+ assert.equal(panel.children.length,original.length);
+ original.forEach((node,i)=>assert.equal(panel.children[i],node));
+ assert.equal(texts(panel),before);
+ assert.equal(x.root.MYInvestPublicTechnicalIndicatorsV1.stats().calls,calls);
+ const snapshot=x.ctx.snapshot();snapshot.details=[];snapshot.result.rows=[];x.ctx.snapshot=()=>snapshot;
+ x.notify();assert.notEqual(panel.children[0],original[0]);assert.match(texts(panel),/신규 투자 후보 관찰/);
+ assert.equal(x.root.MYInvestPublicTechnicalIndicatorsV1.stats().calls,calls);
+ const updated=panel.children.slice();x.notify();updated.forEach((node,i)=>assert.equal(panel.children[i],node));
+ strategy.instance.unmount();
+});
