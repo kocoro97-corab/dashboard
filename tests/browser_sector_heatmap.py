@@ -29,6 +29,10 @@ async def check(browser, artifact, tmp, category):
         formula = await p.evaluate(TRACE)
         run_before = await p.locator('.stv2').get_attribute('data-analysis-run')
         result = {}
+        if category == 'industry':
+            rotation = panel.locator('.stv2-map-rotation')
+            await rotation.locator('summary').click()
+            await rotation.evaluate("el => { el.dataset.testOriginalRotation = 'yes' }")
         for width, columns in [(344, 2), (690, 3), (1440, 4)]:
             await p.set_viewport_size({'width': width, 'height': 960})
             await days.get_by_role('button', name='지도 5일', exact=True).click()
@@ -54,6 +58,8 @@ async def check(browser, artifact, tmp, category):
         assert await panel.get_by_text('선택 기간의 검증된 거래대금 없음', exact=False).is_visible()
         assert all('미확인' in t for t in await tile.all_inner_texts())
         if category == 'industry':
+            assert await rotation.get_attribute('data-test-original-rotation') == 'yes'
+            assert await rotation.locator('details').evaluate('el => el.open')
             assert await panel.locator('.stv2-map-quadrants > div').count() == 4
             assert '%p' in await panel.locator('.stv2-map-quadrants').inner_text()
             points = await panel.locator('.stv2-map-scatter circle').count()
@@ -80,7 +86,7 @@ async def check(browser, artifact, tmp, category):
             assert await p.locator('.stv2').get_attribute('data-analysis-run') == run_before
             assert h.requests[mark:] == [], h.requests[mark:]
         assert not h.errors, h.errors
-        return {'category': category, 'columns': result, 'filterExtraRequests': 0}
+        return {'category': category, 'columns': result, 'filterExtraRequests': 0, 'unchangedRotationNodeRetained': category == 'industry'}
     finally:
         await h.close()
 
