@@ -46,7 +46,7 @@
       const matched=h.match?.status==='matched'&&/^[A-Z0-9]{6}$/.test(h.code),quote=matched?prices[h.code]:null;
       const currentPrice=Number.isFinite(quote?.price)&&quote.price>0?quote.price:null;
       const row={...h,code:matched?h.code:null,accountKey:h.accountId&&!h.accountId.startsWith('legacy-')?h.accountId:'external-'+h.accountType,market:'domestic',currency:'KRW',currentPrice,
-        evalAmount:null,profit:null,source:({ocr:'OCR',drive:'Drive',manual:'수동'})[String(h.source||'').toLowerCase()]||'저장자료 · 입력방식 미확인',draft,storedAt:externalTime,
+        evalAmount:null,profit:null,source:({ocr:'OCR',drive:'Drive',manual:'수동',file:'파일'})[String(h.source||'').toLowerCase()]||'저장자료 · 입력방식 미확인',draft,storedAt:externalTime,
         quoteSource:quote?.source||null,receivedAt:time(quote?.updatedAt),observedAt:time(quote?.observedAt)};
       rows.push(row);details.push({...row,broker:account?.broker||'증권사 미지정',accountLabel:account?.accountName||({ISA:'ISA',PENSION:'연금저축',IRP:'IRP',GENERAL:'일반 외부계좌'})[h.accountType]||'외부계좌',valuationCurrency:'KRW'});
     });

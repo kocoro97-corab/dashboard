@@ -32,6 +32,9 @@ function create({host,context,source=root.MYInvestTradeHistorySourceV1,now=Date.
  const pick=node('div');pick.style.cssText='display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;margin:4px 0';
  const lfmt=node('label','파일 형식 '),lacc=node('label','계좌 구분 ');lfmt.append(format);lacc.append(account);pick.append(lfmt,lacc);
  fileInput.accept='.csv,.tsv,.xlsx,.xls,.htm,.html';
+ // 매매목록 캡처 이미지(js/trade-image-v1.js): 브라우저 안에서 글자 인식 → 같은 검토·저장 절차.
+ const TI=root.MYInvestTradeImageV1,imgInput=node('input'),imgButton=node('button','캡처 인식');imgInput.type='file';imgInput.accept='image/*';imgInput.multiple=true;imgInput.setAttribute('aria-label','매매목록 캡처 이미지');imgInput.style.maxWidth='100%';imgButton.type='button';
+ const limg=node('label','매매목록 캡처 이미지 ');limg.append(imgInput);if(TI)pick.append(limg,imgButton);
  preview.append(node('h3','공식 CSV·엑셀 검토'),pick,previewStatus,fileInput,sheet,unit,node('label','매수 표시값 '),buy,node('label','매도 표시값 '),sell,mappingBox,reviewButton,previewBody);const nhBox=node('div');host.append(nhBox,preview);
  const ledger=root.MYInvestTradeLedgerV1,saveBox=node('div'),ledgerBox=node('div');preview.append(saveBox);host.append(ledgerBox);
  const ledgerPanel=ledger&&source===ledger.source?ledger.mountPanel(ledgerBox,{enabled:()=>!!current()}):null;
@@ -61,7 +64,7 @@ function create({host,context,source=root.MYInvestTradeHistorySourceV1,now=Date.
    for(const t of cols)head.append(node('th',t));thead.append(head);table.append(thead,tbody);
    for(const r of v.rows){
     if(!/^[A-Za-z0-9._:-]{1,128}$/.test(r.id)||!/^[A-Za-z0-9._:-]{1,128}$/.test(r.listingId)||!['BUY','SELL'].includes(r.side)||!['KRW','USD'].includes(r.currency)||!Number.isSafeInteger(r.quantity)||r.quantity<1||!Number.isSafeInteger(r.at)||r.at<0||r.at>v.asOf||r.priceMinor!==null)throw Error('ROW');
-    const tr=node('tr');for(const t of [/^nh(us|f)?:/.test(r.id)?'NH':/^toss:/.test(r.id)?'토스':'파일',BF?.accountOf(r.id)||'-',r.id,new Date(r.at).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'}),r.listingId,r.side==='BUY'?'매수':'매도',String(r.quantity),'미확인',amount(r.grossMinor,r.currency),amount(r.feeMinor,r.currency),amount(r.taxMinor,r.currency),r.currency])tr.append(node('td',t));tbody.append(tr);
+    const tr=node('tr');for(const t of [/^nh(us|f|i)?:/.test(r.id)?(/^nhi:/.test(r.id)?'NH 이미지':/^nhf:/.test(r.id)?'NH 파일':'NH 조회'):/^toss:/.test(r.id)?'토스':'파일',BF?.accountOf(r.id)||'-',r.id,new Date(r.at).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'}),r.listingId,r.side==='BUY'?'매수':'매도',String(r.quantity),'미확인',amount(r.grossMinor,r.currency),amount(r.feeMinor,r.currency),amount(r.taxMinor,r.currency),r.currency])tr.append(node('td',t));tbody.append(tr);
    }
    // 해당 기간에 저장된 체결이 없으면 빈 표 대신 안내만.
    if(v.total===0)body.replaceChildren(node('p','이 기간에 원장에 저장된 체결이 없습니다. 위 "증권사 체결내역 가져오기"에서 증권사로 조회해 저장하거나 공식 거래내역 파일을 올리면 여기에 보입니다.'));else body.replaceChildren(table);revision=v.revision;offset=at;next=v.nextOffset;expires=v.expiresAt;more.disabled=next===null;
@@ -83,6 +86,20 @@ function create({host,context,source=root.MYInvestTradeHistorySourceV1,now=Date.
   previewStatus.textContent=(encoding?encoding+' · ':'')+'계좌 '+account.selectedOptions[0].textContent+' · 매매 '+stats.trades+'건 인식(국내 '+stats.kr+' · 미국 '+stats.us+')'+(stats.unmapped?' · 티커 미확인 '+stats.unmapped+'(ISIN으로 저장)':'')+(stats.nonTrade?' · 입출금 등 제외 '+stats.nonTrade:'')+(stats.cancel?' · 취소·정정 제외 '+stats.cancel:'')+(stats.foreign?' · 미국 외 해외 제외 '+stats.foreign:'')+(stats.noCode?' · 종목코드 없음 '+stats.noCode:'')+(stats.bad?' · 형식 오류 '+stats.bad:'')+(stats.trades?'. "파일 검증·미리보기"를 누르세요.':'. 이 파일에는 주식 매수·매도 행이 없습니다.');
   previewExpires=now()+180000;clearTimeout(previewTimer);previewTimer=setTimeout(clearPreview,180000);
  }
+ imgButton.addEventListener('click',async()=>{
+  const files=[...(imgInput.files||[])].slice(0,10);if(!files.length){previewStatus.textContent='매매목록 캡처 이미지를 고르세요.';return}
+  clearPreview();if(!userKey())return;const ticket=++previewSerial,u=userKey(),k=current();imgButton.disabled=true;previewStatus.textContent='이미지 인식 준비 중…';
+  try{
+   const text=await TI.recognize(files,{progress:(i,n,p)=>{if(ticket===previewSerial)previewStatus.textContent='이미지 인식 중 '+(i+1)+'/'+n+' · '+Math.round(p*100)+'%'}});
+   const m=await TI.master();if(closed||ticket!==previewSerial||u!==userKey()||k!==current())return;
+   const {table,stats}=TI.parse(text,{account:account.value,master:m,now:now()});
+   if(!table.rows.length){previewStatus.textContent='캡처에서 매수·매도 체결을 찾지 못했습니다'+(stats.skipped.length?' (확인 불가 '+stats.skipped.length+'줄: '+[...new Set(stats.skipped.map(x=>x.reason))].join(', ')+')':'')+'. 날짜·종목·수량·금액이 보이게 다시 캡처해 주세요.';return}
+   previewTable=table;unit.value='major';buy.value='BUY';sell.value='SELL';mappings();mappingBox.hidden=true;
+   previewStatus.textContent='이미지 '+files.length+'장 · 계좌 '+account.selectedOptions[0].textContent+' · 매매 '+stats.trades+'건 인식'+(stats.skipped.length?' · 확인 불가 '+stats.skipped.length+'줄':'')+(m?'':' · 종목 마스터 없음(6자리 코드만 인식)')+'. 인식 오류가 있을 수 있으니 "파일 검증·미리보기"에서 한 줄씩 확인하세요.';
+   previewExpires=now()+180000;clearTimeout(previewTimer);previewTimer=setTimeout(clearPreview,180000);
+  }catch(e){if(ticket===previewSerial)previewStatus.textContent='이미지 인식 실패 · '+String(e?.message||'').slice(0,120)}
+  finally{imgButton.disabled=false;imgInput.value=''}
+ });
  account.addEventListener('change',()=>{if(brokerRows&&format.value==='broker')applyBroker('').catch(e=>{previewStatus.textContent=BF.MESSAGES[e?.code||e?.message]||'파일을 다시 읽지 못했습니다.'})});
  format.addEventListener('change',()=>clearPreview());
  async function prepareFile(file){

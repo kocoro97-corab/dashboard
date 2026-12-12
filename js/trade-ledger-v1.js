@@ -35,11 +35,11 @@ function savable(result){
  }
  return {rows:out,invalid,corrections};
 }
-// 같은 계좌의 같은 거래가 두 경로(증권사 조회 API ↔ 증권사 파일 업로드)로 두 번 저장되지 않게 한다.
+// 같은 계좌의 같은 거래가 여러 경로(증권사 조회 API·파일 업로드·캡처 이미지)로 두 번 저장되지 않게 한다.
 // 체결 id 접두어로 증권사·계좌(장부)와 경로를 가르고, 장부가 같고 경로가 다른 기존 행과
 // (KST 날짜, 종목, 매수/매도) 묶음 단위로 비교한다. 수량 합이 같고 금액 차이가 1% 이내면 이미 있는 거래로 보고 건너뛰고,
 // 수량이 다르면 자동으로 고르지 않고 "확인 필요"로 남긴다(저장하지 않음). 표준 형식 파일(계좌 불명)은 비교하지 않는다.
-function bookOf(id){const s=String(id||'');let m=/^nhf:(gen|isa|irp):/.exec(s);if(m)return {book:'nh-'+m[1],kind:'file'};if(/^(nh|nhus):/.test(s))return {book:'nh-gen',kind:'api'};if(/^toss:/.test(s))return {book:'toss',kind:'api'};return null}
+function bookOf(id){const s=String(id||'');let m=/^nh([fi]):(gen|isa|irp):/.exec(s);if(m)return {book:'nh-'+m[2],kind:m[1]==='f'?'file':'image'};if(/^(nh|nhus):/.test(s))return {book:'nh-gen',kind:'api'};if(/^toss:/.test(s))return {book:'toss',kind:'api'};return null}
 const dayKst=at=>new Date(at+9*3600000).toISOString().slice(0,10);
 function crossDedupe(rows,existing){
  const groups=new Map(),key=(b,r)=>b.book+'|'+dayKst(r.at)+'|'+r.listingId+'|'+r.side;
@@ -48,7 +48,7 @@ function crossDedupe(rows,existing){
  const incoming=new Map(),keep=[],dup=[],conflicts=[];
  for(const r of rows){const k=add(incoming,r,'new:');if(!k)keep.push(r)}
  for(const [k,g] of incoming){
-  const [book,day,listing,side,tagKind]=k.split('|'),kind=tagKind.slice(4),other=groups.get([book,day,listing,side].join('|')+'|old:'+(kind==='api'?'file':'api'));
+  const [book,day,listing,side,tagKind]=k.split('|'),kind=tagKind.slice(4),other=['api','file','image'].filter(x=>x!==kind).map(x=>groups.get([book,day,listing,side].join('|')+'|old:'+x)).find(Boolean);
   if(!other){keep.push(...g.rows);continue}
   const diff=g.gross>other.gross?g.gross-other.gross:other.gross-g.gross,tol=other.gross/100n>1n?other.gross/100n:1n;
   if(g.qty===other.qty&&diff<=tol)dup.push(...g.rows);
@@ -93,7 +93,7 @@ async function trades(){
 const CSS='.tlg-box{margin-top:8px;border:1px solid #2c3a52;border-radius:8px;padding:8px 10px;min-width:0}.tlg-box h4{margin:0 0 4px;font-size:13px}.tlg-box p{margin:4px 0;font-size:12px;overflow-wrap:anywhere}.tlg-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.tlg-box button.warn{border-color:#c98a2b}.tlg-list{display:grid;gap:4px;margin-top:6px;font-size:12px}.tlg-list div{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;justify-content:space-between;border-top:1px solid #22304a;padding-top:4px}.tlg-list span{overflow-wrap:anywhere;min-width:0}';
 const kst=iso=>{const t=Date.parse(iso);return Number.isFinite(t)?new Date(t).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}):'-'};
 function el(doc,t,c,x){const e=doc.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}
-const crossText=r=>(r.crossSkipped?' · 다른 경로(증권사 조회/파일)에 이미 있는 거래 '+r.crossSkipped+'행 건너뜀':'')+(r.conflicts?.length?' · 수량이 달라 저장하지 않은 묶음 '+r.conflicts.length+'개('+r.conflicts.slice(0,3).map(c=>c.day+' '+c.listingId.replace(/^(KR|US):/,'')+' '+(c.side==='BUY'?'매수':'매도')+' '+c.qty+'주/기존 '+c.existingQty+'주').join(', ')+') 확인 필요':'');
+const crossText=r=>(r.crossSkipped?' · 다른 경로(증권사 조회/파일/이미지)에 이미 있는 거래 '+r.crossSkipped+'행 건너뜀':'')+(r.conflicts?.length?' · 수량이 달라 저장하지 않은 묶음 '+r.conflicts.length+'개('+r.conflicts.slice(0,3).map(c=>c.day+' '+c.listingId.replace(/^(KR|US):/,'')+' '+(c.side==='BUY'?'매수':'매도')+' '+c.qty+'주/기존 '+c.existingQty+'주').join(', ')+') 확인 필요':'');
 const message=e=>String(e?.message||'').slice(0,120)||'원장 처리 실패';
 
 // Save card under a reviewed file. valid() says the preview still belongs to this session.
