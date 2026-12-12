@@ -103,6 +103,31 @@ class TestDevCIGate(unittest.TestCase):
                 self.e.contents={revision: WORKFLOW+b'\n  unreviewed-extra-job: {}\n'}
                 self.check()
 
+    def test_reviewed_predecessor_is_allowed_only_as_pr_base(self):
+        # Reconstruct the exact previous reviewed workflow bytes; never
+        # substitute arbitrary bytes or patch the approved hashes in this test.
+        from hashlib import sha256
+        old = WORKFLOW.replace(
+            b'tests/*.test.js tests/sector-market-movers-*.test.mjs tests/briefing-integrated/briefing-browser-v2.test.cjs;',
+            b'tests/*.test.js;')
+        for name in ('browser_account_trade_history', 'browser_official_trade_file',
+                     'browser_trade_menu_integration', 'browser_news_feed_controls',
+                     'browser_sector_heatmap', 'browser_sector_market_movers',
+                     'browser_three_menu_shell'):
+            line = ('          run_browser tests/' + name + '.py\n').encode()
+            self.assertEqual(old.count(line), 1)
+            old = old.replace(line, b'')
+        self.assertEqual(sha256(old).hexdigest(), ci.PREVIOUS_WORKFLOW_SHA256)
+        self.assertEqual(sha256(WORKFLOW).hexdigest(), ci.WORKFLOW_SHA256)
+        self.e.contents = {BASE: old}
+        self.check(True)
+        for revision in (HEAD, MERGE):
+            with self.subTest(revision=revision):
+                self.e.contents = {BASE: old, revision: old}
+                self.check()
+        self.e.contents = {BASE: old + b'\n'}
+        self.check()
+
     def test_unrelated_preview_pr_is_not_authorized(self):
         with patch.object(pub,'api',side_effect=self.e.api):
             with self.assertRaisesRegex(pub.Stop,'DEV_CI_NOT_GREEN'):

@@ -23,6 +23,8 @@ function grid(rows){
  if(!rows.length||rows.length>MAX_ROWS+1)fail('EMPTY_OR_ROW_LIMIT');
  const headers=Array.from(rows[0],x=>x==null?'':String(x));if(headers.length>100||headers.some(x=>!x||x.length>200)||new Set(headers).size!==headers.length)fail('HEADER_INVALID');
  if(rows.some(r=>r.length>headers.length))fail('ROW_WIDTH');
+ // Bound the materialized rectangular grid, including padded empty cells.
+ if(rows.length*headers.length>MAX_CELLS)fail('CELL_LIMIT');
  return {headers,rows:rows.slice(1).map(r=>headers.map((_,i)=>String(r[i]??'')))};
 }
 const crc32=b=>{let c=0xffffffff;for(const x of b){c^=x;for(let k=0;k<8;k++)c=(c>>>1)^((c&1)?0xedb88320:0);}return(c^0xffffffff)>>>0;};
@@ -90,7 +92,7 @@ function review(table,{mapping,moneyUnit,buyValue='BUY',sellValue='SELL'}={}){
   const side=raw.side===buyValue?'BUY':raw.side===sellValue?'SELL':null;
   if(!side)errors.push('SIDE');if(!['KRW','USD'].includes(raw.currency))errors.push('CURRENCY');
   if(!/^[A-Za-z0-9._:-]{1,128}$/.test(raw.id)||seen.has(raw.id))errors.push('ID_DUPLICATE_OR_INVALID');seen.add(raw.id);
-  const at=Date.parse(raw.at),day=Date.parse(raw.at.slice(0,10)+'T00:00:00Z');if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(raw.at)||!Number.isFinite(at)||at<0||!Number.isFinite(day)||new Date(day).toISOString().slice(0,10)!==raw.at.slice(0,10)||at>Date.now())errors.push('TIME_ZONE_OR_FORMAT');
+  const at=Date.parse(raw.at),day=Date.parse(raw.at.slice(0,10)+'T00:00:00Z');if(!/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(raw.at)||!Number.isFinite(at)||at<0||!Number.isFinite(day)||new Date(day).toISOString().slice(0,10)!==raw.at.slice(0,10)||at>Date.now())errors.push('TIME_ZONE_OR_FORMAT');
   if(!/^[1-9]\d{0,14}$/.test(raw.quantity)||!Number.isSafeInteger(Number(raw.quantity)))errors.push('QUANTITY');
   if(!raw.listingId||raw.listingId.length>128)errors.push('LISTING');
   if(raw.listingId.startsWith('KR:')&&raw.currency!=='KRW'||raw.listingId.startsWith('US:')&&raw.currency!=='USD')errors.push('LISTING_CURRENCY_CONFLICT');

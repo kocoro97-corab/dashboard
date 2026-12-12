@@ -24,7 +24,7 @@ function fixture(t){
   attestCorrection:async()=>{if(state.correctionHook)await state.correctionHook();return state.correction;},proveOpening:async()=>state.opening};
  const service=createAccountTradeService({storage,provider,now:()=>state.clock,
   resolveScope:async session=>session==='synthetic-session'?state.scope:null,
-  authorize:async(scope,op)=>!state.denied.has(op),
+  authorize:async(scope,op)=>{if(state.authHook)await state.authHook(op);return !state.denied.has(op);},
   loadPolicy:async()=>({initialStart:start,end:state.end,windowMs:3000,reviewWindows:2,maxWindows:10}),
   facts:{readFacts:async(scope,input)=>{
    if(state.factsHook)await state.factsHook();
@@ -163,4 +163,28 @@ test('another account cannot inherit a proven flat opening or known costs',async
  const {service,state}=fixture(t);await service.sync('synthetic-session');assert.equal((await service.report('synthetic-session')).status,'ready');
  state.scope={...state.scope,account:'synthetic-account-b',generation:'g2'};state.opening=false;state.accountRows={'synthetic-account-b':[{...buy,feeMinor:null},{...sell,feeMinor:null}]};
  await service.sync('synthetic-session');assert.equal((await service.report('synthetic-session')).status,'unavailable');
+});
+
+test('correction during cached page authorization cannot publish the superseded revision',async t=>{
+ const {service,state}=fixture(t);await service.sync('synthetic-session');
+ const first=await service.history('synthetic-session',{pageSize:1});assert.equal(first.status,'ready');
+ let calls=0;state.authHook=async op=>{
+  if(op==='COACH_ANALYSIS_READ'&&++calls===2){
+   state.authHook=null;state.rows=[buy,{...sell,grossMinor:'280'}];
+   assert.equal((await service.sync('synthetic-session')).status,'ready');
+  }
+ };
+ const second=await service.history('synthetic-session',{offset:1,pageSize:1,revision:first.revision});
+ assert.equal(second.reason,'REVISION_CHANGED');assert.equal(second.rows,undefined);
+ const refreshed=await service.history('synthetic-session');assert.equal(refreshed.status,'ready');assert.equal(refreshed.rows[1].grossMinor,'280');
+});
+test('explicit invalidation during cached page authorization prevents late publication',async t=>{
+ const {service,state}=fixture(t);await service.sync('synthetic-session');
+ const first=await service.history('synthetic-session',{pageSize:1});
+ let calls=0;state.authHook=async op=>{
+  if(op==='COACH_ANALYSIS_READ'&&++calls===2){state.authHook=null;service.invalidate('synthetic-session');}
+ };
+ const second=await service.history('synthetic-session',{offset:1,pageSize:1,revision:first.revision});
+ assert.equal(second.reason,'REVISION_CHANGED');assert.equal(second.rows,undefined);
+ assert.equal((await service.history('synthetic-session')).status,'ready');
 });

@@ -153,9 +153,12 @@ def build(output, root=ROOT, relay_endpoint=None, *, use_public_config=True, pub
     text = coach_tag.sub(lambda m: m[0].replace('<script defer ', '<script defer data-review-integrity="sha256-'+review_sri+'" ', 1),
                          text.replace(eager_review+'\n', ''))
     text = re.sub(r'(src="js/[^"?]+\?[^" ]+)(")', lambda m: m[1] + '&dev=' + revision[:12] + m[2], text)
-    (output / 'index.html').write_text(text)
     assets = {'js': set(re.findall(r'src="js/([A-Za-z0-9_-]+\.js)', text)),
               'css': set(re.findall(r'href="css/([A-Za-z0-9_-]+\.css)', text))}
+    # Full builds must keep the same cache revision policy as partial publishes.
+    from publish_dev_pages_v2 import version_local_styles
+    text = version_local_styles(text, revision, {'css/'+name for name in assets['css']})
+    (output / 'index.html').write_text(text)
     assets['js'].add(review_file)
     for folder, names in assets.items():
         target = output / folder

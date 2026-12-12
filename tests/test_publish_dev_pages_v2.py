@@ -109,6 +109,14 @@ class PublishDevPagesTest(unittest.TestCase):
         with self.assertRaises(tool.Stop):
             tool.plan(self.pages, self.src, self.new, head, head)
 
+    def test_source_index_change_requires_reviewed_full_build(self):
+        newer = commit(self.src, {'index.html': b'<script src="js/new.js"></script>',
+                                  'js/new.js': b'new module'})
+        with self.assertRaisesRegex(tool.Stop, 'SOURCE_INDEX_CHANGED_FULL_BUILD_REQUIRED'):
+            tool.plan(self.pages, self.src, newer, self.base, self.base)
+        self.assertEqual(run(self.remote, 'rev-parse', 'dev-pages'), self.base)
+        self.assertEqual(run(self.pages, 'status', '--porcelain'), '')
+
     def test_removed_source_file_stops(self):
         run(self.src, 'rm', '-q', 'js/b.js')
         run(self.src, 'commit', '-q', '-m', 'rm')

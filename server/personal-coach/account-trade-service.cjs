@@ -112,6 +112,13 @@ function createAccountTradeService({storage,resolveScope,authorize,loadPolicy,pr
    if(offset>value.fills.length)return unavailable('PAGE_INVALID');
    const rows=value.fills.slice(offset,offset+pageSize).map(f=>({...f,priceMinor:null}));
    if(!await c.allowed('COACH_ANALYSIS_READ')||!await c.allowed('TRADE_HISTORY_READ')){invalidate(session);return unavailable('DENIED');}
+   // Authorization and page construction can overlap a correction or explicit
+   // invalidation. Recheck only checkpoint metadata, not the full fills.
+   if(hash(await c.ledger.checkpoint(c.scope.owner,c.scope.account))!==snapshot.metadataPin){
+    if(historySnapshots.get(session)===snapshot)invalidate(session);
+    return unavailable('REVISION_CHANGED');
+   }
+   if(historySnapshots.get(session)!==snapshot)return unavailable('REVISION_CHANGED');
    if(now()>=snapshot.expiresAt){invalidate(session);return unavailable('SNAPSHOT_EXPIRED');}
    return {schemaVersion:1,status:'ready',revision:pin,asOf:snapshot.asOf,expiresAt:snapshot.expiresAt,total:value.fills.length,rows,nextOffset:offset+rows.length<value.fills.length?offset+rows.length:null};
   }catch{invalidate(session);return unavailable('SERVICE_UNAVAILABLE');}
