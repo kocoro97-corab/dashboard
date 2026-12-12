@@ -40,6 +40,7 @@ const BASE_CSS='.dl-on{display:grid!important;grid-template-columns:minmax(0,1fr
  '.dl-bar button{min-height:34px;min-width:34px;border:1px solid #72b5ff;background:#10233f;color:#e9eef7;border-radius:7px;font-size:12px;padding:2px 8px}.dl-bar .dl-grip{cursor:grab;touch-action:none;font-weight:700}.dl-box.dl-dragging{opacity:.5}'+
  '.dl-mark{position:absolute;height:4px;background:#ffd37a;border-radius:2px;z-index:8;pointer-events:none}.dl-split{position:absolute;width:16px;margin-left:-8px;cursor:col-resize;touch-action:none;z-index:8;display:flex;justify-content:center}.dl-split::after{content:"";width:4px;border-radius:2px;background:#72b5ff;opacity:.8}'+
  '.dl-dock{position:fixed;left:50%;transform:translateX(-50%);bottom:12px;z-index:10001;display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:center;max-width:96vw;background:#111a2b;border:1px solid #72b5ff;border-radius:10px;padding:8px 10px;color:#e9eef7;font-size:12px;box-shadow:0 6px 20px rgba(0,0,0,.6)}.dl-dock button{min-height:38px;padding:4px 10px}'+
+ '.dl-scope{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;font-size:12px}.dl-scope select{min-height:34px}.dl-scope small{color:#9fb1c9;flex-basis:100%}.dl-scope-boxes{display:flex;flex-wrap:wrap;gap:4px 10px}.dl-scope-boxes[hidden]{display:none}.dl-scope-boxes input{width:18px;height:18px}.dl-dock .dl-scope small{display:none}'+
  '.dl-edit-btn{min-height:34px;font-size:12px}.dl-overlay{position:fixed;inset:0;z-index:10000;background:rgba(0,0,0,.7);overflow:auto;padding:12px}'+
  '.dl-dialog{max-width:560px;margin:4vh auto;background:#111a2b;border:1px solid #35445c;border-radius:10px;padding:12px;color:#e9eef7}.dl-dialog h3{margin:0 0 6px;font-size:15px}.dl-dialog p{margin:4px 0;font-size:12px;color:#9fb1c9}'+
  '.dl-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto auto auto;gap:6px;align-items:center;border-top:1px solid #22304a;padding:5px 0;font-size:13px}.dl-row button,.dl-row select{min-height:34px}.dl-row input{width:20px;height:20px}'+
@@ -154,6 +155,26 @@ function attach(page,opts){
 }
 
 function setUser(page,profile,value){state=load();state.pages=state.pages&&typeof state.pages==='object'&&!Array.isArray(state.pages)?state.pages:{};state.pages[page]=state.pages[page]||{};if(value)state.pages[page][profile]=value;else delete state.pages[page][profile];if(!Object.keys(state.pages[page]).length)delete state.pages[page];state.dirty=true;const ok=save(state);apply(page);pushAfterEdit();return ok}
+// 적용 범위 저장: 지금 기기는 전체 값, 다른 기기는 블록 순서·숨김만 넘기고 열 수·너비·위치는 그 기기 값을 유지한다.
+function setUserScope(page,profile,value,targets){
+ const entry=pages.get(page);if(!entry)return false;
+ const list=[...new Set([profile,...(targets||[])])].filter(validProfile);
+ const others={};
+ for(const t of list){if(t===profile)continue;const base=config(page,t)||{lanes:[1],place:Object.fromEntries(entry.blocks.map(b=>[b.id,0]))};others[t]={lanes:[...base.lanes],order:[...value.order],place:{...base.place},hidden:[...value.hidden]}}
+ state=load();state.pages=state.pages&&typeof state.pages==='object'&&!Array.isArray(state.pages)?state.pages:{};state.pages[page]=state.pages[page]||{};
+ state.pages[page][profile]=value;for(const [t,v] of Object.entries(others))state.pages[page][t]=v;state.dirty=true;
+ const ok=save(state);apply(page);pushAfterEdit();return ok;
+}
+function scopePicker(doc,profile){
+ const wrap=doc.createElement('div');wrap.className='dl-scope';const sel=doc.createElement('select');sel.setAttribute('aria-label','적용 범위');
+ for(const [v,t] of [['one','이 기기 화면만 ('+LABEL[profile]+')'],['pick','기기 선택'],['all','전체 기기']]){const o=doc.createElement('option');o.value=v;o.textContent=t;sel.append(o)}
+ const boxes=doc.createElement('span');boxes.className='dl-scope-boxes';boxes.hidden=true;const checks=[];
+ for(const [id,l] of PROFILES){if(id===profile)continue;const lab=doc.createElement('label'),c=doc.createElement('input');c.type='checkbox';c.value=id;lab.append(c,' '+l);boxes.append(lab);checks.push(c)}
+ sel.addEventListener('change',()=>{boxes.hidden=sel.value!=='pick'});
+ const lab=doc.createElement('label');lab.append('적용 범위 ',sel);wrap.append(lab,boxes);
+ const note=doc.createElement('small');note.textContent='다른 기기에는 블록 순서·숨김만 적용되고, 열 수·너비는 그 기기 값을 유지합니다.';wrap.append(note);
+ return {el:wrap,targets:()=>sel.value==='all'?PROFILES.map(p=>p[0]):sel.value==='pick'?checks.filter(c=>c.checked).map(c=>c.value):[]};
+}
 function editButton(page,doc,label){
  const b=doc.createElement('button');b.type='button';b.className='dl-edit-btn';
  const paint=()=>{if(!b.isConnected&&b.dataset.painted){listeners.delete(paint);return}b.dataset.painted='1';b.textContent=(label||'배치')+' · '+SHORT[current()];b.title='화면 배치 편집 · 지금 화면: '+LABEL[current()]};
@@ -223,14 +244,15 @@ function startEdit(page){
  function finish(saveIt){
   entry.preview=null;entry.editing=null;ed.layer?.remove();ed.dock?.remove();ed.ro?.disconnect?.();root.removeEventListener?.('resize',onWin);
   entry.root?.classList.remove('dl-editing');
-  if(saveIt)setUser(page,profile,{lanes:draft.lanes,order:draft.order,place:draft.place,hidden:[...draft.hidden]});else apply(page);
+  if(saveIt)setUserScope(page,profile,{lanes:draft.lanes,order:draft.order,place:draft.place,hidden:[...draft.hidden]},dockScope.targets());else apply(page);
  }
  const dock=doc.createElement('div');dock.className='dl-dock';dock.setAttribute('role','toolbar');dock.setAttribute('aria-label','배치 편집');ed.dock=dock;
  const info=doc.createElement('span');info.textContent=(entry.title||page)+' · '+LABEL[profile]+' 배치 편집';
  const btn=(t,f)=>{const b=doc.createElement('button');b.type='button';b.textContent=t;b.addEventListener('click',f);return b};
  const minus=btn('열 −',()=>{if(draft.lanes.length<=1)return;const last=draft.lanes.length-1;for(const k of Object.keys(draft.place))if(draft.place[k]===last)draft.place[k]=last-1;draft.lanes=to12(draft.lanes.slice(0,-1));render()});
  const plus=btn('열 +',()=>{if(draft.lanes.length>=4)return;draft.lanes=to12([...draft.lanes,draft.lanes.reduce((a,b)=>a+b,0)/draft.lanes.length]);render()});
- dock.append(info,minus,plus,btn('기본값',()=>{const d=entry.defaults?.[profile];const c=d?{lanes:d.lanes,order:d.order,place:d.place||{},hidden:new Set(d.hidden||[])}:null;if(!c)return;   const ids=entry.blocks.map(b=>b.id),order=(c.order||[]).filter(x=>ids.includes(x));for(const x of ids)if(!order.includes(x))order.push(x);
+ const dockScope=scopePicker(doc,profile);
+ dock.append(info,minus,plus,dockScope.el,btn('기본값',()=>{const d=entry.defaults?.[profile];const c=d?{lanes:d.lanes,order:d.order,place:d.place||{},hidden:new Set(d.hidden||[])}:null;if(!c)return;   const ids=entry.blocks.map(b=>b.id),order=(c.order||[]).filter(x=>ids.includes(x));for(const x of ids)if(!order.includes(x))order.push(x);
    draft.lanes=to12((c.lanes||[1]).map(Number));draft.order=order;draft.place={};for(const b of entry.blocks)draft.place[b.id]=normPlace(c.place?.[b.id]??b.place??draft.lanes.length-1,draft.lanes.length);draft.hidden=new Set(c.hidden);render()}),
   btn('취소',()=>finish(false)),btn('완료',()=>finish(true)));
  doc.body.append(dock);
@@ -282,13 +304,14 @@ function openEditor(page){
   paint();
   const foot=el('div',null,'dl-foot'),reset=el('button','기본값으로'),ok=el('button','저장'),cancel=el('button','닫기'),note=el('p');reset.type=ok.type=cancel.type='button';note.setAttribute('aria-live','polite');
   reset.addEventListener('click',()=>{setUser(page,profile,null);draw()});
-  ok.addEventListener('click',()=>{if(setUser(page,profile,{lanes:draft.lanes,order:draft.order,place:draft.place,hidden:draft.hidden}))close();else note.textContent='브라우저 저장 공간에 저장하지 못했습니다.'});
-  cancel.addEventListener('click',close);foot.append(reset,cancel,ok);box.append(foot,note);
+  const scope=scopePicker(doc,profile);
+  ok.addEventListener('click',()=>{if(setUserScope(page,profile,{lanes:draft.lanes,order:draft.order,place:draft.place,hidden:draft.hidden},scope.targets()))close();else note.textContent='브라우저 저장 공간에 저장하지 못했습니다.'});
+  cancel.addEventListener('click',close);foot.append(reset,cancel,ok);box.append(scope.el,foot,note);
  }
  draw();doc.body.append(overlay);overlay.querySelector('select')?.focus();
 }
 
-const api={PROFILES,detect,current,override,setOverride,attach,config,openEditor,startEdit,sync,onChange(f){listeners.add(f);return()=>listeners.delete(f)},_reset(){state=load();pages.clear();lastProfile=null}};
+const api={PROFILES,detect,current,override,setOverride,attach,config,openEditor,startEdit,sync,setUserScope,onChange(f){listeners.add(f);return()=>listeners.delete(f)},_reset(){state=load();pages.clear();lastProfile=null}};
 if(typeof module==='object'&&module.exports)module.exports=api;
 root.MYInvestDeviceLayoutV1=Object.freeze(api);
 })(globalThis);
