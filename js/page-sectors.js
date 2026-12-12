@@ -474,6 +474,21 @@ function alignedWindow(value,benchmark,n){
  if(!pack){pack=alignedWindows(value,benchmark);byBenchmark.set(benchmark,pack)}
  return pack[n];
 }
+// Quadrant input: 5- and 20-day relatives from already verified, date-aligned windows only.
+function quadrantEntries(data,useThemes){
+ const Q=root.MYInvestSectorQuadrantV1,bench=data?.benchmarkSeries,src=(useThemes?data?.themes:data?.rows)||[];
+ if(!Q||!bench)return {list:[],missing:src.length};
+ const rel=(entry,days)=>{
+  if(Array.isArray(entry?.sample)&&entry.sample.length)return Q.mean(entry.sample.map(s=>Number.isFinite(s?.relativeByPeriod?.[days])?s.relativeByPeriod[days]:s?.v?alignedWindow(s.v,bench,days)?.relative??null:null));
+  return entry?.v?alignedWindow(entry.v,bench,days)?.relative??null:null;
+ };
+ let list=[];try{list=Q.points(src.map(e=>({id:e.symbol??e.name,name:e.name,x:rel(e,20),y:rel(e,5)})))}catch{list=[]}
+ return {list,missing:src.length-list.length};
+}
+function quadrantFocus(container,name){
+ const row=[...(container?.querySelectorAll?.('.stv2-table tr')||[])].find(tr=>(tr.firstElementChild?.textContent||'').startsWith(name));
+ if(!row)return;row.scrollIntoView?.({block:'center'});row.style.outline='2px solid #9bc8ff';setTimeout(()=>{row.style.outline=''},1600);
+}
 function ordinaryQuoteFresh(value,now=Date.now()){
  const at=value.currentObservedAt,ttl=root.MYInvestDataFreshnessPolicyV1?.TTL_MS.quotes??0;
  return typeof at==='number'&&now>=at&&now-at<ttl;
@@ -1033,6 +1048,7 @@ function create(){
   if(market==='US'&&category==='theme'){
    list.append(make('p','기간 '+PERIODS[period]+'거래일 · SPY 기준 '+pct(data.benchmark)+' · 공통 관측일 '+new Date(data.asof).toLocaleDateString('ko-KR')+' · 검증된 확정 종가 가격수익률 (분배금 제외)','stv2-muted'));
    renderUSThemes(data);
+   {const q=quadrantEntries(data,true),host=make('div');list.append(host);root.MYInvestSectorQuadrantV1?.render(host,q.list,{benchmark:'SPY',missing:q.missing,onSelect:p=>quadrantFocus(list,p.name)})}
    const sectorReference=make('details',undefined,'stv2-etfs');
    sectorReference.append(make('summary','참고: 미국 11개 섹터 ETF 상대강도는 산업 메뉴에서 요청 시 조회'));
    sectorReference.append(make('p','현재 테마 분석에서는 숨겨진 ETF 11개를 자동 조회하지 않습니다. 필요하면 산업 분석으로 전환해 검증된 SPY 대비 섹터 ETF 상대강도를 확인하세요.','stv2-muted'),
@@ -1045,6 +1061,7 @@ function create(){
   }
   const target=list;
   if(!(market==='KR'&&category==='industry'))target.append(make('h3',label));target.append(make('p','기간 '+n+'거래일 · 기준 '+data.benchmarkSymbol+' '+pct(data.benchmark)+' · 수신 '+new Date(data.received).toLocaleString('ko-KR')+' · 공통 관측일 '+new Date(data.asof).toLocaleDateString('ko-KR')+' · 관측 종가 가격수익률 (배당·분배금 제외, 실시간 아님)','stv2-muted'));
+  {const q=quadrantEntries(data,false),host=make('div');target.append(host);root.MYInvestSectorQuadrantV1?.render(host,q.list,{benchmark:data.benchmarkSymbol||'기준 지수',missing:q.missing,onSelect:p=>quadrantFocus(target,p.name)})}
   const table=make('table',undefined,'stv2-table'),head=make('tr');['섹터/테마','기간 수익률','기준 대비','데이터 범위','관측일'].forEach(x=>head.append(make('th',x)));table.append(head);
   for(const row of data.rows){const tr=make('tr');tr.append((()=>{const cell=make('td');if(market==='US'&&category==='industry')cell.append(button(row.name+' ('+row.symbol+') · ETF 대리지표',()=>root.MYInvestStockSelection?.open(row.symbol,{name:row.name,industry:row.name,source:'industry',mode,contextOrigin:data.contextOrigin,relativeStrength:row.relative,stockRelativeStrength:row.relative,stockReturn:row.change,themeReturn:row.change,themeReceivedAt:data.received,observedAt:row.asof,dataScope:'us_sector_etf',benchmark:'SPY',period})));else cell.textContent=row.name+' ('+row.symbol+')';return cell})(),make('td',pct(row.change)),make('td',pct(row.relative)),make('td',row.coverage),make('td',new Date(row.asof).toLocaleDateString('ko-KR')));table.append(tr)}
   target.append(tableScroll(table));if(category==='industry')renderInsights(data,target);
