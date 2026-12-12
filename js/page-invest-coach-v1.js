@@ -221,6 +221,9 @@ function create(){
   period.disabled=visiblePeriods.length===0;
   const selected=visiblePeriods[Number(period.value)],filter=ccy.value;
   body.replaceChildren();
+  // Pattern dashboard per currency from the same validated period stats (no new read).
+  const patterns=root.MYInvestCoachPatternV1;
+  if(selected&&patterns)for(const c of Object.keys(CURRENCIES).filter(c=>!filter||c===filter)){const m=patterns.model(selected.stats,c);if(m.groups.length||filter===c)body.append(patterns.render(root.document,m))}
   const stats=section('기간별 매매 집계');
   if(selected){
    stats.append(note(selected.label+' · '+selected.from+' ~ '+selected.to));
