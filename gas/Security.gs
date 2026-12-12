@@ -301,7 +301,7 @@ function securityDoPost_(e) {
     if(typeof securityEnvironmentGuard_==='function')securityEnvironmentGuard_(body);
     const action=body.action;
     if(SECURITY_REQUEST_)SECURITY_REQUEST_.action=typeof action==='string'&&/^[A-Za-z]{1,40}$/.test(action)?action:'';
-    if(action==='appVersion')return jsonResponse(Object.assign({success:true,version:'v11-nh-v2',foreignIdentityVersion:typeof createNhForeignReferenceV2_==='function'?1:0,gatewayVersion:2,storeEngine:'account-store-v2',externalAccountCatalogVersion:1,securityVersion:1,features:['nhAccounts','nhTradeExecutions','externalHoldings','nhExternalQuotes','changePassword','privateMorningBriefing'],readOnly:true},typeof devNewsRssEnabled_==='function'&&devNewsRssEnabled_()?{developmentNewsRss:1}:{},typeof securityEnvironmentMetadata_==='function'?securityEnvironmentMetadata_():{}));
+    if(action==='appVersion')return jsonResponse(Object.assign({success:true,version:'v11-nh-v2',foreignIdentityVersion:typeof createNhForeignReferenceV2_==='function'?1:0,gatewayVersion:2,storeEngine:'account-store-v2',externalAccountCatalogVersion:1,securityVersion:1,features:['nhAccounts','externalHoldings','nhExternalQuotes','changePassword','privateMorningBriefing'],readOnly:true},typeof devNewsRssEnabled_==='function'&&devNewsRssEnabled_()?{developmentNewsRss:1}:{},typeof securityEnvironmentMetadata_==='function'?securityEnvironmentMetadata_():{}));
     if(action==='login')return securityLogin_(body.user,body.pass);
     if(action==='register')return securityRegister_(body.user,body.pass);
     if(action==='logout'){securityRevokeSessions_([body.token]);deleteSession_(body.token);securitySessionsChanged_();return jsonResponse({success:true})}
