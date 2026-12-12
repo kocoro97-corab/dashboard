@@ -116,6 +116,10 @@ function mount(host,{region='KR',onOpen,alive=()=>true}={}){
  return Promise.all([worker(),worker()]).then(()=>{if(!alive())return;render(host,list.map(([id,name])=>{const hit=cache.get(id);return hit?.bars?model(id,name,hit.bars):{id,name,status:'missing'}}),{onOpen})});
 }
 
-const api=Object.freeze({SETS,URL_OF,parse,model,tone,load,render,mount,_cache:cache});
+// Models for already-read symbols only (no request), for summaries elsewhere.
+function cached(region='KR',now=Date.now()){
+ return (SETS[region]||SETS.KR).map(([id,name])=>{const hit=cache.get(id);return hit?.bars&&now-hit.at<TTL*6?model(id,name,hit.bars):null}).filter(Boolean);
+}
+const api=Object.freeze({SETS,URL_OF,parse,model,tone,load,render,mount,cached,_cache:cache});
 if(typeof module==='object'&&module.exports)module.exports=api;else root.MYInvestMarketTrendV1=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

@@ -234,6 +234,12 @@ DashboardPages.register('home',()=>{
    const chip=view.querySelector('.homev4-assetchip');if(chip)chip.replaceChildren(node('b','자산'),Number.isFinite(subtotal)?num(subtotal,0)+'원'+(complete?'':' (부분)'):'미조회');
   }
   const band=view.querySelector('.homev4-session');if(band)root.MYInvestLeaderRadarV1?.renderSession(band,now);
+  const leadSum=view.querySelector('.homev4-leadsum'),radar=root.MYInvestLeaderRadarV1;
+  if(leadSum&&radar?.renderHomeSummary){
+   const live=typeof THM!=='undefined'&&Array.isArray(THM)&&THM.length?THM:null,themes=live??storedThemes?.rows??[];
+   const trend=root.MYInvestMarketTrendV1?.cached?.(region)??[],key=JSON.stringify([live?THM_AT:storedThemes?.received??null,themes.length,trend.map(x=>[x.id,x.at,x.last])]);
+   if(leadSum.dataset.key!==key){leadSum.dataset.key=key;radar.renderHomeSummary(leadSum,{themes,trend,onPick:(r,theme)=>root.MYInvestStockSelection?.open(r.code,{name:r.name,theme,source:'home'}),onOpen:()=>{root.location.hash='#/market'}})}
+  }
   renderThemes(view);renderAgenda(view);renderFlow(view);renderNews(view);
   renderEditor(view);
  }
@@ -269,7 +275,7 @@ DashboardPages.register('home',()=>{
    const news=node('section',null,'homev4-panel homev4-news');news.hidden=true;news.append(node('h3','주요 뉴스'),node('ul',null,'homev4-list homev4-news-list'));
    const strip=node('div',null,'homev4-strip');strip.append(...['homev4-krdir','homev4-usdir','homev4-risk'].map(c=>node('span',null,'homev4-chip '+c)),flow,node('span',null,'homev4-chip homev4-assetchip'),node('span','','homev4-chip homev4-coverage'));
    col.append(main,node('p','보조 지표 · 금리·원자재·다른 시장','homev4-muted'),support,themes,news);side.append(summary,agenda,assets,actions);layout.append(col,side);
-   titles.className='homev4-sr';strip.append(buttons);const sessionBand=node('div',null,'homev4-session');view.append(titles,editor,strip,sessionBand,layout);
+   titles.className='homev4-sr';strip.append(buttons);const sessionBand=node('div',null,'homev4-session'),leadSum=node('div',null,'homev4-leadsum');view.append(titles,editor,strip,sessionBand,leadSum,layout);
    savedCloseUnmount?.();
    savedCloseUnmount=root.MyInvestKrxSavedClosePanel?.mount(side);
    viewRef=view;

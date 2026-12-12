@@ -152,6 +152,7 @@ const CSS='.ldr{border:1px solid #344158;border-radius:9px;background:#131d30;pa
 '.ldr-plan{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:8px;margin-top:6px}.ldr-box{border:1px solid #2c3a52;border-radius:8px;padding:7px 9px;min-width:0}.ldr-box h4{margin:0 0 4px;font-size:13px}.ldr-steps{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;font-size:12px;font-variant-numeric:tabular-nums}.ldr-steps b{text-align:right}'+
 '.ldr-session{display:flex;align-items:stretch;gap:2px;margin:0;border-radius:8px;overflow:hidden;font-size:11px}.ldr-session span{flex:1 1 0;min-width:0;padding:4px 6px;background:#1b2740;color:#9fb1c9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center}.ldr-session span.now{background:#264365;color:#fff;font-weight:700;box-shadow:inset 0 -3px 0 #72b5ff}.ldr-session span.decide.now{background:#5a4214;box-shadow:inset 0 -3px 0 #ffcf6b}.ldr-session-tip{font-size:12px;margin:3px 0 0;color:#c9d6e8}.ldr-session-tip b{color:#fff;margin-right:6px}'+
 '.ldr-gap{margin-top:10px!important}.ldr-rank{margin:0;padding-left:20px;font-size:12px;display:grid;gap:3px}.ldr-rank li{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) auto;gap:8px;align-items:baseline}.ldr-rank button{all:unset;cursor:pointer;font-weight:700;border-bottom:1px dotted #72b5ff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ldr-rank span{color:#9fb1c9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ldr-rank em{font-style:normal;color:#c9d6e8;font-variant-numeric:tabular-nums;white-space:nowrap}.ldr-rules{margin:0;padding-left:18px;font-size:12px;color:#c9d6e8;display:grid;gap:2px}'+
+'.ldr-home{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;font-size:12px;border:1px solid #35445c;border-radius:8px;background:#131d30;padding:5px 9px}.ldr-home-part{display:flex;flex-wrap:wrap;gap:4px;align-items:center;min-width:0}.ldr-home-part>b{color:#9fb1c9;font-weight:600;margin-right:2px}.ldr-home-pick,.ldr-home-light{border:1px solid #35445c;background:#172238;color:#e7eef9;border-radius:999px;padding:2px 8px;font-size:12px;cursor:pointer;white-space:nowrap}.ldr-home-pick span{margin-left:2px}.ldr-home-light::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#7d8899;margin-right:5px;vertical-align:0}.ldr-home-light.good::before{background:#2fbf71}.ldr-home-light.warn::before{background:#e0a03c}.ldr-home-light.bad::before{background:#e05a57}.ldr-home-muted{color:#9fb1c9}.ldr-home-val{font-weight:700}'+
 '@media(max-width:600px){.ldr-session span:not(.now){font-size:0;padding:4px 2px}}';
 
 const make=doc=>(t,c,x)=>{const e=doc.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
@@ -246,6 +247,24 @@ function rulesBox(doc,holdings,leaderCodes){
  return box;
 }
 
-const api=Object.freeze({RULES,PHASES,amountWon,leaders,flow,plan,session,portfolioRules,renderRadar,renderPlan,renderSession,rulesBox,tick,round});
+// Home one-line summary: top leaders, money-flow theme and market trend lights.
+function renderHomeSummary(host,{themes,trend=[],onPick,onOpen}={}){
+ const doc=host?.ownerDocument||root.document;if(!doc||!host)return null;
+ style(doc,host);const el=make(doc);
+ const list=leaders(themes).sort((a,b)=>b.leader.passed-a.leader.passed||(b.leader.won??b.leader.val??0)-(a.leader.won??a.leader.val??0)).slice(0,3),money=flow(themes)[0]||null;
+ const wrap=el('div','ldr-home');wrap.dataset.module='leader-home-v1';
+ const part=(title)=>{const p=el('div','ldr-home-part');p.append(el('b',null,title));wrap.append(p);return p};
+ const a=part('오늘의 대장주');
+ if(list.length)for(const t of list){const b=el('button','ldr-home-pick');b.type='button';b.append(doc.createTextNode(t.leader.name+' '),el('span',t.leader.rate>=0?'ldr-up':'ldr-down',pct(t.leader.rate)));b.title=t.theme+' 대장주 · 거래대금 '+eok(t.leader.won)+' · 원칙 '+t.leader.passed+'/'+t.leader.checks.length+' · 눌러서 종목 분석';b.addEventListener('click',()=>onPick?.(t.leader,t.theme));a.append(b)}
+ else a.append(el('span','ldr-home-muted','테마 수신 대기'));
+ const f=part('돈 몰리는 테마');
+ if(money){const s=el('span','ldr-home-val',money.theme+' '+(money.share===null?'':(money.share*100).toFixed(0)+'%'));s.title='주도 테마 안 거래대금 비중 1위 · 상승률 '+money.rateRank+'위';f.append(s)}else f.append(el('span','ldr-home-muted','—'));
+ const m=part('시장 추세');
+ if(trend.length)for(const x of trend.slice(0,4)){const t=tone(x),c=el('button','ldr-home-light '+(t.cls||''));c.type='button';c.textContent=x.name.replace('필라델피아 ','');c.title=x.name+' · '+t.text+' · 눌러서 시장 화면';c.addEventListener('click',()=>onOpen?.());m.append(c)}
+ else{const c=el('button','ldr-home-light');c.type='button';c.textContent='시장 화면에서 확인';c.addEventListener('click',()=>onOpen?.());m.append(c)}
+ host.replaceChildren(wrap);return wrap;
+}
+function tone(x){return root.MYInvestMarketTrendV1?.tone?.(x)??{cls:'',text:''}}
+const api=Object.freeze({renderHomeSummary,RULES,PHASES,amountWon,leaders,flow,plan,session,portfolioRules,renderRadar,renderPlan,renderSession,rulesBox,tick,round});
 if(typeof module==='object'&&module.exports)module.exports=api;else root.MYInvestLeaderRadarV1=api;
 })(typeof globalThis!=='undefined'?globalThis:this);
