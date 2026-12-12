@@ -76,7 +76,9 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
     code=page.evaluate("async()=>{const r=await post({action:'saveExternalHoldings',token:LS('invest_session_token'),holdings:[],expectedRevision:EXT_SAVED_REV,confirmReplace:true,userId:'other'});return (await r.json()).code}")
     assert code=='RELAY_BAD_REQUEST' and gas.calls.count('saveExternalHoldings')==before
    page.locator('a[href="#/accounts/trades"]').click();page.get_by_role('heading',name='거래내역',exact=True).wait_for()
-   assert page.get_by_role('button',name='저장 거래내역 조회',exact=True).is_disabled()
+   # Logged in: the ledger source is connected, so the saved-history query is available (it used to stay disabled because LS was unreadable).
+   assert page.get_by_role('button',name='저장 거래내역 조회',exact=True).is_enabled()
+   assert page.get_by_role('button',name='증권사 체결내역 조회',exact=True).is_visible()
    if mode=='management':assert page.locator('#loadAccountTestData').is_hidden()
    page.locator('a[href="#/accounts/nh"]').click()
    token=page.evaluate("LS('invest_session_token')");page.reload(wait_until='domcontentloaded');page.wait_for_function("()=>!!document.getElementById('devBanner')&&DashboardShell.getStatus().page==='accounts'");assert page.evaluate("LS('invest_session_token')")==token
