@@ -38,6 +38,7 @@ function render(host,list,{onSelect,benchmark='기준 지수',missing=0}={}){
   '.sqv-body{display:grid;grid-template-columns:minmax(0,480px) minmax(0,1fr);gap:8px;align-items:start}.sqv svg{width:100%;max-width:520px;height:auto;display:block;overflow:hidden;background:#0f1828;border-radius:6px}'+
   '.sqv svg text{font-size:11px;fill:#c9d6e8}.sqv svg .sqv-z{font-size:12px;font-weight:700;opacity:.55}.sqv svg circle{cursor:pointer}.sqv svg circle:hover{stroke:#fff;stroke-width:2}'+
   '.sqv-list{font-size:12px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}.sqv-list div{min-width:0}.sqv-list strong{display:block;font-size:12px}.sqv-list span{display:block;color:#9fb1c9;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'+
+  '.sqv-side{display:flex;flex-direction:column;gap:8px;min-width:0}.sqv-list em{display:block;font-style:normal;font-size:11px;color:#8fa3bf}.sqv-guide{font-size:12px;border-top:1px solid #2c3a52;padding-top:6px;display:flex;flex-direction:column;gap:2px}.sqv-guide span{color:#b6c5d9}'+
   '.sqv-note{font-size:11px;color:#9fb1c9;margin:4px 0 0}@media(max-width:900px){.sqv-body{grid-template-columns:1fr}}';
  box.append(style,el('h3',null,'상대강도 4분면 · 가로 20일 · 세로 5일 · '+benchmark+' 대비'));
  if(!list.length){box.append(el('p','sqv-note','5일·20일 모두 같은 거래일로 검증된 항목이 없어 4분면을 그리지 않습니다'+(missing?' · 제외 '+missing+'개':'')+'. 시계열 조회 후 다시 표시됩니다.'));host.append(box);return box}
@@ -60,8 +61,12 @@ function render(host,list,{onSelect,benchmark='기준 지수',missing=0}={}){
   if(labelled.has(p.id)){const right=sx(p.x)>W/2,t=sv('text',{x:(sx(p.x)+(right?-7:7)).toFixed(1),y:(sy(p.y)+4).toFixed(1),'text-anchor':right?'end':'start'});t.textContent=p.name.length>10?p.name.slice(0,10)+'…':p.name;svg.append(t)}
  }
  const listBox=el('div','sqv-list');
- for(const [k,z] of Object.entries(ZONES)){const d=el('div'),s=el('strong',null,z.label+' · '+z.note);s.style.color=z.color;d.append(s);for(const p of groups[k].slice(0,4))d.append(el('span',null,p.name+' '+(p.x>0?'+':'')+p.x.toFixed(1)+' / '+(p.y>0?'+':'')+p.y.toFixed(1)));if(!groups[k].length)d.append(el('span',null,'없음'));listBox.append(d)}
- const body=el('div','sqv-body');body.append(svg,listBox);box.append(body);
+ for(const [k,z] of Object.entries(ZONES)){const d=el('div'),s=el('strong',null,z.label+' · '+z.note);s.style.color=z.color;d.append(s);const avg=a=>a.length?a.reduce((x,y)=>x+y,0)/a.length:null,ax2=avg(groups[k].map(p=>p.x)),ay2=avg(groups[k].map(p=>p.y));if(ax2!==null)d.append(el('em',null,'평균 20일 '+(ax2>0?'+':'')+ax2.toFixed(1)+' · 5일 '+(ay2>0?'+':'')+ay2.toFixed(1)));for(const p of groups[k].slice(0,6))d.append(el('span',null,p.name+' '+(p.x>0?'+':'')+p.x.toFixed(1)+' / '+(p.y>0?'+':'')+p.y.toFixed(1)));if(!groups[k].length)d.append(el('span',null,'없음'));listBox.append(d)}
+ const side=el('div','sqv-side');side.append(listBox);
+ const guide=el('div','sqv-guide');guide.append(el('strong',null,'읽는 법 · 상대 회전'));
+ for(const t of ['보통 개선 → 주도 → 약화 → 부진 순으로 시계 방향으로 돕니다.','개선: 추세는 약하지만 최근 반등 · 관찰 후보 목록에 올려 볼 구역','주도: 추세와 최근 모두 시장보다 강함 · 이미 오른 만큼 추격 위험 점검','약화: 추세는 강하지만 최근 꺾임 · 보유 중이면 비중·손절선 점검','부진: 둘 다 약함 · 반등 근거 확인 전까지 관망'])guide.append(el('span',null,t));
+ side.append(guide);
+ const body=el('div','sqv-body');body.append(svg,side);box.append(body);
  box.append(el('p','sqv-note','단위 %p · 같은 거래일로 맞춘 확정 종가 기준 상대 가격수익률 · 구성종목 표본은 동일가중 · 자금 유입·매수 신호 아님'+(missing?' · 5일·20일 검증 안 된 '+missing+'개 제외':'')));
  host.append(box);return box;
 }

@@ -234,10 +234,12 @@ function create(){
    const nodes=newsDayHost?[...newsDayHost.querySelectorAll('.news')]:[];
    const articles=nodes.map(n=>{const a=n.querySelector('a'),href=String(a?.getAttribute('href')||'');return {title:(n.querySelector('strong')?.textContent||'').trim(),href:/^https:\/\//i.test(href)?href:'',source:(n.querySelector('.mini')?.textContent||'').trim().split(' · ')[0]}});
    const held=new Set(holdings().map(x=>x.code));let holdingArticles=0;if(held.size)for(const n of nodes){const r=articleMatches.get(n);if(r&&r.codes.some(c=>held.has(c)))holdingArticles++}
-   let period=null;try{period=root.MYInvestEventContext?.collect({horizonDays:2})??null}catch{period=null}
+   let period=null;try{period=root.MYInvestEventContext?.collect({horizonDays:7})??null}catch{period=null}
+   const quotes=typeof Q!=='undefined'&&Q?Q:{};
+   const indices=[['^KS11','코스피'],['^KQ11','코스닥'],['^GSPC','S&P500'],['^IXIC','나스닥'],['KRW=X','원/달러'],['^TNX','미 10년'],['^VIX','VIX'],['CL=F','WTI']].map(([id,label])=>{const q=quotes[id];return Number.isFinite(q?.p)&&q.p>0&&Number.isFinite(q?.prev)&&q.prev>0?{label,p:q.p,chg:(q.p/q.prev-1)*100,stale:q.refreshFailed===true||q.stale===true}:null}).filter(Boolean);
    const reader=view?.querySelector('[data-news-block="private-original"]');
    headingEls=reader?[...reader.querySelectorAll('article h1,article h2,article h3')].filter(h=>!h.closest('[hidden]')):[];
-   const m={drivers:api.drivers({themeList:typeof THM_LIST!=='undefined'?THM_LIST:null,themeRows:typeof THM!=='undefined'?THM:[],articles}),agenda:api.agenda(period),outline:api.outline(headingEls.map(h=>h.textContent)),holdingArticles};
+   const m={drivers:api.drivers({themeList:typeof THM_LIST!=='undefined'?THM_LIST:null,themeRows:typeof THM!=='undefined'?THM:[],articles}),agenda:api.agenda(period,9),indices,outline:api.outline(headingEls.map(h=>h.textContent)),holdingArticles};
    const key=JSON.stringify(m);if(key===driversKey)return;driversKey=key;
    api.render(driversHost,m,{onHolding:()=>{newsScope='holding';filterNewsByDay();newsDayHost?.scrollIntoView?.({block:'start'})},onOutline:i=>headingEls[i]?.scrollIntoView?.({block:'start'}),onTheme:()=>{root.location.hash='#/sectors'}});
   }catch{}

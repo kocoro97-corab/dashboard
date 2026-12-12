@@ -45,6 +45,9 @@ function model({report,snapshot,session,hubStatus,routeSummary,now=Date.now()}={
   errors:(n(r.httpError)??0)+(n(r.transportError)??0),cancelled:n(r.cancelled)??0,maxQueueMs:n(r.maxQueueMs),maxPhysicalMs:n(r.maxPhysicalMs)}));
  const routes=Object.entries(routeSummary&&typeof routeSummary==='object'?routeSummary:{}).filter(([page,r])=>Object.hasOwn(PAGE_LABELS,page)&&n(r?.count))
   .map(([page,r])=>({page,label:PAGE_LABELS[page],count:r.count,medianMs:n(r.medianMs),maxMs:n(r.maxMs)}));
+ const LAYER={browser:'브라우저',relay:'중계',gas:'GAS',nh:'NH',storage:'저장',unknown:'구간 미확인'};
+ const recent=issues.filter(r=>r?.active===true).slice(-5).reverse().map(r=>({page:PAGE_LABELS[r.page]||'공통',code:typeof r.code==='string'&&/^[A-Z0-9_:.-]{1,60}$/.test(r.code)?r.code:'코드 미확인',layer:LAYER[r.layer]||'구간 미확인',http:Number.isInteger(r.http)?r.http:null,at:n(r.at)}));
+ const unvisitedPages=pages.filter(r=>r?.status==='NOT_VISITED'&&Object.hasOwn(PAGE_LABELS,r.page)).map(r=>({page:r.page,label:PAGE_LABELS[r.page]}));
  const counts={
   activeIssues:issues.filter(r=>r?.active===true).length,
   failChecks:checks.filter(r=>r?.status==='FAIL').length,
@@ -59,14 +62,14 @@ function model({report,snapshot,session,hubStatus,routeSummary,now=Date.now()}={
  const level=!auth?'none':counts.activeIssues||counts.failChecks||counts.quoteBad?'bad':counts.quoteWarn||datasetBad||groupBad?'warn':observed?'ok':'none';
  const text={ok:'정상 · 화면 숫자 사용 가능',warn:'주의 · 지연·실패 항목 확인',bad:'오류 · 아래 빨간 항목 확인',none:auth?'관측 전 · 메뉴를 열면 판정':'로그인 후 판정'}[level];
  return {authenticated:auth,verdict:{level,text},session:SESSION_TEXT[session?.state]||'세션 미확인',version:typeof report?.version==='string'?report.version:null,
-  generatedAt:n(report?.generatedAt)??now,counts,quotes,datasets,groups,lanes,routes};
+  generatedAt:n(report?.generatedAt)??now,counts,quotes,datasets,groups,lanes,routes,recent,unvisitedPages};
 }
 
 const CSS='.sb-board{display:flex;flex-direction:column;gap:8px;margin:4px 0 10px}'+
 '.sb-strip{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px 8px;border:1px solid #344158;border-radius:8px;background:#121b2c}'+
 '.sb-verdict{font-weight:700;font-size:14px;padding:3px 10px;border-radius:999px}'+
 '.sb-chip{font-size:12px;color:#c9d6e8;padding:2px 8px;border-radius:999px;background:#1b2740;white-space:nowrap}.sb-chip b{color:#fff;margin-left:3px}'+
-'.sb-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:8px;align-items:start}'+
+'.sb-grid{columns:2 420px;column-gap:8px}.sb-grid>.sb-panel{break-inside:avoid;display:block;width:100%;box-sizing:border-box;margin:0 0 8px}'+'.sb-issue{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px;font-size:12px;align-items:baseline}.sb-issue>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sb-links{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}.sb-links a{font-size:12px;padding:1px 7px;border-radius:999px;background:#1b2740;color:#cfe3ff;text-decoration:none}'+
 '.sb-rows p{margin:2px 0 0}'+
 '.sb-panel{min-width:0;padding:8px;border:1px solid #344158;border-radius:8px;background:#121b2c}'+
 '.sb-panel h4{margin:0 0 6px;font-size:13px;display:flex;justify-content:space-between;gap:6px}.sb-panel h4 small{font-weight:400;color:#8fa3bf;font-size:11px}'+
@@ -80,8 +83,8 @@ const CSS='.sb-board{display:flex;flex-direction:column;gap:8px;margin:4px 0 10p
 '.sb-row{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(56px,1fr) auto;gap:6px;align-items:center}.sb-row>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'+
 '.sb-bar{height:8px;border-radius:4px;background:#1b2740;overflow:hidden}.sb-bar i{display:block;height:100%;background:#4f8ff7}.sb-bar i.sb-q{background:#8a6df0}'+
 '.sb-muted{color:#8fa3bf;font-size:11px}'+
-'.sb-groups{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:4px}'+
-'@media(max-width:600px){.sb-tiles{grid-template-columns:repeat(auto-fill,minmax(78px,1fr))}.sb-verdict{font-size:13px}}';
+'.sb-groups{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}'+
+'@media(max-width:600px){.sb-groups{grid-template-columns:repeat(2,minmax(0,1fr))}.sb-tiles{grid-template-columns:repeat(auto-fill,minmax(78px,1fr))}.sb-verdict{font-size:13px}}';
 
 function el(doc,tag,cls,text){const e=doc.createElement(tag);if(cls)e.className=cls;if(text!==undefined&&text!==null)e.textContent=String(text);return e}
 function ms(v){return v===null?'미측정':v<1000?v+'ms':(v/1000).toFixed(1)+'초'}
@@ -135,6 +138,10 @@ function render(host,m){
  else rows.append(el(doc,'p','sb-muted','보라 = 브라우저 대기, 파랑 = 응답 소요. 이 탭에서 관측한 값만 표시합니다.'));
  sp.append(rows);
 
+ const ip=panel('최근 문제 · 확인할 메뉴','이 탭 · 최근 5건');
+ if(!m.recent.length)ip.append(el(doc,'p','sb-muted',m.authenticated?'최근 수집 오류 없음 · 미점검 메뉴는 정상 판정이 아닙니다.':'로그인하면 표시됩니다.'));
+ for(const r of m.recent){const row=el(doc,'div','sb-issue');row.append(el(doc,'span','sb-muted',r.at?new Date(r.at).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour12:false,hour:'2-digit',minute:'2-digit'}):'--:--'),el(doc,'span',null,r.page+' · '+r.code+' · '+r.layer+(r.http?' '+r.http:'')));ip.append(row)}
+ if(m.unvisitedPages.length){ip.append(el(doc,'p','sb-muted','아직 열지 않은 메뉴 · 열면 판정에 포함됩니다'));const links=el(doc,'div','sb-links');for(const u of m.unvisitedPages){const a=el(doc,'a',null,u.label);a.href='#/'+u.page;links.append(a)}ip.append(links)}
  host.append(grid);
 }
 
