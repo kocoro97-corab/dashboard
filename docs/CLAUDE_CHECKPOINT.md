@@ -65,6 +65,15 @@
 - TEST GAS Security는 저장소보다 옛 판 → `tools/port_security_phase2_to_test_gas.py`로 변경분만 이식(`tests/staging/Security.test-gas-v14-phase2.gs` e19e3166). 적용은 GPT 최종 승인 후.
 - GPT 보완(12/11): CI 얕은 체크아웃 대응(기준 고정 사본+해시), 계측 action 허용목록·자체비용, 로그아웃/비번변경 경합(기존 결함) → 폐기 표식 X_<token> 수정.
 
+## 12/11~12 메뉴 재설계 (브랜치 claude/home-dense-20261211, 작업본 scratchpad/wt-home)
+- 공유 데이터 계층 `js/data-hub-v1.js`(소스 index에 신규 스크립트로 포함). 데이터셋 themes.day·news.feed·calendar.near·flow.kr, 사용빈도순 백그라운드 워밍.
+- 게시 도구는 index.html에 **신규 스크립트 줄 추가만** 허용 → `?v=` 캐시키 변경 금지(게시본은 `&dev=커밋`으로 갱신됨).
+- 첫 화면 효율 측정: `scratchpad/br/density.py <tag> [name=path…]`(크롬 높이·자료/빈공간 비율·첫 자료 위 버튼). 목표: 빈 공간 ≤25%, 1440 자료 ≥50%, 첫 자료 위 버튼 ≤2.
+- 셸: 메뉴 아래 제목 줄 숨김, 새로고침·일정은 헤더 고정(모바일 포함), 중복 '현재 페이지 갱신' 제거(헤더 버튼이 같은 이름 제공) → 상단 201→150px.
+- 홈 H1~H3, 시장 M1~M2(위험선호·수급 막대·일정·KRX 사이드), 산업·테마 S1(전체 목록 지도·분포), 종목·전략 공통 '오늘의 후보', 뉴스 N1(브리핑|실시간 뉴스 2단).
+- 시장 첫 화면은 일정 원천 직접 조회 금지(테스트 calendar_final). 테마 구성종목 검증(완전성) 완화 금지 — 주말엔 partial이라 후보 미표시가 정상.
+- 다음: 시장 기본 지수 차트(추가 조회·테스트 조건 변경 필요 → 승인 후), 내 계좌+투자코치, 시스템(hub.status) 화면.
+
 ## 차단 / 미해결
 - C: 뉴스 502 실제 원인은 다음 실측 진단의 relay 코드로 확정 필요. 브리핑 생성 실패는 GPT 정기 실행 문제.
 - D: `ORDINARY_HOST_NOT_LINKED` 유지(계정 사용량·예산·영수증 포트 부재).
