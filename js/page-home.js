@@ -243,6 +243,17 @@ DashboardPages.register('home',()=>{
   renderThemes(view);renderAgenda(view);renderFlow(view);renderNews(view);
   renderEditor(view);
  }
+ // 기기별 기본 배치. lanes=열 너비 비율, place=위치(top/bottom/열 번호), order=쌓는 순서.
+ // PC는 지수 카드가 빈 칸 없이 한 줄을 채우고(auto-fit), 탭 가로는 한 줄 최대 7장(1280·1440 모두 7열).
+ const HOME_LAYOUT_CSS='.homev4.dl-on[data-dl-profile="pc"] .homev4-main{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}.homev4.dl-on[data-dl-profile="pc"] .homev4-support{grid-template-columns:repeat(auto-fit,minmax(190px,1fr))}'+
+  '.homev4.dl-on[data-dl-profile="tabL"] .homev4-main{grid-template-columns:repeat(auto-fill,minmax(max(118px,calc((100% - 36px) / 7)),1fr))}';
+ const HOME_LAYOUTS={
+  unfold:{lanes:[1,1],order:['session','leadSum','main','support','summary','assets','krx','actions','themes','agenda','news'],place:{session:'top',leadSum:'top',main:'top',support:'top',summary:0,assets:0,krx:0,actions:0,themes:1,agenda:1,news:'bottom'}},
+  fold:{lanes:[1],order:['main','leadSum','session','summary','themes','support','agenda','news','assets','krx','actions'],place:{}},
+  pc:{lanes:[5,2],order:['session','leadSum','main','support','themes','news','summary','agenda','assets','krx','actions'],place:{session:'top',leadSum:0,main:0,support:0,themes:0,news:0,summary:1,agenda:1,assets:1,krx:1,actions:1}},
+  tabL:{lanes:[3,1],order:['session','leadSum','main','support','themes','news','summary','agenda','assets','krx','actions'],place:{session:'top',leadSum:0,main:0,support:0,themes:0,news:0,summary:1,agenda:1,assets:1,krx:1,actions:1}},
+  tabP:{lanes:[1,1],order:['session','leadSum','main','support','themes','summary','agenda','assets','krx','actions','news'],place:{session:'top',leadSum:'top',main:'top',support:'top',themes:'top',summary:0,assets:0,krx:0,actions:0,agenda:1,news:'bottom'}}
+ };
  const legacy=DashboardPages.legacy({
   build(view){
    view.classList.add('homev4');const style=node('style',css);view.append(style);
@@ -278,6 +289,15 @@ DashboardPages.register('home',()=>{
    titles.className='homev4-sr';strip.append(buttons);const sessionBand=node('div',null,'homev4-session'),leadSum=node('div',null,'homev4-leadsum');view.append(titles,editor,strip,sessionBand,leadSum,layout);
    savedCloseUnmount?.();
    savedCloseUnmount=root.MyInvestKrxSavedClosePanel?.mount(side);
+   // 기기별 배치(폴드 펼침·접힘, PC, 탭): 블록을 열 묶음으로 옮긴다. 배치 모듈이 없으면 기존 배치 그대로.
+   const supportLabel=support.previousElementSibling;
+   const dl=root.MYInvestDeviceLayoutV1?.attach('home',{container:view,title:'홈',holders:()=>[layout,col,side],blocks:[
+    {id:'session',label:'시간대 행동 띠',get:()=>sessionBand},{id:'leadSum',label:'주도주 요약',get:()=>leadSum},
+    {id:'main',label:'핵심 지수',get:()=>main},{id:'support',label:'보조 지표',get:()=>[supportLabel,support]},{id:'summary',label:'시장 요약',get:()=>summary},
+    {id:'themes',label:'테마 히트맵',get:()=>themes},{id:'agenda',label:'오늘·내일 일정',get:()=>agenda},{id:'news',label:'주요 뉴스',get:()=>news},
+    {id:'assets',label:'내 자산',get:()=>assets},{id:'krx',label:'KRX 공식 마감값',get:()=>side.querySelector(':scope>details')},{id:'actions',label:'바로가기',get:()=>actions}],
+    defaults:HOME_LAYOUTS,css:HOME_LAYOUT_CSS});
+   const dlBtn=dl?.button?.('배치');if(dlBtn)buttons.append(dlBtn);
    viewRef=view;
   },
   refresh:(ctx,force)=>Promise.resolve(ctx.market(force,requested(),{homeOnly:true,homeRegion:effective()})).finally(needShared),

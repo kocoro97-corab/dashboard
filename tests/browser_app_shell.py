@@ -101,7 +101,10 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
    def go(path):
     if path.startswith('/accounts/') and not page.locator('a[href="#'+path+'"]').count():
      page.locator('#dashboardNav a[href="#/accounts"]').click();page.wait_for_function("()=>DashboardShell.getStatus().page==='accounts'")
-    page.locator('a[href="#'+path+'"]').first.click();page.wait_for_function('(path)=>DashboardShell.getStatus().path===path',arg=path)
+    # 개발판은 상단 메뉴에 '설정'이 없다(#/settings 주소만 유지) → 링크가 없으면 주소로 이동한다.
+    if page.locator('a[href="#'+path+'"]').count():page.locator('a[href="#'+path+'"]').first.click()
+    else:page.evaluate('(p)=>DashboardShell.navigate(p)',path)
+    page.wait_for_function('(path)=>DashboardShell.getStatus().path===path',arg=path)
    go('/home');page.wait_for_function('()=>!MK_BUSY');home_top=page.locator('#pageViewport').evaluate('e=>{e.scrollTop=90;return e.scrollTop}')
    for path in ['/market','/sectors','/stocks','/strategy','/news','/settings','/accounts']:
     go(path);page.wait_for_function("()=>!DashboardShell.getStatus().pages.some(p=>p.status==='loading')",timeout=30000)
@@ -158,8 +161,11 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
     assert 'NaN' not in page.locator('#pageViewport').inner_text()
     if sub=='holdings':assert page.get_by_role('heading',name='동일 종목 통합 수량·평균매입가').is_visible()
     if sub=='nh':assert page.locator('#nhAccountSection').is_visible()
-   go('/accounts/ocr')
+   # 계좌 연결 진단은 검증·진단(개발) 또는 설정(운영) 화면에서만 제공한다.
+   go('/accounts/ocr');assert page.locator('#accountConnectionStatus').count()==0
+   page.evaluate("()=>DashboardShell.navigate(AppRouter.routes.includes('diagnostics')?'/diagnostics':'/settings')");page.wait_for_function("()=>['diagnostics','settings'].includes(DashboardShell.getStatus().page)");
    page.get_by_role('button',name='계좌 연결 상태 확인',exact=True).click();page.wait_for_function("()=>$('accountConnectionStatus').textContent.includes('GAS V2 연결 확인')")
+   go('/accounts/ocr')
    if development and width==344:
     page.set_viewport_size({'width':690,'height':900});page.set_viewport_size({'width':344,'height':900});assert page.evaluate('EXT_ASSETS.length')==count and page.evaluate("LS('invest_session_token')")==token
    if not development:

@@ -104,6 +104,7 @@
       config.externalTestStore=config.accountReads&&data.developmentExternalTestStore===true;
       config.externalStore=config.accountReads&&data.developmentExternalStore===true;
       config.googleCalendarReadOnly=fixed&&data.developmentGoogleCalendarReadOnly===true;
+      config.userLayout=data.developmentUserLayout===true;
       // No credential is replayed on a fallback route, and primary capabilities stay intact.
       config.privateBriefings=false;config.privateBriefingsV2=false;config.privateBriefingRevision=null;
       // The private reader probe (~3s through GAS) runs beside the public start-up: market

@@ -48,9 +48,16 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
    page.wait_for_function("()=>EXT_SAVED_REV==='r1'&&NH_ACCOUNT_SESSION===LS('invest_session_token')")
    assert page.locator('#nhAccountBtn').is_enabled() and page.locator('#nhAccountRows tr').count()==2
    assert gas.calls.count('nhAccounts')==1 and 'protectedHoldings' not in gas.calls
+   assert page.locator('#accountConnectionStatus').count()==0
+   page.evaluate("()=>DashboardShell.navigate(AppRouter.routes.includes('diagnostics')?'/diagnostics':'/settings')");page.wait_for_function("()=>['diagnostics','settings'].includes(DashboardShell.getStatus().page)");
    page.get_by_role('button',name='계좌 연결 상태 확인',exact=True).click();page.wait_for_function("()=>$('accountConnectionStatus').textContent.includes('격리 계좌 읽기 허용')")
    if mode=='test':
-    page.locator('a[href="#/accounts/ocr"]').click();page.get_by_role('button',name='합성 저장 검증자료 불러오기',exact=True).click();page.wait_for_function('()=>EXT_ASSETS.length===3')
+    page.get_by_role('button',name='합성 저장 검증자료 불러오기',exact=True).click();page.wait_for_function('()=>EXT_ASSETS.length===3')
+    page.evaluate("()=>DashboardShell.navigate('/accounts/ocr')");page.wait_for_function("()=>DashboardShell.getStatus().path==='/accounts/ocr'")
+   else:
+    assert page.locator('#loadAccountTestData').is_hidden()
+    page.evaluate("()=>DashboardShell.navigate('/accounts/nh')");page.wait_for_function("()=>DashboardShell.getStatus().path==='/accounts/nh'")
+   if mode=='test':
     assert not any(action=='saveExternalHoldings' for action in gas.calls)
     page.locator('#externalSaveBtn').click();page.wait_for_function("()=>EXT_SAVED_REV==='r2'")
     assert gas.rows==json.loads(FIXTURE.read_text())

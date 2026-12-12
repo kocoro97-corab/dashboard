@@ -33,6 +33,8 @@ const TH_CAND=12,TH_TOP=6;
 const TH_CACHE_MS=10*60*1000;   // 자동 갱신 아님: 설정 저장 등으로 곧바로 다시 불릴 때 재수신을 막는 캐시 (↻ 버튼은 THM_AT=0 으로 무시)
 // Whole-list breadth and edges from the same list read (no extra request), for the home heatmap.
 let THM_LIST=null;
+// THM_PARTIAL: 일부 테마 구성종목만 받은 경우, 받은 테마만 따로 둔다(TOP20 화면이 빈칸 대신 쓰도록). 순위 확정치 아님.
+let THM_PARTIAL=null;
 let THM=[],THM_MSG='',THM_BUSY=false,THM_AT=0,THM_SCOPE=null,THM_RUN=0,THM_PREVIEW=[],THM_COMPLETE_READ=null,THM_STATUS=null,THM_RECOVERY=null;
 
 const sm=a=>a.reduce((s,x)=>s+(x||0),0);
@@ -98,7 +100,7 @@ const prank=(list,f)=>{const v=list.map(f);return v.map(x=>list.length>1?v.filte
 async function fetchTopThemes({maxAge=TH_CACHE_MS,force=false,scopeKey=null}={}){
   const session=LS('invest_session_token');
   if(THM_SCOPE!==session){
-    THM=[];THM_AT=0;THM_COMPLETE_READ=null;THM_STATUS=null;THM_RECOVERY=null;THM_BUSY=false;THM_LIST=null;
+    THM=[];THM_AT=0;THM_COMPLETE_READ=null;THM_STATUS=null;THM_RECOVERY=null;THM_BUSY=false;THM_LIST=null;THM_PARTIAL=null;
   }
   if(THM_BUSY)return;
   if(!force&&THM_STATUS?.kind==='ready'&&THM.length&&Date.now()-THM_AT<maxAge)return true;
@@ -154,6 +156,8 @@ async function fetchTopThemes({maxAge=TH_CACHE_MS,force=false,scopeKey=null}={})
     if(!current())return false;
     if(!listVerified||!cand.every(t=>t.complete)){
       THM_RECOVERY=scopeKey&&listVerified?{scopeKey,startedAt:receiptAt,doc,done}:null;
+      const got=cand.filter(t=>t.complete&&t.rows.length);
+      THM_PARTIAL=got.length?Object.freeze({at:Date.now(),total:cand.length,rows:Object.freeze(got.map(t=>Object.freeze({no:String(t.no),name:t.name,rate:t.rate,val:t.val,vol:t.vol,rows:Object.freeze(t.rows.slice())})))}):THM_PARTIAL;
       return finish('partial',cand.map(t=>({name:t.name,rate:t.rate,complete:t.complete})));
     }
     THM_RECOVERY=null;
@@ -165,7 +169,7 @@ async function fetchTopThemes({maxAge=TH_CACHE_MS,force=false,scopeKey=null}={})
       t.rows.forEach(Object.freeze);Object.freeze(t.rows);Object.freeze(t);
     });
     Object.freeze(top);
-    THM=top;THM_AT=Date.now();THM_COMPLETE_READ={rows:top,startedAt:receiptAt,received:THM_AT};
+    THM=top;THM_AT=Date.now();THM_COMPLETE_READ={rows:top,startedAt:receiptAt,received:THM_AT};THM_PARTIAL=null;
     // 그날 테마 요약(거래대금 합계·대장주)을 30분에 한 번 서버에 저장. 실패해도 화면과 무관.
     // 화면 조회와 겹치지 않게 1분 뒤 가장 최근 결과로 한 번만 보낸다(백그라운드 쓰기).
     try{const g=globalThis;if(g.MYInvestStockStoreV1&&typeof g.setTimeout==='function'){g.clearTimeout(g.__myInvestThemeSaveTimer);g.__myInvestThemeSaveTimer=g.setTimeout(()=>{try{g.MYInvestStockStoreV1?.shared?.saveThemes?.(THM)?.catch?.(()=>{})}catch(e){}},60000)}}catch(e){}

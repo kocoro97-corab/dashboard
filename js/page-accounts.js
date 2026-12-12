@@ -218,11 +218,10 @@
     if(!ctx.development())return null;
     return ctx.accountReads()?'기존 인증된 계좌 경로입니다. '+(window.MYINVEST_TRANSPORT_CONFIG?.externalStore?'OCR·수동 입력 자료는 저장 전 검토 후 저장·복구할 수 있습니다. 이전 버전은 복구 이력으로 유지합니다.':window.MYINVEST_TRANSPORT_CONFIG?.externalTestStore?'선택한 합성 테스트 모드에서는 고정 합성자료만 저장·복구합니다.':'현재 중계는 조회 모드입니다. 저장·복구는 계좌관리 옵션으로 연결하세요.'):'현재 중계는 계좌관리 모드로 시작되지 않았습니다. 계좌관리 옵션으로 연결한 뒤 이용하세요.';
   }
-  DashboardPages.register('accounts',()=>{
-    let tab='overview',route=null,priorSpecial=null,lastReport=null,lastPortfolioTab=null,tradeView=null,activeContext=null,reportRoot=null;
-    const page=DashboardPages.legacy({
-      build(view,ctx,attach){
-        const diagnostic=node('section',null,'card'),connection=node('p','계좌 API 연결 상태는 아래 버튼으로 확인할 수 있습니다.','mini');connection.id='accountConnectionStatus';connection.setAttribute('role','status');
+  // 계좌 API 연결 진단: 검증·진단 화면(개발) 또는 설정 화면(운영)에서 관리한다. 내 계좌관리 화면에서는 뺐다.
+  function mountAccountConnectionCheck(host){
+    if(!host)return null;const dev=()=>window.MYINVEST_TRANSPORT_CONFIG?.devSession===true;
+    const diagnostic=node('section',null,'card'),connection=node('p','계좌 API 연결 상태는 아래 버튼으로 확인할 수 있습니다.','mini');connection.id='accountConnectionStatus';connection.setAttribute('role','status');
         const actions=node('div',null,'hr');actions.dataset.shellControl='true';
         actions.append(button('계좌 연결 상태 확인',async()=>{
           const session=LS('invest_session_token');if(!session){connection.textContent='로그인이 필요합니다.';return}connection.textContent='기존 인증·GAS 연결 확인 중…';
@@ -232,7 +231,7 @@
             if(!auth.ok||identity.success!==true||identity.mustChangePassword){connection.textContent='인증 만료 또는 재인증 필요 · 다시 로그인하세요.';return}
             const response=await post({action:'appVersion'}),metadata=await response.json();if(session!==LS('invest_session_token'))return;
             if(!response.ok||metadata.success!==true||metadata.gatewayVersion!==2||metadata.storeEngine!=='account-store-v2'){connection.textContent='GAS V2 식별 확인 실패 · 기존 연결 설정을 확인하세요.';return}
-            connection.textContent='로그인 유효 · NH 관리자 권한 '+(identity.isAdmin?'확인':'없음')+' · GAS V2 연결 확인 · '+(ctx.development()?(metadata.developmentAccountReads===true?'격리 계좌 읽기 허용 · '+(metadata.developmentExternalStore===true?'검토 후 계좌자료 저장·복구 사용':metadata.developmentExternalTestStore===true?'합성 테스트자료 저장·복구만 허용':'현재 연결은 저장·복구 미허용'):'현재 중계에서 계좌 기능을 제공하지 않습니다. 계좌관리 옵션으로 중계를 시작하세요.'):'기존 계좌 조회·저장 경로 사용 · 실제 조회와 저장 결과는 각 기능에서 확인하세요.')+' · 이 진단은 실제 계좌를 조회하거나 저장하지 않습니다.';
+            connection.textContent='로그인 유효 · NH 관리자 권한 '+(identity.isAdmin?'확인':'없음')+' · GAS V2 연결 확인 · '+(dev()?(metadata.developmentAccountReads===true?'격리 계좌 읽기 허용 · '+(metadata.developmentExternalStore===true?'검토 후 계좌자료 저장·복구 사용':metadata.developmentExternalTestStore===true?'합성 테스트자료 저장·복구만 허용':'현재 연결은 저장·복구 미허용'):'현재 중계에서 계좌 기능을 제공하지 않습니다. 계좌관리 옵션으로 중계를 시작하세요.'):'기존 계좌 조회·저장 경로 사용 · 실제 조회와 저장 결과는 각 기능에서 확인하세요.')+' · 이 진단은 실제 계좌를 조회하거나 저장하지 않습니다.';
           }catch{if(session===LS('invest_session_token'))connection.textContent='연결 진단 실패 · 인증·중계·GAS 통신 상태를 확인하세요.'}
         }));
         const loadTest=button('합성 저장 검증자료 불러오기',async()=>{
@@ -243,7 +242,15 @@
             if(!EXT_SAVED_REV||[...EXT_ASSETS,...EXT_SAVED_ROWS].some(row=>!allowed.has(canonical(row)))){connection.textContent='기존 저장자료 또는 임시자료가 승인된 합성 검증자료와 다릅니다. 기존 자료를 변경하지 않았습니다.';return}
             if(extImport(rows)){renderExternalAssets();showExternalSaveButton()}connection.textContent='합성 테스트자료만 임시 목록에 준비했습니다. 외부계좌 메뉴에서 검토 후 저장하세요. 실제 OCR 자료 저장은 이 검증 권한에 포함되지 않습니다.';
           }catch{if(session===LS('invest_session_token'))connection.textContent='합성 검증자료를 준비하지 못했습니다. 기존 자료는 변경하지 않았습니다.'}
-        });loadTest.id='loadAccountTestData';actions.append(loadTest);diagnostic.append(node('h2','계좌 API 연결 진단'),actions,connection);view.append(diagnostic);
+        });loadTest.id='loadAccountTestData';actions.append(loadTest);diagnostic.append(node('h2','계좌 API 연결 진단'),actions,connection);
+    const testOn=window.MYINVEST_TRANSPORT_CONFIG?.externalTestStore===true;loadTest.disabled=!testOn;loadTest.hidden=!testOn;
+    host.append(diagnostic);return diagnostic;
+  }
+  window.MYInvestAccountConnectionCheckV1=Object.freeze({mount:mountAccountConnectionCheck});
+  DashboardPages.register('accounts',()=>{
+    let tab='overview',route=null,priorSpecial=null,lastReport=null,lastPortfolioTab=null,tradeView=null,activeContext=null,reportRoot=null;
+    const page=DashboardPages.legacy({
+      build(view,ctx,attach){
         const nav=node('nav',null,'account-nav');nav.setAttribute('aria-label','계좌관리 하위 메뉴');nav.dataset.shellControl='true';for(const [key,title] of tabs){const link=node('a',title);link.href='#/accounts/'+key;link.dataset.accountTab=key;nav.append(link)}
         const progress=node('p','계좌 자료 연결 상태 확인 중…','mini');progress.id='accountFetchProgress';progress.setAttribute('role','status');const coachNav=node('section',null,'card');
         coachNav.dataset.module='account-trade-review-link';
