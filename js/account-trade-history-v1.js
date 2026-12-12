@@ -78,7 +78,7 @@ function create({host,context,source=root.MYInvestTradeHistorySourceV1,now=Date.
   const {table,stats}=BF.convert(brokerRows,{account:account.value,now:now()});
   if(!table){previewTable=null;reviewButton.disabled=true;mappingBox.replaceChildren();previewStatus.textContent='열 이름 줄('+stats.headerRow+'번째 줄)에서 '+stats.missing.map(k=>BF.FIELD_LABEL[k]||k).join('·')+' 열을 찾지 못했습니다. 찾은 열: '+stats.headers.join(', ').slice(0,300);return}
   previewTable=table;unit.value='major';buy.value='BUY';sell.value='SELL';mappings();mappingBox.hidden=true;
-  previewStatus.textContent=(encoding?encoding+' · ':'')+'계좌 '+account.selectedOptions[0].textContent+' · 매매 '+stats.trades+'건 인식'+(stats.nonTrade?' · 입출금 등 제외 '+stats.nonTrade:'')+(stats.cancel?' · 취소·정정 제외 '+stats.cancel:'')+(stats.foreign?' · 해외주식 제외 '+stats.foreign+'(위 증권사 체결내역 가져오기로 저장)':'')+(stats.noCode?' · 종목코드 없음 '+stats.noCode:'')+(stats.bad?' · 형식 오류 '+stats.bad:'')+(stats.trades?'. "파일 검증·미리보기"를 누르세요.':'. 이 파일에는 국내 주식 매수·매도 행이 없습니다.');
+  previewStatus.textContent=(encoding?encoding+' · ':'')+'계좌 '+account.selectedOptions[0].textContent+' · 매매 '+stats.trades+'건 인식(국내 '+stats.kr+' · 미국 '+stats.us+')'+(stats.nonTrade?' · 입출금 등 제외 '+stats.nonTrade:'')+(stats.cancel?' · 취소·정정 제외 '+stats.cancel:'')+(stats.foreign?' · 미국 외 해외 제외 '+stats.foreign:'')+(stats.noCode?' · 종목코드 없음 '+stats.noCode:'')+(stats.bad?' · 형식 오류 '+stats.bad:'')+(stats.trades?'. "파일 검증·미리보기"를 누르세요.':'. 이 파일에는 주식 매수·매도 행이 없습니다.');
   previewExpires=now()+180000;clearTimeout(previewTimer);previewTimer=setTimeout(clearPreview,180000);
  }
  account.addEventListener('change',()=>{if(brokerRows&&format.value==='broker')applyBroker('')});

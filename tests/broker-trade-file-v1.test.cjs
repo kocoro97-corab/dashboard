@@ -54,3 +54,16 @@ test('잔고 파일: 현금·대여 줄을 합치고 해외는 제외한다',()=
  const a=holdings.find(h=>h.name==='합성전자');assert.equal(a.quantity,15);assert.equal(a.avgPrice,49333);
  assert.throws(()=>B.convertHoldings([['a','b']]),/HEADER_NOT_FOUND/);
 });
+test('미국 주식(ISIN·달러) 거래는 달러 센트로 바꾸고 정산금액 차이를 수수료로 본다',()=>{
+ const rows=[['거래일자','종목한글명','종목코드','거래수량','거래단가','거래금액','정산금액','거래발생수수료','세금합계','적요코드한글약명','실거래일자'],
+  ['20261013','합성로봇','US0000000001','10','4.6','46','46.07','0','0','외화증권매수','20261012'],
+  ['20261013','합성로봇','US0000000001','4','5.1','20.4','20.38','0','0','외화증권매도','20261012'],
+  ['20261013','합성유럽','DE0000000001','1','10','10','10','0','0','외화증권매수','20261012'],
+  ['20261013','합성전자','005930','1','50000','50000','50000','0','0','장내매수','20261013']];
+ const {table,stats}=B.convert(rows,{account:'gen',now:Date.UTC(2027,0,1)});
+ assert.equal(stats.us,2);assert.equal(stats.kr,1);assert.equal(stats.foreign,1);
+ const u=table.rows[0];assert.equal(u[1],'2026-10-12T00:00:00+09:00');assert.equal(u[2],'US:US0000000001');assert.equal(u[3],'USD');assert.equal(u[7],'46.00');assert.equal(u[8],'0.07');
+ assert.equal(table.rows[1][8],'0.02');assert.equal(table.rows[1][4],'SELL');
+ const r=review(table,{mapping:Object.fromEntries(table.headers.map(h=>[h,h])),moneyUnit:'major',buyValue:'BUY',sellValue:'SELL'});
+ assert.equal(r.invalid,0,JSON.stringify(r.items.map(x=>x.errors)));assert.equal(r.items[0].normalized.grossMinor,'4600');assert.equal(r.items[0].normalized.feeMinor,'7');
+});

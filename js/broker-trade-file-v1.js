@@ -63,7 +63,9 @@ const RULES={
  price:[/^(체결|거래|매매)?단가$/,/단가|체결가|평균가/],
  gross:[/^(거래|체결|매매|약정)금액$/,/^금액$/,/(거래|체결|매매|약정)금액/],
  fee:[/^수수료$/,/수수료/],
- tax:[/^(제?세금|제세금|거래세|세금합계)$/,/세금|거래세|농특세|제세/]
+ tax:[/^(제?세금|제세금|거래세|세금합계)$/,/세금|거래세|농특세|제세/],
+ settle:[/^정산금액$/],
+ realDate:[/^실거래일자$/]
 };
 function columns(headers){
  const used=new Set(),out={};
@@ -93,7 +95,7 @@ function convert(rows,{account='gen',now=Date.now()}={}){
  const at=findHeader(rows);if(at<0)fail('HEADER_NOT_FOUND');
  const headers=headersOf(rows[at]),col=columns(headers),need=['date','side','qty','gross'].filter(k=>col[k]===undefined);
  if(col.code===undefined)need.push('code');
- const stats={headerRow:at+1,headers,matched:Object.fromEntries(Object.entries(col).map(([k,v])=>[k,Array.isArray(v)?v.map(i=>headers[i]):headers[v]])),missing:need,total:0,trades:0,nonTrade:0,cancel:0,noCode:0,foreign:0,bad:0,future:0};
+ const stats={headerRow:at+1,headers,matched:Object.fromEntries(Object.entries(col).map(([k,v])=>[k,Array.isArray(v)?v.map(i=>headers[i]):headers[v]])),missing:need,total:0,trades:0,nonTrade:0,cancel:0,noCode:0,foreign:0,kr:0,us:0,bad:0,future:0};
  if(need.length)return {table:null,stats};
  const out=[],count=new Map(),today=new Date(now+9*3600000).toISOString().slice(0,10);
  for(const r of rows.slice(at+1)){
@@ -101,17 +103,27 @@ function convert(rows,{account='gen',now=Date.now()}={}){
   if(/합계|소계|총계/.test(r.slice(0,3).join('')))continue;
   stats.total++;
   const side=sideOf(cell(col.side));if(side===null){stats.nonTrade++;continue}if(side==='CANCEL'){stats.cancel++;continue}
-  const rawCode=cell(col.code).toUpperCase(),code=codeOf(rawCode);if(!code){if(/^(?!KR)[A-Z]{2}[0-9A-Z]{9}[0-9]$/.test(rawCode)||/외화|해외/.test(cell(col.side)))stats.foreign++;else stats.noCode++;continue}
-  const day=dateOf(cell(col.date)),q=digits(cell(col.qty)),g=digits(cell(col.gross)),p=col.price!==undefined?digits(cell(col.price)):null;
-  if(!day||!q||q.frac.replace(/0+$/,'')||!g||q.int==='0'||g.int==='0'){stats.bad++;continue}
+  // 시장 구분: 국내 종목코드(6자리·KR ISIN)는 원화, 미국 ISIN(US…)은 달러. 그 밖의 해외는 집계만 한다.
+  const rawCode=cell(col.code).toUpperCase(),code=codeOf(rawCode),us=!code&&/^US[0-9A-Z]{9}[0-9]$/.test(rawCode);
+  if(!code&&!us){if(/^(?!KR)[A-Z]{2}[0-9A-Z]{9}[0-9]$/.test(rawCode)||/외화|해외/.test(cell(col.side)))stats.foreign++;else stats.noCode++;continue}
+  const dayCell=col.realDate!==undefined&&cell(col.realDate)?cell(col.realDate):cell(col.date);
+  const day=dateOf(dayCell),q=digits(cell(col.qty)),g=digits(cell(col.gross)),p=col.price!==undefined?digits(cell(col.price)):null;
+  if(!day||!q||q.frac.replace(/0+$/,'')||!g||q.int==='0'||(g.int==='0'&&!/[1-9]/.test(g.frac))){stats.bad++;continue}
+  if(us&&g.frac.length>2&&/[1-9]/.test(g.frac.slice(2))){stats.bad++;continue}
   if(day>today){stats.future++;continue}
-  const fee=col.fee!==undefined?digits(cell(col.fee)):null;let tax=0n,hasTax=false;
-  for(const i of col.tax||[]){const t=digits(cell(i));if(t&&t.int){tax+=BigInt(t.int);hasTax=true}}
-  const gross=BigInt(g.int)+(g.frac&&Number('0.'+g.frac)>=0.5?1n:0n),qty=BigInt(q.int);
+  const fee=col.fee!==undefined?digits(cell(col.fee)):null,set=col.settle!==undefined?digits(cell(col.settle)):null;
+  // 원화는 정수 원, 달러는 센트 정수로 계산하고 표준 표에는 원·달러 단위 문자열로 넣는다.
+  const minor=d=>!d||d.int===''?null:us?BigInt(d.int)*100n+BigInt((d.frac+'00').slice(0,2)):BigInt(d.int)+(d.frac&&Number('0.'+d.frac)>=0.5?1n:0n);
+  const major=v=>v===null?'':us?(v/100n).toString()+'.'+String(v%100n).padStart(2,'0'):v.toString();
+  let tax=null;for(const i of col.tax||[]){const t=minor(digits(cell(i)));if(t!==null)tax=(tax||0n)+t}
+  const gross=minor(g);let feeV=minor(fee);
+  // 수수료·세금 열이 0인데 정산금액이 거래금액과 다르면 그 차이를 수수료로 본다(해외 거래 수수료가 정산금액에만 들어오는 경우).
+  const settle=minor(set);if(settle!==null&&!(feeV>0n)&&!(tax>0n)){const diff=side==='BUY'?settle-gross:gross-settle;if(diff>0n)feeV=diff}
+  const unitSeen=p&&p.int?p.int+'.'+p.frac:'',listing=us?'US:'+rawCode:'KR:'+code;
+  const sig=[account,day,listing,side,q.int,gross,unitSeen].join('|'),n=(count.get(sig)||0)+1;count.set(sig,n);
   // 체결단가는 원장 정책상 비워 둔다(거래금액÷수량으로 만들지 않음). 단가 열은 서명에만 쓴다.
-  const price='',unitSeen=p&&p.int?p.int:'';
-  const sig=[account,day,code,side,q.int,gross,unitSeen].join('|'),n=(count.get(sig)||0)+1;count.set(sig,n);
-  out.push(['nhf:'+account+':'+day.replace(/-/g,'')+':'+fnv(sig)+':'+n,day+'T00:00:00+09:00','KR:'+code,'KRW',side,q.int,price,gross.toString(),fee&&fee.int!==''?fee.int:'',hasTax?tax.toString():'','']);
+  out.push(['nhf:'+account+':'+day.replace(/-/g,'')+':'+fnv(sig)+':'+n,day+'T00:00:00+09:00',listing,us?'USD':'KRW',side,q.int,'',major(gross),feeV===null?'':major(feeV),tax===null?'':major(tax),'']);
+  if(us)stats.us++;else stats.kr++;
   stats.trades++;
  }
  return {table:{headers:FIELDS.slice(),rows:out},stats};
