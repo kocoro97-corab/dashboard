@@ -10,8 +10,8 @@ from pathlib import Path
 
 NAME = 'myinvest-v2-dev-relay'
 ENTRY = 'myinvest-index-close-worker-local/worker/krx-pilot-entry-candidate.mjs'
-# Live after the 2026-12-12 trade-ledger upload (version 9a07751f, ETag e88eb688…).
-EXPECTED_ETAG_PREFIX = 'e88eb688'
+# Live after the 2026-12-12 NH executions upload (version b605330c, ETag 82f2e8de…).
+EXPECTED_ETAG_PREFIX = '82f2e8de'
 SUMS = Path(__file__).resolve().parent.parent / 'krx-deployed-snapshot' / 'DEPLOYED_SHA256SUMS'
 ROOT = Path(__file__).resolve().parent
 API = 'https://api.cloudflare.com/client/v4'
