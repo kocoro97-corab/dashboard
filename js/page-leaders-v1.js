@@ -9,18 +9,23 @@ const PREF_KEY='myinvest_leaders_top20_v1';
 const METRICS=Object.freeze({turnover:'거래대금',rate:'등락률',combined:'종합(등락률·거래대금)'});
 const FILTERS=Object.freeze({all:'전체',up:'상승 종목',leader:'테마 대장주만',big:'거래대금 1천억↑'});
 const LAYOUTS=Object.freeze({cards:'카드형',table:'압축 표형'});
-const DEFAULTS=Object.freeze({market:'KR',metric:'turnover',filter:'all',layout:'cards'});
+const BASES=Object.freeze({theme:'상위 테마 구성종목(당일)',krx:'KRX 전 종목(전 영업일)'});
+const DEFAULTS=Object.freeze({market:'KR',metric:'turnover',filter:'all',layout:'cards',basis:'theme'});
 const finite=v=>typeof v==='number'&&Number.isFinite(v);
 
 function loadPrefs(storage){
  try{const v=JSON.parse(storage?.getItem(PREF_KEY)||'null');if(!v||typeof v!=='object')return {...DEFAULTS};
   return {market:['KR','US'].includes(v.market)?v.market:DEFAULTS.market,metric:Object.hasOwn(METRICS,v.metric)?v.metric:DEFAULTS.metric,
-   filter:Object.hasOwn(FILTERS,v.filter)?v.filter:DEFAULTS.filter,layout:Object.hasOwn(LAYOUTS,v.layout)?v.layout:DEFAULTS.layout}}catch{return {...DEFAULTS}}
+   filter:Object.hasOwn(FILTERS,v.filter)?v.filter:DEFAULTS.filter,layout:Object.hasOwn(LAYOUTS,v.layout)?v.layout:DEFAULTS.layout,basis:Object.hasOwn(BASES,v.basis)?v.basis:DEFAULTS.basis}}catch{return {...DEFAULTS}}
 }
 function savePrefs(storage,prefs){try{storage?.setItem(PREF_KEY,JSON.stringify(prefs))}catch{}}
 
 // Flatten theme constituents, one entry per stock code with all its themes.
 function rank(themes,{metric='turnover',filter='all'}={},radar=root.MYInvestLeaderRadarV1){
+ const byCode=flatten(themes,radar);
+ return {total:byCode.size,rows:order([...byCode.values()],{metric,filter},radar)};
+}
+function flatten(themes,radar){
  const won=r=>radar?.amountWon?.(r)??null,byCode=new Map();
  for(const t of Array.isArray(themes)?themes:[]){
   const rows=Array.isArray(t?.rows)?t.rows.filter(r=>r&&r.code&&finite(r.rate)):[];
@@ -31,7 +36,16 @@ function rank(themes,{metric='turnover',filter='all'}={},radar=root.MYInvestLead
    byCode.set(code,e);
   }
  }
- let list=[...byCode.values()];
+ return byCode;
+}
+// KRX 전 종목 일별 행 → 같은 순위 규칙. 테마 자료가 있으면 대장주·테마 이름을 붙인다.
+function rankKrx(rows,themes,{metric='turnover',filter='all'}={},radar=root.MYInvestLeaderRadarV1){
+ const info=flatten(themes,radar);
+ const list=(Array.isArray(rows)?rows:[]).filter(r=>r&&typeof r.code==='string'&&finite(r.rate)).map(r=>{const t=info.get(r.code);
+  return {code:r.code,name:r.name,rate:r.rate,price:finite(r.close)?r.close:null,val:null,won:finite(r.value)?r.value:null,themes:t?t.themes:[r.venue==='KOSDAQ'?'코스닥':'코스피'],leaderOf:t?t.leaderOf:[],venue:r.venue}});
+ return {total:list.length,rows:order(list,{metric,filter},radar)};
+}
+function order(list,{metric='turnover',filter='all'}={},radar=root.MYInvestLeaderRadarV1){
  if(filter==='up')list=list.filter(x=>x.rate>0);
  if(filter==='leader')list=list.filter(x=>x.leaderOf.length);
  if(filter==='big')list=list.filter(x=>x.won!==null&&x.won>=(radar?.RULES?.turnover??1e11));
@@ -43,7 +57,7 @@ function rank(themes,{metric='turnover',filter='all'}={},radar=root.MYInvestLead
   list.sort((a,b)=>b.score-a.score||amount(b)-amount(a));
  }else if(metric==='rate')list.sort((a,b)=>b.rate-a.rate||amount(b)-amount(a));
  else list.sort((a,b)=>amount(b)-amount(a)||b.rate-a.rate);
- return {total:byCode.size,rows:list.slice(0,20)};
+ return list.slice(0,20);
 }
 
 const CSS='.ldt{display:grid;gap:8px;min-width:0}.ldt-controls{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:end}.ldt-controls label{display:grid;gap:3px;font-size:12px;color:#b6c5d9;min-width:0}'+
@@ -57,7 +71,7 @@ const CSS='.ldt{display:grid;gap:8px;min-width:0}.ldt-controls{display:flex;flex
 
 function create(){
  const {node,button}=DashboardPages;
- let view=null,ctxRef=null,off=null,prefs=loadPrefs(root.localStorage),stored=null,asked=false,key=null,moversPanel=null;
+ let view=null,ctxRef=null,off=null,prefs=loadPrefs(root.localStorage),stored=null,asked=false,key=null,moversPanel=null,krx={state:'idle',value:null,sort:null};
  const status=node('p',null,'ldt-status'),output=node('div'),links=node('div',null,'ldt-links');status.setAttribute('role','status');
  function themes(){
   const live=typeof THM!=='undefined'&&Array.isArray(THM)&&THM.length?THM:null;
@@ -85,13 +99,24 @@ function create(){
  }
  function draw(force){
   if(!view)return;
-  const t=themes(),next=JSON.stringify([prefs,t.at,t.rows.length]);if(!force&&next===key)return;key=next;external();
+  const t=themes(),next=JSON.stringify([prefs,t.at,t.rows.length,krx.state,krx.value?.receivedAt??null]);if(!force&&next===key)return;key=next;external();
   output.replaceChildren();
   if(prefs.market==='US'){status.textContent='미국 기본 목록은 아직 없습니다. 승인된 미국 시장 순위가 연결되면 아래 전체 시장 순위에 표시됩니다. 외부 랭킹 링크를 이용하세요.';return}
+  let r;
+  if(prefs.basis==='krx'){
+   const sort=prefs.metric==='rate'?'rate':'value';
+   if(krx.state==='idle'||krx.sort!==sort&&krx.state!=='loading'){loadKrx(false);return}
+   if(krx.state==='loading'){status.textContent='KRX 전 종목 일별 시세 불러오는 중…';return}
+   if(!krx.value?.ok){status.textContent=(krx.value?.message||'KRX 일별 시세 조회 실패')+' · 목록 기준을 \'상위 테마 구성종목\'으로 바꾸면 당일 목록을 볼 수 있습니다.';output.append(retryKrx());return}
+   const v=krx.value,total=(v.counts.KOSPI||0)+(v.counts.KOSDAQ||0);
+   r=rankKrx(v.rows,t.rows,prefs);
+   status.textContent=METRICS[prefs.metric]+' 순 · '+FILTERS[prefs.filter]+' · KRX 전 종목 '+total.toLocaleString('ko-KR')+'개(코스피 '+(v.counts.KOSPI||0)+' · 코스닥 '+(v.counts.KOSDAQ||0)+') 기준 · 기준일 '+v.tradingDay+' 확정치'+(prefs.metric==='combined'?' · 종합은 거래대금 상위 300 안에서 계산':'')+(t.rows.length?'':' · 테마 정보 수신 전');
+  }else{
   if(!t.rows.length){status.textContent=ctxRef?.authenticated?.()===false?'로그인 후 국내 상위 테마 구성종목으로 기본 TOP20을 만듭니다.':'국내 상위 테마 구성종목 수신 대기 중…';return}
-  const r=rank(t.rows,prefs);
+  r=rank(t.rows,prefs);
   const at=t.at?new Date(t.at).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit'}):'시각 미확인';
   status.textContent=METRICS[prefs.metric]+' 순 · '+FILTERS[prefs.filter]+' · 네이버 상위 테마 '+t.rows.length+'개의 구성종목 '+r.total+'개 중 · 수신 '+at+' KST'+(t.live?'':' · 저장본')+' · 전체 시장 순위 아님';
+  }
   if(!r.rows.length){output.append(node('p','선택 조건에 맞는 종목이 없습니다.','ldt-status'));return}
   if(prefs.layout==='table'){
    const table=node('table',null,'ldt-table'),head=node('tr');for(const h of ['#','종목','등락률','거래대금'])head.append(node('th',h));table.append(head);
@@ -107,12 +132,19 @@ function create(){
    output.append(ol);
   }
  }
+ function loadKrx(force){
+  const svc=root.MYInvestKrxStockDailyV1?.shared,sort=prefs.metric==='rate'?'rate':'value';
+  if(!svc){krx={state:'fail',value:{ok:false,message:'KRX 모듈을 불러오지 못했습니다.'},sort};draw(true);return}
+  krx={state:'loading',value:krx.value,sort};draw(true);
+  svc.load({top:300,sort,force}).then(v=>{if(krx.sort!==sort)return;krx={state:v?.ok?'ok':'fail',value:v,sort};if(view)draw(true)},()=>{krx={state:'fail',value:null,sort};if(view)draw(true)});
+ }
+ function retryKrx(){const b=button('KRX 다시 조회',()=>loadKrx(true));b.className='ldt-plan';return b}
  function controls(){
   const box=node('div',null,'ldt-controls');
   const pick=(label,entries,k)=>{const wrap=node('label',label),s=node('select');s.setAttribute('aria-label',label);
    for(const [v,t] of Object.entries(entries)){const o=node('option',t);o.value=v;s.append(o)}s.value=prefs[k];
    s.addEventListener('change',()=>{prefs={...prefs,[k]:s.value};savePrefs(root.localStorage,prefs);draw(true)});wrap.append(s);box.append(wrap)};
-  pick('시장',{KR:'한국',US:'미국'},'market');pick('순위 기준',METRICS,'metric');pick('종목 유형',FILTERS,'filter');pick('보기',LAYOUTS,'layout');
+  pick('시장',{KR:'한국',US:'미국'},'market');pick('목록 기준',BASES,'basis');pick('순위 기준',METRICS,'metric');pick('종목 유형',FILTERS,'filter');pick('보기',LAYOUTS,'layout');
   return box;
  }
  function readStored(ctx){
@@ -141,7 +173,7 @@ function create(){
  };
 }
 
-const api=Object.freeze({rank,loadPrefs,savePrefs,PREF_KEY,DEFAULTS,METRICS,FILTERS});
+const api=Object.freeze({rank,rankKrx,loadPrefs,savePrefs,PREF_KEY,DEFAULTS,METRICS,FILTERS,BASES});
 if(typeof module==='object'&&module.exports)module.exports=api;
 else{root.MYInvestLeadersTop20V1=api;if(root.DashboardPages&&root.AppRouter?.routes?.includes('leaders'))root.DashboardPages.register('leaders',create)}
 })(globalThis);

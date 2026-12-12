@@ -314,11 +314,25 @@ const srcTag=(k,full)=>{const s=SRC[k],q=Q[k];if(!s||!q)return '';
 const srcSummary=keys=>{const c={};keys.forEach(k=>{const s=SRC[k];if(Q[k]&&s)c[s]=(c[s]||0)+1});return Object.keys(c).map(s=>(SRC_NAME[s]||s)+' '+c[s]).join(' · ')||'수신 없음'};
 const srcLine=t=>t?`<div class="mini" style="font-size:9px;margin-top:2px;opacity:.75">출처 ${t}</div>`:'';
 
-async function fillNaver(want,fr,onQuote=null,{includeFlow=true,forceFlow=false,signal,isCurrent}={}){
+// 조회처 관리자: 어떤 조회처가 빠르고 안정적인지 기록하고, 연속 실패한 조회처는 잠시 건너뛴다.
+// 요청 자체는 그대로이며 관리자 모듈이 없으면 기존 순서(네이버→Yahoo)로 동작한다.
+const SOURCES=()=>{try{return window.MYInvestSourceManagerV1?.shared||null}catch{return null}};
+const SOURCE_WORLD=new Set(['^GSPC','^IXIC','^DJI','^SOX','^VIX']),SOURCE_MACRO=new Set(['KRW=X','DX-Y.NYB','^TNX','CL=F','BZ=F']);
+const sourceKind=s=>isKR(s)?'krStock':s==='^KS11'||s==='^KQ11'?'krIndex':SOURCE_WORLD.has(s)?'worldIndex':SOURCE_MACRO.has(s)?'macro':null;
+const SOURCE_NOT_PROVIDER=new Set(['AUTH_REQUIRED','RELAY_PUBLIC_URL_DENIED','RELAY_RATE_LIMIT','RELAY_BUSY','READ_COOLDOWN','RELAY_GAS_ACCESS_REQUIRED','RELAY_TARGET_MISMATCH','RELAY_ACCESS_CLOSED']);
+function sourceProbe(){
+  const t0=Date.now();let code=null,stage=null;
+  return {opts:{onReadError:e=>{code=e?.code||null},onReadFailure:v=>{stage=v}},stage:()=>stage,
+    done(kind,provider,ok,current){const m=SOURCES();if(!m||!kind||!current())return;
+      let reason;if(!ok){if(code)reason=SOURCE_NOT_PROVIDER.has(code)?'busy':code==='TIMEOUT'?'timeout':'network';
+        else if(stage==='unverified_response')return;else reason=stage==='malformed_response'?'format':stage?'empty':'invalid'}
+      try{m.record(kind,provider,{ok,ms:Date.now()-t0,reason})}catch{}}};
+}
+async function fillNaver(want,fr,onQuote=null,{includeFlow=true,forceFlow=false,signal,isCurrent,skipped}={}){
   const scope=publicReadScope(isCurrent),current=()=>scope()&&!signal?.aborted,W=new Set(want),T=[];let n=0;
   // A display lease can outlive this refresh owner but not its route or login.
   const displayCurrent=publicReadScope();
-  const read=url=>signal?getJSON(url,{signal,marketCore:true}):getJSON(url);
+  const read=(url,extra)=>signal?getJSON(url,{signal,marketCore:true,...extra}):getJSON(url,extra);
   // Only an explicitly enabled, already running saved read may get a short
   // head start. Missing, disabled or incompatible data keeps the legacy route.
   if(includeFlow)T.push(readMarketFlow(read,current,forceFlow));
@@ -333,22 +347,28 @@ async function fillNaver(want,fr,onQuote=null,{includeFlow=true,forceFlow=false,
     })===true;}catch{}
     if(used){W.delete(k);fr.add(k);n++;if(typeof onQuote==='function')onQuote(k)}
   }
-  const put=(k,o,j)=>{const q=nq(o);if(current()&&q&&W.has(k)){Q[k]=q;SRC[k]='N';QT[k]=receiptAt(j);rememberIndexClose(k,q,'N',naverObservedAt(o),QT[k]);fr.add(k);n++;if(typeof onQuote==='function')onQuote(k)}};
-  [['^KS11','KOSPI'],['^KQ11','KOSDAQ']].forEach(([k,c])=>{if(W.has(k))T.push(read('https://polling.finance.naver.com/api/realtime/domestic/index/'+c).then(j=>put(k,narr(j)[0],j)))});
+  const put=(k,o,j)=>{const q=nq(o);if(current()&&q&&W.has(k)){Q[k]=q;SRC[k]='N';QT[k]=receiptAt(j);rememberIndexClose(k,q,'N',naverObservedAt(o),QT[k]);fr.add(k);n++;if(typeof onQuote==='function')onQuote(k);return 1}return 0};
+  // 관리자가 네이버보다 다른 조회처를 먼저 쓰라고 하면(연속 실패·낮은 점수) 이번엔 넘긴다. 호출자가 넘긴 목록을 받을 때만.
+  const sm=skipped instanceof Set?SOURCES():null;
+  if(sm)for(const k of [...W]){const kind=sourceKind(k);let pass=false;try{pass=!!kind&&sm.skip(kind,'N')}catch{}if(pass){W.delete(k);skipped.add(k)}}
+  const track=(kind,url,handle)=>{const p=sourceProbe();return read(url,p.opts).then(j=>{let got=0;try{got=j?handle(j):0}finally{p.done(kind,'N',got>0,current)}})};
+  const sum=a=>a.reduce((x,y)=>x+y,0);
+  [['^KS11','KOSPI'],['^KQ11','KOSDAQ']].forEach(([k,c])=>{if(W.has(k))T.push(track('krIndex','https://polling.finance.naver.com/api/realtime/domestic/index/'+c,j=>put(k,narr(j)[0],j)))});
   const wi={'.INX':'^GSPC','.IXIC':'^IXIC','.DJI':'^DJI','.SOX':'^SOX','.VIX':'^VIX'},wk=Object.keys(wi).filter(c=>W.has(wi[c]));
-  if(wk.length)T.push(read('https://stock.naver.com/api/polling/worldstock/index?reutersCodes='+wk.join(',')).then(j=>narr(j).forEach(o=>{const rc=o?.reutersCode??o?.symbolCode;if(Object.hasOwn(wi,rc))put(wi[rc],o,j)})));
+  if(wk.length)T.push(track('worldIndex','https://stock.naver.com/api/polling/worldstock/index?reutersCodes='+wk.join(','),j=>sum(narr(j).map(o=>{const rc=o?.reutersCode??o?.symbolCode;return Object.hasOwn(wi,rc)?put(wi[rc],o,j):0}))));
   [['majors/rpc',{FX_USDKRW:'KRW=X','.DXY':'DX-Y.NYB'}],['majors/bond',{'US10YT=RR':'^TNX'}],['energy',{CLcv1:'CL=F',LCOcv1:'BZ=F'}]].forEach(([ep,m])=>{
-  if(Object.values(m).some(k=>W.has(k)))T.push(read('https://stock.naver.com/api/securityService/marketindex/'+ep).then(j=>narr(j).forEach(o=>{const k=m[o.reutersCode];if(k)put(k,o,j)})))});
+  if(Object.values(m).some(k=>W.has(k)))T.push(track('macro','https://stock.naver.com/api/securityService/marketindex/'+ep,j=>sum(narr(j).map(o=>{const k=m[o.reutersCode];return k?put(k,o,j):0}))))});
   const kr=[...W].filter(isKR);for(let i=0;i<kr.length;i+=20){const g=kr.slice(i,i+20);
-  T.push(read('https://polling.finance.naver.com/api/realtime/domestic/stock/'+g.join(',')).then(j=>{const a=narr(j);g.forEach(c=>put(c,a.find(d=>(d?.itemCode??d?.stockCode??d?.symbolCode)===c),j))}))}
+  T.push(track('krStock','https://polling.finance.naver.com/api/realtime/domestic/stock/'+g.join(','),j=>{const a=narr(j);return sum(g.map(c=>put(c,a.find(d=>(d?.itemCode??d?.stockCode??d?.symbolCode)===c),j)))}))}
   await Promise.all(T.map(t=>t.catch(e=>{})));
   return n;
 }
 
-async function quote(s,signal,report){
+async function quote(s,signal,report,probe){
   let failure;
+  const base=report?{signal,marketCore:true,onReadFailure:stage=>{failure=stage}}:signal?{signal,marketCore:true}:undefined;
   const j=await getJSON('https://query1.finance.yahoo.com/v8/finance/chart/'+encodeURIComponent(s)+'?interval=1d&range=1d',
-    report?{signal,marketCore:true,onReadFailure:stage=>{failure=stage}}:signal?{signal,marketCore:true}:undefined);
+    probe?{...(base||{}),onReadError:probe.opts.onReadError,onReadFailure:stage=>{failure=stage;probe.opts.onReadFailure(stage)}}:base);
   const m=j&&j.chart&&j.chart.result&&j.chart.result[0]&&j.chart.result[0].meta;
   if(!m){report?.(failure||(j?'missing_payload':'unverified_response'));return null;}
   if(String(m.symbol||'').toUpperCase()!==s.toUpperCase()){report?.('identity_mismatch');return null;}
@@ -357,7 +377,7 @@ async function quote(s,signal,report){
   return{p:m.regularMarketPrice,prev:m.chartPreviousClose!=null?m.chartPreviousClose:m.previousClose,observedAt:Number.isFinite(m.regularMarketTime)?m.regularMarketTime*1000:null,receivedAt:receiptAt(j)};
 }
 const KY={};
-async function quoteKR(c,signal,current=()=>true){for(const x of['.KS','.KQ']){if(signal?.aborted||!current())return null;const q=await quote(c+x,signal);if(signal?.aborted||!current())return null;if(q){KY[c]=c+x;return q}}return null}
+async function quoteKR(c,signal,current=()=>true,probe){for(const x of['.KS','.KQ']){if(signal?.aborted||!current())return null;const q=await quote(c+x,signal,undefined,probe);if(signal?.aborted||!current())return null;if(q){KY[c]=c+x;return q}}return null}
 
 async function fillQuotes(list,onQuote=null,schedule=fn=>fn(),signal,isCurrent){
   const current=publicReadScope(isCurrent);let i=0;
@@ -365,7 +385,10 @@ async function fillQuotes(list,onQuote=null,schedule=fn=>fn(),signal,isCurrent){
     while(i<list.length){
       if(!current()||signal?.aborted)return;
       const c=list[i++];
-      const q=await schedule(()=>current()&&!signal?.aborted?(isKR(c)?quoteKR(c,signal,current):quote(c,signal,outcome=>{if(c.endsWith('=F')&&current()&&!signal?.aborted)traceFuture('yahoo',c,outcome)})):null);
+      const kind=sourceKind(c);
+      const q=await schedule(async()=>{if(!current()||signal?.aborted)return null;const probe=kind&&SOURCES()?sourceProbe():undefined;
+        const v=await (isKR(c)?quoteKR(c,signal,current,probe):quote(c,signal,outcome=>{if(c.endsWith('=F')&&current()&&!signal?.aborted)traceFuture('yahoo',c,outcome)},probe));
+        probe?.done(kind,'Y',!!v,()=>current()&&!signal?.aborted);return v});
       if(!current()||signal?.aborted)return;
       if(q){
         const last=Q[c]?.observedAt;
@@ -397,9 +420,12 @@ async function refreshPublicQuoteLanes(want,onQuote,{includeFlow=true,forceFlow=
  const tasks=homeRegion==='KR'?[kr,fx,world,futures]:homeRegion==='US'?[world,fx,kr,futures]:[kr,world,fx,futures];
  const fetchGroup=async(symbols,flow)=>{
   if(!current()||signal?.aborted||!symbols.length&&!flow)return;
-  const found=new Set();
-  await fillNaver(symbols,found,onQuote,{includeFlow:flow,forceFlow,signal,isCurrent:current});
-  if(current()&&!signal?.aborted)await fillQuotes(symbols.filter(s=>!found.has(s)),onQuote,schedule,signal,current);
+  const found=new Set(),skipped=new Set(),got=new Set();
+  await fillNaver(symbols,found,onQuote,{includeFlow:flow,forceFlow,signal,isCurrent:current,skipped});
+  if(current()&&!signal?.aborted)await fillQuotes(symbols.filter(s=>!found.has(s)),k=>{got.add(k);if(typeof onQuote==='function')onQuote(k)},schedule,signal,current);
+  // 쉬게 한 네이버는 다른 조회처가 모두 못 받았을 때만 마지막으로 다시 시도한다.
+  const back=[...skipped].filter(s=>!got.has(s));
+  if(back.length&&current()&&!signal?.aborted)await fillNaver(back,found,onQuote,{includeFlow:false,signal,isCurrent:current});
  };
  const start=([symbols,flow])=>{
   if(!restoreFinal)return fetchGroup(symbols,flow);

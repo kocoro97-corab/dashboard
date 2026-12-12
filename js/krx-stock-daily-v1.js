@@ -1,0 +1,52 @@
+(function(root){
+'use strict';
+/* KRX 전 종목 일별 시세(전 영업일 확정치) 읽기. 중계의 krxStockDaily 액션만 부르고
+ * 결과는 이 탭 메모리에 10분 보관한다. 조회 결과는 조회처 관리자(krDaily·KRX)에 기록한다. */
+const TTL=10*60000,FIELDS=['code','name','venue','close','diff','rate','open','high','low','volume','value','marketCap'];
+const MESSAGES=Object.freeze({KRX_UNCONFIGURED:'중계에 KRX 인증키가 설정되지 않았습니다.',KRX_BUDGET:'오늘 KRX 호출 한도에 도달했습니다.',KRX_NOT_PUBLISHED:'KRX가 아직 해당일 자료를 공개하지 않았습니다(다음 영업일 오전 8시 이후).',
+ KRX_EMPTY:'해당일 KRX 자료가 없습니다(휴장일).',KRX_RATE_LIMITED:'KRX 호출 제한 중입니다. 잠시 후 다시 시도하세요.',KRX_TIMEOUT:'KRX 응답 시간 초과',KRX_UPSTREAM:'KRX 응답 오류(인증키의 API 이용 신청 상태를 확인하세요).',
+ RELAY_SCOPE_BLOCKED:'개발 중계에 KRX 일별 시세가 아직 배포되지 않았습니다.',AUTH_REQUIRED:'로그인이 필요합니다.'});
+const num=v=>typeof v==='number'&&Number.isFinite(v);
+function toRows(data){
+ const f=data?.fields;if(!Array.isArray(f)||f.length!==FIELDS.length||f.some((x,i)=>x!==FIELDS[i])||!Array.isArray(data.rows))return null;
+ const out=[];
+ for(const r of data.rows){
+  if(!Array.isArray(r)||r.length!==FIELDS.length||typeof r[0]!=='string'||!/^[0-9][0-9A-Z]{5}$/.test(r[0])||typeof r[1]!=='string'||!['KOSPI','KOSDAQ'].includes(r[2])||!r.slice(3).every(num))continue;
+  out.push({code:r[0],name:r[1].slice(0,40),venue:r[2],close:r[3],diff:r[4],rate:r[5],open:r[6],high:r[7],low:r[8],volume:r[9],value:r[10],marketCap:r[11]});
+ }
+ return out;
+}
+function create({post,now=()=>Date.now(),sources}={}){
+ const cache=new Map(),flights=new Map();
+ const send=()=>post||(typeof extPost==='function'?extPost:root.extPost);
+ const manager=()=>sources||root.MYInvestSourceManagerV1?.shared||null;
+ async function load({tradingDay,top=100,codes,sort='value',force=false}={}){
+  const query={...(tradingDay?{tradingDay}:{}),...(codes?{codes:[...codes]}:{top}),...(sort!=='value'?{sort}:{})};
+  const key=JSON.stringify(query),hit=cache.get(key);
+  if(!force&&hit&&now()-hit.at<TTL)return hit.value;
+  if(flights.has(key))return flights.get(key);
+  const fn=send();if(typeof fn!=='function')return {ok:false,code:'NO_TRANSPORT',message:'서버 연결 모듈이 없습니다.'};
+  const job=(async()=>{
+   const t0=now();let value;
+   try{
+    const data=await fn('krxStockDaily',query),rows=toRows(data);
+    if(!rows||typeof data.tradingDay!=='string')throw Object.assign(Error('형식'),{diagnostic:{code:'KRX_FORMAT'}});
+    value={ok:true,tradingDay:data.tradingDay,counts:data.counts&&typeof data.counts==='object'?data.counts:{},storedAt:num(data.storedAt)?data.storedAt:null,rows,receivedAt:now()};
+    try{manager()?.record('krDaily','KRX',{ok:rows.length>0,ms:now()-t0,reason:rows.length?undefined:'empty'})}catch{}
+    cache.set(key,{at:now(),value});
+   }catch(error){
+    const code=String(error?.diagnostic?.code||error?.code||'');
+    const busy=/RELAY_BUSY|RELAY_RATE|READ_COOLDOWN|AUTH_REQUIRED|RELAY_SCOPE_BLOCKED|KRX_UNCONFIGURED|KRX_BUDGET|KRX_NOT_PUBLISHED|KRX_EMPTY/.test(code);
+    try{manager()?.record('krDaily','KRX',{ok:false,ms:now()-t0,reason:busy?'busy':/TIMEOUT/.test(code)?'timeout':code==='KRX_FORMAT'?'format':'network'})}catch{}
+    value={ok:false,code:code||'KRX_FAILED',message:MESSAGES[code]||'KRX 일별 시세 조회 실패'+(code?' ('+code+')':'')};
+   }
+   return value;
+  })().finally(()=>flights.delete(key));
+  flights.set(key,job);return job;
+ }
+ return Object.freeze({load,clear:()=>cache.clear()});
+}
+const api={create,toRows,FIELDS,MESSAGES};
+if(typeof module==='object'&&module.exports)module.exports=api;
+else root.MYInvestKrxStockDailyV1=Object.freeze({...api,shared:create()});
+})(globalThis);

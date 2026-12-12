@@ -27,8 +27,8 @@ test('마지막 설정 저장·복원, 잘못된 값은 기본값',()=>{
  const m=new Map(),s={getItem:k=>m.get(k)??null,setItem:(k,v)=>m.set(k,v)};
  assert.deepEqual(L.loadPrefs(s),L.DEFAULTS);
  L.savePrefs(s,{market:'KR',metric:'rate',filter:'leader',layout:'table'});
- assert.deepEqual(L.loadPrefs(s),{market:'KR',metric:'rate',filter:'leader',layout:'table'});
+ assert.deepEqual(L.loadPrefs(s),{market:'KR',metric:'rate',filter:'leader',layout:'table',basis:'theme'});
  m.set(L.PREF_KEY,JSON.stringify({market:'XX',metric:'bad',filter:'up',layout:'cards'}));
- assert.deepEqual(L.loadPrefs(s),{market:'KR',metric:'turnover',filter:'up',layout:'cards'});
+ assert.deepEqual(L.loadPrefs(s),{market:'KR',metric:'turnover',filter:'up',layout:'cards',basis:'theme'});
  m.set(L.PREF_KEY,'{bad');assert.deepEqual(L.loadPrefs(s),L.DEFAULTS);
 });

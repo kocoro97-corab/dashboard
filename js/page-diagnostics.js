@@ -153,7 +153,7 @@ DashboardPages.register('diagnostics',()=>{
   return root.MYInvestDiagnosticSummaryV2.build({snapshot:data,session:sessionEvidence(),routes:meter?.snapshot?.(),data:meter?.dataSnapshot?.(),relay:root.DashboardTransport?.readState?.(),publicRows,now,version:buildVersion});
  }
  const krxReadback=data=>data.authenticated===true?(root.MyInvestKrxSavedClosePanel?.evidence?.()??null):null;
- function drawBoard(data,report){const board=root.MYInvestSystemBoardV1;if(!boardHost||!board||!report)return;try{board.render(boardHost,board.model({report,snapshot:data,session:sessionEvidence(),hubStatus:root.MYInvestDataHub?.status?.(),routeSummary:root.MYInvestWebPerformance?.snapshot?.()?.summary,now:Date.now()}))}catch{boardHost.replaceChildren()}}
+ function drawBoard(data,report){const board=root.MYInvestSystemBoardV1;if(!boardHost||!board||!report)return;try{board.render(boardHost,board.model({report,snapshot:data,session:sessionEvidence(),hubStatus:root.MYInvestDataHub?.status?.(),routeSummary:root.MYInvestWebPerformance?.snapshot?.()?.summary,sources:root.MYInvestSourceManagerV1?.shared?.snapshot?.(),now:Date.now()}),{setPref:(kind,pref)=>{root.MYInvestSourceManagerV1?.shared?.setPref?.(kind,pref);draw()}})}catch{boardHost.replaceChildren()}}
  function renderIntegrated(data){if(!integratedHost)return null;const report=integrated(data);integratedHost.replaceChildren();
   const state={REVIEW:'확인 필요',IN_PROGRESS:'진행 중',OBSERVED_PARTIAL:'일부 관측 · 종합 미확정',NOT_OBSERVED:'미관측'};
   const t=table(['기능군','현재 관측 상태','오류/회복 기록']);for(const g of report.groups){const tr=node('tr');tr.append(node('td',g.label),node('td',state[g.status]),node('td',g.activeIssueIndexes.length+' / '+g.recoveredRecords));t.append(tr)}

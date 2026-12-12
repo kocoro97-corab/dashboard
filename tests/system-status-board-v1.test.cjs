@@ -44,3 +44,18 @@ test('route timings use known menus only',()=>{
 });
 
 test('age formatting',()=>{assert.equal(age(5000),'5초');assert.equal(age(125000),'2분');assert.equal(age(7300000),'2시간');assert.equal(age(null),'미확인')});
+
+test('조회처 관리자 스냅숏을 표시용 행으로 정리한다',()=>{
+ const SM=require('../js/source-manager-v1.js');let t=Date.UTC(2026,11,11,1,0);
+ const m=SM.create({now:()=>t,persist:false});
+ for(let i=0;i<3;i++){m.record('krStock','N',{ok:false,ms:9000,reason:'timeout'});t+=1000}
+ m.record('krStock','Y',{ok:true,ms:420});
+ const board=require('../js/system-status-board-v1.js');
+ const out=board.model({sources:m.snapshot(),now:t});
+ const kr=out.sources.find(x=>x.kind==='krStock');
+ assert.equal(kr.label,'국내 종목');
+ const n=kr.providers.find(p=>p.provider==='N'),y=kr.providers.find(p=>p.provider==='Y');
+ assert.equal(n.state,'쉬는 중');assert.equal(n.level,'bad');assert.equal(n.lastReason,'시간 초과');assert.equal(n.successRate,0);
+ assert.equal(y.state,'사용 중');assert.equal(y.medianMs,420);
+ assert.deepEqual(board.model({sources:[{kind:1},'x',null]}).sources,[]);
+});

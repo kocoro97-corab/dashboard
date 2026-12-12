@@ -24,7 +24,15 @@ function age(ms){
  return Math.floor(s/3600)+'시간';
 }
 
-function model({report,snapshot,session,hubStatus,routeSummary,now=Date.now()}={}){
+const SOURCE_STATE=Object.freeze({active:['ok','사용 중'],standby:['none','대기'],resting:['bad','쉬는 중']});
+// 조회처 관리자 스냅숏을 표시용으로만 정리한다(값·종목은 없음, 시간·성공 수치만).
+function sourceRows(list){
+ return arr(list).filter(k=>typeof k?.kind==='string'&&Array.isArray(k.providers)).map(k=>({kind:k.kind,label:String(k.label||k.kind),pin:typeof k.pin==='string'?k.pin:null,off:arr(k.off).filter(x=>typeof x==='string'),
+  providers:k.providers.filter(p=>typeof p?.provider==='string').map(p=>{const st=SOURCE_STATE[p.state]||SOURCE_STATE.standby;return {provider:p.provider,name:String(p.name||p.provider),level:p.samples?st[0]:'none',state:st[1],
+   samples:n(p.samples)??0,successRate:Number.isFinite(p.successRate)?p.successRate:null,medianMs:n(p.medianMs),p90Ms:n(p.p90Ms),score:Number.isFinite(p.score)?p.score:null,restLeftMs:n(p.restLeftMs)??0,lastReason:typeof p.lastReason==='string'?p.lastReason:null}})}));
+}
+
+function model({report,snapshot,session,hubStatus,routeSummary,sources,now=Date.now()}={}){
  const auth=report?.authenticated===true;
  const issues=arr(snapshot?.issues),checks=arr(snapshot?.checks),pages=arr(snapshot?.pages);
  const quotes=arr(report?.publicQuotes).filter(q=>Object.hasOwn(QUOTE_LABELS,q?.id)).map(q=>({
@@ -62,7 +70,7 @@ function model({report,snapshot,session,hubStatus,routeSummary,now=Date.now()}={
  const level=!auth?'none':counts.activeIssues||counts.failChecks||counts.quoteBad?'bad':counts.quoteWarn||datasetBad||groupBad?'warn':observed?'ok':'none';
  const text={ok:'정상 · 화면 숫자 사용 가능',warn:'주의 · 지연·실패 항목 확인',bad:'오류 · 아래 빨간 항목 확인',none:auth?'관측 전 · 메뉴를 열면 판정':'로그인 후 판정'}[level];
  return {authenticated:auth,verdict:{level,text},session:SESSION_TEXT[session?.state]||'세션 미확인',version:typeof report?.version==='string'?report.version:null,
-  generatedAt:n(report?.generatedAt)??now,counts,quotes,datasets,groups,lanes,routes,recent,unvisitedPages};
+  generatedAt:n(report?.generatedAt)??now,counts,quotes,datasets,groups,lanes,routes,recent,unvisitedPages,sources:sourceRows(sources)};
 }
 
 const CSS='.sb-board{display:flex;flex-direction:column;gap:8px;margin:4px 0 10px}'+
@@ -84,12 +92,13 @@ const CSS='.sb-board{display:flex;flex-direction:column;gap:8px;margin:4px 0 10p
 '.sb-bar{height:8px;border-radius:4px;background:#1b2740;overflow:hidden}.sb-bar i{display:block;height:100%;background:#4f8ff7}.sb-bar i.sb-q{background:#8a6df0}'+
 '.sb-muted{color:#8fa3bf;font-size:11px}'+
 '.sb-groups{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}'+
-'@media(max-width:600px){.sb-groups{grid-template-columns:repeat(2,minmax(0,1fr))}.sb-tiles{grid-template-columns:repeat(auto-fill,minmax(78px,1fr))}.sb-verdict{font-size:13px}}';
+'.sb-src{width:100%;border-collapse:collapse;font-size:12px}.sb-src th,.sb-src td{padding:3px 4px;text-align:left;border-top:1px solid #243049;white-space:nowrap}.sb-src th{color:#8fa3bf;font-weight:400;font-size:11px}.sb-src td.sb-k{color:#fff;font-weight:600}.sb-src td.sb-n{text-align:right;font-variant-numeric:tabular-nums}.sb-src select{font-size:11px;background:#1b2740;color:#cfe3ff;border:1px solid #344158;border-radius:4px;padding:1px 2px;max-width:92px}.sb-srcwrap{overflow-x:auto}'+
+'@media(max-width:600px){.sb-src .sb-wide{display:none}.sb-groups{grid-template-columns:repeat(2,minmax(0,1fr))}.sb-tiles{grid-template-columns:repeat(auto-fill,minmax(78px,1fr))}.sb-verdict{font-size:13px}}';
 
 function el(doc,tag,cls,text){const e=doc.createElement(tag);if(cls)e.className=cls;if(text!==undefined&&text!==null)e.textContent=String(text);return e}
 function ms(v){return v===null?'미측정':v<1000?v+'ms':(v/1000).toFixed(1)+'초'}
 
-function render(host,m){
+function render(host,m,actions){
  if(!host||!m)return;
  const doc=host.ownerDocument||root.document;if(!doc)return;
  host.replaceChildren();host.className='sb-board';host.setAttribute('aria-label','시스템 상태판');
@@ -143,6 +152,25 @@ function render(host,m){
  for(const r of m.recent){const row=el(doc,'div','sb-issue');row.append(el(doc,'span','sb-muted',r.at?new Date(r.at).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour12:false,hour:'2-digit',minute:'2-digit'}):'--:--'),el(doc,'span',null,r.page+' · '+r.code+' · '+r.layer+(r.http?' '+r.http:'')));ip.append(row)}
  if(m.unvisitedPages.length){ip.append(el(doc,'p','sb-muted','아직 열지 않은 메뉴 · 열면 판정에 포함됩니다'));const links=el(doc,'div','sb-links');for(const u of m.unvisitedPages){const a=el(doc,'a',null,u.label);a.href='#/'+u.page;links.append(a)}ip.append(links)}
  host.append(grid);
+ if(m.sources?.length){
+  const sp2=panel('조회처 상태','성공률·응답속도로 자동 선택 · 이 브라우저 기준',true),wrap=el(doc,'div','sb-srcwrap'),t=el(doc,'table','sb-src'),hr=el(doc,'tr');
+  for(const [h,wide] of [['데이터',0],['조회처',0],['상태',0],['성공률',0],['중앙값',0],['P90',1],['점수',1],['표본',1],['최근 실패',1],['설정',0]]){const th=el(doc,'th',wide?'sb-wide':null,h);hr.append(th)}
+  const head=el(doc,'thead');head.append(hr);t.append(head);const body=el(doc,'tbody');
+  for(const k of m.sources){k.providers.forEach((p,i)=>{const tr=el(doc,'tr');
+   if(i===0){const td=el(doc,'td','sb-k',k.label);td.rowSpan=k.providers.length;tr.append(td)}
+   const name=el(doc,'td');name.append(el(doc,'i','sb-dot sb-'+p.level),doc.createTextNode(p.name+(k.pin===p.provider?' (고정)':k.off.includes(p.provider)?' (제외)':'')));
+   tr.append(name,el(doc,'td',null,p.samples?p.state+(p.restLeftMs?' '+age(p.restLeftMs):''):'측정 전'),el(doc,'td','sb-n',p.successRate===null?'-':Math.round(p.successRate*100)+'%'),
+    el(doc,'td','sb-n',ms(p.medianMs)),el(doc,'td','sb-n sb-wide',ms(p.p90Ms)),el(doc,'td','sb-n sb-wide',p.score===null?'-':p.score),el(doc,'td','sb-n sb-wide',p.samples),el(doc,'td','sb-wide',p.lastReason||'-'));
+   if(i===0){const td=el(doc,'td');td.rowSpan=k.providers.length;
+    if(typeof actions?.setPref==='function'){const sel=el(doc,'select');sel.setAttribute('aria-label',k.label+' 조회처 설정');
+     const opts=[['auto','자동'],...k.providers.map(x=>['pin:'+x.provider,x.name+' 고정']),...k.providers.map(x=>['off:'+x.provider,x.name+' 제외'])];
+     for(const [v,l] of opts){const o=el(doc,'option',null,l);o.value=v;sel.append(o)}
+     sel.value=k.pin?'pin:'+k.pin:k.off.length===1?'off:'+k.off[0]:'auto';
+     sel.addEventListener('change',()=>{const [mode,id]=sel.value.split(':');try{actions.setPref(k.kind,mode==='pin'?{pin:id,off:[]}:mode==='off'?{pin:null,off:[id]}:{pin:null,off:[]})}catch{}});td.append(sel)}
+    else td.textContent='자동';tr.append(td)}
+   body.append(tr)})}
+  t.append(body);wrap.append(t);sp2.append(wrap,el(doc,'p','sb-muted','연속 3회 실패한 조회처는 5분 쉬고 다른 조회처를 먼저 씁니다. 표본 10회 이상 모이면 점수(성공률 60·속도 25·신선도 15)로 순서를 정하고, 점수 차가 5점 미만이면 바꾸지 않습니다.'));
+ }
 }
 
 const api=Object.freeze({model,render,age,QUOTE_LABELS});
