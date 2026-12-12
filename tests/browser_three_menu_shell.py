@@ -29,6 +29,8 @@ async def check(browser, artifact, directory, route):
         # Home packs compact quote cells densely (auto-fill); market keeps its three-column grid.
         for width, cols in ([(344, 2), (690, 4), (1440, 6)] if market else [(344, 2), (690, 5), (1440, 7)]):
             await p.set_viewport_size({'width': width, 'height': 960})
+            # Device layout re-applies on the resize event, which Chromium dispatches before the next frame.
+            await p.evaluate('()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))')
             size = await p.locator(selector).evaluate("""el=>({
               cols:getComputedStyle(el).gridTemplateColumns.split(' ').length,
               fits:el.scrollWidth<=el.clientWidth+1&&el.getBoundingClientRect().right<=innerWidth+1
