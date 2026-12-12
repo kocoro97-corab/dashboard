@@ -9,7 +9,7 @@ const STATS_KEY='myinvest_source_stats_v1',PREFS_KEY='myinvest_source_prefs_v1';
 const WINDOW=50,MIN_SAMPLES=10,HYSTERESIS=5,FAILS_TO_REST=3,REST_MS=5*60000,SLOW_MS=3000,FRESH_MS=2*60000;
 const KINDS=Object.freeze({
  krIndex:{label:'국내 지수',providers:['N','Y']},
- krStock:{label:'국내 종목',providers:['N','NH','Y']},
+ krStock:{label:'국내 종목',providers:['N','NH','D','Y']},
  worldIndex:{label:'해외 지수',providers:['N','Y']},
  macro:{label:'환율·금리·원자재',providers:['N','Y']},
  krClose:{label:'국내 지수 마감',providers:['KRX','N','Y']},

@@ -346,6 +346,27 @@ async function fillNhStocks(list,fr,onQuote,current){
   }
   return n;
 }
+// 다음 국내 종목 현재가(공개 읽기, 종목당 1요청). 중계가 주소를 아직 허용하지 않으면 이 탭에서는 끈다.
+let DAUM_STOCK_OFF=false;
+const daumKst=(d,t)=>{if(!/^\d{8}$/.test(d||'')||!/^\d{6}$/.test(t||''))return null;const v=Date.parse(d.slice(0,4)+'-'+d.slice(4,6)+'-'+d.slice(6)+'T'+t.slice(0,2)+':'+t.slice(2,4)+':'+t.slice(4)+'+09:00');return Number.isSafeInteger(v)?v:null};
+async function fillDaumStocks(list,fr,onQuote,current,signal){
+  const codes=[...new Set(list.filter(isKR))].slice(0,20);let n=0,i=0;
+  if(DAUM_STOCK_OFF||!codes.length)return 0;
+  await Promise.all([0,1].map(async()=>{
+    while(i<codes.length&&current()&&!DAUM_STOCK_OFF){
+      const c=codes[i++],p=sourceProbe();let denied=false;
+      const j=await getJSON('https://finance.daum.net/api/quotes/A'+c,{...(signal?{signal,marketCore:true}:{}),onReadFailure:p.opts.onReadFailure,onReadError:e=>{if(e?.code==='RELAY_PUBLIC_URL_DENIED')denied=true;p.opts.onReadError(e)}});
+      if(denied){DAUM_STOCK_OFF=true;return}
+      if(!current())return;
+      const price=Number(j?.regularTradePrice)>0?Number(j.regularTradePrice):Number(j?.tradePrice),prev=Number(j?.prevClosingPrice);
+      const ok=j?.symbolCode==='A'+c&&price>0&&prev>0;
+      p.done('krStock','D',ok,current);
+      if(!ok)continue;
+      Q[c]={p:price,prev,observedAt:daumKst(String(j.tradeDate||''),String(j.tradeTime||''))};SRC[c]='D';QT[c]=receiptAt(j);fr.add(c);n++;if(typeof onQuote==='function')onQuote(c);
+    }
+  }));
+  return n;
+}
 async function fillNaver(want,fr,onQuote=null,{includeFlow=true,forceFlow=false,signal,isCurrent,skipped}={}){
   const scope=publicReadScope(isCurrent),current=()=>scope()&&!signal?.aborted,W=new Set(want),T=[];let n=0;
   // A display lease can outlive this refresh owner but not its route or login.
@@ -440,12 +461,19 @@ async function refreshPublicQuoteLanes(want,onQuote,{includeFlow=true,forceFlow=
   if(!current()||signal?.aborted||!symbols.length&&!flow)return;
   const found=new Set(),skipped=new Set(),got=new Set();
   await fillNaver(symbols,found,onQuote,{includeFlow:flow,forceFlow,signal,isCurrent:current,skipped});
-  // NH: 관리자 순서에서 Yahoo보다 앞이면 Yahoo 전에, 뒤면 Yahoo가 못 받은 종목만.
-  const live=()=>current()&&!signal?.aborted,nhOn=nhStockReady()&&symbols.some(isKR);
-  let nhFirst=true;try{const o=SOURCES()?.order('krStock');if(o)nhFirst=o.indexOf('NH')<o.indexOf('Y')}catch{}
-  if(nhOn&&nhFirst&&live())await fillNhStocks(symbols.filter(s=>!found.has(s)),found,k=>{got.add(k);if(typeof onQuote==='function')onQuote(k)},live);
-  if(live())await fillQuotes(symbols.filter(s=>!found.has(s)&&!got.has(s)),k=>{got.add(k);if(typeof onQuote==='function')onQuote(k)},schedule,signal,current);
-  if(nhOn&&!nhFirst&&live())await fillNhStocks(symbols.filter(s=>!found.has(s)&&!got.has(s)),found,k=>{got.add(k);if(typeof onQuote==='function')onQuote(k)},live);
+  // 네이버 다음 단계: 관리자의 국내 종목 순서(NH·다음·Yahoo)대로, 앞 단계가 못 받은 것만 넘긴다.
+  // 국내 종목이 아닌 기호는 Yahoo 단계에서 함께 처리한다.
+  const live=()=>current()&&!signal?.aborted,add=k=>{got.add(k);if(typeof onQuote==='function')onQuote(k)};
+  const left=()=>symbols.filter(s=>!found.has(s)&&!got.has(s)),krLeft=()=>left().filter(isKR);
+  let stages=['NH','D','Y'];try{const o=SOURCES()?.order('krStock');if(o)stages=o.filter(x=>x!=='N')}catch{}
+  if(!stages.includes('Y'))stages.push('Y');
+  for(const stage of stages){
+    if(!live())break;
+    if(stage==='Y')await fillQuotes(left(),add,schedule,signal,current);
+    else if(!krLeft().length)continue;
+    else if(stage==='NH'&&nhStockReady())await fillNhStocks(krLeft(),found,add,live);
+    else if(stage==='D'&&window.MYINVEST_TRANSPORT_CONFIG?.publicMarket===true)await fillDaumStocks(krLeft(),found,add,live,signal);
+  }
   // 쉬게 한 네이버는 다른 조회처가 모두 못 받았을 때만 마지막으로 다시 시도한다.
   const back=[...skipped].filter(s=>!got.has(s));
   if(back.length&&current()&&!signal?.aborted)await fillNaver(back,found,onQuote,{includeFlow:false,signal,isCurrent:current});
