@@ -1,0 +1,251 @@
+/* Leader-stock (주도주) trading aids: theme leader radar, trading-value flow,
+ * rule-based trading plan, KST intraday session band and portfolio rule check.
+ * Rules follow the user's chosen style (leader-only short-term/swing trading):
+ * leaders by trading value, 1,000억+ turnover, 10%+ long candle, 20/60-bar highs,
+ * pullback splits −3/−6/−9% from the recent high, box-bottom stop, max 3 names
+ * and 30% per name, decide around 09:50~10:00, day trades closed by the close.
+ * Inputs are already-received public theme rows, daily bars and the in-memory
+ * account snapshot. No requests, no storage, no orders. References, not instructions. */
+(function(root){
+'use strict';
+const finite=v=>typeof v==='number'&&Number.isFinite(v);
+const RULES=Object.freeze({turnover:1e11,strongTurnover:2e11,closingBet:5e10,longCandle:10,limitUp:29,
+ pullback:[3,6,9],swingUp:[3,5,7],swingDown:[4,8,12],maxNames:3,maxWeight:0.3,boxBars:10});
+
+// Naver theme rows report trading value either in KRW or in millions of KRW.
+// Decide per row from price × volume; unknown when it cannot be shown.
+function amountWon(r){
+ if(!r||!finite(r.val)||r.val<0)return null;
+ if(!finite(r.price)||!finite(r.vol)||r.price<=0||r.vol<=0)return null;
+ const ratio=r.val/(r.price*r.vol);
+ if(ratio>0.2e-6&&ratio<5e-6)return r.val*1e6;
+ if(ratio>0.2&&ratio<5)return r.val;
+ return null;
+}
+const rowsOf=t=>(Array.isArray(t?.rows)&&t.rows.length?t.rows:Array.isArray(t?.top)?t.top:[])
+ .filter(r=>r&&/^[0-9][0-9A-Z]{5}$/.test(String(r.code))&&finite(r.rate));
+
+function checks(r,won){
+ return [
+  {key:'turnover',label:'거래대금 1천억↑',ok:won===null?null:won>=RULES.turnover},
+  {key:'candle',label:'장대양봉 +10%↑',ok:r.rate>=RULES.longCandle},
+  {key:'limit',label:'상한가권',ok:r.rate>=RULES.limitUp}
+ ];
+}
+
+function leaders(themes){
+ const out=[];
+ for(const t of Array.isArray(themes)?themes:[]){
+  const rows=rowsOf(t).map(r=>({code:String(r.code),name:String(r.name||r.code),rate:r.rate,val:finite(r.val)?r.val:null,won:amountWon(r)}));
+  if(!rows.length)continue;
+  const byVal=rows.slice().sort((a,b)=>(b.won??b.val??-1)-(a.won??a.val??-1)||b.rate-a.rate);
+  const byRate=rows.slice().sort((a,b)=>b.rate-a.rate);
+  const leader=byVal[0],second=byVal[1]||null,rateLeader=byRate[0];
+  const c=checks(leader,leader.won);
+  out.push({theme:String(t.name||''),themeRate:finite(t.rate)?t.rate:null,score:finite(t.sc)?t.sc:null,
+   leader:{...leader,checks:c,passed:c.filter(x=>x.ok===true).length,alsoRateTop:rateLeader.code===leader.code},
+   second,rateLeader:rateLeader.code===leader.code?null:rateLeader,count:rows.length});
+ }
+ return out;
+}
+
+// Trading value by theme (money flow), compared with the rate order.
+function flow(themes){
+ const list=(Array.isArray(themes)?themes:[]).map(t=>{
+  const rows=rowsOf(t),wons=rows.map(amountWon),known=wons.filter(finite);
+  const won=known.length===rows.length&&rows.length?known.reduce((a,b)=>a+b,0):null;
+  const raw=rows.reduce((a,r)=>a+(finite(r.val)?r.val:0),0);
+  return {theme:String(t.name||''),rate:finite(t.rate)?t.rate:null,won,raw};
+ }).filter(x=>x.theme&&x.raw>0);
+ const total=list.reduce((a,x)=>a+x.raw,0);
+ const rateRank=new Map(list.slice().sort((a,b)=>(b.rate??-1e9)-(a.rate??-1e9)).map((x,i)=>[x.theme,i+1]));
+ return list.sort((a,b)=>b.raw-a.raw).map((x,i)=>({...x,share:total>0?x.raw/total:null,rank:i+1,rateRank:rateRank.get(x.theme)}));
+}
+
+function tick(price){
+ return price<2000?1:price<5000?5:price<20000?10:price<50000?50:price<200000?100:price<500000?500:1000;
+}
+function round(price,currency){
+ if(!finite(price)||price<=0)return null;
+ if(currency==='KRW'){const t=tick(price);return Math.floor(price/t)*t}
+ return Math.round(price*100)/100;
+}
+
+// Rule-based plan from validated daily bars (oldest first, {o,h,l,c,v}).
+function plan({bars,metrics={},currency='KRW',mode='swing'}={}){
+ if(!Array.isArray(bars)||bars.length<21)return null;
+ const last=bars.at(-1),prev=bars.at(-2),close=last?.c;
+ if(!finite(close)||close<=0)return null;
+ const prior=n=>bars.slice(-n-1,-1),maxH=a=>a.length?Math.max(...a.map(b=>b.h)):null,minL=a=>a.length?Math.min(...a.map(b=>b.l)):null;
+ const high20=maxH(prior(20)),high60=bars.length>=61?maxH(prior(60)):null,high250=maxH(bars.slice(-250));
+ const recentHigh=maxH(bars.slice(-20)),boxLow=minL(bars.slice(-RULES.boxBars));
+ const ma20=finite(metrics.ma20)?metrics.ma20:bars.slice(-20).reduce((a,b)=>a+b.c,0)/20;
+ const change=finite(prev?.c)&&prev.c>0?(close/prev.c-1)*100:null;
+ const won=currency==='KRW'&&finite(last.v)&&last.v>0?close*last.v:null;
+ const longCandle=change!==null&&change>=RULES.longCandle&&close>last.o;
+ const flags=[
+  {key:'high20',label:'20봉 신고가',ok:high20===null?null:close>high20},
+  {key:'high60',label:'60일 신고가',ok:high60===null?null:close>high60},
+  {key:'candle',label:'장대양봉 +10%↑',ok:change===null?null:longCandle},
+  {key:'turnover',label:'거래대금 1천억↑',ok:won===null?null:won>=RULES.turnover},
+  {key:'trend',label:'20일선 위',ok:close>ma20}
+ ];
+ const uptrend=close>ma20;
+ const pull=RULES.pullback.map(p=>({pct:-p,price:round(recentHigh*(1-p/100),currency)}));
+ const swingSteps=(uptrend?RULES.swingUp:RULES.swingDown).map(p=>({pct:-p,price:round(close*(1-p/100),currency)}));
+ const swingAvg=swingSteps.reduce((a,s)=>a+s.price,0)/swingSteps.length;
+ const stop=round(boxLow,currency);
+ return {
+  close,currency,mode,change,won,flags,passed:flags.filter(f=>f.ok===true).length,
+  recentHigh,high20,high60,from52:high250>0?(close/high250-1)*100:null,ma20,uptrend,
+  pullback:{steps:pull,stop,target:round(recentHigh,currency),stopFromClose:stop?(stop/close-1)*100:null},
+  swing:{steps:swingSteps,trend:uptrend?'상승 추세 간격':'하락 추세 간격',takeHalf:round(swingAvg*1.03,currency),candleOpen:longCandle?round(last.o,currency):null},
+  closingBet:{ok:longCandle&&won!==null&&won>=RULES.closingBet&&high20!==null&&close>high20,needs:'장대양봉 돌파 · 거래대금 500억↑'},
+  sizing:{maxNames:RULES.maxNames,maxWeight:RULES.maxWeight}
+ };
+}
+
+// KST intraday phases for the Korean market (weekends closed; holidays not known here).
+const PHASES=Object.freeze([
+ {from:0,to:480,key:'pre',label:'장 전',tip:'전일 주도 테마·대장주 점검, 뉴스는 가격 반응을 보고 판단'},
+ {from:480,to:540,key:'auction',label:'동시호가',tip:'예상 체결가로 갭 확인 · 아직 매매 판단 전'},
+ {from:540,to:590,key:'watch',label:'관망',tip:'장 초반 급등 추격 금지 · 갭 상승 종목은 약 1시간 유지 여부 확인'},
+ {from:590,to:600,key:'decide',label:'판단',tip:'09:50~10:00 거래대금이 몰리는 테마·대장주 확인 후 판단'},
+ {from:600,to:870,key:'trend',label:'추세 확인',tip:'고점 부근 버팀·거래대금 지속 여부 확인 · 눌림 분할 구간 관찰'},
+ {from:870,to:920,key:'close',label:'종가 정리',tip:'단타 물량은 종가 전에 정리 · 종가베팅은 장대양봉 돌파·거래대금 500억↑만'},
+ {from:920,to:930,key:'closeAuction',label:'종가 동시호가',tip:'종가 결정 구간'},
+ {from:930,to:1440,key:'after',label:'장 마감',tip:'오늘 대장주·거래대금 상위 복기, 내일 관심 종목 정리'}
+]);
+function session(now=Date.now()){
+ const d=new Date(now+9*3600000),day=d.getUTCDay(),minute=d.getUTCHours()*60+d.getUTCMinutes();
+ const weekend=day===0||day===6;
+ const index=weekend?-1:PHASES.findIndex(p=>minute>=p.from&&minute<p.to);
+ const hhmm=String(d.getUTCHours()).padStart(2,'0')+':'+String(d.getUTCMinutes()).padStart(2,'0');
+ return {time:hhmm,weekend,index,phase:weekend?{key:'closed',label:'휴장(주말)',tip:'주간 주도 테마 복기와 다음 주 관심 종목 정리'}:PHASES[index],
+  progress:minute<540?0:minute>=930?1:(minute-540)/390};
+}
+
+// Portfolio check against the leader rules. Holdings come from portfolio-risk model rows.
+function portfolioRules(holdings,leaderCodes){
+ const rows=Array.isArray(holdings)?holdings:[];
+ const codes=leaderCodes instanceof Set?leaderCodes:new Set(leaderCodes||[]);
+ const over=rows.filter(r=>finite(r.weight)&&r.weight>RULES.maxWeight);
+ const domestic=rows.filter(r=>r.market==='domestic'&&r.code);
+ const known=codes.size>0;
+ const leadersHeld=known?domestic.filter(r=>codes.has(String(r.code))):[];
+ const nonLeaders=known?domestic.filter(r=>!codes.has(String(r.code))):[];
+ return {
+  count:rows.length,maxNames:RULES.maxNames,tooMany:rows.length>RULES.maxNames,
+  over:over.map(r=>({label:r.label,weight:r.weight})),maxWeight:RULES.maxWeight,
+  leaderKnown:known,leadersHeld:leadersHeld.map(r=>r.label),
+  nonLeaders:nonLeaders.map(r=>({label:r.label,weight:r.weight})).sort((a,b)=>(b.weight||0)-(a.weight||0))
+ };
+}
+
+// ---- rendering ----
+const CSS='.ldr{border:1px solid #344158;border-radius:9px;background:#131d30;padding:8px 10px;margin:6px 0;color:#e7eef9}.ldr h3{margin:0 0 4px;font-size:14px}.ldr-note{font-size:11px;color:#9fb1c9;margin:3px 0}'+
+'.ldr-grid{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:10px;align-items:start}@media(max-width:860px){.ldr-grid{grid-template-columns:1fr}}'+
+'.ldr-table{width:100%;border-collapse:collapse;font-size:12px;table-layout:fixed}.ldr-table th,.ldr-table td{padding:4px 5px;border-bottom:1px solid #2c3a52;text-align:left;vertical-align:top;overflow-wrap:anywhere}.ldr-table th{color:#9fb1c9;font-weight:600}'+
+'.ldr-table button{all:unset;cursor:pointer;color:#e7eef9;font-weight:700;border-bottom:1px dotted #72b5ff}.ldr-table button:focus-visible{outline:2px solid #72b5ff}.ldr-table small{display:block;color:#9fb1c9;font-size:11px}'+
+'.ldr-up{color:#ff8a8a}.ldr-down{color:#8ab8ff}.ldr-badges{display:flex;flex-wrap:wrap;gap:3px;margin-top:2px}.ldr-badge{font-size:10.5px;padding:1px 6px;border-radius:999px;background:#243149;color:#9fb1c9;white-space:nowrap}.ldr-badge.ok{background:#16462e;color:#9ff0c2}.ldr-badge.no{background:#2a2f3b;color:#7d8899;text-decoration:line-through}.ldr-badge.na{background:#2a2f3b;color:#9fb1c9}'+
+'.ldr-flow{display:grid;grid-template-columns:minmax(0,1fr) minmax(60px,1.2fr) auto;gap:4px 8px;align-items:center;font-size:12px}.ldr-flow span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ldr-flow i{display:block;height:10px;border-radius:5px;background:#e0a03c}.ldr-flow em{font-style:normal;color:#9fb1c9;white-space:nowrap;font-variant-numeric:tabular-nums}.ldr-flow .ldr-bar{background:#1b2740;border-radius:5px;overflow:hidden}'+
+'.ldr-plan{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:8px;margin-top:6px}.ldr-box{border:1px solid #2c3a52;border-radius:8px;padding:7px 9px;min-width:0}.ldr-box h4{margin:0 0 4px;font-size:13px}.ldr-steps{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;font-size:12px;font-variant-numeric:tabular-nums}.ldr-steps b{text-align:right}'+
+'.ldr-session{display:flex;align-items:stretch;gap:2px;margin:0;border-radius:8px;overflow:hidden;font-size:11px}.ldr-session span{flex:1 1 0;min-width:0;padding:4px 6px;background:#1b2740;color:#9fb1c9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center}.ldr-session span.now{background:#264365;color:#fff;font-weight:700;box-shadow:inset 0 -3px 0 #72b5ff}.ldr-session span.decide.now{background:#5a4214;box-shadow:inset 0 -3px 0 #ffcf6b}.ldr-session-tip{font-size:12px;margin:3px 0 0;color:#c9d6e8}.ldr-session-tip b{color:#fff;margin-right:6px}'+
+'.ldr-gap{margin-top:10px!important}.ldr-rank{margin:0;padding-left:20px;font-size:12px;display:grid;gap:3px}.ldr-rank li{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) auto;gap:8px;align-items:baseline}.ldr-rank button{all:unset;cursor:pointer;font-weight:700;border-bottom:1px dotted #72b5ff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ldr-rank span{color:#9fb1c9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ldr-rank em{font-style:normal;color:#c9d6e8;font-variant-numeric:tabular-nums;white-space:nowrap}.ldr-rules{margin:0;padding-left:18px;font-size:12px;color:#c9d6e8;display:grid;gap:2px}'+
+'@media(max-width:600px){.ldr-session span:not(.now){font-size:0;padding:4px 2px}}';
+
+const make=doc=>(t,c,x)=>{const e=doc.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+const pct=v=>finite(v)?(v>0?'+':'')+v.toFixed(2)+'%':'미확인';
+const eok=w=>finite(w)?(w>=1e12?(w/1e12).toFixed(1)+'조':Math.round(w/1e8).toLocaleString('ko-KR')+'억'):'단위 미확인';
+const money=(v,c)=>finite(v)?v.toLocaleString('ko-KR',{maximumFractionDigits:c==='KRW'?0:2})+(c==='KRW'?'원':' '+c):'미확인';
+function badge(el,f){const b=el('span','ldr-badge '+(f.ok===true?'ok':f.ok===false?'no':'na'),f.label+(f.ok===null?' ?':''));b.title=f.ok===true?'충족':f.ok===false?'미충족':'자료 부족으로 확인 불가';return b}
+function style(doc,host){if(!doc.getElementById?.('ldr-style')){const s=doc.createElement('style');s.id='ldr-style';s.textContent=CSS;(doc.head||host).append(s)}}
+
+function renderRadar(host,{themes,at=null,held=new Set(),onPick}={}){
+ const doc=host?.ownerDocument||root.document;if(!doc||!host)return null;
+ style(doc,host);const el=make(doc);
+ const list=leaders(themes),flows=flow(themes);
+ const wrap=el('section','ldr');wrap.dataset.module='leader-radar-v1';
+ const when=at?new Date(at).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hour12:false})+' KST':'수신 시각 미확인';
+ if(!list.length){wrap.append(el('h3',null,'주도주 레이더'),el('p','ldr-note','주도 테마 구성종목 수신 대기 · 홈 또는 산업·테마 조회 후 표시됩니다.'));host.replaceChildren(wrap);return wrap}
+ const grid=el('div','ldr-grid'),left=el('div'),right=el('div');
+ left.append(el('h3',null,'주도주 레이더 · 테마별 대장주와 2등주'));
+ const table=el('table','ldr-table'),head=el('tr');
+ for(const [h,w] of [['테마','27%'],['대장주 · 거래대금 1위','45%'],['2등주','28%']]){const th=el('th',null,h);th.style.width=w;head.append(th)}
+ table.append(head);
+ const pick=(r,theme)=>{const b=el('button',null,(held.has(r.code)?'◆ ':'')+r.name);b.type='button';b.title=r.name+' ('+r.code+') · '+theme+' · 눌러서 종목 분석과 매매 계획 보기';b.addEventListener('click',()=>onPick?.(r,theme));return b};
+ for(const t of list){
+  const tr=el('tr'),a=el('td'),b=el('td'),c=el('td');
+  a.append(el('b',null,t.theme),el('small',null,'테마 '+pct(t.themeRate)+(t.score!==null?' · 강도 '+t.score:'')));
+  const L=t.leader;b.append(pick(L,t.theme),el('small',L.rate>=0?'ldr-up':'ldr-down',pct(L.rate)+' · '+eok(L.won)));
+  const bs=el('div','ldr-badges');for(const f of L.checks)if(f.key!=='limit'||f.ok)bs.append(badge(el,f));
+  if(!L.alsoRateTop&&t.rateLeader)bs.append(el('span','ldr-badge na','상승률 1위 '+t.rateLeader.name));
+  b.append(bs);
+  if(t.second){c.append(pick(t.second,t.theme),el('small',t.second.rate>=0?'ldr-up':'ldr-down',pct(t.second.rate)+' · '+eok(t.second.won)))}else c.append(el('small',null,'없음'));
+  tr.append(a,b,c);table.append(tr);
+ }
+ left.append(table,el('p','ldr-note','대장주 = 테마 안 거래대금 1위. 2등주는 대장주를 따라가는 종목으로 원칙상 매매 대상에서 뺍니다. 신고가 여부는 종목을 누르면 일봉으로 확인합니다. ◆ 보유. 매수 신호가 아닙니다.'));
+ right.append(el('h3',null,'거래대금 쏠림 · 돈이 몰리는 테마'));
+ const g=el('div','ldr-flow'),peak=Math.max(...flows.map(x=>x.share||0),0.0001);
+ for(const x of flows){const bar=el('div','ldr-bar'),fill=el('i');fill.style.width=Math.max(3,(x.share||0)/peak*100).toFixed(1)+'%';bar.append(fill);
+  const name=el('span',null,x.rank+'. '+x.theme);name.title=x.theme+' · 상승률 순위 '+x.rateRank+'위';
+  g.append(name,bar,el('em',null,(x.share===null?'':(x.share*100).toFixed(0)+'%')+(x.won!==null?' · '+eok(x.won):'')+(x.rateRank!==x.rank?' · 상승률 '+x.rateRank+'위':'')))}
+ right.append(g,el('p','ldr-note','주도 테마 '+flows.length+'개 안의 거래대금 비중 순서입니다. 상승률 순위와 다르면 돈이 실제로 몰리는 쪽을 먼저 보세요. 네이버 · '+when+' · 실시간 아님.'));
+ const order=list.slice().sort((a,b)=>b.leader.passed-a.leader.passed||(b.leader.won??b.leader.val??0)-(a.leader.won??a.leader.val??0)).slice(0,5);
+ right.append(el('h3','ldr-gap','대장주 우선순위 · 원칙 충족 순'));
+ const ol=el('ol','ldr-rank');
+ for(const t of order){const li=el('li');li.append(pick(t.leader,t.theme),el('span',null,t.theme),el('em',null,t.leader.passed+'/'+t.leader.checks.length+' · '+pct(t.leader.rate)));ol.append(li)}
+ right.append(ol);
+ const rules=el('ul','ldr-rules');
+ for(const line of ['대장주만 매매 · 2등주·소외주는 제외','거래대금 1천억↑(강세장 2~3천억) 확인','장대양봉·20봉/60일 신고가 동반이면 우선','09:50~10:00 판단 · 갭 상승은 1시간 관찰','뉴스는 가격·거래대금 반응을 보고 판단'])rules.append(el('li',null,line));
+ right.append(el('h3','ldr-gap','오늘 점검할 원칙'),rules);
+ grid.append(left,right);wrap.append(grid);host.replaceChildren(wrap);return wrap;
+}
+
+function renderPlan(doc,p){
+ if(!doc||!p)return null;const el=make(doc);
+ const wrapStyle=()=>style(doc,wrap);
+ const wrap=el('section','ldr');wrap.dataset.module='leader-plan-v1';
+ const head=el('h3',null,'주도주 매매 계획 · '+(p.mode==='day'?'단타':'스윙')+' · 조건 '+p.passed+'/'+p.flags.length+' 충족');
+ const bs=el('div','ldr-badges');for(const f of p.flags)bs.append(badge(el,f));
+ wrapStyle();wrap.append(head,bs);
+ const grid=el('div','ldr-plan'),c=p.currency;
+ const box=(title,rows,notes)=>{const b=el('div','ldr-box');b.append(el('h4',null,title));const s=el('div','ldr-steps');for(const [k,v] of rows)s.append(el('span',null,k),el('b',null,v));b.append(s);for(const n of notes||[])b.append(el('p','ldr-note',n));grid.append(b)};
+ box('눌림 분할 · 최근 고점 '+money(p.recentHigh,c)+' 기준',[...p.pullback.steps.map((s,i)=>[(i+1)+'차 '+s.pct+'%',money(s.price,c)]),['손절 · 박스 하단',money(p.pullback.stop,c)+(finite(p.pullback.stopFromClose)?' ('+pct(p.pullback.stopFromClose)+')':'')],['매도 목표 · 전고점',money(p.pullback.target,c)]],['최근 '+RULES.boxBars+'봉 저점을 박스 하단으로 봅니다. 하단이 깨지면 분할 중이어도 정리합니다.',...(finite(p.pullback.stopFromClose)&&p.pullback.stopFromClose<-10?['손절폭이 10%를 넘습니다. 비중을 줄이거나 더 깊은 눌림을 기다리는 편이 원칙에 맞습니다.']:[])]);
+ box('스윙 분할 · 종가 '+money(p.close,c)+' 기준 · '+p.swing.trend,[...p.swing.steps.map((s,i)=>[(i+1)+'차 '+s.pct+'%',money(s.price,c)]),['절반 익절 (+3%)',money(p.swing.takeHalf,c)],['전량 정리',p.swing.candleOpen?'장대양봉 시가 '+money(p.swing.candleOpen,c)+' 이탈':'장대양봉 아님 · 박스 하단 기준']],['3차까지 모두 체결될 때의 평균가 기준 +3%입니다. 2~3일에서 1주일 보유를 전제로 합니다.']);
+ const day=p.mode==='day';
+ box(day?'단타 원칙':'비중·시간 원칙',[['최대 종목 수',p.sizing.maxNames+'종목'],['종목당 비중',Math.round(p.sizing.maxWeight*100)+'% 이하'],['종가베팅 조건',p.closingBet.ok?'충족':'미충족'],['52주 고점 대비',pct(p.from52)]],
+  day?['09:50~10:00에 판단하고 장 초반 급등은 추격하지 않습니다.','갭 상승 종목은 약 1시간 유지 여부를 봅니다.','단타 물량은 당일 종가 전에 정리합니다.']:['종가베팅: '+p.closingBet.needs+'.','대장주가 아니면(2등주·소외주) 원칙상 제외합니다.']);
+ wrap.append(grid,el('p','ldr-note','『빅 트레이더의 주도주 매매법』과 홍인기 원칙을 일봉에 적용한 규칙 계산값입니다. 호가 단위로 내림했습니다. 분봉·호가·수급은 확인하지 않았고 매수·매도 지시가 아닙니다.'));
+ return wrap;
+}
+
+function renderSession(host,now=Date.now()){
+ const doc=host?.ownerDocument||root.document;if(!doc||!host)return null;
+ style(doc,host);const el=make(doc),s=session(now);
+ const key=s.phase.key+'|'+s.weekend;if(host.dataset.ldrKey===key)return host;host.dataset.ldrKey=key;
+ const band=el('div','ldr-session');band.setAttribute('role','img');band.setAttribute('aria-label','한국장 시간대 · 현재 '+s.phase.label);
+ for(const [i,p] of PHASES.slice(1,7).entries()){const span=el('span',p.key+(s.index===i+1?' now':''),p.label);span.title=p.tip;band.append(span)}
+ const tip=el('p','ldr-session-tip');tip.append(el('b',null,'지금 · '+s.phase.label),doc.createTextNode(s.phase.tip));
+ host.replaceChildren(band,tip);return host;
+}
+
+function rulesBox(doc,holdings,leaderCodes){
+ if(!doc)return null;const el=make(doc),r=portfolioRules(holdings,leaderCodes);
+ const box=el('section','prk-box');box.dataset.module='leader-rules-v1';box.append(el('h3',null,'주도주 원칙 점검'));
+ const kv=el('div','prk-kv');
+ const item=(label,value,bad)=>{const d=el('div',null,label),b=el('b',null,value);if(bad)b.style.color='#ffb0ae';d.append(b);kv.append(d)};
+ item('보유 종목 수',r.count+' / 최대 '+r.maxNames,r.tooMany);
+ item(Math.round(r.maxWeight*100)+'% 초과 종목',r.over.length+'종목',r.over.length>0);
+ item('오늘 대장주 보유',r.leaderKnown?r.leadersHeld.length+'종목':'테마 미수신',false);
+ item('대장주 아닌 국내 종목',r.leaderKnown?r.nonLeaders.length+'종목':'확인 불가',r.leaderKnown&&r.nonLeaders.length>0);
+ box.append(kv);
+ if(r.over.length)box.append(el('p','prk-note','비중 초과: '+r.over.map(x=>x.label+' '+(x.weight*100).toFixed(0)+'%').join(', ')));
+ if(r.leaderKnown&&r.nonLeaders.length)box.append(el('p','prk-note','오늘 주도 테마 대장주가 아닌 종목: '+r.nonLeaders.slice(0,6).map(x=>x.label).join(', ')+(r.nonLeaders.length>6?' 외 '+(r.nonLeaders.length-6)+'종목':'')));
+ box.append(el('p','prk-note','스윙은 최대 '+r.maxNames+'종목, 종목당 원금 '+Math.round(r.maxWeight*100)+'% 이하가 원칙입니다. 대장주 판정은 오늘 주도 테마의 거래대금 1위 기준이며 장기 보유 종목에는 맞지 않을 수 있습니다.'));
+ return box;
+}
+
+const api=Object.freeze({RULES,PHASES,amountWon,leaders,flow,plan,session,portfolioRules,renderRadar,renderPlan,renderSession,rulesBox,tick,round});
+if(typeof module==='object'&&module.exports)module.exports=api;else root.MYInvestLeaderRadarV1=api;
+})(typeof globalThis!=='undefined'?globalThis:this);

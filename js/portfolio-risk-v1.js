@@ -36,7 +36,12 @@ function model(snap,options={}){
  const unknown=all.filter(r=>!r||r.verified!==true||r.partial===true||!finite(r.currentPrice)).length;
  const order={stop:0,below:1,target:2,above:3,unknown:4};
  const risk=weighted.slice().sort((a,b)=>order[a.state]-order[b.state]||(a.toStopPct??Infinity)-(b.toStopPct??Infinity)||b.weight-a.weight);
+ const BUCKETS=[['≤ −15%',-Infinity,-15],['−15 ~ −7%',-15,-7],['−7 ~ 0%',-7,0],['0 ~ +7%',0,7],['+7 ~ +15%',7,15],['≥ +15%',15,Infinity]];
+ const known=weighted.filter(r=>finite(r.pnlPct));
+ const distribution=BUCKETS.map(([label,lo,hi],i)=>{const rows=known.filter(r=>r.pnlPct>=lo&&(i===BUCKETS.length-1?true:r.pnlPct<hi));return {label,count:rows.length,weight:total>0?rows.reduce((a,r)=>a+r.valueKrw,0)/total:0,tone:i<2?'loss':i<3?'soft-loss':i<4?'soft-gain':'gain'}});
+ const knownValue=known.reduce((a,r)=>a+r.valueKrw,0);
  return {
+  distribution,unknownPosition:weighted.length-known.length,weightedPnl:knownValue>0?known.reduce((a,r)=>a+r.pnlPct*r.valueKrw,0)/knownValue:null,
   total:total>0?total:null,count:weighted.length,holdings:weighted,risk,
   concentration:{top1:share(1),top3:share(3),top5:share(5),effectiveN:hhi>0?1/hhi:null,
    over:weighted.filter(r=>r.weight>=DEFAULTS.concentration).map(r=>({label:r.label,weight:r.weight}))},
@@ -69,7 +74,7 @@ const signed=(v,d=1)=>finite(v)?(v>0?'+':'')+v.toFixed(d)+'%':'미확인';
 const STATE=Object.freeze({stop:'손절선 도달',below:'평단 아래',target:'목표 도달',above:'평단 위',unknown:'시세 미확인'});
 const CSS='.prk-strip{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 8px}.prk-chip{font-size:12px;padding:3px 9px;border-radius:999px;background:#1b2740;color:#c9d6e8;white-space:nowrap}.prk-chip b{margin-left:4px;color:#fff}'+
 '.prk-chip.bad{background:#4f1a1a;color:#ffb0ae}.prk-chip.warn{background:#4d3a12;color:#ffd98a}.prk-chip.good{background:#16462e;color:#9ff0c2}'+
-'.prk-grid{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:8px;margin-bottom:8px;align-items:start}.prk-side{display:flex;flex-direction:column;gap:8px;min-width:0}.prk-box{min-width:0;border:1px solid #40516a;border-radius:10px;padding:8px}.prk-box h3{margin:0 0 6px;font-size:14px}'+
+'.prk-grid{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:8px;margin-bottom:8px;align-items:start}.prk-side,.prk-left{display:flex;flex-direction:column;gap:8px;min-width:0}.prk-dist{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 8px;align-items:center;font-size:12px}.prk-dist i{display:block;height:10px;border-radius:5px}.prk-dist .loss{background:#e05a57}.prk-dist .soft-loss{background:#d9a24a}.prk-dist .soft-gain{background:#6fb7a0}.prk-dist .gain{background:#2fbf71}.prk-dist em{font-style:normal;color:#9fb1c9;white-space:nowrap}.prk-distbar{background:#1b2740;border-radius:5px;overflow:hidden}.prk-box{min-width:0;border:1px solid #40516a;border-radius:10px;padding:8px}.prk-box h3{margin:0 0 6px;font-size:14px}'+
 '.prk-map{position:relative;height:clamp(230px,30vw,420px);border-radius:6px;overflow:hidden;background:#172238}.prk-tile{position:absolute;box-sizing:border-box;border:1px solid #0b1220;padding:3px 5px;overflow:hidden;color:#fff;font-size:11px;line-height:1.25;text-decoration:none}'+
 '.prk-tile b{display:block;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.prk-tile span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:.9}.prk-tile:hover{outline:2px solid #fff;z-index:1}'+
 '.prk-kv{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;margin-bottom:6px}.prk-kv div{background:#172238;border-radius:6px;padding:4px 7px;font-size:11px;color:#bdcadc}.prk-kv b{display:block;font-size:15px;color:#fff}'+
@@ -101,6 +106,12 @@ function fitLabels(map){
  if(typeof root.ResizeObserver==='function'){ro=new root.ResizeObserver(run);ro.observe(map)}
 }
 
+// Today's theme leaders (trading value top per leading theme), from the shared theme rows.
+function leaderCodes(){
+ const api=root.MYInvestLeaderRadarV1,themes=typeof THM!=='undefined'&&Array.isArray(THM)?THM:[];
+ return new Set(api?api.leaders(themes).map(t=>t.leader.code):[]);
+}
+
 function render(target,snap,{format=v=>String(v)}={}){
  if(!target||typeof target.append!=='function')return null;
  const doc=target.ownerDocument||root.document;if(!doc)return null;
@@ -127,7 +138,12 @@ function render(target,snap,{format=v=>String(v)}={}){
   fitLabels(map);
   mapBox.append(map,el('p','prk-note','색: 초록 이익 · 빨강 손실 · ±20%에서 가장 진함 · 회색 손익 미확인. 칸을 누르면 통합보유종목으로 이동합니다.'));
  }
- grid.append(mapBox);
+ const left=el('div','prk-left');left.append(mapBox);
+ const distBox=el('section','prk-box');distBox.append(el('h3',null,'평단 대비 위치 분포 · 평가액 비중'));
+ if(!m.count)distBox.append(el('p','prk-note','표시할 종목 없음'));
+ else{const g=el('div','prk-dist');for(const b of m.distribution){const bar=el('div','prk-distbar'),fill=el('i',b.tone);fill.style.width=(b.weight*100).toFixed(1)+'%';bar.append(fill);g.append(el('span',null,b.label),bar,el('em',null,b.count+'종목 · '+pct(b.weight)))}distBox.append(g);
+  distBox.append(el('p','prk-note','평가액 가중 평단 대비 '+signed(m.weightedPnl)+(m.unknownPosition?' · 현재가·평단 미확인 '+m.unknownPosition+'종목 제외':'')+' · −7% 이하 구간이 크면 손절 기준 점검 대상이 많다는 뜻입니다.'))}
+ left.append(distBox);grid.append(left);
 
  const conc=el('section','prk-box');conc.append(el('h3',null,'집중도'));
  const kv=el('div','prk-kv'),c=m.concentration;
@@ -141,6 +157,7 @@ function render(target,snap,{format=v=>String(v)}={}){
  conc.append(el('p','prk-note',c.over.length?'25% 이상: '+c.over.map(r=>r.label+' '+pct(r.weight)).join(', '):'25% 이상 단일 종목 없음'));
  conc.append(el('p','prk-note','실질 분산 = 1 ÷ 비중 제곱합. 같은 비중으로 나눴다고 볼 때의 종목 수입니다. 확인된 원화 평가액만 분모로 씁니다.'));
  const side=el('div','prk-side');side.append(conc);grid.append(side);
+ const rules=root.MYInvestLeaderRadarV1?.rulesBox(doc,m.holdings,leaderCodes());if(rules)side.append(rules);
  wrap.append(grid);
 
  const riskBox=el('section','prk-box');riskBox.append(el('h3',null,'종목별 위험 · 평단 기준 손절 −'+m.stopPct+'% / 목표 +'+m.targetPct+'%'));

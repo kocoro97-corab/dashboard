@@ -39,3 +39,10 @@ test('treemap boxes tile the full area proportionally',()=>{
 test('colour scale: gain green, loss red, unknown grey',()=>{
  assert.match(color(20),/^rgb\(22,150,90\)$/);assert.match(color(-20),/^rgb\(190,45,55\)$/);assert.equal(color(null),'#3a4658');
 });
+
+test('position distribution buckets and value-weighted pnl',()=>{
+ const m=model({combined:[row('L',100,100,80),row('S',300,100,95),row('G',100,100,120),row('U',100,100,100,{currentPrice:null})]});
+ assert.deepEqual(m.distribution.map(b=>b.count),[1,0,1,0,0,1]);
+ assert.equal(m.unknownPosition,1);
+ assert.equal(m.weightedPnl.toFixed(3),((-20*100+-5*300+20*100)/500).toFixed(3));
+});
