@@ -1,0 +1,80 @@
+(function(root){
+'use strict';
+/* 주도주 기준 종목 저장(개발 중계 D1) 화면 쪽 연결.
+ * - leaders(): 전 종목 일봉으로 미리 계산된 20·60일 신고가·장대양봉·20일 평균 거래대금(krxLeaders, 10분 보관)
+ * - intraday(codes): 장중 5분 흐름(krxIntraday, 2분 보관). 서버 예약 수집이 쌓는다.
+ * - syncWatch(): 관심 종목(myinvest_sector_watch_v2의 국내 종목, 최대 50)을 장중 수집 대상으로 보낸다(바뀐 경우만).
+ * - saveThemes(top): 산업·테마 결과의 그날 요약을 30분에 한 번 저장(krxThemeSave).
+ * - pinTrades(rows): 원장에 저장한 국내 매매의 (매매일, 종목) 장중 기록을 1년 보관하도록 고정.
+ * 공개 종목 코드·시세만 보낸다. 계좌번호·수량·금액은 보내지 않는다. */
+const CODE=/^[0-9][0-9A-Z]{5}$/,WATCH_KEY='myinvest_sector_watch_v2',SYNC_KEY='myinvest_stock_store_watch_v1';
+const LEADER_TTL=10*60000,INTRADAY_TTL=2*60000,THEME_GAP=30*60000,KST=9*3600000;
+const kstDay=t=>new Date(t+KST).toISOString().slice(0,10);
+function create({post,now=()=>Date.now(),storage=()=>{try{return root.localStorage}catch{return null}}}={}){
+ const send=()=>post||(typeof extPost==='function'?extPost:root.extPost);
+ let leaderHit=null,leaderJob=null,themeAt=0;const intra=new Map();
+ async function call(action,body){const fn=send();if(typeof fn!=='function')throw Object.assign(Error('NO_TRANSPORT'),{code:'NO_TRANSPORT'});return fn(action,body)}
+ // 코드 → {new20,new60,big,value20,days,high20,high60}. 실패하면 빈 Map(화면은 배지 없이 동작).
+ async function leaders({force=false}={}){
+  if(!force&&leaderHit&&now()-leaderHit.at<LEADER_TTL)return leaderHit.value;
+  if(leaderJob)return leaderJob;
+  leaderJob=(async()=>{
+   let value={ok:false,map:new Map(),storedDays:0,day:null};
+   try{const d=await call('krxLeaders',{minValue:0,top:300});
+    const f=d?.fields,idx=n=>Array.isArray(f)?f.indexOf(n):-1;
+    if(d?.success===true&&Array.isArray(d.rows)&&idx('code')===0){
+     const map=new Map();for(const r of d.rows)if(Array.isArray(r)&&CODE.test(r[0]))map.set(r[0],{new20:r[idx('new20')]===true,new60:r[idx('new60')]===true,big:r[idx('big')]===true,
+      value20:Number.isFinite(r[idx('value20')])?r[idx('value20')]:null,days:Number.isSafeInteger(r[idx('days')])?r[idx('days')]:0,high20:r[idx('high20')]??null,high60:r[idx('high60')]??null});
+     value={ok:true,map,storedDays:Number.isSafeInteger(d.storedDays)?d.storedDays:0,day:typeof d.tradingDay==='string'?d.tradingDay:null};
+    }
+   }catch{}
+   leaderHit={at:now(),value};return value;
+  })().finally(()=>{leaderJob=null});
+  return leaderJob;
+ }
+ // 오늘(또는 가장 최근 수집일) 5분 흐름. {day, series:{code:[[t,price,rate,value,volume],...]}}
+ async function intraday(codes){
+  const list=[...new Set((codes||[]).filter(c=>CODE.test(c)))].slice(0,20);if(!list.length)return {ok:false,series:{}};
+  const key=list.slice().sort().join(','),hit=intra.get(key);if(hit&&now()-hit.at<INTRADAY_TTL)return hit.value;
+  let value={ok:false,series:{}};
+  try{const d=await call('krxIntraday',{codes:list});if(d?.success===true&&d.series&&typeof d.series==='object')value={ok:true,day:d.day,series:d.series}}catch{}
+  intra.set(key,{at:now(),value});if(intra.size>30)intra.delete(intra.keys().next().value);return value;
+ }
+ async function syncWatch(){
+  const s=storage();let list=[];
+  try{const a=JSON.parse(s?.getItem(WATCH_KEY)||'[]');if(Array.isArray(a))list=[...new Set(a.filter(x=>typeof x==='string'&&CODE.test(x)))].sort().slice(0,50)}catch{}
+  const sig=list.join(',');try{if(s?.getItem(SYNC_KEY)===sig)return {ok:true,skipped:true}}catch{}
+  try{const d=await call('krxWatch',{codes:list});if(d?.success===true){try{s?.setItem(SYNC_KEY,sig)}catch{}return {ok:true,count:list.length}}}catch{}
+  return {ok:false};
+ }
+ // 테마 요약: no·이름·등락률·거래대금 합계(네이버 원천 단위)·대장주(거래대금 1위).
+ async function saveThemes(top){
+  const t=now(),k=new Date(t+KST),w=k.getUTCDay();
+  if(w===0||w===6||t-themeAt<THEME_GAP||!Array.isArray(top)||!top.length)return {ok:false,skipped:true};
+  const themes=[];
+  for(const x of top.slice(0,300)){
+   const no=String(x?.no??'');if(!/^[0-9A-Za-z_-]{1,20}$/.test(no)||typeof x.name!=='string'||!x.name)continue;
+   const rows=Array.isArray(x.rows)?x.rows.filter(r=>CODE.test(r?.code||'')):[];if(!rows.length)continue;
+   const lead=rows.reduce((a,b)=>(b.val||0)>(a.val||0)?b:a,rows[0]);
+   themes.push({no,name:x.name.slice(0,60),rate:Number.isFinite(x.rate)?x.rate:null,value:Math.max(0,Math.round(Number(x.val)||0)),
+    leader:lead.code,leaderName:typeof lead.name==='string'?lead.name.slice(0,40):null,leaderValue:Number.isFinite(lead.val)?Math.max(0,Math.round(lead.val)):null,members:Math.min(500,rows.length)});
+  }
+  if(!themes.length)return {ok:false};
+  themeAt=t;
+  try{const d=await call('krxThemeSave',{day:kstDay(t),themes});return {ok:d?.success===true,saved:d?.saved}}catch{themeAt=0;return {ok:false}}
+ }
+ // 원장 저장 행 → 최근 20일 안의 국내 매매만 (날짜, 종목) 고정.
+ async function pinTrades(rows){
+  const cut=kstDay(now()-30*86400000),byDay=new Map();
+  for(const r of Array.isArray(rows)?rows:[]){const m=/^KR:([0-9][0-9A-Z]{5})$/.exec(r?.listingId||'');if(!m||!Number.isSafeInteger(r.at))continue;const d=kstDay(r.at);if(d<cut)continue;
+   const set=byDay.get(d)||new Set();set.add(m[1]);byDay.set(d,set)}
+  let pinned=0;
+  for(const [day,set] of byDay){const codes=[...set];for(let i=0;i<codes.length;i+=20){try{const d=await call('krxIntradayPin',{day,codes:codes.slice(i,i+20)});if(d?.success===true)pinned+=Math.min(20,codes.length-i)}catch{}}}
+  return {ok:true,pinned};
+ }
+ return Object.freeze({leaders,intraday,syncWatch,saveThemes,pinTrades});
+}
+const api={create};
+if(typeof module==='object'&&module.exports)module.exports=api;
+else root.MYInvestStockStoreV1=Object.freeze({...api,shared:create()});
+})(globalThis);

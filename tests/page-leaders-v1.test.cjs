@@ -32,3 +32,12 @@ test('마지막 설정 저장·복원, 잘못된 값은 기본값',()=>{
  assert.deepEqual(L.loadPrefs(s),{market:'KR',metric:'turnover',filter:'up',layout:'cards',basis:'theme'});
  m.set(L.PREF_KEY,'{bad');assert.deepEqual(L.loadPrefs(s),L.DEFAULTS);
 });
+test('전 종목 일봉 지표가 있으면 20·60일 신고가 조건으로 거른다',()=>{
+ const L=require('../js/page-leaders-v1.js');
+ const rows=[{code:'000001',name:'가',venue:'KOSPI',close:1,rate:3,value:5e11},{code:'000002',name:'나',venue:'KOSPI',close:1,rate:5,value:4e11},{code:'000003',name:'다',venue:'KOSDAQ',close:1,rate:1,value:3e11}];
+ const stats=new Map([['000001',{new20:true,new60:false}],['000002',{new20:true,new60:true}]]);
+ assert.deepEqual(L.rankKrx(rows,[],{filter:'new20'},undefined,stats).rows.map(x=>x.code),['000001','000002']);
+ assert.deepEqual(L.rankKrx(rows,[],{filter:'new60'},undefined,stats).rows.map(x=>x.code),['000002']);
+ assert.equal(L.rankKrx(rows,[],{filter:'new20'}).rows.length,0,'지표 없으면 빈 목록');
+ assert.equal(L.rankKrx(rows,[],{}).rows.length,3);
+});

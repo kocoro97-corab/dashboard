@@ -46,6 +46,8 @@ async function save(rows,progress){
    if(typeof progress==='function')progress(Math.min(rows.length,i+CHUNK),rows.length);
   }
  }finally{notify()}
+ // 저장한 국내 매매의 그날 장중 흐름을 1년 보관하도록 고정(공개 종목 코드·날짜만 보냄, 실패해도 저장 결과와 무관).
+ try{root.MYInvestStockStoreV1?.shared?.pinTrades?.(rows)?.catch?.(()=>{})}catch{}
  return result;
 }
 async function undo(importId){

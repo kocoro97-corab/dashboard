@@ -7,7 +7,7 @@
  * rankings, when a host publishes them, stay in the existing movers panel. */
 const PREF_KEY='myinvest_leaders_top20_v1';
 const METRICS=Object.freeze({turnover:'거래대금',rate:'등락률',combined:'종합(등락률·거래대금)'});
-const FILTERS=Object.freeze({all:'전체',up:'상승 종목',leader:'테마 대장주만',big:'거래대금 1천억↑'});
+const FILTERS=Object.freeze({all:'전체',up:'상승 종목',leader:'테마 대장주만',big:'거래대금 1천억↑',new20:'20일 신고가',new60:'60일 신고가'});
 const LAYOUTS=Object.freeze({cards:'카드형',table:'압축 표형'});
 const BASES=Object.freeze({theme:'상위 테마 구성종목(당일)',krx:'KRX 전 종목(전 영업일)'});
 const DEFAULTS=Object.freeze({market:'KR',metric:'turnover',filter:'all',layout:'cards',basis:'theme'});
@@ -21,9 +21,9 @@ function loadPrefs(storage){
 function savePrefs(storage,prefs){try{storage?.setItem(PREF_KEY,JSON.stringify(prefs))}catch{}}
 
 // Flatten theme constituents, one entry per stock code with all its themes.
-function rank(themes,{metric='turnover',filter='all'}={},radar=root.MYInvestLeaderRadarV1){
+function rank(themes,{metric='turnover',filter='all'}={},radar=root.MYInvestLeaderRadarV1,stats){
  const byCode=flatten(themes,radar);
- return {total:byCode.size,rows:order([...byCode.values()],{metric,filter},radar)};
+ return {total:byCode.size,rows:order([...byCode.values()],{metric,filter},radar,stats)};
 }
 function flatten(themes,radar){
  const won=r=>radar?.amountWon?.(r)??null,byCode=new Map();
@@ -39,13 +39,17 @@ function flatten(themes,radar){
  return byCode;
 }
 // KRX 전 종목 일별 행 → 같은 순위 규칙. 테마 자료가 있으면 대장주·테마 이름을 붙인다.
-function rankKrx(rows,themes,{metric='turnover',filter='all'}={},radar=root.MYInvestLeaderRadarV1){
+function rankKrx(rows,themes,{metric='turnover',filter='all'}={},radar=root.MYInvestLeaderRadarV1,stats){
  const info=flatten(themes,radar);
  const list=(Array.isArray(rows)?rows:[]).filter(r=>r&&typeof r.code==='string'&&finite(r.rate)).map(r=>{const t=info.get(r.code);
   return {code:r.code,name:r.name,rate:r.rate,price:finite(r.close)?r.close:null,val:null,won:finite(r.value)?r.value:null,themes:t?t.themes:[r.venue==='KOSDAQ'?'코스닥':'코스피'],leaderOf:t?t.leaderOf:[],venue:r.venue}});
- return {total:list.length,rows:order(list,{metric,filter},radar)};
+ return {total:list.length,rows:order(list,{metric,filter},radar,stats)};
 }
-function order(list,{metric='turnover',filter='all'}={},radar=root.MYInvestLeaderRadarV1){
+// stats: 코드 → 전 종목 일봉 지표(20·60일 신고가 등, 전 영업일 기준). 없으면 신고가 조건은 빈 목록.
+function order(list,{metric='turnover',filter='all'}={},radar=root.MYInvestLeaderRadarV1,stats){
+ if(stats instanceof Map)for(const x of list){const s=stats.get(x.code);x.new20=!!s?.new20;x.new60=!!s?.new60;x.value20=s?.value20??null}
+ if(filter==='new20')list=list.filter(x=>x.new20||x.new60);
+ if(filter==='new60')list=list.filter(x=>x.new60);
  if(filter==='up')list=list.filter(x=>x.rate>0);
  if(filter==='leader')list=list.filter(x=>x.leaderOf.length);
  if(filter==='big')list=list.filter(x=>x.won!==null&&x.won>=(radar?.RULES?.turnover??1e11));
@@ -67,11 +71,12 @@ const CSS='.ldt{display:grid;gap:8px;min-width:0}.ldt-controls{display:flex;flex
 '.ldt-line{display:flex;justify-content:space-between;gap:6px;font-variant-numeric:tabular-nums;font-size:13px}.ldt-up{color:#ff6b6b}.ldt-down{color:#5ea8ff}.ldt-themes{font-size:11px;color:#b6c5d9;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'+
 '.ldt-badges{display:flex;flex-wrap:wrap;gap:3px}.ldt-badges span{font-size:10px;border:1px solid #2e6b4b;background:#142a20;border-radius:5px;padding:0 4px}.ldt-badges span.lead{border-color:#b88935;background:#2a2213}'+
 '.ldt-table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:12px;font-variant-numeric:tabular-nums}.ldt-table :is(th,td){border-bottom:1px solid #2c3a52;padding:4px;text-align:right;overflow-wrap:anywhere}.ldt-table :is(th,td):nth-child(2){text-align:left;width:40%}.ldt-table :is(th,td):first-child{width:9%;text-align:center}.ldt-table button{all:unset;cursor:pointer;font-weight:600}'+
+'.ldt-spark{height:22px;min-width:0}.ldt-spark svg{display:block;width:100%;height:22px}'+
 '.ldt-links{display:flex;flex-wrap:wrap;gap:8px;font-size:12px}#appContainer .ldt-card button.ldt-plan{min-height:28px;padding:2px 10px;justify-self:start;font-size:12px}';
 
 function create(){
  const {node,button}=DashboardPages;
- let view=null,ctxRef=null,off=null,prefs=loadPrefs(root.localStorage),stored=null,asked=false,key=null,moversPanel=null,krx={state:'idle',value:null,sort:null};
+ let view=null,ctxRef=null,off=null,prefs=loadPrefs(root.localStorage),stored=null,asked=false,key=null,moversPanel=null,krx={state:'idle',value:null,sort:null},stats={state:'idle',value:null},intra={key:null,value:null};
  const status=node('p',null,'ldt-status'),output=node('div'),links=node('div',null,'ldt-links');status.setAttribute('role','status');
  function themes(){
   const live=typeof THM!=='undefined'&&Array.isArray(THM)&&THM.length?THM:null;
@@ -88,6 +93,7 @@ function create(){
   const b=node('div',null,'ldt-badges'),turn=root.MYInvestLeaderRadarV1?.RULES?.turnover??1e11;
   if(x.leaderOf.length){const s=node('span','대장주 · '+x.leaderOf[0]);s.className='lead';b.append(s)}
   if(x.won!==null&&x.won>=turn)b.append(node('span','거래대금 1천억↑'));
+  if(x.new60)b.append(node('span','60일 신고가'));else if(x.new20)b.append(node('span','20일 신고가'));
   if(x.rate>=10)b.append(node('span','장대양봉 +10%↑'));
   if(x.rate>=29)b.append(node('span','상한가권'));
   return b;
@@ -99,7 +105,9 @@ function create(){
  }
  function draw(force){
   if(!view)return;
-  const t=themes(),next=JSON.stringify([prefs,t.at,t.rows.length,krx.state,krx.value?.receivedAt??null]);if(!force&&next===key)return;key=next;external();
+  const t=themes(),next=JSON.stringify([prefs,t.at,t.rows.length,krx.state,krx.value?.receivedAt??null,stats.state]);if(!force&&next===key)return;key=next;external();
+  if(prefs.market==='KR'&&stats.state==='idle')loadStats();
+  const sm=stats.value?.ok?stats.value.map:null;
   output.replaceChildren();
   if(prefs.market==='US'){status.textContent='미국 기본 목록은 아직 없습니다. 승인된 미국 시장 순위가 연결되면 아래 전체 시장 순위에 표시됩니다. 외부 랭킹 링크를 이용하세요.';return}
   let r;
@@ -109,15 +117,16 @@ function create(){
    if(krx.state==='loading'){status.textContent='KRX 전 종목 일별 시세 불러오는 중…';return}
    if(!krx.value?.ok){status.textContent=(krx.value?.message||'KRX 일별 시세 조회 실패')+' · 목록 기준을 \'상위 테마 구성종목\'으로 바꾸면 당일 목록을 볼 수 있습니다.';output.append(retryKrx());return}
    const v=krx.value,total=(v.counts.KOSPI||0)+(v.counts.KOSDAQ||0);
-   r=rankKrx(v.rows,t.rows,prefs);
+   r=rankKrx(v.rows,t.rows,prefs,undefined,sm);
    status.textContent=METRICS[prefs.metric]+' 순 · '+FILTERS[prefs.filter]+' · KRX 전 종목 '+total.toLocaleString('ko-KR')+'개(코스피 '+(v.counts.KOSPI||0)+' · 코스닥 '+(v.counts.KOSDAQ||0)+') 기준 · 기준일 '+v.tradingDay+' 확정치'+(prefs.metric==='combined'?' · 종합은 거래대금 상위 300 안에서 계산':'')+(t.rows.length?'':' · 테마 정보 수신 전');
   }else{
   if(!t.rows.length){status.textContent=ctxRef?.authenticated?.()===false?'로그인 후 국내 상위 테마 구성종목으로 기본 TOP20을 만듭니다.':'국내 상위 테마 구성종목 수신 대기 중…';return}
-  r=rank(t.rows,prefs);
+  r=rank(t.rows,prefs,undefined,sm);
   const at=t.at?new Date(t.at).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit'}):'시각 미확인';
   status.textContent=METRICS[prefs.metric]+' 순 · '+FILTERS[prefs.filter]+' · 네이버 상위 테마 '+t.rows.length+'개의 구성종목 '+r.total+'개 중 · 수신 '+at+' KST'+(t.live?'':' · 저장본')+' · 전체 시장 순위 아님';
   }
-  if(!r.rows.length){output.append(node('p','선택 조건에 맞는 종목이 없습니다.','ldt-status'));return}
+  status.textContent+=statsNote();
+  if(!r.rows.length){output.append(node('p',(prefs.filter==='new20'||prefs.filter==='new60')&&!sm?'신고가 판정 자료(전 종목 일봉)를 아직 받지 못했습니다.':'선택 조건에 맞는 종목이 없습니다.','ldt-status'));return}
   if(prefs.layout==='table'){
    const table=node('table',null,'ldt-table'),head=node('tr');for(const h of ['#','종목','등락률','거래대금'])head.append(node('th',h));table.append(head);
    r.rows.forEach((x,i)=>{const tr=node('tr'),name=node('td'),b=node('button',x.name);b.type='button';b.addEventListener('click',()=>select(x,false));name.append(b,node('div',x.leaderOf.length?'대장주 · '+x.leaderOf[0]:x.themes[0]||'','ldt-themes'));
@@ -128,9 +137,38 @@ function create(){
    r.rows.forEach((x,i)=>{const li=node('li',null,'ldt-card'),b=node('button',(i+1)+'. '+x.name+' ('+x.code+')','ldt-name');b.type='button';b.setAttribute('aria-label','AI 종목분석 · '+x.name);b.addEventListener('click',()=>select(x,false));
     const line=node('div',null,'ldt-line');line.append(node('span',fmtPct(x.rate),x.rate>0?'ldt-up':x.rate<0?'ldt-down':null),node('span',fmtWon(x)));
     const plan=button('투자전략',()=>select(x,true));plan.className='ldt-plan';
-    li.append(b,line,badges(x),node('div',x.themes.join(' · '),'ldt-themes'),plan);ol.append(li)});
-   output.append(ol);
+    const spark=node('div',null,'ldt-spark');spark.dataset.code=x.code;
+    li.append(b,line,badges(x),spark,node('div',x.themes.join(' · '),'ldt-themes'),plan);ol.append(li)});
+   output.append(ol);loadIntraday(r.rows.map(x=>x.code),ol);
   }
+ }
+ // 전 종목 일봉 지표(신고가 등). 실패해도 배지·조건만 빠진다.
+ function loadStats(){
+  const svc=root.MYInvestStockStoreV1?.shared;if(!svc){stats={state:'fail',value:null};return}
+  stats={state:'loading',value:null};
+  svc.leaders().then(v=>{stats={state:v?.ok?'ok':'fail',value:v};if(view)draw(true)},()=>{stats={state:'fail',value:null}});
+  try{svc.syncWatch?.()?.catch?.(()=>{})}catch{}
+ }
+ function statsNote(){
+  const v=stats.value;if(prefs.market!=='KR')return '';
+  if(stats.state==='loading')return ' · 신고가 판정 자료 확인 중';
+  if(!v?.ok)return '';
+  return ' · 신고가 판정: KRX 일봉 '+v.storedDays+'일 보관'+(v.day?'(기준 '+v.day+')':'')+(v.storedDays<60?' · 60일 미만이라 60일 신고가는 아직 판정 안 함':'');
+ }
+ // 오늘 장중 5분 흐름(서버 예약 수집)을 카드에 작은 선으로 표시. 기록이 없으면 아무것도 그리지 않는다.
+ function loadIntraday(codes,list){
+  const svc=root.MYInvestStockStoreV1?.shared;if(!svc||!codes.length)return;
+  const k=codes.join(',');intra.key=k;
+  svc.intraday(codes).then(v=>{if(!view||intra.key!==k||!v?.ok)return;
+   for(const box of list.querySelectorAll('.ldt-spark')){const pts=v.series?.[box.dataset.code];if(Array.isArray(pts)&&pts.length>=2)box.replaceChildren(sparkline(pts,v.day))}}).catch(()=>{});
+ }
+ function sparkline(pts,day){
+  const ns='http://www.w3.org/2000/svg',w=120,h=22,p=pts.map(x=>x[1]).filter(Number.isFinite),lo=Math.min(...p),hi=Math.max(...p),span=hi-lo||1;
+  const svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 '+w+' '+h);svg.setAttribute('preserveAspectRatio','none');svg.setAttribute('role','img');
+  svg.setAttribute('aria-label',(day||'')+' 장중 5분 흐름 '+pts[0][0].replace(/(\d\d)(\d\d)/,'$1:$2')+'~'+pts.at(-1)[0].replace(/(\d\d)(\d\d)/,'$1:$2'));
+  const line=document.createElementNS(ns,'polyline');line.setAttribute('fill','none');line.setAttribute('stroke-width','1.5');line.setAttribute('vector-effect','non-scaling-stroke');
+  line.setAttribute('stroke',p.at(-1)>=p[0]?'#ff6b6b':'#5ea8ff');line.setAttribute('points',p.map((v,i)=>(i/(p.length-1)*w).toFixed(1)+','+(h-1-(v-lo)/span*(h-2)).toFixed(1)).join(' '));
+  svg.append(line);return svg;
  }
  function loadKrx(force){
   const svc=root.MYInvestKrxStockDailyV1?.shared,sort=prefs.metric==='rate'?'rate':'value';

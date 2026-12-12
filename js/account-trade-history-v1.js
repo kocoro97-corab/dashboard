@@ -48,13 +48,15 @@ function create({host,context,source=root.MYInvestTradeHistorySourceV1,now=Date.
    if(closed||ticket!==serial||current()!==k){check();return;}
    if(v?.status!=='ready'){clear(v?.reason==='REVISION_CHANGED'?'거래내역이 변경되었습니다. 첫 페이지부터 다시 조회하세요.':'검증된 거래내역을 읽을 수 없습니다.');return;}
    if(v.schemaVersion!==1||!/^[a-f0-9]{64}$/.test(v.revision)||!Number.isSafeInteger(v.total)||v.total<at||!Array.isArray(v.rows)||v.rows.length!==Math.min(25,v.total-at)||!Number.isSafeInteger(v.asOf)||v.asOf>now()||!Number.isSafeInteger(v.expiresAt)||v.expiresAt<=now()||v.expiresAt>v.asOf+30000||at&&v.revision!==revision||v.nextOffset!==(at+v.rows.length<v.total?at+v.rows.length:null))throw Error('PAGE');
-   const table=node('table'),head=node('tr');
-   for(const t of ['증권사','체결번호','거래시각(KST)','종목','매매','수량','단가','거래금액','수수료','세금','통화'])head.append(node('th',t));table.append(head);
+   // 머리글은 thead에 둔다: 화면이 좁아 표를 카드로 바꿀 때 머리글 줄이 카드 하나로 보이지 않게.
+   const table=node('table'),thead=node('thead'),tbody=node('tbody'),head=node('tr'),cols=['증권사','체결번호','거래시각(KST)','종목','매매','수량','단가','거래금액','수수료','세금','통화'];
+   for(const t of cols)head.append(node('th',t));thead.append(head);table.append(thead,tbody);
    for(const r of v.rows){
     if(!/^[A-Za-z0-9._:-]{1,128}$/.test(r.id)||!/^[A-Za-z0-9._:-]{1,128}$/.test(r.listingId)||!['BUY','SELL'].includes(r.side)||!['KRW','USD'].includes(r.currency)||!Number.isSafeInteger(r.quantity)||r.quantity<1||!Number.isSafeInteger(r.at)||r.at<0||r.at>v.asOf||r.priceMinor!==null)throw Error('ROW');
-    const tr=node('tr');for(const t of [/^nh(us)?:/.test(r.id)?'NH':/^toss:/.test(r.id)?'토스':'파일',r.id,new Date(r.at).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'}),r.listingId,r.side==='BUY'?'매수':'매도',String(r.quantity),'미확인',amount(r.grossMinor,r.currency),amount(r.feeMinor,r.currency),amount(r.taxMinor,r.currency),r.currency])tr.append(node('td',t));table.append(tr);
+    const tr=node('tr');for(const t of [/^nh(us)?:/.test(r.id)?'NH':/^toss:/.test(r.id)?'토스':'파일',r.id,new Date(r.at).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'}),r.listingId,r.side==='BUY'?'매수':'매도',String(r.quantity),'미확인',amount(r.grossMinor,r.currency),amount(r.feeMinor,r.currency),amount(r.taxMinor,r.currency),r.currency])tr.append(node('td',t));tbody.append(tr);
    }
-   body.replaceChildren(table);revision=v.revision;offset=at;next=v.nextOffset;expires=v.expiresAt;more.disabled=next===null;
+   // 해당 기간에 저장된 체결이 없으면 빈 표 대신 안내만.
+   if(v.total===0)body.replaceChildren(node('p','이 기간에 원장에 저장된 체결이 없습니다. 위 "증권사 체결내역 가져오기"에서 증권사로 조회해 저장하거나 공식 거래내역 파일을 올리면 여기에 보입니다.'));else body.replaceChildren(table);revision=v.revision;offset=at;next=v.nextOffset;expires=v.expiresAt;more.disabled=next===null;
    status.textContent=v.total===0?'검증된 조회 범위에 체결내역이 없습니다.':'현재 계좌 · 전체 '+v.total+'건 중 '+(offset+1)+'~'+(offset+v.rows.length)+'건 · 정정 반영 원장 기준';
    timer=setTimeout(()=>{if(!closed)clear('표시 유효기간이 지났습니다. 다시 조회하세요.');},Math.max(0,expires-now()));
   }catch{if(!closed&&ticket===serial)clear('거래내역 형식 또는 연결 확인에 실패했습니다.');}

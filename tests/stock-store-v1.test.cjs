@@ -1,0 +1,27 @@
+// 종목 저장 화면 연결: 합성 응답만.
+const test=require('node:test');const assert=require('node:assert/strict');
+const {create}=require('../js/stock-store-v1.js');
+function mem(){const m=new Map();return {getItem:k=>m.has(k)?m.get(k):null,setItem:(k,v)=>m.set(k,String(v))}}
+test('신고가 지표는 10분 보관, 형식이 맞는 행만',async()=>{
+ const calls=[];let t=0;const s=create({now:()=>t,post:async(a,b)=>{calls.push([a,b]);return {success:true,tradingDay:'2026-12-11',storedDays:61,fields:['code','name','venue','close','rate','value','high20','high60','value20','days','new20','new60','big'],rows:[['005930','예시','KOSPI',1,1,1,1,1,2e11,61,true,false,false],['bad']]}}});
+ const v=await s.leaders();assert.equal(v.ok,true);assert.equal(v.map.size,1);assert.deepEqual([v.map.get('005930').new20,v.map.get('005930').value20],[true,2e11]);
+ await s.leaders();t=11*60000;await s.leaders();assert.equal(calls.length,2);assert.deepEqual(calls[0],['krxLeaders',{minValue:0,top:300}]);
+});
+test('관심 종목은 국내 종목만, 바뀐 경우에만 보냄',async()=>{
+ const st=mem();st.setItem('myinvest_sector_watch_v2',JSON.stringify(['005930','AAPL','000660','005930']));const calls=[];
+ const s=create({storage:()=>st,post:async(a,b)=>{calls.push([a,b]);return {success:true,codes:b.codes}}});
+ await s.syncWatch();await s.syncWatch();assert.equal(calls.length,1);assert.deepEqual(calls[0][1].codes,['000660','005930']);
+});
+test('테마 요약: 평일 30분에 한 번, 대장주는 거래대금 1위',async()=>{
+ let t=Date.parse('2026-12-14T10:00:00+09:00');const calls=[];const s=create({now:()=>t,post:async(a,b)=>{calls.push([a,b]);return {success:true,saved:b.themes.length}}});
+ const top=[{no:'77',name:'예시테마',rate:3.2,val:5000,rows:[{code:'005930',name:'가',val:1000},{code:'000660',name:'나',val:4000}]},{no:'x y',name:'잘못',rows:[]}];
+ assert.equal((await s.saveThemes(top)).saved,1);const th=calls[0][1];assert.equal(th.day,'2026-12-14');assert.deepEqual([th.themes[0].leader,th.themes[0].value,th.themes[0].members],['000660',5000,2]);
+ t+=10*60000;assert.equal((await s.saveThemes(top)).skipped,true);
+ t=Date.parse('2026-12-13T10:00:00+09:00')+86400000*7;// 일요일
+ assert.equal((await s.saveThemes(top)).skipped,true);
+});
+test('매매일 고정: 최근 국내 매매만, 날짜별 묶음',async()=>{
+ const now=Date.parse('2026-12-14T12:00:00+09:00'),calls=[];const s=create({now:()=>now,post:async(a,b)=>{calls.push(b);return {success:true}}});
+ const r=await s.pinTrades([{listingId:'KR:005930',at:now-3600000},{listingId:'US:AAPL',at:now},{listingId:'KR:000660',at:now-40*86400000},{listingId:'KR:000660',at:Date.parse('2026-12-11T10:00:00+09:00')}]);
+ assert.equal(r.pinned,2);assert.deepEqual(calls.map(c=>[c.day,c.codes]),[['2026-12-14',['005930']],['2026-12-11',['000660']]]);
+});
