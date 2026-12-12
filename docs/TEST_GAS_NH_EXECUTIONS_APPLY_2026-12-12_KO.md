@@ -29,3 +29,9 @@
 - 라이브 Nhplug `6efeda45…`가 4fa4864~1과 정확히 같아, 바뀐 곳은 `nhExternalChange_` 추가와 `prices[code]=Object.assign(...)` 한 줄 두 곳뿐입니다.
 - 반영 후 Nhplug sha256 `9b0a4f77ce8a389802694bf149d9954e13cd1e937c4520527e507e468e0a0cdf`, 나머지 파일 그대로.
 - 배포 v21 → **v22**, 웹앱 설정 그대로. 롤백: 배포를 v21로.
+
+## 추가 반영: 화면 배치 서버 저장 (12/13 08:38 KST)
+- 승인: 사용자 결정 카드 "화면 게시 + 서버 저장 배포"(메뉴별 화면 재설계 스레드, 12/13 08:19 KST).
+- 도구 `tools/apply_user_layout_test_gas.py`, 기준 `e94c5ec`의 `gas/UserLayout.gs`(6ef23b42…, 추가).
+- 라이브 Security(55628755…)에 tradeLedger 분기 바로 앞 userLayout 분기 한 줄만 삽입 → e0d301ce….
+- 배포 v22 → **v23**, 웹앱 설정·다른 파일 그대로. 롤백: 배포를 v22로.
