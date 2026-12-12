@@ -109,6 +109,7 @@
     const entries=[['확인된 보유종목 평가액',snap.knownSubtotal,'원'],['조회자료 매입금액',summary.costKrw,'원'],['평가손익',summary.profitKrw,'원'],['평가수익률',summary.returnPct,'%']];
     for(const [label,value,unit] of entries){const card=node('div',null,'pv-kpi');card.append(node('small',label),node('strong',Number.isFinite(value)?format(value)+unit:'미확인'));kpis.append(card)}section.append(kpis);
     const warning=node('p',(snap.complete?'조회된 계좌 범위 기준':'부분 합계 · 미조회 계좌 또는 시세 누락')+(snap.draft?' · 임시 검토자료 포함':'')+' · 현금·예수금 제외 · 실현손익·과거 추이 미연결','pv-muted pv-warning');section.append(warning);
+    try{window.MYInvestPortfolioRiskV1?.render(section,snap,{format})}catch{}
     const panels=node('div',null,'pv-panels');
     const colors=['#69a7e9','#67c6a4','#e7bd70','#bb9de6','#e58b8b','#84c8d8','#a9bc7b'];
     function rowsFor(list){return(Array.isArray(list)?list:[]).filter(x=>x&&Number.isFinite(x.valueKrw)&&x.valueKrw>0)}

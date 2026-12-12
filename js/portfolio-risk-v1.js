@@ -1,0 +1,165 @@
+/* Portfolio risk view for the accounts overview: risk strip, holdings map
+ * (area = KRW value, colour = return), concentration and per-holding distance
+ * to the average-price stop/target levels.
+ * Input is the authenticated in-memory account snapshot only. Nothing is stored,
+ * sent or shared; no orders. Levels are rule-based references, not instructions. */
+(function(root){
+'use strict';
+const finite=v=>typeof v==='number'&&Number.isFinite(v);
+const DEFAULTS=Object.freeze({stopPct:7,targetPct:15,concentration:0.25,mapLimit:20});
+
+function holdings(snap){
+ return (Array.isArray(snap?.combined)?snap.combined:[]).filter(r=>r&&finite(r.valueKrw)&&r.valueKrw>0)
+  .map(r=>({label:String(r.name||r.code||'미확인').slice(0,40),code:r.code?String(r.code):null,market:r.market==='overseas'?'overseas':r.market==='domestic'?'domestic':null,
+   currency:typeof r.currency==='string'?r.currency:null,valueKrw:r.valueKrw,profitKrw:finite(r.profitKrw)?r.profitKrw:null,returnPct:finite(r.returnPct)?r.returnPct:null,
+   avgPrice:finite(r.avgPrice)&&r.avgPrice>0?r.avgPrice:null,currentPrice:finite(r.currentPrice)&&r.currentPrice>0?r.currentPrice:null,
+   verified:r.verified===true,partial:r.partial===true,draft:r.draft===true}))
+  .sort((a,b)=>b.valueKrw-a.valueKrw||a.label.localeCompare(b.label,'ko'));
+}
+
+function position(h,stopPct=DEFAULTS.stopPct,targetPct=DEFAULTS.targetPct){
+ if(h.avgPrice===null||h.currentPrice===null)return {state:'unknown',pnlPct:null,toStopPct:null,toTargetPct:null};
+ const stop=h.avgPrice*(1-stopPct/100),target=h.avgPrice*(1+targetPct/100),cur=h.currentPrice;
+ const pnlPct=(cur/h.avgPrice-1)*100,toStopPct=(cur/stop-1)*100,toTargetPct=(target/cur-1)*100;
+ const state=cur<=stop?'stop':cur>=target?'target':cur<h.avgPrice?'below':'above';
+ return {state,pnlPct,toStopPct,toTargetPct};
+}
+
+function model(snap,options={}){
+ const stopPct=finite(options.stopPct)?options.stopPct:DEFAULTS.stopPct,targetPct=finite(options.targetPct)?options.targetPct:DEFAULTS.targetPct;
+ const rows=holdings(snap),total=rows.reduce((a,r)=>a+r.valueKrw,0);
+ const weighted=rows.map(r=>({...r,weight:total>0?r.valueKrw/total:0,...position(r,stopPct,targetPct)}));
+ const share=n=>total>0?weighted.slice(0,n).reduce((a,r)=>a+r.weight,0):null;
+ const hhi=weighted.reduce((a,r)=>a+r.weight*r.weight,0);
+ const market={domestic:0,overseas:0,unknown:0};for(const r of weighted)market[r.market||'unknown']+=r.valueKrw;
+ const all=Array.isArray(snap?.combined)?snap.combined:[];
+ const unknown=all.filter(r=>!r||r.verified!==true||r.partial===true||!finite(r.currentPrice)).length;
+ const order={stop:0,below:1,target:2,above:3,unknown:4};
+ const risk=weighted.slice().sort((a,b)=>order[a.state]-order[b.state]||(a.toStopPct??Infinity)-(b.toStopPct??Infinity)||b.weight-a.weight);
+ return {
+  total:total>0?total:null,count:weighted.length,holdings:weighted,risk,
+  concentration:{top1:share(1),top3:share(3),top5:share(5),effectiveN:hhi>0?1/hhi:null,
+   over:weighted.filter(r=>r.weight>=DEFAULTS.concentration).map(r=>({label:r.label,weight:r.weight}))},
+  market:total>0?{domestic:market.domestic/total,overseas:market.overseas/total,unknown:market.unknown/total}:null,
+  signals:{concentrated:weighted.filter(r=>r.weight>=DEFAULTS.concentration).length,stop:weighted.filter(r=>r.state==='stop').length,
+   target:weighted.filter(r=>r.state==='target').length,unknown},
+  stopPct,targetPct,complete:snap?.complete===true&&snap?.draft!==true
+ };
+}
+
+// Slice-and-dice treemap with alternating split direction. Returns percent boxes.
+function layout(items,x=0,y=0,w=100,h=100,vertical=w>=h){
+ const list=items.filter(i=>i.value>0);if(!list.length)return [];
+ if(list.length===1)return [{item:list[0],x,y,w,h}];
+ const total=list.reduce((a,i)=>a+i.value,0);let acc=0,cut=1;
+ for(let i=0;i<list.length-1;i++){acc+=list[i].value;cut=i+1;if(acc>=total/2)break}
+ const first=list.slice(0,cut),rest=list.slice(cut),ratio=first.reduce((a,i)=>a+i.value,0)/total;
+ if(vertical){const w1=w*ratio;return [...layout(first,x,y,w1,h),...layout(rest,x+w1,y,w-w1,h)]}
+ const h1=h*ratio;return [...layout(first,x,y,w,h1),...layout(rest,x,y+h1,w,h-h1)];
+}
+
+function color(pct){
+ if(!finite(pct))return '#3a4658';
+ const t=Math.min(1,Math.abs(pct)/20),mix=(a,b)=>Math.round(a+(b-a)*t);
+ return pct>=0?`rgb(${mix(40,22)},${mix(70,150)},${mix(60,90)})`:`rgb(${mix(80,190)},${mix(55,45)},${mix(60,55)})`;
+}
+
+const pct=(v,d=1)=>finite(v)?(v*100).toFixed(d)+'%':'미확인';
+const signed=(v,d=1)=>finite(v)?(v>0?'+':'')+v.toFixed(d)+'%':'미확인';
+const STATE=Object.freeze({stop:'손절선 도달',below:'평단 아래',target:'목표 도달',above:'평단 위',unknown:'시세 미확인'});
+const CSS='.prk-strip{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 8px}.prk-chip{font-size:12px;padding:3px 9px;border-radius:999px;background:#1b2740;color:#c9d6e8;white-space:nowrap}.prk-chip b{margin-left:4px;color:#fff}'+
+'.prk-chip.bad{background:#4f1a1a;color:#ffb0ae}.prk-chip.warn{background:#4d3a12;color:#ffd98a}.prk-chip.good{background:#16462e;color:#9ff0c2}'+
+'.prk-grid{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:8px;margin-bottom:8px;align-items:start}.prk-side{display:flex;flex-direction:column;gap:8px;min-width:0}.prk-box{min-width:0;border:1px solid #40516a;border-radius:10px;padding:8px}.prk-box h3{margin:0 0 6px;font-size:14px}'+
+'.prk-map{position:relative;height:clamp(230px,30vw,420px);border-radius:6px;overflow:hidden;background:#172238}.prk-tile{position:absolute;box-sizing:border-box;border:1px solid #0b1220;padding:3px 5px;overflow:hidden;color:#fff;font-size:11px;line-height:1.25;text-decoration:none}'+
+'.prk-tile b{display:block;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.prk-tile span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:.9}.prk-tile:hover{outline:2px solid #fff;z-index:1}'+
+'.prk-kv{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;margin-bottom:6px}.prk-kv div{background:#172238;border-radius:6px;padding:4px 7px;font-size:11px;color:#bdcadc}.prk-kv b{display:block;font-size:15px;color:#fff}'+
+'.prk-split{display:flex;height:12px;border-radius:6px;overflow:hidden;background:#344158;margin:4px 0}.prk-split i{display:block;height:100%}.prk-note{font-size:11px;color:#9fb1c9;margin:3px 0}'+
+'.prk-table{width:100%;border-collapse:collapse;font-size:12px;table-layout:fixed}.prk-table th,.prk-table td{padding:4px 6px;border-bottom:1px solid #2c3a52;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.prk-table th:first-child,.prk-table td:first-child{text-align:left}'+
+'.prk-table td.stop{color:#ff8a87}.prk-table td.below{color:#ffd98a}.prk-table td.target{color:#7ee2a8}.prk-table td.unknown{color:#8fa3bf}.prk-scroll{overflow-x:auto}'+
+'@media(min-width:1001px){.portfolio-visuals .pv-panels{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}}.portfolio-visuals .pv-kpis{gap:6px;margin:6px 0}.portfolio-visuals .pv-kpi{padding:7px 10px}.portfolio-visuals .pv-panel{padding:9px}.portfolio-visuals .pv-panel h3{margin:0 0 6px;font-size:14px}.portfolio-visuals .pv-bar-row{margin:6px 0}'+
+'.prk-table th:nth-child(2),.prk-table td:nth-child(2){text-align:left}@media(max-width:900px){.prk-grid{grid-template-columns:1fr}.prk-map{height:220px}}@media(max-width:480px){.prk-map{height:200px}.prk-table .prk-hide{display:none}}';
+
+function strip(doc,m,format){
+ const el=(t,c,x)=>{const e=doc.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+ const box=el('div','prk-strip');box.setAttribute('aria-label','포트폴리오 위험 신호');
+ const chip=(label,value,cls)=>{const c=el('span','prk-chip'+(cls?' '+cls:''),label);c.append(el('b',null,value));box.append(c)};
+ const s=m.signals;
+ chip('보유',m.count+'종목');
+ chip('25% 이상 집중',s.concentrated+'종목',s.concentrated?'warn':'good');
+ chip('손절선(−'+m.stopPct+'%) 도달',s.stop+'종목',s.stop?'bad':'good');
+ chip('목표(+'+m.targetPct+'%) 도달',s.target+'종목',s.target?'good':null);
+ chip('시세·식별 미확인',s.unknown+'건',s.unknown?'warn':null);
+ if(m.concentration.effectiveN!==null)chip('실질 분산',m.concentration.effectiveN.toFixed(1)+'종목');
+ if(!m.complete)chip('범위','부분 자료','warn');
+ return box;
+}
+
+// Hide tile text that does not fit once the map has a size (two lines need ~56x30px).
+function fitLabels(map){
+ let ro=null;const run=()=>{if(map.isConnected===false&&ro){ro.disconnect();return}for(const t of map.children){const w=t.clientWidth,h=t.clientHeight;if(!w&&!h)continue;const [b,sp]=t.children;if(sp)sp.style.display=w<56||h<30?'none':'';if(b)b.style.display=w<34||h<16?'none':''}};
+ const raf=root.requestAnimationFrame;if(typeof raf==='function')raf(run);
+ if(typeof root.ResizeObserver==='function'){ro=new root.ResizeObserver(run);ro.observe(map)}
+}
+
+function render(target,snap,{format=v=>String(v)}={}){
+ if(!target||typeof target.append!=='function')return null;
+ const doc=target.ownerDocument||root.document;if(!doc)return null;
+ const el=(t,c,x)=>{const e=doc.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+ const m=model(snap);
+ const wrap=el('div','prk');wrap.dataset.module='portfolio-risk-v1';
+ const style=el('style');style.textContent=CSS;wrap.append(style,strip(doc,m,format));
+ const grid=el('div','prk-grid');
+
+ const mapBox=el('section','prk-box');mapBox.append(el('h3',null,'보유 지도 · 크기 평가액 · 색 수익률'));
+ if(!m.count)mapBox.append(el('p','prk-note','확인된 평가액이 있는 보유종목이 없습니다 · 미조회는 미보유를 뜻하지 않습니다.'));
+ else{
+  const top=m.holdings.slice(0,DEFAULTS.mapLimit),restValue=m.holdings.slice(DEFAULTS.mapLimit).reduce((a,r)=>a+r.valueKrw,0);
+  const items=top.map(r=>({value:r.valueKrw,r}));if(restValue>0)items.push({value:restValue,r:{label:'기타 '+(m.count-top.length)+'종목',returnPct:null,weight:restValue/m.total,valueKrw:restValue,other:true}});
+  const map=el('div','prk-map');map.setAttribute('role','img');
+  map.setAttribute('aria-label','보유 지도 · '+top.slice(0,8).map(r=>r.label+' '+pct(r.weight)+' '+signed(r.returnPct)).join(', '));
+  for(const {item,x,y,w,h} of layout(items)){
+   const r=item.r,t=el(r.other?'div':'a','prk-tile');if(!r.other)t.href='#/accounts/holdings';
+   Object.assign(t.style,{left:x+'%',top:y+'%',width:w+'%',height:h+'%',background:color(r.returnPct)});
+   t.title=r.label+' · 비중 '+pct(r.weight)+' · 수익률 '+signed(r.returnPct)+' · 평가 '+format(r.valueKrw)+'원';
+   t.append(el('b',null,r.label),el('span',null,pct(r.weight)+' · '+signed(r.returnPct)));
+   map.append(t);
+  }
+  fitLabels(map);
+  mapBox.append(map,el('p','prk-note','색: 초록 이익 · 빨강 손실 · ±20%에서 가장 진함 · 회색 손익 미확인. 칸을 누르면 통합보유종목으로 이동합니다.'));
+ }
+ grid.append(mapBox);
+
+ const conc=el('section','prk-box');conc.append(el('h3',null,'집중도'));
+ const kv=el('div','prk-kv'),c=m.concentration;
+ for(const [label,value] of [['상위 1종목',pct(c.top1)],['상위 3종목',pct(c.top3)],['상위 5종목',pct(c.top5)],['실질 분산 종목 수',c.effectiveN===null?'미확인':c.effectiveN.toFixed(1)]]){const d=el('div',null,label);d.append(el('b',null,value));kv.append(d)}
+ conc.append(kv);
+ if(m.market){
+  const split=el('div','prk-split');split.setAttribute('role','img');split.setAttribute('aria-label','국내 '+pct(m.market.domestic)+' 해외 '+pct(m.market.overseas));
+  for(const [v,c2] of [[m.market.domestic,'#69a7e9'],[m.market.overseas,'#e7bd70'],[m.market.unknown,'#56647a']])if(v>0){const i=el('i');i.style.width=(v*100).toFixed(2)+'%';i.style.background=c2;split.append(i)}
+  conc.append(split,el('p','prk-note','국내 '+pct(m.market.domestic)+' · 해외 '+pct(m.market.overseas)+(m.market.unknown>0?' · 미확인 '+pct(m.market.unknown):'')));
+ }
+ conc.append(el('p','prk-note',c.over.length?'25% 이상: '+c.over.map(r=>r.label+' '+pct(r.weight)).join(', '):'25% 이상 단일 종목 없음'));
+ conc.append(el('p','prk-note','실질 분산 = 1 ÷ 비중 제곱합. 같은 비중으로 나눴다고 볼 때의 종목 수입니다. 확인된 원화 평가액만 분모로 씁니다.'));
+ const side=el('div','prk-side');side.append(conc);grid.append(side);
+ wrap.append(grid);
+
+ const riskBox=el('section','prk-box');riskBox.append(el('h3',null,'종목별 위험 · 평단 기준 손절 −'+m.stopPct+'% / 목표 +'+m.targetPct+'%'));
+ if(!m.count)riskBox.append(el('p','prk-note','표시할 종목 없음'));
+ else{
+  const sc=el('div','prk-scroll'),table=el('table','prk-table'),head=el('tr');
+  for(const [h,hide] of [['종목'],['상태'],['비중'],['평단 대비'],['손절선까지'],['목표까지',true]]){const th=el('th',hide?'prk-hide':null,h);head.append(th)}
+  table.append(head);
+  for(const r of m.risk.slice(0,12)){const tr=el('tr');
+   tr.append(el('td',null,r.label),el('td',r.state,STATE[r.state]),el('td',null,pct(r.weight)),el('td',null,signed(r.pnlPct)),
+    el('td',null,r.state==='stop'?'도달':signed(r.toStopPct)),el('td','prk-hide',r.state==='target'?'도달':signed(r.toTargetPct)));table.append(tr)}
+  sc.append(table);riskBox.append(sc);
+  if(m.risk.length>12)riskBox.append(el('p','prk-note','위험 순 상위 12개 표시 · 전체 '+m.risk.length+'종목'));
+  riskBox.append(el('p','prk-note','규칙 기반 참고값입니다. 평단 대비 고정 비율로 계산하며 매수·매도 지시가 아닙니다. 기준 비율은 통합보유종목 탭의 평균단가 대응 지도에서 바꿔 볼 수 있습니다.'));
+ }
+ side.append(riskBox);
+ target.append(wrap);return wrap;
+}
+
+const api=Object.freeze({DEFAULTS,holdings,position,model,layout,color,render});
+if(typeof module==='object'&&module.exports)module.exports=api;else root.MYInvestPortfolioRiskV1=api;
+})(typeof globalThis!=='undefined'?globalThis:this);
