@@ -42,6 +42,19 @@ class ApplyNhExecutionsTestGas(unittest.TestCase):
         with self.assertRaisesRegex(t.Stop, "LIVE_NOT_EXPECTED_NhGatewayV2"):
             t.plan(live(gateway=gw), WANTED)
 
+    def test_inserts_route_lines_into_pinned_live_gateway(self):
+        old = "function createNhGatewayV2_(io){\n" + t.GATEWAY_ANCHOR + "}\n"
+        saved = dict(t.GATEWAY_LIVE_PATCH)
+        patched = old.replace(t.GATEWAY_ANCHOR, t.GATEWAY_ANCHOR + "".join(t.ADDED_LINES["NhGatewayV2"]))
+        t.GATEWAY_LIVE_PATCH.clear(); t.GATEWAY_LIVE_PATCH[t.sha(old)] = t.sha(patched)
+        try:
+            wanted = dict(WANTED)
+            _, _, actions = t.plan(live(gateway=old), wanted)
+            self.assertEqual(actions["NhGatewayV2"], "insert-route-lines(live-base)")
+            self.assertEqual(wanted["NhGatewayV2"], patched)
+        finally:
+            t.GATEWAY_LIVE_PATCH.clear(); t.GATEWAY_LIVE_PATCH.update(saved)
+
     def test_refuses_unknown_live_file(self):
         with self.assertRaises(t.Stop):
             t.plan(live(gateway="function createNhGatewayV2_(){}"), WANTED)

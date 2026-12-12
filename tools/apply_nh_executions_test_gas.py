@@ -43,6 +43,12 @@ ADDED_LINES = {
 REQUIRED_REMOVED = {"NhGatewayV2": [0, 1], "Security": [0]}
 OPTIONAL_REMOVED = {"Security": [1]}
 APPROVED = {}  # filled from --expect name=sha256 (pinned in the deploy record)
+# TEST GAS (12/12) still runs an older NhGatewayV2 (without the rejected-bearer token
+# refresh change). Only the two inquiry route lines are inserted into that exact file,
+# so no other gateway behaviour changes. Both hashes are pinned.
+GATEWAY_ANCHOR = "    [api,'/gbstock/inquiry/v1/balance','post','inquiry'],\n"
+GATEWAY_LIVE_PATCH = {"789fc684fc9f8c9a395da3d139ad1e0e6c48e5ae8ececf97c904064f57d0ef1a":
+                      "c481bda37cb9860304bd598f1b81476e5bc67502b773e3956b5b65119134412d"}
 REQUIRED_FUNCTIONS = ["nhCall_", "nhAssertResponse_", "nhSafeDiagnostic_", "sessionUser_", "verifyAdmin",
                       "jsonResponse", "externalStoreSheet_", "securityWithLock_"]
 
@@ -113,6 +119,17 @@ def plan(content, wanted):
             raise Stop("TARGET_FILE_MISSING_" + n)
         if live.get("source", "") == target:
             actions[n] = "already-identical"
+            continue
+        live_hash = sha(live.get("source", ""))
+        if n == "NhGatewayV2" and live_hash in GATEWAY_LIVE_PATCH:
+            src = live["source"]
+            if src.count(GATEWAY_ANCHOR) != 1:
+                raise Stop("GATEWAY_ANCHOR_NOT_UNIQUE")
+            patched = src.replace(GATEWAY_ANCHOR, GATEWAY_ANCHOR + "".join(ADDED_LINES[n]), 1)
+            if sha(patched) != GATEWAY_LIVE_PATCH[live_hash]:
+                raise Stop("GATEWAY_PATCH_HASH_MISMATCH")
+            wanted[n] = patched
+            actions[n] = "insert-route-lines(live-base)"
             continue
         state = accepted_before(n, target).get(sha(live.get("source", "")))
         if not state:
