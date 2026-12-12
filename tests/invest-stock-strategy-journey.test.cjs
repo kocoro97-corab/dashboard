@@ -181,9 +181,13 @@ test('clicking a Korean theme constituent in the sectors page opens the selected
  const korea=byButton(sectors.container,'한국');
  assert.ok(korea,'explicit Korean market control must exist');
  korea.click();
- const theme=desc(sectors.container).find(n=>n.tagName==='BUTTON'&&texts(n).includes('1위 · 국내 테마'));
- assert.ok(theme,'the source sector theme card must be actionable');
+ // The theme map is the theme list (rank cards removed 12/12); a tile opens its members.
+ const theme=desc(sectors.container).find(n=>n.tagName==='BUTTON'&&n.className==='stv2-map-tile'&&texts(n).includes('국내 테마'));
+ assert.ok(theme,'the source sector theme tile must be actionable');
  theme.click();
+ const open=desc(sectors.container).find(n=>n.tagName==='BUTTON'&&texts(n).startsWith('구성종목 전체 보기'));
+ assert.ok(open,'the selected theme must offer its member table');
+ open.click();
  const company=byButton(sectors.container,'SK하이닉스 (000660)');
  assert.ok(company,'constituent company name must be clickable');
  company.click();

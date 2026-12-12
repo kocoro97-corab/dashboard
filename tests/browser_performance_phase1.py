@@ -53,7 +53,7 @@ STATUS = r"""({market, scope, days}) => {
   const selectedPeriod = text.includes('기간 ' + days + '거래일');
   let rows, valid;
   if (market === 'KR' && days === 1) {
-    rows = scope === 'theme' ? panel.querySelectorAll('.stv2-ranks .stv2-card') :
+    rows = scope === 'theme' ? panel.querySelectorAll('.stv2-map-tile') :
       panel.querySelectorAll('.stv2-industries tr:has(td)');
     valid = rows.length > 0 && [...rows].some(row => /[-+]?\d+(?:\.\d+)?%/.test(row.innerText));
   } else if (market === 'US' && scope === 'theme') {

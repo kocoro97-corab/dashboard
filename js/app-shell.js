@@ -1,6 +1,6 @@
 (function(root){
   'use strict';
-  const titles={home:'홈',market:'글로벌 시장',sectors:'산업·테마',stocks:'종목 분석',strategy:'투자 전략',performance:'전략 성과',coach:'MY AI 투자코치',news:'뉴스·이벤트',accounts:'내 계좌관리',settings:'설정·진단'};
+  const titles={home:'홈',market:'글로벌 시장',leaders:'시장주도 TOP20',sectors:'산업·테마',stocks:'종목 분석',strategy:'투자 전략',performance:'전략 성과',coach:'MY AI 투자코치',news:'뉴스·이벤트',accounts:'내 계좌관리',settings:'설정·진단'};
   const privateReport=page=>page==='performance'||page==='coach';
   const reportStatus=page=>page==='coach'?'투자코치 화면 표시 · 연결 상태는 본문에서 확인하세요.':'전략 성과 화면 표시 · 검증 기록은 페이지에서 확인하세요.';
   if(AppRouter.routes.includes('diagnostics')){titles.settings='설정';titles.diagnostics='검증·진단'}
@@ -10,7 +10,7 @@
   function clearDeferredRetry(){if(deferredTimer!==null)root.clearTimeout(deferredTimer);deferredTimer=null;deferredPublic=false;deferredRetryUsed=false}
   function resumeDeferredPublic(){
     if(!deferredPublic||deferredRetryUsed||deferredTimer!==null||!started||!current||document.hidden||!ctx.authenticated()||
-       !ctx.publicConnected()||!['home','market','sectors','stocks','strategy','news'].includes(current.page)||
+       !ctx.publicConnected()||!['home','market','leaders','sectors','stocks','strategy','news'].includes(current.page)||
        typeof sessionLeftMs==='function'&&sessionLeftMs()<=0)return;
     const epoch=revision,token=LS('invest_session_token'),remaining=root.DashboardTransport?.readState?.().pausedMs||0;
     deferredTimer=root.setTimeout(()=>{

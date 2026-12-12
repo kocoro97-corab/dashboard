@@ -6,7 +6,7 @@ ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT/'tools'))
 from build_dev_pages import build
 from public_integration_support import Harness,synthetic_feeds,history,history_url,ENDPOINT
 p=argparse.ArgumentParser();p.add_argument('--output',type=Path,required=True);p.add_argument('--pages',nargs='+');p.add_argument('--artifact',type=Path);p.add_argument('--capture-only',action='store_true');p.add_argument('--published',action='store_true');p.add_argument('--widths',type=int,nargs='+',default=[1440,690,344]);p.add_argument('--scales',type=float,nargs='+',default=[1,1.25,1.5]);a=p.parse_args();a.output.mkdir(parents=True,exist_ok=True);rows=[]
-PAGES=['home','market','sectors','stocks','news','strategy','accounts','accounts/holdings','accounts/nh','accounts/special','accounts/ocr','accounts/analysis','settings']
+PAGES=['home','market','leaders','sectors','stocks','news','strategy','accounts','accounts/holdings','accounts/nh','accounts/special','accounts/ocr','accounts/analysis','settings']
 async def main():
  with tempfile.TemporaryDirectory() as tmp:
   artifact=a.artifact or Path(tmp)/'public'

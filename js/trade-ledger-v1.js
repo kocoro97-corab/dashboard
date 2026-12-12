@@ -6,17 +6,21 @@
 const CHUNK=150,ALL_TTL=60000;
 const listeners=new Set();
 let cache=null;
-const token=()=>{try{return typeof root.LS==='function'?root.LS('invest_session_token'):null}catch{return null}};
+// auth.js declares LS with const (global lexical scope, not a window property), so use the bare name.
+const token=()=>{try{return typeof LS==='function'?LS('invest_session_token'):typeof root.LS==='function'?root.LS('invest_session_token'):null}catch{return null}};
 async function call(action,extra){
  if(!token())throw Error('로그인이 필요합니다.');
- if(typeof root.extPost!=='function')throw Error('원장 연결 모듈이 없습니다.');
- return root.extPost(action,extra||{});
+ const post=typeof extPost==='function'?extPost:root.extPost;
+ if(typeof post!=='function')throw Error('원장 연결 모듈이 없습니다.');
+ return post(action,extra||{});
 }
 function notify(){cache=null;for(const f of [...listeners]){try{f()}catch{}}}
 const source=Object.freeze({
  currentKey(){return token()?'trade-ledger-v1':null},
  subscribe(f){if(typeof f!=='function')return()=>{};listeners.add(f);return()=>listeners.delete(f)},
- read(query){return call('tradeLedgerRead',query)}
+ // Server and browser clocks differ by seconds; the history view checks asOf
+ // and expiresAt against the browser clock, so keep the 30s window but anchor it here.
+ async read(query){const v=await call('tradeLedgerRead',query);if(v?.status==='ready'&&Number.isSafeInteger(v.asOf)&&Number.isSafeInteger(v.expiresAt)){const now=Date.now(),span=Math.max(1000,Math.min(30000,v.expiresAt-v.asOf));return {...v,asOf:now,expiresAt:now+span}}return v}
 });
 if(!root.MYInvestTradeHistorySourceV1)root.MYInvestTradeHistorySourceV1=source;
 

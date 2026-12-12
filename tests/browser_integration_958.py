@@ -126,7 +126,7 @@ async def sectors_checks(browser,artifact,tmp,width):
   await select_sector_market(h,'KR')
   await h.page.wait_for_function('()=>!THM_BUSY&&THM.length>0');first=round((time.perf_counter()-started)*1000)
   async def day():
-   assert await h.page.locator('.stv2-ranks .stv2-card').count()>0;rows=h.page.locator('.stv2-overview table tr');labels=await rows.locator('td:first-child').all_text_contents();assert len(labels)==len(set(labels));values=[float(s.replace(',','')) for s in await rows.locator('td:nth-child(4)').all_text_contents()];assert values==sorted(values,reverse=True)
+   assert await h.page.locator('.stv2-map-tile').count()>0;rows=h.page.locator('.stv2-overview table tr');labels=await rows.locator('td:first-child').all_text_contents();assert len(labels)==len(set(labels));values=[float(s.replace(',','')) for s in await rows.locator('td:nth-child(4)').all_text_contents()];assert values==sorted(values,reverse=True)
   await case(h,'KR_DAY_THEME_BREADTH_LEADERS_MAINTAINED',day)
   async def us():
    await select_sector_market(h,'US')

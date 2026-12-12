@@ -120,7 +120,7 @@ async def partial(browser, artifact, tmp):
         await end(h, attempt['analysisId'], 'ready')
         await h.page.wait_for_function(CACHE,arg='theme')
         assert [r['url'] for r in h.requests[offset:] if 'stock.naver.com/api/' in (r['url'] or '')] == [THEME_MEMBER]
-        assert await h.page.locator('.stv2-ranks .stv2-card').count() == 2
+        assert await h.page.locator('.stv2-map-tile').count() == 2
         return {'case':'partial rejected; retry requests only failed cohort','retry':counts(h,offset),'rawRelay':h.requests}
     finally:
         await h.close()

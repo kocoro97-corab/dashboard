@@ -1,7 +1,7 @@
 (function(root){'use strict';
 /* In-memory, anonymous UI latency measurement. Never sends or stores data. */
 const FUTURE_TARGETS=Object.freeze({nh:['k3','k4'],daum:['k3'],yahoo:['ES=F','NQ=F','YM=F','GC=F','CL=F','BZ=F']});
-const ALLOWED=new Set(['home','market','sectors','stocks','strategy','news','accounts','settings','diagnostics','coach','performance']);
+const ALLOWED=new Set(['home','market','leaders','sectors','stocks','strategy','news','accounts','settings','diagnostics','coach','performance']);
 let now=()=>root.performance?.now?.()??Date.now();
 let serial=0,results=[],pending=new Map(),dataRows=[],marketRows=[],futureRows=[],dataEpoch=0;
 const dataUseKinds=Object.freeze({

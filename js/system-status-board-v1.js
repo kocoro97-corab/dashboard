@@ -11,7 +11,7 @@ const DATASET_LABELS=Object.freeze({'themes.day':'테마 당일 집계','news.fe
 const GROUP_LEVEL=Object.freeze({REVIEW:'bad',IN_PROGRESS:'warn',OBSERVED_PARTIAL:'ok',NOT_OBSERVED:'none'});
 const GROUP_TEXT=Object.freeze({REVIEW:'확인 필요',IN_PROGRESS:'진행 중',OBSERVED_PARTIAL:'관측됨',NOT_OBSERVED:'미관측'});
 const LANE_LABELS=Object.freeze({public_read:'공개 시세 읽기',nh_quote:'NH 시세',krx_saved_close:'KRX 저장 종가'});
-const PAGE_LABELS=Object.freeze({home:'홈',market:'글로벌 시장',sectors:'산업·테마',stocks:'종목 분석',strategy:'투자 전략',news:'뉴스·이벤트',accounts:'내 계좌관리',settings:'설정',diagnostics:'검증·진단',coach:'투자코치',performance:'전략 성과'});
+const PAGE_LABELS=Object.freeze({home:'홈',market:'글로벌 시장',leaders:'시장주도 TOP20',sectors:'산업·테마',stocks:'종목 분석',strategy:'투자 전략',news:'뉴스·이벤트',accounts:'내 계좌관리',settings:'설정',diagnostics:'검증·진단',coach:'투자코치',performance:'전략 성과'});
 const SESSION_TEXT=Object.freeze({VERIFIED:'인증 확인',VERIFYING:'인증 확인 중',RESTORING:'세션 복원 중',RETRYING:'연결 재확인 중',ENDED:'세션 종료',SIGNED_OUT:'로그아웃',PASSWORD_CHANGE_REQUIRED:'비밀번호 변경 필요'});
 const n=v=>Number.isFinite(v)&&v>=0?v:null;
 const arr=v=>Array.isArray(v)?v:[];

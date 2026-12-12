@@ -47,6 +47,9 @@ async def exercise(browser, artifact, directory):
         await end(h, expect='ready')
         await p.evaluate("()=>{window.testReleaseForeground=MYInvestForegroundRead()}")
         await p.wait_for_function("()=>DashboardTransport.readState().active===0&&DashboardTransport.readState().queued===0")
+        # The movers panel moved to its own 시장주도 TOP20 menu.
+        await h.go('leaders')
+        await p.wait_for_function("()=>DashboardTransport.readState().active===0&&DashboardTransport.readState().queued===0")
         panel = p.locator('.stv2-movers')
         await panel.locator('summary').click()
         await panel.get_by_text('시장 순위 미확보',exact=False).wait_for(state='visible')
@@ -132,7 +135,7 @@ async def exercise(browser, artifact, directory):
         await panel.get_by_label('주도종목 보기').select_option('cards')
         await rows.first.get_by_role('button',name='투자전략',exact=True).click()
         await p.wait_for_function("()=>location.hash==='#/strategy'&&InvestWorkflow.current()?.symbol==='AAPL'")
-        await h.go('sectors')
+        await h.go('leaders')
         await panel.locator('summary').click()
         await m.select_option('KR')
         await rows.first.get_by_role('button',name='AI 종목분석 · 합성 23 (0130D0)',exact=True).click()

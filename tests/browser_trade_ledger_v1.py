@@ -9,7 +9,7 @@ HEADERS = ['id','at','listingId','currency','side','quantity','priceMinor','gros
 ROWS = [['SYNTHETIC-1','2026-01-02T01:00:00Z','KR:MOCK','KRW','BUY','2','','20000','10','0',''],
         ['SYNTHETIC-2','2026-01-03T01:00:00Z','KR:MOCK','KRW','SELL','2','','22000','10','40',''],
         ['SYNTHETIC-3','bad-date','KR:MOCK','KRW','SELL','2','','22000','','','']]
-STUB = '''()=>{window.calls=[];window.LS=k=>k==='invest_session_token'?'a'.repeat(64):null;let rev='r0',imports=[];
+STUB = '''()=>{window.calls=[];let rev='r0',imports=[];
 window.extPost=async(action,extra)=>{calls.push({action,keys:Object.keys(extra).sort(),n:extra.trades?.length??null,rev:extra.expectedRevision??null,confirm:extra.confirmReplace??null});
  if(action==='tradeLedgerState')return {success:true,revision:rev,total:imports.reduce((s,x)=>s+x.count,0),imports};
  if(action==='tradeLedgerSave'){if(extra.expectedRevision!==rev)throw Error('LEDGER_CONFLICT');rev='r'+calls.length;imports.unshift({importId:'imp-synthetic-'+calls.length,importedAt:'2026-01-04T00:00:00Z',count:extra.trades.length});return {success:true,added:extra.trades.length,skipped:0,importId:imports[0].importId,revision:rev}}
@@ -26,6 +26,9 @@ def main():
             errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
             page.set_content('<html><body><main id="host" style="max-width:100%;min-width:0"></main></body></html>')
             for name in ['official-trade-file-v1.js','trade-ledger-v1.js','account-trade-history-v1.js']:page.add_script_tag(path=str(ROOT/'js'/name))
+            # auth.js declares LS with const: a global binding that is not a window property.
+            page.add_script_tag(content="const LS=k=>k==='invest_session_token'?'a'.repeat(64):null;")
+            assert page.evaluate('window.LS===undefined')
             page.evaluate(STUB)
             csv=','.join(HEADERS)+'\n'+'\n'.join(','.join(r) for r in ROWS)+'\n'
             page.get_by_label('공식 거래내역 파일').set_input_files({'name':'SYNTHETIC.csv','mimeType':'text/csv','buffer':csv.encode()})

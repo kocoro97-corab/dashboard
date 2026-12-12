@@ -1,6 +1,6 @@
 (function(root){
   'use strict';
-  const routes=Object.freeze(['home','market','sectors','stocks','strategy','performance','coach','news','accounts','settings',...(root.MYINVEST_DEV_DIAGNOSTICS===true?['diagnostics']:[])]);
+  const routes=Object.freeze(['home','market','leaders','sectors','stocks','strategy','performance','coach','news','accounts','settings',...(root.MYINVEST_DEV_DIAGNOSTICS===true?['diagnostics']:[])]);
   const accountTabs=Object.freeze(['overview','nh','special','ocr','holdings','analysis','trades']);
   const coachTabs=Object.freeze(['overview','holding','performance','habits','risk','new']);
   function parse(hash){

@@ -82,11 +82,11 @@ test('swing periods sit immediately to the right on the same horizontal control 
 
 test('unrelated notifications preserve sector controls; mode changes still paint',()=>{
  const result=setup(),h=result.mount();h.button('한국').click();
- const tab=h.button('한국'),cards=h.nodes().find(x=>x.className==='stv2-grid stv2-ranks');
+ const tab=h.button('한국'),cards=h.nodes().find(x=>x.className==='stv2-ranks');
  assert.ok(cards);
  for(let i=0;i<8;i++)result.notify();
  assert.equal(h.button('한국'),tab);
- assert.equal(h.nodes().find(x=>x.className==='stv2-grid stv2-ranks'),cards);
+ assert.equal(h.nodes().find(x=>x.className==='stv2-ranks'),cards);
  h.button('스윙').click();assert.notEqual(h.button('한국'),tab);
  assert.equal(h.app.getStatus().mode,'swing');
 });

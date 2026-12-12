@@ -16,7 +16,9 @@ function create({host,context,source=root.MYInvestTradeHistorySourceV1,now=Date.
  const input=(type,label)=>{const wrap=node('label',label+' '),el=node('input');el.type=type;el.setAttribute('aria-label',label);wrap.append(el);filters.append(wrap);return el;};
  const choose=(label,options)=>{const wrap=node('label',label+' '),el=node('select');el.setAttribute('aria-label',label);for(const [v,t] of options){const o=node('option',t);o.value=v;el.append(o);}wrap.append(el);filters.append(wrap);return el;};
  const from=input('date','조회 시작일'),to=input('date','조회 종료일'),side=choose('매매 구분',[['ANY','전체'],['BUY','매수'],['SELL','매도']]),market=choose('시장 구분',[['ANY','전체'],['KR','국내'],['US','해외']]),listing=input('text','정확한 종목 식별자');listing.maxLength=128;
- actions.append(refresh,more,coach);host.replaceChildren(title,status,filters,actions,body,node('p','체결단가는 원본 계약 확인 전 미확인입니다. 거래금액을 나누어 체결단가를 만들지 않습니다. 체결 원장과 계좌 평가손익·모의/백테스트 성과는 구분합니다.'));
+ // Query button sits to the right of the period/type filters (wraps below on narrow screens).
+ const bar=node('div');bar.style.cssText='display:flex;flex-wrap:wrap;align-items:flex-end;gap:6px 10px;min-width:0';filters.style.cssText+='flex:1 1 420px;display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;margin:0';refresh.style.cssText='flex:0 0 auto;min-height:40px;font-weight:700';bar.append(filters,refresh);
+ actions.append(more,coach);host.replaceChildren(title,status,bar,actions,body,node('p','체결단가는 원본 계약 확인 전 미확인입니다. 거래금액을 나누어 체결단가를 만들지 않습니다. 체결 원장과 계좌 평가손익·모의/백테스트 성과는 구분합니다.'));
  const preview=node('section'),fileInput=node('input'),previewStatus=node('p','공식 거래내역 파일을 계좌와 출처를 확인한 뒤 검토하세요. 원천 미검증 자료는 저장·분석하지 않습니다.'),mappingBox=node('div'),previewBody=node('div'),reviewButton=node('button','파일 검증·미리보기'),sheet=node('select'),unit=node('select'),buy=node('input'),sell=node('input');
  previewBody.style.overflowX='auto';fileInput.type='file';fileInput.accept='.csv,.tsv,.xlsx';fileInput.setAttribute('aria-label','공식 거래내역 파일');sheet.setAttribute('aria-label','엑셀 시트');sheet.hidden=true;
  fileInput.style.maxWidth='100%';for(const el of [buy,sell,unit,sheet])el.style.maxWidth='100%';

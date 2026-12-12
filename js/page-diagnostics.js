@@ -181,7 +181,7 @@ DashboardPages.register('diagnostics',()=>{
   integratedHost.append(krx);
   return report;
  }
- const DevelopmentDiagnosticLabels={home:'홈',market:'글로벌 시장',sectors:'산업·테마',stocks:'종목 분석',strategy:'투자 전략',news:'뉴스·이벤트',accounts:'내 계좌관리',settings:'설정',diagnostics:'검증·진단',shared:'공통'};
+ const DevelopmentDiagnosticLabels={home:'홈',market:'글로벌 시장',leaders:'시장주도 TOP20',sectors:'산업·테마',stocks:'종목 분석',strategy:'투자 전략',news:'뉴스·이벤트',accounts:'내 계좌관리',settings:'설정',diagnostics:'검증·진단',shared:'공통'};
  async function copy(){const meter=root.MYInvestWebPerformance;const relay=root.DashboardTransport?.readState?.();
     const safeCounter=v=>Number.isSafeInteger(v)&&v>=0?v:null;
     const relaySummary=relay?{active:safeCounter(relay.active),queued:safeCounter(relay.queued),
