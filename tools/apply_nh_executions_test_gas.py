@@ -2,7 +2,7 @@
 
 Files come byte-exact from one git commit and every target hash is pinned below:
   - NhTradeExecutionsV2 (new), TradeLedger (new unless already identical)
-  - NhGatewayV2: live must equal the target without the dailyOrderExecution line
+  - NhGatewayV2: live must equal the target without the dailyOrderExecution/dailyTransaction lines
   - Security: live must equal the staging target without the nhTradeExecutions line
     (and optionally without the tradeLedger line, if that was never applied)
 Functions the new files call must already be defined in the live project. Every other
@@ -32,13 +32,15 @@ SOURCES = {"NhTradeExecutionsV2": "gas/NhTradeExecutionsV2.gs", "TradeLedger": "
 NEW_FILES = ("NhTradeExecutionsV2", "TradeLedger")
 # Lines whose absence defines the accepted live "before" state of modified files.
 ADDED_LINES = {
-    "NhGatewayV2": ["    [api,'/krstock/inquiry/v1/dailyOrderExecution','post','inquiry'],\n"],
+    "NhGatewayV2": ["    [api,'/krstock/inquiry/v1/dailyOrderExecution','post','inquiry'],\n",
+                    "    [api,'/gbstock/inquiry/v1/dailyTransaction','post','inquiry'],\n"],
     "Security": ["    if(action==='nhTradeExecutions')return typeof handleNhTradeExecutionsV2_==='function'?"
                  "handleNhTradeExecutionsV2_(body.token,body.from,body.to):jsonResponse({success:false,code:'NH_EXEC_DISABLED'});\n",
                  "    if(['tradeLedgerState','tradeLedgerRead','tradeLedgerAll','tradeLedgerSave','tradeLedgerUndo'].includes(action))"
                  "return typeof handleTradeLedger_==='function'?handleTradeLedger_(action,body):jsonResponse({success:false,code:'LEDGER_DISABLED'});\n"],
 }
-# Lines that may still be missing on live (applied by this run if so).
+# Lines that must all be missing on live (REQUIRED) or may already be present (OPTIONAL).
+REQUIRED_REMOVED = {"NhGatewayV2": [0, 1], "Security": [0]}
 OPTIONAL_REMOVED = {"Security": [1]}
 APPROVED = {}  # filled from --expect name=sha256 (pinned in the deploy record)
 REQUIRED_FUNCTIONS = ["nhCall_", "nhAssertResponse_", "nhSafeDiagnostic_", "sessionUser_", "verifyAdmin",
@@ -74,8 +76,10 @@ def accepted_before(name, target):
     for line in lines:
         if target.count(line) != 1:
             raise Stop("TARGET_LINE_NOT_UNIQUE_" + name)
-    base = target.replace(lines[0], "", 1)
-    out = {sha(base): "without-new-line"}
+    base = target
+    for i in REQUIRED_REMOVED[name]:
+        base = base.replace(lines[i], "", 1)
+    out = {sha(base): "without-new-lines"}
     for i in OPTIONAL_REMOVED.get(name, []):
         out[sha(base.replace(lines[i], "", 1))] = "without-new-and-ledger-lines"
     return out

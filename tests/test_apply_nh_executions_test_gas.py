@@ -13,7 +13,11 @@ def live(security_drop_ledger=False, gateway=None, extra=None):
     sec = WANTED["Security"].replace(t.ADDED_LINES["Security"][0], "", 1)
     if security_drop_ledger:
         sec = sec.replace(t.ADDED_LINES["Security"][1], "", 1)
-    gw = WANTED["NhGatewayV2"].replace(t.ADDED_LINES["NhGatewayV2"][0], "", 1) if gateway is None else gateway
+    gw = gateway
+    if gw is None:
+        gw = WANTED["NhGatewayV2"]
+        for line in t.ADDED_LINES["NhGatewayV2"]:
+            gw = gw.replace(line, "", 1)
     files = [{"name": "StagingBridge", "type": "SERVER_JS", "source": DEPS},
              {"name": "Security", "type": "SERVER_JS", "source": sec},
              {"name": "NhGatewayV2", "type": "SERVER_JS", "source": gw}]
@@ -31,7 +35,12 @@ class ApplyNhExecutionsTestGas(unittest.TestCase):
         ledger = {"name": "TradeLedger", "type": "SERVER_JS", "source": WANTED["TradeLedger"]}
         _, _, actions = t.plan(live(extra=[ledger]), WANTED)
         self.assertEqual(actions["TradeLedger"], "already-identical")
-        self.assertEqual(actions["Security"], "update(without-new-line)")
+        self.assertEqual(actions["Security"], "update(without-new-lines)")
+
+    def test_refuses_gateway_with_only_domestic_line(self):
+        gw = WANTED["NhGatewayV2"].replace(t.ADDED_LINES["NhGatewayV2"][1], "", 1)
+        with self.assertRaisesRegex(t.Stop, "LIVE_NOT_EXPECTED_NhGatewayV2"):
+            t.plan(live(gateway=gw), WANTED)
 
     def test_refuses_unknown_live_file(self):
         with self.assertRaises(t.Stop):
