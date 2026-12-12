@@ -28,7 +28,7 @@ function grid(rows){
  return {headers,rows:rows.slice(1).map(r=>headers.map((_,i)=>String(r[i]??'')))};
 }
 const crc32=b=>{let c=0xffffffff;for(const x of b){c^=x;for(let k=0;k<8;k++)c=(c>>>1)^((c&1)?0xedb88320:0);}return(c^0xffffffff)>>>0;};
-async function xlsx(input,{sheetIndex=0}={}){
+async function xlsx(input,{sheetIndex=0,raw=false}={}){
  const b=input instanceof Uint8Array?input:new Uint8Array(input);if(b.length>MAX_BYTES||b.length<22)fail('XLSX_LIMIT');
  const v=new DataView(b.buffer,b.byteOffset,b.byteLength),u16=i=>v.getUint16(i,true),u32=i=>v.getUint32(i,true),decoder=new TextDecoder('utf-8',{fatal:true});
  let end=-1;for(let i=b.length-22;i>=Math.max(0,b.length-65557);i--)if(u32(i)===0x06054b50&&i+22+u16(i+20)===b.length){end=i;break;}
@@ -78,6 +78,8 @@ async function xlsx(input,{sheetIndex=0}={}){
   }
   if(row.some(x=>x!==''))rows.push(row);if(rows.length>MAX_ROWS+1)fail('ROW_LIMIT');
  }
+ // raw: 증권사 원본 파일(위에 제목·계좌 줄이 있는 형식)을 js/broker-trade-file-v1.js가 직접 해석할 때 쓴다.
+ if(raw)return {rows:rows.map(r=>Array.from(r,x=>x??'')),sheetNames:sheets.map(s=>s.getAttribute('name')),sheetIndex};
  return {...grid(rows),sheetNames:sheets.map(s=>s.getAttribute('name')),sheetIndex};
 }
 function review(table,{mapping,moneyUnit,buyValue='BUY',sellValue='SELL'}={}){

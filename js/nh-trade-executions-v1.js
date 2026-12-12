@@ -23,7 +23,7 @@ function chunks(from,to){
 const money=(s,c)=>{if(!/^\d{1,20}$/.test(s||''))return '미확인';const n=BigInt(s);return c==='USD'?'$'+(n/100n).toLocaleString('en-US')+'.'+String(n%100n).padStart(2,'0'):n.toLocaleString('ko-KR')};
 const ERR={AUTH_REQUIRED:'다시 로그인하세요.',NH_EXEC_FORBIDDEN:'증권사 체결 조회는 소유자 계정만 사용할 수 있습니다.',NH_EXEC_RANGE:'조회 기간은 오늘까지 최대 31일입니다.',NH_EXEC_DISABLED:'서버에 체결 조회 기능이 아직 배포되지 않았습니다.'};
 // 체결 id 접두어로 증권사를 구분한다(원장 형식은 그대로).
-const brokerOf=id=>/^nh(us)?:/.test(id||'')?'NH':/^toss:/.test(id||'')?'토스':'파일';
+const brokerOf=id=>/^nh(us|f)?:/.test(id||'')?'NH':/^toss:/.test(id||'')?'토스':'파일';
 function mount(host,{userKey=()=>null,post,ledger=root.MYInvestTradeLedgerV1,now=Date.now,onRange=null}={}){
  const doc=host.ownerDocument,node=(t,x,c)=>{const e=doc.createElement(t);if(x!=null)e.textContent=x;if(c)e.className=c;return e};
  const box=node('section',null,'nhx-box'),style=node('style');

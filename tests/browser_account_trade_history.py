@@ -24,7 +24,7 @@ def main():
               window.view=MYInvestAccountTradeHistoryV1.create({host:document.querySelector('#host'),context:{authenticated:()=>!!key},source});
             }''')
             page.get_by_role('button', name='저장 거래내역 조회').click()
-            page.wait_for_function('document.querySelectorAll("td").length===275')
+            page.wait_for_function('document.querySelectorAll("td").length===300')
             assert page.get_by_text('미확인', exact=True).count() == 50
             assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
             page.get_by_role('button', name='다음 페이지').click()
@@ -50,7 +50,7 @@ def main():
             assert page.evaluate('listeners.length') == 0
             page.evaluate('''()=>{key='synthetic-scope-d';mode='ready';window.clock=Date.now();view=MYInvestAccountTradeHistoryV1.create({host:document.querySelector('#host'),context:{authenticated:()=>true},source,now:()=>clock});}''')
             page.get_by_role('button', name='저장 거래내역 조회').click()
-            page.wait_for_function('document.querySelectorAll("td").length===275')
+            page.wait_for_function('document.querySelectorAll("td").length===300')
             page.evaluate('clock+=30001;view.check()')
             assert page.locator('td').count() == 0
             page.evaluate('view.destroy();view=MYInvestAccountTradeHistoryV1.create({host:document.querySelector("#host"),context:{authenticated:()=>true}})')
