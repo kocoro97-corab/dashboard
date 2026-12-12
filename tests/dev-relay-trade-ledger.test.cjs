@@ -38,3 +38,12 @@ test('scope flags off block ledger actions',async()=>{
   const h=await harness({reads:'false',store:'false'});
   for(const body of [{action:'tradeLedgerState'},{action:'tradeLedgerSave',trades:[row],expectedRevision:'r0',confirmReplace:true}]){const r=await h.send(body);assert.equal(r.status,403);assert.equal(r.code,'RELAY_SCOPE_BLOCKED')}
 });
+test('NH execution inquiry is an account read with exact date keys only',async()=>{
+  const h=await harness({reads:'true',store:'false'});
+  const ok=await h.send({action:'nhTradeExecutions',from:'2026-12-01',to:'2026-12-11'});assert.equal(ok.status,200);assert.equal(ok.echo,'nhTradeExecutions');
+  assert.deepEqual(Object.keys(h.calls.at(-1)).sort(),['action','from','stagingBinding','to','token']);
+  for(const body of [{action:'nhTradeExecutions',from:'2026-12-11',to:'2026-12-01'},{action:'nhTradeExecutions',from:'20261201',to:'2026-12-11'},{action:'nhTradeExecutions',from:'2026-12-01',to:'2026-12-11',act_no:'1'},{action:'nhTradeExecutions',from:'2026-12-01'}]){
+    const before=h.calls.length;const r=await h.send(body);assert.ok(r.status>=400,JSON.stringify(body));assert.equal(h.calls.length,before);
+  }
+  const off=await harness({reads:'false',store:'false'});const r=await off.send({action:'nhTradeExecutions',from:'2026-12-01',to:'2026-12-11'});assert.equal(r.status,403);
+});
