@@ -22,3 +22,10 @@
 - 백업: 작업 컨테이너에 v20 전체 내용+배포 설정 저장(권한 600, 저장소 미포함).
 - 롤백: 배포 `AKfycbwzyGEv…`를 버전 20으로 되돌리면 됩니다(Apps Script 편집기 → 배포 관리).
 - 실동작 확인: 이 작업 환경은 script.google.com 호출이 막혀 있어 웹앱 직접 호출은 못 했습니다. 개발 화면에서 로그인 후 거래내역 → '증권사 체결내역 조회'로 확인이 필요합니다.
+
+## 추가 반영: NH 현재가 전일대비·등락률·거래대금 (12/12 20:42 KST)
+- 승인: 사용자 "nh 승인"(메뉴별 화면 재설계 스레드, 12/12 20:42 KST).
+- 기준: `4fa4864`의 `gas/Nhplug.gs`. 도구 `tools/apply_nhplug_quote_change_test_gas.py`.
+- 라이브 Nhplug `6efeda45…`가 4fa4864~1과 정확히 같아, 바뀐 곳은 `nhExternalChange_` 추가와 `prices[code]=Object.assign(...)` 한 줄 두 곳뿐입니다.
+- 반영 후 Nhplug sha256 `9b0a4f77ce8a389802694bf149d9954e13cd1e937c4520527e507e468e0a0cdf`, 나머지 파일 그대로.
+- 배포 v21 → **v22**, 웹앱 설정 그대로. 롤백: 배포를 v21로.
