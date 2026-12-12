@@ -79,3 +79,9 @@ test('하루 호출 상한을 넘으면 멈춘다',async()=>{
  const r=await createKrxStockDailyRead({db,readKey:()=>'K',authorizeSession:async()=>true,fetchImpl:k.f,now})('t',{tradingDay:'2026-12-10'});
  assert.equal(r.status,'budget');assert.equal(k.calls.length,0);
 });
+
+test('KRX가 키를 거부하면 세션 거부가 아닌 key-denied',async()=>{
+ const db=fakeD1(),f=async()=>new Response('{}',{status:401,headers:{'content-type':'application/json'}});
+ const r=await createKrxStockDailyRead({db,readKey:()=>'K',authorizeSession:async()=>true,fetchImpl:f,now:()=>at('2026-12-11T09:30:00+09:00')})('t',{tradingDay:'2026-12-10'});
+ assert.equal(r.status,'key-denied');
+});

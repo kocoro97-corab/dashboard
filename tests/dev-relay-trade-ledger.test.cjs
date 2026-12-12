@@ -63,6 +63,9 @@ test('krxStockDaily: 세션 확인 후 D1·KRX 읽기, 허용 키만, 표시 허
     assert.ok(calls.some(c=>c.action==='sessionInfo'),'세션 확인');assert.ok(calls.every(c=>c.action!=='krxStockDaily'),'GAS로 보내지 않음');
     const n=k.calls.length;const again=await send({action:'krxStockDaily',codes:['100001']});assert.equal(again.rows.length,1);assert.equal(k.calls.length,n);
     for(const body of [{action:'krxStockDaily',top:3,extra:1},{action:'krxStockDaily',top:999},{action:'krxStockDaily',sort:'x'}]){const r=await send(body);assert.ok(r.status>=400,JSON.stringify(body))}
+    globalThis.fetch=async()=>new Response('{}',{status:403,headers:{'content-type':'application/json'}});
+    const denied=await send({action:'krxStockDaily',tradingDay:'2026-12-09'});
+    assert.equal(denied.status,200);assert.equal(denied.success,false);assert.equal(denied.code,'KRX_KEY_DENIED');assert.equal(denied.layer,'krx');
     const off=await send({action:'krxStockDaily'},'false');assert.equal(off.status,403);assert.equal(off.code,'RELAY_SCOPE_BLOCKED');
   }finally{globalThis.fetch=orig}
 });

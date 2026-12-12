@@ -79,7 +79,8 @@ export function createKrxStockDailyRead({db,readKey,authorizeSession,fetchImpl=g
   let response;
   try{
    response=await fetchImpl(url,{method:'GET',redirect:'manual',cache:'no-store',signal:combined,headers:{AUTH_KEY:key,Accept:'application/json'}});
-   if(response.status===401||response.status===403)return {status:'denied'};
+   // KRX 키 거부(이용 신청 안 된 API 등)는 사용자 세션 거부와 다르다.
+   if(response.status===401||response.status===403)return {status:'key-denied'};
    if(response.status===429)return {status:'rate-limited'};
    if(response.status!==200||!/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type')??''))return {status:'upstream',http:response.status};
    const rows=compactKrxRows(await readBody(response),venue,basDd);
