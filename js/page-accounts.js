@@ -1,5 +1,26 @@
 (function(){
   'use strict';const {node,note,button}=DashboardPages;
+  // 일반계좌 조회 증권사 선택: NH(사용 가능) · 토스(고정 IP 중계 연결 후). 선택은 이 브라우저에만 기억한다.
+  const BROKER_PICK_KEY='myinvest_account_broker_v1';
+  function accountBrokerPicker(section){
+    if(!section||typeof section.querySelector!=='function'||typeof section.prepend!=='function'||typeof document.createElement!=='function')return;
+    if(section.querySelector('.acct-broker'))return applyBroker(section);
+    const bar=document.createElement('div');bar.className='acct-broker';bar.style.cssText='display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:0 0 6px';
+    const label=document.createElement('label');label.textContent='조회 증권사 ';label.style.fontSize='12px';
+    const sel=document.createElement('select');sel.id='accountBrokerPick';sel.setAttribute('aria-label','조회 증권사');
+    for(const [v,t] of [['NH','NH투자증권(나무)'],['TOSS','토스증권']]){const o=document.createElement('option');o.value=v;o.textContent=t;sel.append(o)}
+    try{const v=localStorage.getItem(BROKER_PICK_KEY);if(v==='TOSS'||v==='NH')sel.value=v}catch{}
+    const note=document.createElement('p');note.className='mini acct-broker-note';note.setAttribute('role','status');
+    sel.addEventListener('change',()=>{try{localStorage.setItem(BROKER_PICK_KEY,sel.value)}catch{}applyBroker(section)});
+    label.append(sel);bar.append(label,note);section.prepend(bar);applyBroker(section);
+  }
+  function applyBroker(section){
+    const sel=section?.querySelector('#accountBrokerPick'),note=section?.querySelector('.acct-broker-note');if(!sel)return;
+    const toss=sel.value==='TOSS',ready=window.MYINVEST_TRANSPORT_CONFIG?.tossReads===true;
+    for(const el of section.children)if(!el.classList.contains('acct-broker'))el.style.display=toss?'none':'';
+    note.textContent=toss?(ready?'토스증권 계좌 조회는 다음 단계에서 이 화면에 연결됩니다.':'토스증권은 연결 준비 중입니다. 토스가 허용 IP에서만 응답해서 고정 IP 중계를 연결한 뒤 조회할 수 있습니다.'):'';
+    note.hidden=!toss;
+  }
   const tabs=[['overview','전체 자산'],['holdings','통합보유종목'],['nh','일반계좌'],['special','ISA·연금·IRP'],['ocr','외부계좌'],['analysis','자산·손익 분석'],['trades','거래내역']];
   const brokerStorageKey='myinvest_external_broker_choices_v1';
   function brokerChoices(){try{const values=JSON.parse(localStorage.getItem(brokerStorageKey)||'[]');return Array.isArray(values)?values.filter(v=>typeof v==='string'&&v.length<=30).slice(0,30):[]}catch{return []}}
@@ -244,7 +265,7 @@
       update(view,ctx){
         tab=route?.tab||'overview';for(const link of view.querySelectorAll('[data-account-tab]')){if(link.dataset.accountTab===tab)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current')}
         if(window.ExternalAccountUI)ExternalAccountUI.mount();
-        initBrokerSelector();const nh=document.getElementById('nhAccountSection'),ext=document.getElementById('externalAssetSection');nh.hidden=tab!=='nh';ext.hidden=tab!=='ocr';document.getElementById('nhAccountCards').hidden=true;document.getElementById('externalSummaryCards').hidden=true;
+        initBrokerSelector();const nh=document.getElementById('nhAccountSection'),ext=document.getElementById('externalAssetSection');nh.hidden=tab!=='nh';if(tab==='nh')try{accountBrokerPicker(nh)}catch{}ext.hidden=tab!=='ocr';document.getElementById('nhAccountCards').hidden=true;document.getElementById('externalSummaryCards').hidden=true;
         const report=view.querySelector('.account-report'),developmentNote=getDevelopmentNote(ctx);activeContext=ctx;reportRoot=report;
         const testButton=view.querySelector('#loadAccountTestData');if(testButton){testButton.disabled=window.MYINVEST_TRANSPORT_CONFIG?.externalTestStore!==true;testButton.hidden=window.MYINVEST_TRANSPORT_CONFIG?.externalTestStore!==true}
         if(tab==='trades'){

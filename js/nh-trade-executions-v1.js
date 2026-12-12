@@ -22,6 +22,8 @@ function chunks(from,to){
 }
 const money=(s,c)=>{if(!/^\d{1,20}$/.test(s||''))return '미확인';const n=BigInt(s);return c==='USD'?'$'+(n/100n).toLocaleString('en-US')+'.'+String(n%100n).padStart(2,'0'):n.toLocaleString('ko-KR')};
 const ERR={AUTH_REQUIRED:'다시 로그인하세요.',NH_EXEC_FORBIDDEN:'증권사 체결 조회는 소유자 계정만 사용할 수 있습니다.',NH_EXEC_RANGE:'조회 기간은 오늘까지 최대 31일입니다.',NH_EXEC_DISABLED:'서버에 체결 조회 기능이 아직 배포되지 않았습니다.'};
+// 체결 id 접두어로 증권사를 구분한다(원장 형식은 그대로).
+const brokerOf=id=>/^nh(us)?:/.test(id||'')?'NH':/^toss:/.test(id||'')?'토스':'파일';
 function mount(host,{userKey=()=>null,post,ledger=root.MYInvestTradeLedgerV1,now=Date.now}={}){
  const doc=host.ownerDocument,node=(t,x,c)=>{const e=doc.createElement(t);if(x!=null)e.textContent=x;if(c)e.className=c;return e};
  const box=node('section',null,'nhx-box'),style=node('style');
@@ -29,27 +31,37 @@ function mount(host,{userKey=()=>null,post,ledger=root.MYInvestTradeLedgerV1,now
  const from=node('input'),to=node('input'),go=node('button','증권사 체결내역 조회'),stop=node('button','중지'),auto=node('input'),status=node('p','NH투자증권 일반계좌의 국내·해외주식 체결을 증권사에서 직접 조회합니다(조회 전용). 31일보다 긴 기간은 31일씩 나눠 차례로 조회합니다.'),progress=node('p'),table=node('div',null,'nhx-table'),saveBox=node('div');
  from.type=to.type='date';from.setAttribute('aria-label','증권사 조회 시작일');to.setAttribute('aria-label','증권사 조회 종료일');go.type=stop.type='button';stop.hidden=true;status.setAttribute('role','status');progress.setAttribute('aria-live','polite');
  auto.type='checkbox';auto.checked=true;auto.setAttribute('aria-label','구간마다 원장에 자동 저장');
+ // 증권사 선택: NH(사용 가능), 토스(고정 IP 중계가 연결돼 transport 설정에 tossReads가 켜질 때만).
+ const broker=node('select');broker.setAttribute('aria-label','증권사');
+ for(const [v,t] of [['NH','NH투자증권'],['TOSS','토스증권']]){const o=node('option',t);o.value=v;broker.append(o)}
+ const tossReady=()=>root.MYINVEST_TRANSPORT_CONFIG?.tossReads===true;
+ const BROKER={NH:{action:'nhTradeExecutions',id:/^nh(us)?:/,note:'NH투자증권 일반계좌의 국내·해외주식 체결을 증권사에서 직접 조회합니다(조회 전용). 31일보다 긴 기간은 31일씩 나눠 차례로 조회합니다.'},
+  TOSS:{action:'tossTradeExecutions',id:/^toss:/,note:'토스증권 계좌의 매수·매도 거래내역을 조회합니다(조회 전용, 결제일 기준).'}};
  const today=kstDate(now());to.value=today;from.value=kstDate(now()-6*DAY);
+ const lb=node('label','증권사 ');lb.append(broker);
  const lf=node('label','시작일 '),lt=node('label','종료일 '),la=node('label',null,'nhx-auto');lf.append(from);lt.append(to);la.append(auto,doc.createTextNode('구간마다 원장에 자동 저장'));
  const quick=node('div',null,'nhx-quick');
  for(const [label,days] of [['1주',7],['1개월',30],['3개월',91],['6개월',182],['1년',365],['3년',1096]]){const b=node('button',label);b.type='button';b.addEventListener('click',()=>{to.value=kstDate(now());from.value=kstDate(now()-(days-1)*DAY);disarm()});quick.append(b)}
- const line=node('div',null,'nhx-row');line.append(lf,lt,quick,la,go,stop);
- box.append(style,node('h3','증권사 체결내역 가져오기 (NH 국내·해외주식)'),line,status,progress,table,saveBox,node('p','국내는 일별 주문체결 조회라 수수료·세금이 비어 있고, 해외는 일별 거래내역에서 미국 달러 체결과 해외 수수료·세금을 가져옵니다. 소수점 주식과 달러 외 통화는 제외됩니다. 이미 저장된 체결은 건너뛰고, 잘못 저장하면 아래 업로드 기록에서 구간별로 되돌릴 수 있습니다.'));
+ const line=node('div',null,'nhx-row');line.append(lb,lf,lt,quick,la,go,stop);
+ box.append(style,node('h3','증권사 체결내역 가져오기'),line,status,progress,table,saveBox,node('p','국내는 일별 주문체결 조회라 수수료·세금이 비어 있고, 해외는 일별 거래내역에서 미국 달러 체결과 해외 수수료·세금을 가져옵니다. 소수점 주식과 달러 외 통화는 제외됩니다. 이미 저장된 체결은 건너뛰고, 잘못 저장하면 아래 업로드 기록에서 구간별로 되돌릴 수 있습니다.'));
  host.append(box);
  let serial=0,closed=false,card=null,timer=null,armed=false,running=false;
  const clear=()=>{card?.destroy();card=null;clearTimeout(timer);table.replaceChildren();progress.textContent=''};
  const label=()=>{const pieces=range(from.value,to.value,now())?0:chunks(from.value,to.value).length;return pieces>1?'증권사 체결내역 조회 ('+pieces+'구간)':'증권사 체결내역 조회'};
- function disarm(){if(running)return;armed=false;go.classList.remove('warn');go.textContent=label()}
- for(const el of [from,to,auto])el.addEventListener('change',disarm);
+ function disarm(){if(running)return;armed=false;go.classList.remove('warn');go.textContent=label();
+  const b=broker.value,off=b==='TOSS'&&!tossReady();go.disabled=off;
+  status.textContent=off?'토스증권은 연결 준비 중입니다. 토스가 허용 IP에서만 응답해서 고정 IP 중계를 연결한 뒤 사용할 수 있습니다.':BROKER[b].note}
+ for(const el of [from,to,auto,broker])el.addEventListener('change',disarm);
  function render(rows){
-  const t=node('table'),h=node('tr');for(const x of ['일자','종목','매매','수량','평균단가','체결금액'])h.append(node('th',x));t.append(h);
-  for(const r of rows.slice(-200).reverse()){const tr=node('tr');for(const x of [r.date?r.date.slice(0,4)+'/'+r.date.slice(4,6)+'/'+r.date.slice(6,8):'-',(r.name||'')+' '+r.listingId.replace(/^(KR|US):/,''),r.side==='BUY'?'매수':'매도',String(r.quantity),money(r.priceMinor,r.currency),money(r.grossMinor,r.currency)])tr.append(node('td',x));t.append(tr)}
+  const t=node('table'),h=node('tr');for(const x of ['증권사','일자','종목','매매','수량','평균단가','체결금액'])h.append(node('th',x));t.append(h);
+  for(const r of rows.slice(-200).reverse()){const tr=node('tr');for(const x of [brokerOf(r.id),r.date?r.date.slice(0,4)+'/'+r.date.slice(4,6)+'/'+r.date.slice(6,8):'-',(r.name||'')+' '+r.listingId.replace(/^(KR|US):/,''),r.side==='BUY'?'매수':'매도',String(r.quantity),money(r.priceMinor,r.currency),money(r.grossMinor,r.currency)])tr.append(node('td',x));t.append(tr)}
   table.replaceChildren(t);if(rows.length>200)table.append(node('p','표에는 최근 200건만 보입니다. 전체 '+rows.length+'건.'));
  }
  async function run(){
   if(closed||running)return;const bad=range(from.value,to.value,now());if(bad){status.textContent=bad;return}
   const u=userKey();if(!u){status.textContent='로그인이 필요합니다.';return}
   const send=post||(typeof extPost==='function'?extPost:root.extPost);if(typeof send!=='function'){status.textContent='서버 연결 모듈이 없습니다.';return}
+  const b=BROKER[broker.value];if(broker.value==='TOSS'&&!tossReady()){disarm();return}
   const parts=chunks(from.value,to.value),save=auto.checked&&!!ledger?.save;
   // Automatic saving writes to the server ledger: ask once for the whole run.
   if(save&&!armed){armed=true;go.classList.add('warn');go.textContent='조회·저장 시작 확인 ('+parts.length+'구간)';status.textContent=from.value+' ~ '+to.value+'을 '+parts.length+'구간으로 나눠 조회하고 구간마다 원장에 저장합니다. 맞으면 한 번 더 누르세요.';return}
@@ -61,11 +73,11 @@ function mount(host,{userKey=()=>null,post,ledger=root.MYInvestTradeLedgerV1,now
    for(const part of parts){
     if(!live())return;
     status.textContent='조회 중 '+(done+1)+'/'+parts.length+'구간 · '+part.from+' ~ '+part.to+(save?' · 저장 추가 '+added+'건':'')+' · 국내는 하루씩 조회해 구간마다 수십 초 걸립니다';
-    const v=await send('nhTradeExecutions',{from:part.from,to:part.to});
+    const v=await send(b.action,{from:part.from,to:part.to});
     if(!live())return;
     if(!v||v.success!==true){status.textContent=(done?done+'구간까지 완료 후 ':'')+'조회 실패 ('+part.from+' ~ '+part.to+') · '+(ERR[v?.code]||String(v?.message||'서버가 요청을 처리하지 못했습니다.').slice(0,120));break}
     if(v.schemaVersion!==1||!Array.isArray(v.rows))throw Error('FORMAT');
-    const rows=v.rows.filter(r=>r&&typeof r.id==='string'&&/^nh(us)?:/.test(r.id)&&!seen.has(r.id));rows.forEach(r=>seen.add(r.id));
+    const rows=v.rows.filter(r=>r&&typeof r.id==='string'&&b.id.test(r.id)&&!seen.has(r.id));rows.forEach(r=>seen.add(r.id));
     excluded+=Number(v.skipped)||0;overseas+=Number(v.overseas)||0;partial=partial||!!v.partial;if(Array.isArray(v.notices))v.notices.slice(0,3).forEach(x=>notices.add(String(x)));
     if(save&&rows.length){
      const r=await ledger.save(rows.map(({name,date,...x})=>x));
@@ -89,7 +101,7 @@ function mount(host,{userKey=()=>null,post,ledger=root.MYInvestTradeLedgerV1,now
  go.addEventListener('click',run);stop.addEventListener('click',halt);
  return {run,destroy(){closed=true;serial++;clear();go.removeEventListener('click',run);stop.removeEventListener('click',halt);box.remove()}};
 }
-const api=Object.freeze({mount,range,chunks,MAX_DAYS,MAX_TOTAL_DAYS});
+const api=Object.freeze({mount,range,chunks,brokerOf,MAX_DAYS,MAX_TOTAL_DAYS});
 root.MYInvestNhTradeExecutionsV1=api;
 if(typeof module==='object'&&module.exports)module.exports=api;
 })(globalThis);
