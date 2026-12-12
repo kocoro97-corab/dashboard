@@ -60,13 +60,14 @@ test('v2 exact host keeps previous verified DOM only for confirmed transient exc
  const vm=require('node:vm'),fs=require('node:fs');
  const el=tag=>({tag,textContent:'',children:[],append(...x){this.children.push(...x)},replaceChildren(...x){this.children=x},setAttribute(){},addEventListener(){},removeEventListener(){}});
  const doc={createElement:tag=>Object.assign(el(tag),{ownerDocument:doc}),addEventListener(){},removeEventListener(){}};const root=el('host');root.ownerDocument=doc;
- let failure=null,rendered=0;
+ let failure=null,rendered=0,released=0,dropped=0,late=null;const events=new Map();
  const ctx=vm.createContext({
-  Date:class extends Date{static now(){return now()}}, crypto:webcrypto,TextEncoder,setTimeout,clearTimeout,AbortController,addEventListener(){},
-  LS:()=> 'a'.repeat(64),MYINVEST_TRANSPORT_CONFIG:{privateBriefingsV2:true},MYInvestPrivateOriginalBriefing:{available:()=>true,clearSessionCache(){}},
+  Date:class extends Date{static now(){return now()}}, crypto:webcrypto,TextEncoder,setTimeout,clearTimeout,AbortController,addEventListener(name,fn){events.set(name,fn)},removeEventListener(name){events.delete(name)},
+  LS:key=>key==='invest_is_admin'?'true':key==='invest_session_token'?'a'.repeat(64):null,MYINVEST_TRANSPORT_CONFIG:{privateBriefingsV2:true},MYInvestPrivateOriginalBriefing:{available:()=>true,clearSessionCache(){dropped++},releaseMemory(){released++}},
   MYInvestPrivateBriefingViewer:{render:(_d,body)=>{rendered++;return {...el('verified'),textContent:body}}},
   DashboardTransport:{post:async(payload,opts)=>{
    assert.equal(payload.action,'privateMorningBriefing');assert.equal(payload.schemaVersion,2);assert.equal(opts.waitForCooldown,false);
+   if(failure==='late')return new Promise(resolve=>{late=resolve});
    if(failure==='network')throw new TypeError('canary');
    if(failure==='bad-json')return {status:200,ok:true,json:async()=>{throw new SyntaxError('canary')}};
    if(failure==='forbidden')return {status:403,ok:false,json:async()=>({code:'RELAY_BUSY'})};
@@ -86,5 +87,14 @@ test('v2 exact host keeps previous verified DOM only for confirmed transient exc
   assert.equal((await m.refresh()).code,code);
   assert.equal(panel().children.at(-1).children.length,0);assert.equal(panel().children[4].textContent,'');
  }
+ failure=null;await m.refresh();
+ failure='late';const pending=m.refresh();assert.equal(typeof late,'function');
+ const priorDropped=dropped;events.get('pagehide')();
+ assert.equal(released,1);assert.equal(dropped,priorDropped);
+ assert.equal(panel().children.at(-1).children.length,0);assert.equal(panel().children[4].textContent,'');
+ late({status:200,ok:true,json:async()=>response()});await pending;
+ assert.equal(panel().children.at(-1).children.length,0);
+ failure=null;assert.equal((await m.refreshIfNeeded()).ok,true);
+ assert.equal(panel().children.at(-1).children[0].textContent,content);
  m.destroy();
 });

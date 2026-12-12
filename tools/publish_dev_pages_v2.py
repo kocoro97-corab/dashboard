@@ -119,6 +119,12 @@ def plan(pages, source, commit, base, remote_head):
     if not SHA.match(old):
         raise Stop('OLD_SOURCE_UNKNOWN')
     git(source, 'cat-file', '-e', old + '^{commit}')
+    # This publisher intentionally preserves the deployed HTML structure and path set.
+    # A changed source entrypoint needs a separately reviewed full build; otherwise
+    # new scripts or removed links can silently be absent while sourceCommit advances.
+    old_index, new_index = blob(source, old, INDEX), blob(source, commit, INDEX)
+    if old_index is None or new_index is None or old_index != new_index:
+        raise Stop('SOURCE_INDEX_CHANGED_FULL_BUILD_REQUIRED')
     manifest = json.loads(blob(pages, base, MANIFEST))
     for path, digest in manifest.items():
         b = blob(pages, base, path)

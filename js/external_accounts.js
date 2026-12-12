@@ -465,6 +465,16 @@ async function restoreExternalSnapshot(snapshotId){
   try{await extPost('restoreExternalHoldings',{snapshotId,expectedRevision:EXT_SAVED_REV,confirmReplace:true});await loadExternalAssets();$('externalStatus').textContent='복원 완료 · 복원 전 자료도 복구 기록에 보존했습니다.'}catch(error){if(error.name!=='StaleSession')$('externalStatus').textContent='복원 실패 · '+SafeDiagnostics.message(error)}
 }
 
+// Re-entering accounts may reuse a valid holdings receipt even after its
+// quote observations expire. Refresh the quote lane independently.
+async function refreshExternalPricesIfNeeded(current=()=>true){
+  if(!current()||!extQuoteScope()||EXT_PRICE_BUSY)return false;
+  const codes=[...new Set(EXT_ASSETS.filter(x=>x.match?.status==='matched').map(x=>x.match.code).filter(code=>/^[A-Z0-9]{6}$/.test(code)))];
+  const prices=extValuationPrices();
+  if(!codes.some(code=>!Number.isFinite(prices[code]?.price)||prices[code].price<=0))return false;
+  await refreshExternalPrices(true,{automatic:current});
+  return current();
+}
 async function refreshExternalPrices(silent,{automatic=null}={}){
   if(automatic&&!automatic())return;
   extResolveCodes();if(EXT_PRICE_BUSY)return;EXT_PRICE_BUSY=true;

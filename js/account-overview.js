@@ -24,6 +24,11 @@
   }
   function build({accounts=[],external=[],prices={},catalog=[],nhLoaded=false,nhPartial=false,nhReceivedAt=null,externalLoaded=false,externalUpdatedAt=null,externalPartial=false,draft=false,analyze}){
     let partial=!nhLoaded||nhPartial||!externalLoaded||externalPartial||draft;const rows=[],details=[],testRows=external.filter(row=>row.source==='synthetic-test');
+    // Build one lookup per snapshot, retaining the first catalog record just
+    // as Array.find did. Never change the underlying account catalog.
+    const catalogById=new Map();
+    for(const account of catalog)if(!catalogById.has(account.id))catalogById.set(account.id,account);
+    const nhTime=time(nhReceivedAt),externalTime=time(externalUpdatedAt);
     accounts.forEach((account,i)=>{
       if(account.errors?.length)partial=true;
       for(const market of ['domestic','overseas']){
@@ -31,17 +36,17 @@
         if(data.partial||data.stale)partial=true;
         for(const h of data.holdings||[]){
           const validCode=typeof h.code==='string'&&(market==='domestic'?/^[A-Z0-9]{6}$/:/^[A-Za-z0-9][A-Za-z0-9._-]{0,14}$/).test(h.code);
-          const row={...h,code:validCode?h.code:null,instrumentId:market==='domestic'?null:h.instrumentId,accountKey:'nh-'+i,market,source:'NH',draft:false,receivedAt:time(nhReceivedAt),observedAt:time(h.observedAt)};rows.push(row);
+          const row={...h,code:validCode?h.code:null,instrumentId:market==='domestic'?null:h.instrumentId,accountKey:'nh-'+i,market,source:'NH',draft:false,receivedAt:nhTime,observedAt:time(h.observedAt)};rows.push(row);
           details.push({...row,broker:'NH나무증권',accountType:'GENERAL',accountLabel:'일반계좌 '+(i+1),valuationCurrency:'KRW'});
         }
       }
     });
     external.filter(row=>row.source!=='synthetic-test').forEach(h=>{
-      const account=catalog.find(x=>x.id===(h.accountId||'legacy-'+h.accountType));
+      const account=catalogById.get(h.accountId||'legacy-'+h.accountType);
       const matched=h.match?.status==='matched'&&/^[A-Z0-9]{6}$/.test(h.code),quote=matched?prices[h.code]:null;
       const currentPrice=Number.isFinite(quote?.price)&&quote.price>0?quote.price:null;
       const row={...h,code:matched?h.code:null,accountKey:h.accountId&&!h.accountId.startsWith('legacy-')?h.accountId:'external-'+h.accountType,market:'domestic',currency:'KRW',currentPrice,
-        evalAmount:null,profit:null,source:({ocr:'OCR',drive:'Drive',manual:'수동'})[String(h.source||'').toLowerCase()]||'저장자료 · 입력방식 미확인',draft,storedAt:time(externalUpdatedAt),
+        evalAmount:null,profit:null,source:({ocr:'OCR',drive:'Drive',manual:'수동'})[String(h.source||'').toLowerCase()]||'저장자료 · 입력방식 미확인',draft,storedAt:externalTime,
         quoteSource:quote?.source||null,receivedAt:time(quote?.updatedAt),observedAt:time(quote?.observedAt)};
       rows.push(row);details.push({...row,broker:account?.broker||'증권사 미지정',accountLabel:account?.accountName||({ISA:'ISA',PENSION:'연금저축',IRP:'IRP',GENERAL:'일반 외부계좌'})[h.accountType]||'외부계좌',valuationCurrency:'KRW'});
     });
@@ -50,7 +55,8 @@
     const subtotal=known.length?sum(known.map(r=>r.valueKrw)):confirmedEmpty?0:null;
     const incomplete=partial||known.length!==rows.length;
     if(!rows.length&&!confirmedEmpty)result.summary={valueKrw:null,costKrw:null,profitKrw:null,returnPct:null};
-    const byMarket=['domestic','overseas'].map(market=>{const values=result.rows.filter((r,i)=>details[i].market===market),valueKrw=values.length||confirmedEmpty?sum(values.map(r=>r.valueKrw)):null;return {key:market==='domestic'?'국내':'해외',valueKrw,profitKrw:values.length||confirmedEmpty?sum(values.map(r=>r.profitKrw)):null,weight:!incomplete&&result.summary.valueKrw>0&&valueKrw!==null?valueKrw/result.summary.valueKrw:null}});
+    const marketRows={domestic:[],overseas:[]};result.rows.forEach((r,i)=>marketRows[details[i].market].push(r));
+    const byMarket=['domestic','overseas'].map(market=>{const values=marketRows[market],valueKrw=values.length||confirmedEmpty?sum(values.map(r=>r.valueKrw)):null;return {key:market==='domestic'?'국내':'해외',valueKrw,profitKrw:values.length||confirmedEmpty?sum(values.map(r=>r.profitKrw)):null,weight:!incomplete&&result.summary.valueKrw>0&&valueKrw!==null?valueKrw/result.summary.valueKrw:null}});
     return {result,details,testRows,combined:consolidate(details,result.rows),byMarket,knownSubtotal:subtotal,complete:!incomplete,
       status:rows.length?(incomplete?'partial':result.status):confirmedEmpty?'empty':'unqueried',nhLoaded,externalLoaded,draft};
   }

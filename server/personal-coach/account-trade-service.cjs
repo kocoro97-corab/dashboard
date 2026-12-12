@@ -16,7 +16,8 @@ const same=(a,b)=>valid(b)&&['owner','account','generation'].every(k=>a[k]===b[k
 function createAccountTradeService({storage,resolveScope,authorize,loadPolicy,provider,facts,now=Date.now}={}){
  const required=[resolveScope,authorize,loadPolicy,now,provider?.verifyContract,provider?.readPage,provider?.attestPages,provider?.attestWindow,provider?.proveOpening,facts?.readFacts,facts?.attest];
  if(typeof storage?.transaction!=='function'||required.some(f=>typeof f!=='function'))throw Error('TRADE_SERVICE_CONFIG');
- const active=new Set();
+ const active=new Set(),historySnapshots=new Map();
+ const invalidate=session=>{const entry=historySnapshots.get(session);if(entry)clearTimeout(entry.timer);return historySnapshots.delete(session);};
  async function context(session,signal){
   const scope=structuredClone(await resolveScope(session));
   if(!valid(scope))return null;
@@ -86,21 +87,42 @@ function createAccountTradeService({storage,resolveScope,authorize,loadPolicy,pr
    return await allowed('TRADE_HISTORY_READ')&&await allowed('COACH_ANALYSIS_READ')?result:unavailable('DENIED');
   }catch{return unavailable('SERVICE_UNAVAILABLE');}
  }
- async function history(session,{offset=0,pageSize=25,revision}={}){
+ async function history(session,{offset=0,pageSize=25,revision,filters={}}={}){
   try{
    if(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(pageSize)||pageSize<1||pageSize>100||offset>0&&!/^[a-f0-9]{64}$/.test(revision||''))return unavailable('PAGE_INVALID');
-   const c=await context(session);if(!c||!await c.allowed('COACH_ANALYSIS_READ'))return unavailable('DENIED');
-   const value=await c.ledger.readForAnalysis(c.scope.owner,c.scope.account);
-   if(value.status!=='available'||!await c.allowed('TRADE_HISTORY_READ'))return unavailable('NO_HISTORY');
-   const pin=hash(value);
+   if(!filters||typeof filters!=='object'||Array.isArray(filters)||Object.keys(filters).some(k=>!['from','to','side','market','listingId'].includes(k)))return unavailable('FILTER_INVALID');
+   const f={from:filters.from??0,to:filters.to??8640000000000000,side:filters.side??'ANY',market:filters.market??'ANY',listingId:filters.listingId??''};
+   if(!Number.isSafeInteger(f.from)||!Number.isSafeInteger(f.to)||f.from<0||f.to>8640000000000000||f.from>=f.to||!['ANY','BUY','SELL'].includes(f.side)||!['ANY','KR','US'].includes(f.market)||typeof f.listingId!=='string'||f.listingId.length>128||f.listingId&&!/^[A-Za-z0-9._:-]+$/.test(f.listingId))return unavailable('FILTER_INVALID');
+   const c=await context(session);if(!c||!await c.allowed('COACH_ANALYSIS_READ')){invalidate(session);return unavailable('DENIED');}
+   const checkpoint=await c.ledger.checkpoint(c.scope.owner,c.scope.account),metadataPin=hash(checkpoint),at=now();
+   if(checkpoint.status!=='available'){invalidate(session);return unavailable('NO_HISTORY');}
+   for(const [s,entry] of historySnapshots)if(entry.expiresAt<=at)invalidate(s);
+   let snapshot=historySnapshots.get(session);
+   if(!snapshot||!same(c.scope,snapshot.scope)||snapshot.metadataPin!==metadataPin){
+    invalidate(session);const value=await c.ledger.readForAnalysis(c.scope.owner,c.scope.account);
+    if(value.status!=='available'||hash(await c.ledger.checkpoint(c.scope.owner,c.scope.account))!==metadataPin||!await c.allowed('TRADE_HISTORY_READ')||!await c.allowed('COACH_ANALYSIS_READ'))return unavailable('REVISION_CHANGED');
+    if(value.fills.length>100000)return unavailable('SNAPSHOT_LIMIT');
+    snapshot={scope:c.scope,metadataPin,value,revision:hash(value),asOf:at,expiresAt:at+30000};
+    if(historySnapshots.size>=8)invalidate(historySnapshots.keys().next().value);historySnapshots.set(session,snapshot);
+    snapshot.timer=setTimeout(()=>{if(historySnapshots.get(session)===snapshot)invalidate(session);},30000);snapshot.timer.unref?.();
+   }
+   const value={fills:snapshot.value.fills.filter(row=>row.at>=f.from&&row.at<f.to&&(f.side==='ANY'||row.side===f.side)&&(f.market==='ANY'||row.listingId.startsWith(f.market+':'))&&(!f.listingId||row.listingId===f.listingId))};
+   const pin=hash([snapshot.revision,f]);
    if(revision!==undefined&&pin!==revision)return unavailable('REVISION_CHANGED');
    if(offset>value.fills.length)return unavailable('PAGE_INVALID');
    const rows=value.fills.slice(offset,offset+pageSize).map(f=>({...f,priceMinor:null}));
-   if(!await c.allowed('COACH_ANALYSIS_READ')||!await c.allowed('TRADE_HISTORY_READ'))return unavailable('DENIED');
-   const at=now();
-   return {schemaVersion:1,status:'ready',revision:pin,asOf:at,expiresAt:at+30000,total:value.fills.length,rows,nextOffset:offset+rows.length<value.fills.length?offset+rows.length:null};
-  }catch{return unavailable('SERVICE_UNAVAILABLE');}
+   if(!await c.allowed('COACH_ANALYSIS_READ')||!await c.allowed('TRADE_HISTORY_READ')){invalidate(session);return unavailable('DENIED');}
+   // Authorization and page construction can overlap a correction or explicit
+   // invalidation. Recheck only checkpoint metadata, not the full fills.
+   if(hash(await c.ledger.checkpoint(c.scope.owner,c.scope.account))!==snapshot.metadataPin){
+    if(historySnapshots.get(session)===snapshot)invalidate(session);
+    return unavailable('REVISION_CHANGED');
+   }
+   if(historySnapshots.get(session)!==snapshot)return unavailable('REVISION_CHANGED');
+   if(now()>=snapshot.expiresAt){invalidate(session);return unavailable('SNAPSHOT_EXPIRED');}
+   return {schemaVersion:1,status:'ready',revision:pin,asOf:snapshot.asOf,expiresAt:snapshot.expiresAt,total:value.fills.length,rows,nextOffset:offset+rows.length<value.fills.length?offset+rows.length:null};
+  }catch{invalidate(session);return unavailable('SERVICE_UNAVAILABLE');}
  }
- return Object.freeze({sync,report,history});
+ return Object.freeze({sync,report,history,invalidate});
 }
 module.exports=Object.freeze({createAccountTradeService});

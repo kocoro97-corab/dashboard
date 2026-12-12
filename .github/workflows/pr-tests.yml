@@ -24,7 +24,7 @@ jobs:
           node-version: '22'
       - name: Node regressions and GAS syntax
         run: |
-          for file in tests/*.test.cjs tests/*.test.js; do node "$file" || exit 1; done
+          for file in tests/*.test.cjs tests/*.test.js tests/sector-market-movers-*.test.mjs tests/briefing-integrated/briefing-browser-v2.test.cjs; do node "$file" || exit 1; done
           for file in server/*.cjs; do node --check "$file" || exit 1; done
           node -e "const fs=require('fs'),vm=require('vm');for(const dir of ['js','gas'])for(const name of fs.readdirSync(dir))if(/\.(js|gs)$/.test(name))new vm.Script(fs.readFileSync(dir+'/'+name,'utf8'),{filename:name})"
       - name: Python storage/deployment/master regressions
@@ -73,5 +73,12 @@ jobs:
           run_browser tests/browser_calendar_final.py
           run_browser tests/browser_calendar_oauth_bootstrap.py
           run_browser tests/browser_accounts_profile.py
+          run_browser tests/browser_account_trade_history.py
+          run_browser tests/browser_official_trade_file.py
+          run_browser tests/browser_trade_menu_integration.py
+          run_browser tests/browser_news_feed_controls.py
+          run_browser tests/browser_sector_heatmap.py
+          run_browser tests/browser_sector_market_movers.py
+          run_browser tests/browser_three_menu_shell.py
           if (( result )); then printf "Failed browser regressions: %s\n" "${failures[*]}"; fi
           exit "$result"

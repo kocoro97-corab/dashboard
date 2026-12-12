@@ -2,11 +2,17 @@
 'use strict';
 // Module 5: read-only news and user-entered event workspace. Existing verified news renderer remains authoritative.
 const EVENT_KEY='myinvest_events_manual_v1',WATCH_KEY='myinvest_sector_watch_v2';
-const valid=s=>/^(?:[0-9]{6}|[A-Z][A-Z0-9.=-]{0,14})$/.test(s);
+const valid=s=>/^(?:[0-9][0-9A-Z]{5}|[A-Z][A-Z0-9.=-]{0,14})$/.test(s);
 const kstNewsDay=value=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(value));
 function isNewsPostedToday(raw,now=Date.now()){
  const stamp=typeof raw==='string'&&raw?Date.parse(raw):NaN;
  return Number.isFinite(stamp)&&stamp>0&&stamp<=now+300000&&kstNewsDay(stamp)===kstNewsDay(now);
+}
+// Exact article identity only: never collapse similar headlines or different publishers.
+function articleIdentity(article){
+ const title=article.querySelector('strong')?.textContent?.trim()||'';
+ const link=article.querySelector('strong a')?.getAttribute('href')||'';
+ return title&&/^https:\/\//i.test(link)?JSON.stringify([link,title]):null;
 }
 const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e};
 const btn=(text,fn)=>{const e=el('button',text);e.type='button';e.addEventListener('click',fn);return e};
@@ -124,6 +130,7 @@ root.MYInvestBriefingData=Object.freeze({normalize:normalizeBrief});
 function create(){
  const legacy=DashboardPages.legacy({ids:['newsSection'],intro:'기존 뉴스 피드: 실제 수신 기사만 표시합니다. 기사 게시시각·출처·원문 링크를 확인하세요.',refresh:(ctx,force)=>ctx.news(force)});
  let view,eventsArea,symbolsArea,status,ctxRef,active=false,filter='all',newsVersion=0,newsEpoch=0,symbolsKey=null,newsTodayOnly=false,newsDayHost=null,newsDayStatus=null,todayButton=null,recentButton=null,retryNewsButton=null,newsReadJob=null,newsReadState='idle';
+ let newsScope='all',scopeButtons=[],articleMatches=new WeakMap();
 
  const BRIEF_KEY='myinvest_public_ai_briefings_v1';
  const briefToday=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
@@ -137,8 +144,8 @@ function create(){
   const records=readBriefs(),existing=records.some(r=>r.date===selectedBrief);
   if(!existing)selectedBrief=records[0]?.date||'';
   const head=el('div',undefined,'nev5-brief-row');
-  head.append(el('h3','기존 수동 브리핑 입력·보관'),el('small','오전 7시 ChatGPT 브리핑 · 자동 전달 미연결'));
-  briefingArea.append(head,el('p','ChatGPT 자동 브리핑은 현재 사이트에 자동 저장되지 않습니다. 공개 가능한 보고서만 직접 등록하세요. 계좌·토큰·개인정보 입력 금지.','nev5-muted'));
+  head.append(el('h3','기존 수동 브리핑 입력·보관'),el('small','공개 가능한 수동 등록 자료 · 비공개 원문과 별도'));
+  briefingArea.append(head,el('p','비공개 원문은 상단 AI 브리핑의 연결·저장 상태에 따라 확인하세요. 이 영역은 기존 공개 가능한 수동 등록 자료 전용입니다. 계좌·토큰·개인정보 입력 금지.','nev5-muted'));
   const controls=el('div',undefined,'nev5-brief-row'),select=el('select');
   select.setAttribute('aria-label','브리핑 날짜 선택');select.disabled=!records.length;
   if(!records.length){const o=el('option','등록된 보고서 없음');o.value='';select.append(o)}
@@ -170,7 +177,7 @@ function create(){
    const stamp=v=>v?new Date(v).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+' KST':'미확인';briefingArea.append(el('p','대상일 '+selected.date+' · 직접 등록 · 생성 '+stamp(selected.generatedAt)+' · 시장 관측 '+stamp(selected.observedAt)+' · 자료 조회 '+stamp(selected.retrievedAt)+' · 저장 '+stamp(selected.at),'nev5-muted'));
    viewer.textContent=selected.text;
    controls.append(btn('선택 보고서 삭제',()=>{try{localStorage.setItem(BRIEF_KEY,JSON.stringify(readBriefs().filter(r=>r.date!==selectedBrief)))}catch{return}selectedBrief='';renderBrief()}));
-  }else viewer.textContent='등록된 AI 브리핑이 없습니다.\n\n오전 7시 ChatGPT 브리핑의 자동 전달은 아직 연결되지 않았습니다. 위에서 받은 보고서를 직접 등록하면 이 화면에서 날짜별로 볼 수 있습니다.';
+  }else viewer.textContent='등록된 AI 브리핑이 없습니다.\n\n기존 공개 수동 등록 자료가 없습니다. 비공개 원문은 상단 AI 브리핑 영역의 조회 상태를 확인하세요.';
   const bodyDetails=el('details',undefined,'nev5-brief-body');bodyDetails.open=briefOpen;bodyDetails.append(el('summary','브리핑 본문 접기·펼치기'),viewer);bodyDetails.addEventListener('toggle',()=>{if(bodyDetails.isConnected)briefOpen=bodyDetails.open});briefingArea.append(bodyDetails);sharedPublicFeed?.refreshLocal?.();
  }
  const BRIEF_CSS='.nev5-news-top button[aria-pressed=true]{background:#315b86;border-color:#9bc8ff;font-weight:700}.nev5-news-top button:disabled{opacity:.55;cursor:wait}.nev5-news-search{display:inline-flex;align-items:center;color:#b1d9ff;padding:7px 8px;min-height:38px}.nev5-news-top .news[hidden]{display:none!important}.nev5-news-top{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;align-items:start}.nev5-news-top>*{min-width:0}.nev5-news-top>.page-content{max-height:600px;overflow:auto}.nev5-news-top>.page-content>.page-note{display:none}.nev5-news-top #newsSection{grid-template-columns:1fr}.nev5-brief-body>summary{cursor:pointer;min-height:38px;padding:7px 0}.nev5-brief-editor label{display:grid;gap:3px}.nev5-brief-editor input{min-width:0;max-width:100%;box-sizing:border-box}@media(max-width:900px){.nev5-news-top{grid-template-columns:1fr}.nev5-news-top>.page-content{max-height:480px}}.nev5-brief{margin:8px 0 14px;background:#111c2d;border:1px solid #344158;padding:12px;border-radius:10px}.nev5-brief-row{display:flex;align-items:center;gap:10px;justify-content:space-between;flex-wrap:wrap;margin:8px 0}.nev5-brief-row h3{margin:0}.nev5-brief-row small{color:#b6c5d9}.nev5-brief-row select,.nev5-brief-editor input,.nev5-brief-editor textarea{background:#101a2a;color:#e7eef9;border:1px solid #465775;border-radius:7px;padding:8px}.nev5-brief-editor{flex:1;min-width:180px;border:1px solid #465775;border-radius:7px;padding:8px}.nev5-brief-editor summary{cursor:pointer}.nev5-brief-editor form{display:grid;gap:7px;margin-top:10px}.nev5-brief-editor textarea{width:100%;box-sizing:border-box;resize:vertical}.nev5-brief-row button{padding:7px 10px;color:#fff;background:#264365;border:1px solid #465775;border-radius:7px}.nev5-brief-scroll{height:clamp(350px,39vh,450px);overflow:auto;overscroll-behavior:contain;white-space:pre-wrap;overflow-wrap:anywhere;background:#0c1626;color:#edf3ff;padding:13px;border-radius:8px;border:1px solid #344158;line-height:1.5;font-size:13px}@media(max-width:900px){.nev5-brief-scroll{height:clamp(220px,34vh,320px)}}';
@@ -180,26 +187,40 @@ function create(){
   if(!active||!newsDayHost||!newsDayStatus)return;
   const articles=[...newsDayHost.querySelectorAll('.news')];
   const today=briefToday();
-  let count=0;
+  const selected=newsScope==='holding'?new Set(holdings().map(x=>x.code)):newsScope==='watch'?new Set(loadWatch()):null;
+  let visible=0,unclassified=0,unique=0;const seen=new Set(),todayKeys=new Set(),visibleKeys=new Set();let count=0;
   for(const article of articles){
    const raw=article.getAttribute('data-news-published');
    const current=isNewsPostedToday(raw);
-   if(current)count++;
-   const hidden=!!newsTodayOnly&&!current;if(article.hidden!==hidden)article.hidden=hidden;
+   const identity=articleIdentity(article),duplicate=identity!==null&&seen.has(identity);
+   if(!duplicate)unique++;
+   if(current&&(identity===null||!todayKeys.has(identity))){count++;if(identity!==null)todayKeys.add(identity)}
+   if(identity!==null)seen.add(identity);
+   const record=articleMatches.get(article),title=article.querySelector('strong')?.textContent||'';
+   const classified=record?.title===title;
+   if(selected&&!classified)unclassified++;
+   const inScope=!selected||(classified&&record.codes.some(code=>selected.has(code)));
+   const eligible=(!newsTodayOnly||current)&&inScope;
+   const hidden=!eligible||(identity!==null&&visibleKeys.has(identity));
+   if(article.hidden!==hidden)article.hidden=hidden;
+   if(!hidden){visible++;if(identity!==null)visibleKeys.add(identity)}
   }
   if(todayButton?.getAttribute('aria-pressed')!==String(newsTodayOnly))todayButton?.setAttribute('aria-pressed',String(newsTodayOnly));
   if(recentButton?.getAttribute('aria-pressed')!==String(!newsTodayOnly))recentButton?.setAttribute('aria-pressed',String(!newsTodayOnly));
   const mode=newsTodayOnly?'오늘의 뉴스':'최근 수신 뉴스';
   const partial=[...newsDayHost.querySelectorAll('#nst_mk,#nst_hd')].some(n=>/실패|미수신/.test(n.textContent));
   let summary=mode+' · ';
-  if(newsReadState==='loading')summary+='기사 조회 중…'+(articles.length?' · 이전 수신 기사 '+articles.length+'건 표시':'');
-  else if(newsReadState==='partial')summary+='일부 원천 미수신 · '+articles.length+'건 표시 · 다시 조회할 수 있습니다.';
+  if(newsReadState==='loading')summary+='기사 조회 중…'+(articles.length?' · 이전 수신 기사 '+unique+'건 표시':'');
+  else if(newsReadState==='partial')summary+='일부 원천 미수신 · '+unique+'건 표시 · 다시 조회할 수 있습니다.';
   else if(newsReadState==='disabled')summary+='공개 뉴스 연결이 활성화되지 않았습니다.';
   else if(!articles.length)summary+=newsReadState==='failed'?'원천 수신 실패 · 기사 다시 조회로 재시도하세요.':newsReadState==='ready'?'조회 완료 · 수신 기사 0건':'아직 조회된 기사가 없습니다. 버튼을 누르면 조회합니다.';
   else summary+=newsTodayOnly?today+' (한국시간) 게시 확인 '+count+'건'+(!count?' · 최근 수신 뉴스에서 이전 기사를 볼 수 있습니다.':''):
-   '수신 기사 '+articles.length+'건 · 오늘 '+count+'건 · 게시시각은 각 기사에서 확인';
+   '수신 기사 '+unique+'건 · 오늘 '+count+'건 · 게시시각은 각 기사에서 확인';
   if(articles.length&&(newsReadState==='failed'||partial))summary+=' · 원천 수신 실패로 이전 기사가 포함될 수 있습니다.';
-  newsDayHost.setAttribute('aria-busy',String(newsReadState==='loading'));
+  if(articles.length>unique)summary+=' · 동일 기사 '+(articles.length-unique)+'건 중복 통합';
+  if(selected)summary+=' · '+(newsScope==='holding'?'보유':'관심')+'종목 제목 연결 '+visible+'건'+(unclassified?' · 연결 확인 전 '+unclassified+'건':'')+' · 미언급 기사는 제외 (전체 관련뉴스 수집 아님)';
+  for(const [scope,button] of scopeButtons)if(button.getAttribute('aria-pressed')!==String(newsScope===scope))button.setAttribute('aria-pressed',String(newsScope===scope));
+  if(newsDayHost.getAttribute('aria-busy')!==String(newsReadState==='loading'))newsDayHost.setAttribute('aria-busy',String(newsReadState==='loading'));
   if(retryNewsButton)retryNewsButton.disabled=newsReadState==='loading';
   if(newsDayStatus.textContent!==summary)newsDayStatus.textContent=summary;
  }
@@ -227,9 +248,34 @@ function create(){
   return job.promise;
  }
  function holdings(){let snap;try{snap=ctxRef?.snapshot()}catch{}if(!snap||!Array.isArray(snap.details)||!Array.isArray(snap.result?.rows))return [];const set=new Map();snap.details.forEach((h,i)=>{const a=snap.result.rows[i],s=String(h?.code||'').toUpperCase();if(!valid(s)||h.draft||!a?.identity||a.issues?.includes('IDENTITY_UNKNOWN')||!Number.isFinite(h.quantity)||h.quantity<=0)return;const label=(h.name||s)+' ('+s+')';if(!set.has(s))set.set(s,{code:s,name:label,accounts:[]});set.get(s).accounts.push(h.accountLabel||'계좌명 미확인')});return [...set.values()]}
- async function annotateNews(){const version=++newsVersion;await root.InstrumentNames?.load();if(typeof loadExternalMaster==='function')try{await loadExternalMaster()}catch{}if(!active||version!==newsVersion)return;for(const article of view.querySelectorAll('.news')){const old=article.querySelector('.nev5-news-links');const title=article.querySelector('strong')?.textContent||'',matches=new Map();if(typeof EXT_MASTER!=='undefined'&&EXT_MASTER?.byCode)for(const row of EXT_MASTER.byCode.values())if(row.name.length>=3&&title.includes(row.name))matches.set(row.code,{symbol:row.code,name:row.name});for(const word of title.split(/[^가-힣A-Za-z0-9.]+/).filter(w=>w.length>=3)){const rows=(root.InstrumentNames?.search(word,20)||[]).filter(r=>r.nameKo===word||r.nameEn.toLowerCase()===word.toLowerCase()||r.nameEn.toLowerCase().startsWith(word.toLowerCase()+' '));if(rows.length===1)matches.set(rows[0].symbol,{symbol:rows[0].symbol,name:rows[0].nameKo||rows[0].nameEn})}const display=[...matches.values()].slice(0,3).map(row=>({...row,themes:typeof THM!=='undefined'?THM.filter(t=>(t.rows||[]).some(r=>r.code===row.symbol)).map(t=>t.name).slice(0,2):[]}));
- const key=JSON.stringify(display);if(old?.dataset.renderKey===key)continue;
- const box=el('div',undefined,'nev5-news-links');box.dataset.renderKey=key;box.append(el('small','중요도 미검증 · 기사 제목의 검증된 종목명 언급만 연결'));for(const row of display){const themes=row.themes;box.append(btn(row.name+' ('+row.symbol+') 분석',()=>root.MYInvestStockSelection?.open(row.symbol,{name:row.name,source:'news',mode:'swing'})));if(themes.length)box.append(el('small','구성종목 기준 테마 후보: '+themes.join(' · ')))}if(old)old.replaceWith(box);else article.append(box)}}
+ // Cache only public title-to-symbol matches, never account data or article bodies.
+ let titleMatchCache=new Map(),krNamesKey=null,nameRevision=0;
+ const invalidateTitleMatches=()=>{nameRevision++;titleMatchCache.clear()};
+ async function annotateNews(){
+  const version=++newsVersion;
+  const [usLoaded]=await Promise.all([Promise.resolve().then(()=>root.InstrumentNames?.load()),Promise.resolve().then(()=>typeof loadExternalMaster==='function'?loadExternalMaster():undefined).catch(()=>{})]);
+  if(!active||version!==newsVersion)return;
+  const krNames=typeof EXT_MASTER!=='undefined'&&EXT_MASTER?.byCode?[...EXT_MASTER.byCode.values()].filter(row=>typeof row.name==='string'&&row.name.length>=3).map(row=>[row.code,row.name]):[];
+  const key=JSON.stringify(krNames);
+  if(krNamesKey!==key){titleMatchCache.clear();krNamesKey=key}
+  const cacheable=usLoaded===true&&krNames.length>0,revision=nameRevision;
+  if(!cacheable)titleMatchCache.clear();
+  const wordCache=new Map();
+  for(const article of view.querySelectorAll('.news')){
+   const old=article.querySelector('.nev5-news-links'),title=article.querySelector('strong')?.textContent||'';
+   let matches=cacheable?titleMatchCache.get(title):null;
+   if(!matches){
+    matches=new Map();
+    for(const [code,name] of krNames)if(title.includes(name))matches.set(code,{symbol:code,name});
+    for(const word of title.split(/[^가-힣A-Za-z0-9.]+/).filter(w=>w.length>=3)){
+     if(!wordCache.has(word))wordCache.set(word,(root.InstrumentNames?.search(word,20)||[]).filter(r=>r.nameKo===word||r.nameEn.toLowerCase()===word.toLowerCase()||r.nameEn.toLowerCase().startsWith(word.toLowerCase()+' ')));
+     const rows=wordCache.get(word);if(rows.length===1)matches.set(rows[0].symbol,{symbol:rows[0].symbol,name:rows[0].nameKo||rows[0].nameEn});
+    }
+    if(cacheable&&revision===nameRevision){titleMatchCache.set(title,matches);if(titleMatchCache.size>128)titleMatchCache.delete(titleMatchCache.keys().next().value)}
+   }
+   const display=[...matches.values()].slice(0,3).map(row=>({...row,themes:typeof THM!=='undefined'?THM.filter(t=>(t.rows||[]).some(r=>r.code===row.symbol)).map(t=>t.name).slice(0,2):[]}));
+ articleMatches.set(article,{title,codes:[...matches.keys()]});const key=JSON.stringify(display);if(old?.dataset.renderKey===key)continue;
+ const box=el('div',undefined,'nev5-news-links');box.dataset.renderKey=key;box.append(el('small','중요도 미검증 · 기사 제목의 검증된 종목명 언급만 연결'));for(const row of display){const themes=row.themes;box.append(btn(row.name+' ('+row.symbol+') 분석',()=>root.MYInvestStockSelection?.open(row.symbol,{name:row.name,source:'news',mode:'swing'})));if(themes.length)box.append(el('small','구성종목 기준 테마 후보: '+themes.join(' · ')))}if(old)old.replaceWith(box);else article.append(box)}filterNewsByDay()}
  function symbols(){if(!active)return;const owned=holdings(),watch=loadWatch(),ownedSet=new Set(owned.map(x=>x.code)),all=[...owned,...watch.filter(x=>!ownedSet.has(x)).map(code=>({code,name:code,accounts:[]}))];const key=JSON.stringify([all.length,all.slice(0,60)]);if(key===symbolsKey)return;symbolsKey=key;symbolsArea.replaceChildren();symbolsArea.append(el('h3','보유·관심종목 뉴스 탐색'),el('p','보유종목은 조회된 계좌 기준, 관심종목은 브라우저 저장 목록 기준입니다. 아래 버튼은 종목 분석 또는 외부 뉴스 검색으로 연결하며 해당 종목의 뉴스 수신을 보장하지 않습니다.','nev5-muted'));if(!all.length){symbolsArea.append(el('p','검증된 보유종목 또는 등록된 관심종목이 없습니다.','nev5-muted'));return}const grid=el('div',undefined,'nev5-grid');all.slice(0,60).forEach(x=>{const card=el('div',undefined,'nev5-card');card.append(el('strong',x.name),el('p',x.accounts.length?'보유 계좌: '+x.accounts.join(', '):'관심종목','nev5-muted'));const nav=el('div',undefined,'nev5-nav');nav.append(btn('AI 종목분석',()=>root.MYInvestStockSelection?.open(x.code,{name:x.name,mode:'swing'})));const search=btn('뉴스 검색',()=>{const q=encodeURIComponent(x.code+' 주식 최신 뉴스');root.open('https://www.google.com/search?tbm=nws&q='+q,'_blank','noopener,noreferrer')});nav.append(search);card.append(nav);grid.append(card)});symbolsArea.append(grid);if(all.length>60)symbolsArea.append(el('p','종목 '+all.length+'개 중 앞의 60개 표시','nev5-muted'))}
  function events(){if(!active)return;eventsArea.replaceChildren();eventsArea.append(el('h3','경제·기업 이벤트 일정'),el('p','공식 경제·기업 일정은 투자 캘린더에서 출처와 수집시각을 확인하세요. 아래는 이 브라우저의 모든 로그인 사용자에게 보이는 공용 메모입니다. 계정별 분리가 완료되기 전에는 개인·민감한 일정을 입력하지 마세요.','nev5-muted'));const form=el('form',undefined,'nev5-form'),date=el('input'),title=el('input'),type=el('select');date.type='date';date.required=true;date.setAttribute('aria-label','이벤트 날짜');title.placeholder='예: FOMC 발표 확인';title.maxLength=100;title.required=true;title.setAttribute('aria-label','이벤트 제목');for(const [value,label] of [['macro','거시경제'],['earnings','기업 실적'],['policy','정책·금리'],['holidayKR','한국 공휴일 (수동·미검증)'],['holidayUS','미국 시장 휴장 (수동·미검증)'],['anniversary','기념일'],['other','기타']]){const o=el('option',label);o.value=value;type.append(o)}const add=btn('일정 등록',()=>{});add.type='submit';form.append(date,type,title,add);form.addEventListener('submit',e=>{e.preventDefault();const day=date.value,name=title.value.trim();if(!/^\d{4}-\d{2}-\d{2}$/.test(day)||!Number.isFinite(Date.parse(day+'T00:00:00Z'))||!name)return;const items=loadEvents();if(items.length>=100){status.textContent='수동 일정은 최대 100건까지 저장됩니다.';return}items.push({id:String(Date.now())+'-'+Math.random().toString(36).slice(2,8),date:day,title:name,category:type.value});try{localStorage.setItem(EVENT_KEY,JSON.stringify(items))}catch{status.textContent='브라우저에 일정을 저장하지 못했습니다.';return}title.value='';events()});eventsArea.append(form);
  const items=loadEvents().sort((a,b)=>a.date.localeCompare(b.date));const today=new Date().toLocaleDateString('sv-SE');const future=items.filter(x=>x.date>=today),past=items.filter(x=>x.date<today);for(const [label,rows] of [['예정 · 사용자 입력',future],['지난 일정 · 사용자 입력',past]]){eventsArea.append(el('h4',label));if(!rows.length){eventsArea.append(el('p','등록된 일정 없음','nev5-muted'));continue}for(const x of rows.slice(0,50)){const line=el('div',undefined,'nev5-row');line.append(el('span',x.date+' · '+(CALENDAR_CATEGORIES[x.category]?.label||'기타')+' · '+x.title));line.append(btn('삭제',()=>{try{localStorage.setItem(EVENT_KEY,JSON.stringify(loadEvents().filter(y=>y.id!==x.id)))}catch{status.textContent='일정을 삭제하지 못했습니다.';return}events()}));eventsArea.append(line)}}}
@@ -251,7 +297,7 @@ function create(){
    const sharedHost=el('div');sharedHost.dataset.newsBlock='briefing';oldPublic.append(sharedHost);
   const briefStyle=el('style');briefStyle.textContent=BRIEF_CSS+'.nev5-legacy-public>summary{padding:9px;cursor:pointer}.nev5-news-top{display:block}.nev5-news-top>.page-content{max-height:none}.nev5-management{margin:12px 0;min-width:0}.nev5-management>summary{cursor:pointer;min-height:40px;padding:9px;background:#172238;border:1px solid #344158;border-radius:8px}.mifv1-stale{color:#ffd383}';view.append(briefStyle);
   const newsTop=el('section',undefined,'nev5-news-top');newsTop.dataset.newsBlock='live-news';newsTop.append(el('h3','실시간 주요 뉴스'));
-  newsDayHost=newsTop;newsTodayOnly=false;newsReadJob=null;newsReadState='idle';
+  newsDayHost=newsTop;newsTodayOnly=false;newsReadJob=null;newsReadState='idle';newsScope='all';scopeButtons=[];articleMatches=new WeakMap();
   const newsActions=el('div',undefined,'nev5-nav');
   todayButton=btn('오늘의 뉴스',()=>selectNewsMode(true));
   recentButton=btn('최근 수신 뉴스',()=>selectNewsMode(false));
@@ -259,6 +305,7 @@ function create(){
   const sourceLink=el('a','Google 뉴스 원문 검색');sourceLink.href='https://news.google.com/search?q='+encodeURIComponent('한국 미국 증시')+'&hl=ko&gl=KR&ceid=KR:ko';
   sourceLink.target='_blank';sourceLink.rel='noopener noreferrer';sourceLink.className='nev5-news-search';
   newsActions.append(todayButton,recentButton,retryNewsButton,sourceLink);newsTop.append(newsActions);
+  const scopeNav=el('div',undefined,'nev5-nav');scopeNav.setAttribute('aria-label','수신 기사 종목 범위');for(const [scope,label] of [['all','전체 기사'],['holding','보유종목 언급'],['watch','관심종목 언급']]){const b=btn(label,()=>{newsScope=scope;filterNewsByDay()});scopeButtons.push([scope,b]);scopeNav.append(b)}newsTop.append(scopeNav);
   newsDayStatus=el('p','수신된 기사 게시일 확인 중…','nev5-muted');newsDayStatus.setAttribute('role','status');newsTop.append(newsDayStatus);
   view.append(newsTop);
   symbolsArea=el('section');symbolsArea.dataset.newsBlock='symbols';view.append(symbolsArea);
@@ -271,7 +318,7 @@ function create(){
    const keys=new Set(rows.map(r=>r.date+'|'+r.origin));return rows.concat(converted.filter(r=>!keys.has(r.date+'|'+r.origin))).slice(0,90);
   }})||null;
   eventsArea=el('section');eventsArea.dataset.newsBlock='events';view.append(eventsArea);
-  legacy.mount(container,ctx);newsTop.append(container.firstElementChild);container.prepend(view);root.addEventListener('myinvest:news-feed',filterNewsByDay);filterNewsByDay();symbols();events();if(root.MYInvestCalendarPending){root.MYInvestCalendarPending=false;root.MYInvestCalendar?.open()}
+  legacy.mount(container,ctx);newsTop.append(container.firstElementChild);container.prepend(view);root.addEventListener('myinvest:news-feed',filterNewsByDay);root.addEventListener('myinvest:instrument-names',invalidateTitleMatches);filterNewsByDay();symbols();events();if(root.MYInvestCalendarPending){root.MYInvestCalendarPending=false;root.MYInvestCalendar?.open()}
  }
 
  return {mount,refresh:async(ctx,force)=>{
@@ -282,7 +329,7 @@ function create(){
    symbols();
    await outcome?.annotations;
    return {dataState:sourceFailed?'degraded':'ready'};
-  },unmount(){active=false;root.removeEventListener('myinvest-private-briefing-capability',refreshPrivateAfterConnection);root.removeEventListener('myinvest:news-feed',filterNewsByDay);newsEpoch++;newsVersion++;symbolsKey=null;closeCalendar();newsDayHost=null;newsDayStatus=null;todayButton=null;recentButton=null;retryNewsButton=null;newsReadJob=null;newsReadState='idle';archivePanel?.destroy?.();archivePanel=null;sharedPublicFeed?.destroy?.();sharedPublicFeed=null;privateOriginal?.destroy?.();privateOriginal=null;ctxRef=null;newsHoldings=()=>[];briefingArea=null;view?.remove();legacy.unmount()},getStatus:()=>({status:active?'ready':'unmounted',events:loadEvents().length})};
+  },unmount(){active=false;root.removeEventListener('myinvest-private-briefing-capability',refreshPrivateAfterConnection);root.removeEventListener('myinvest:news-feed',filterNewsByDay);root.removeEventListener('myinvest:instrument-names',invalidateTitleMatches);invalidateTitleMatches();krNamesKey=null;newsEpoch++;newsVersion++;symbolsKey=null;closeCalendar();newsDayHost=null;newsDayStatus=null;todayButton=null;recentButton=null;retryNewsButton=null;newsReadJob=null;newsReadState='idle';newsScope='all';scopeButtons=[];articleMatches=new WeakMap();archivePanel?.destroy?.();archivePanel=null;sharedPublicFeed?.destroy?.();sharedPublicFeed=null;privateOriginal?.destroy?.();privateOriginal=null;ctxRef=null;newsHoldings=()=>[];briefingArea=null;view?.remove();legacy.unmount()},getStatus:()=>({status:active?'ready':'unmounted',events:loadEvents().length})};
 
 }
 root.MYInvestCalendar=Object.freeze({open:()=>{openCalendar();const id=++economicRequest;Promise.resolve(root.MYInvestEventContext?.refreshAll()).then(()=>{if(id===economicRequest&&calendarDialog?.isConnected)calendarRedraw?.()}).catch(()=>{});return true},close:closeCalendar});DashboardPages.register('news',create);
