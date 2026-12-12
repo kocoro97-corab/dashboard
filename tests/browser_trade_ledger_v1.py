@@ -1,0 +1,56 @@
+"""Synthetic trade ledger save/undo flow in a real local browser; no outbound calls."""
+import json
+import os
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+HEADERS = ['id','at','listingId','currency','side','quantity','priceMinor','grossMinor','feeMinor','taxMinor','correctionId']
+ROWS = [['SYNTHETIC-1','2026-01-02T01:00:00Z','KR:MOCK','KRW','BUY','2','','20000','10','0',''],
+        ['SYNTHETIC-2','2026-01-03T01:00:00Z','KR:MOCK','KRW','SELL','2','','22000','10','40',''],
+        ['SYNTHETIC-3','bad-date','KR:MOCK','KRW','SELL','2','','22000','','','']]
+STUB = '''()=>{window.calls=[];window.LS=k=>k==='invest_session_token'?'a'.repeat(64):null;let rev='r0',imports=[];
+window.extPost=async(action,extra)=>{calls.push({action,keys:Object.keys(extra).sort(),n:extra.trades?.length??null,rev:extra.expectedRevision??null,confirm:extra.confirmReplace??null});
+ if(action==='tradeLedgerState')return {success:true,revision:rev,total:imports.reduce((s,x)=>s+x.count,0),imports};
+ if(action==='tradeLedgerSave'){if(extra.expectedRevision!==rev)throw Error('LEDGER_CONFLICT');rev='r'+calls.length;imports.unshift({importId:'imp-synthetic-'+calls.length,importedAt:'2026-01-04T00:00:00Z',count:extra.trades.length});return {success:true,added:extra.trades.length,skipped:0,importId:imports[0].importId,revision:rev}}
+ if(action==='tradeLedgerUndo'){const x=imports.find(i=>i.importId===extra.importId);imports=imports.filter(i=>i!==x);rev='u'+calls.length;return {success:true,removed:x.count,revision:rev}}
+ throw Error('UNEXPECTED');};
+window.view=MYInvestAccountTradeHistoryV1.create({host:document.querySelector('#host'),context:{authenticated:()=>true}});}'''
+
+def main():
+    with sync_playwright() as pw:
+        browser=pw.chromium.launch(executable_path=os.environ.get('CHROMIUM_PATH'),headless=True,args=['--no-sandbox'])
+        for width in [1440,690,344]:
+            page=browser.new_page(viewport={'width':width,'height':900})
+            page.route('**/*',lambda route:route.abort())
+            errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
+            page.set_content('<html><body><main id="host" style="max-width:100%;min-width:0"></main></body></html>')
+            for name in ['official-trade-file-v1.js','trade-ledger-v1.js','account-trade-history-v1.js']:page.add_script_tag(path=str(ROOT/'js'/name))
+            page.evaluate(STUB)
+            csv=','.join(HEADERS)+'\n'+'\n'.join(','.join(r) for r in ROWS)+'\n'
+            page.get_by_label('공식 거래내역 파일').set_input_files({'name':'SYNTHETIC.csv','mimeType':'text/csv','buffer':csv.encode()})
+            page.wait_for_function('document.querySelectorAll("[data-field]").length===11')
+            page.get_by_label('입력 금액 단위').select_option('major')
+            page.get_by_role('button',name='파일 검증·미리보기',exact=True).click()
+            page.wait_for_function('document.body.textContent.includes("원장 저장 가능 2행")')
+            save=page.get_by_role('button',name='원장에 저장',exact=True)
+            save.click()
+            assert page.evaluate('calls.length')==0
+            page.get_by_role('button',name='저장 확인 (2행)',exact=True).click()
+            page.wait_for_function('document.body.textContent.includes("저장 완료 · 추가 2행")')
+            calls=page.evaluate('calls')
+            assert [c['action'] for c in calls]==['tradeLedgerState','tradeLedgerSave'],calls
+            assert calls[1]['keys']==['confirmReplace','expectedRevision','trades'] and calls[1]['rev']=='r0' and calls[1]['confirm'] is True and calls[1]['n']==2
+            page.get_by_role('button',name='원장 업로드 기록',exact=True).click()
+            page.wait_for_function('document.body.textContent.includes("원장 전체 2건")')
+            page.get_by_role('button',name='되돌리기',exact=True).click()
+            page.get_by_role('button',name='삭제 확인 (2건)',exact=True).click()
+            page.wait_for_function('document.body.textContent.includes("원장 전체 0건")')
+            assert page.evaluate('calls.filter(c=>c.action==="tradeLedgerUndo").length')==1
+            assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'),'overflow'
+            page.evaluate('view.destroy()');assert not errors,errors
+            print(json.dumps({'width':width,'save_two_step':'PASS','revision_checked':'PASS','undo_two_step':'PASS'}))
+            page.close()
+        browser.close()
+
+if __name__=='__main__':main()

@@ -322,7 +322,7 @@ function create(){
    options(periodKind,Object.entries({range:PERIODS.range,week:PERIODS.week,month:PERIODS.month}));
    options(ccy,[['','모든 통화 · 별도 표시'],...Object.entries(CURRENCIES)]);
    for(const control of [periodKind,period,ccy])control.addEventListener('change',()=>{pages.clear();refresh()});
-   intro.append(controls);body=el('div',null,'icv1-content');view.append(back,intro,body);container.replaceChildren(view);lifecycle(true);
+   intro.append(controls);body=el('div',null,'icv1-content');view.append(back,intro);if(root.MYInvestTradeBehaviorV1)view.append(root.MYInvestTradeBehaviorV1.panel(root.document,context));view.append(body);container.replaceChildren(view);lifecycle(true);
   },
   refresh,resume:refresh,
   unmount(){lifecycle(false);cancel();pages.clear();bind(null);pageDormant=false;view?.remove();view=ctx=state=notice=controls=periodKind=period=ccy=body=null;phase='unmounted'},

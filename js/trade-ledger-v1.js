@@ -1,0 +1,123 @@
+(function(root){
+'use strict';
+/* User-scoped trade ledger client for reviewed broker files.
+ * Saves only rows the official-file review passed, after an explicit second
+ * click, in revision-checked chunks. Reads stay in memory only. No orders. */
+const CHUNK=150,ALL_TTL=60000;
+const listeners=new Set();
+let cache=null;
+const token=()=>{try{return typeof root.LS==='function'?root.LS('invest_session_token'):null}catch{return null}};
+async function call(action,extra){
+ if(!token())throw Error('로그인이 필요합니다.');
+ if(typeof root.extPost!=='function')throw Error('원장 연결 모듈이 없습니다.');
+ return root.extPost(action,extra||{});
+}
+function notify(){cache=null;for(const f of [...listeners]){try{f()}catch{}}}
+const source=Object.freeze({
+ currentKey(){return token()?'trade-ledger-v1':null},
+ subscribe(f){if(typeof f!=='function')return()=>{};listeners.add(f);return()=>listeners.delete(f)},
+ read(query){return call('tradeLedgerRead',query)}
+});
+if(!root.MYInvestTradeHistorySourceV1)root.MYInvestTradeHistorySourceV1=source;
+
+// Rows the review accepted: no format errors, no correction rows (not applied yet).
+function savable(result){
+ const out=[];let invalid=0,corrections=0;
+ for(const item of result?.items||[]){
+  if(item.status==='invalid'||item.errors?.length){invalid++;continue}
+  const n=item.normalized;if(!n){invalid++;continue}
+  if(n.correctionId){corrections++;continue}
+  out.push({id:n.id,at:n.at,listingId:n.listingId,currency:n.currency,side:n.side,quantity:n.quantity,priceMinor:n.priceMinor??null,grossMinor:n.grossMinor,feeMinor:n.feeMinor??null,taxMinor:n.taxMinor??null});
+ }
+ return {rows:out,invalid,corrections};
+}
+async function state(){return call('tradeLedgerState')}
+async function save(rows,progress){
+ if(!Array.isArray(rows)||!rows.length)throw Error('저장할 행이 없습니다.');
+ let rev=(await state()).revision;const result={added:0,skipped:0,imports:[]};
+ try{
+  for(let i=0;i<rows.length;i+=CHUNK){
+   const r=await call('tradeLedgerSave',{trades:rows.slice(i,i+CHUNK),expectedRevision:rev,confirmReplace:true});
+   rev=r.revision;result.added+=r.added;result.skipped+=r.skipped;if(r.importId)result.imports.push(r.importId);
+   if(typeof progress==='function')progress(Math.min(rows.length,i+CHUNK),rows.length);
+  }
+ }finally{notify()}
+ return result;
+}
+async function undo(importId){
+ const rev=(await state()).revision;
+ try{return await call('tradeLedgerUndo',{importId,expectedRevision:rev,confirmReplace:true})}finally{notify()}
+}
+// Whole ledger (recent 5,000) for in-browser analysis; memory only, short TTL.
+async function trades(){
+ const t=token();if(cache&&cache.token===t&&cache.until>Date.now())return cache.value;
+ const v=await call('tradeLedgerAll');if(!Array.isArray(v?.trades))throw Error('원장 형식 오류');
+ if(token()!==t)throw Error('세션이 변경됐습니다.');
+ cache={token:t,until:Date.now()+ALL_TTL,value:v};return v;
+}
+
+const CSS='.tlg-box{margin-top:8px;border:1px solid #2c3a52;border-radius:8px;padding:8px 10px;min-width:0}.tlg-box h4{margin:0 0 4px;font-size:13px}.tlg-box p{margin:4px 0;font-size:12px;overflow-wrap:anywhere}.tlg-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.tlg-box button.warn{border-color:#c98a2b}.tlg-list{display:grid;gap:4px;margin-top:6px;font-size:12px}.tlg-list div{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;justify-content:space-between;border-top:1px solid #22304a;padding-top:4px}.tlg-list span{overflow-wrap:anywhere;min-width:0}';
+const kst=iso=>{const t=Date.parse(iso);return Number.isFinite(t)?new Date(t).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}):'-'};
+function el(doc,t,c,x){const e=doc.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}
+const message=e=>String(e?.message||'').slice(0,120)||'원장 처리 실패';
+
+// Save card under a reviewed file. valid() says the preview still belongs to this session.
+function mountSave(host,result,{valid=()=>true,onSaved}={}){
+ const doc=host.ownerDocument,box=el(doc,'section','tlg-box'),style=el(doc,'style');style.textContent=CSS;
+ const {rows,invalid,corrections}=savable(result);
+ const info=el(doc,'p',null,'원장 저장 가능 '+rows.length+'행'+(invalid?' · 형식 오류 '+invalid+'행 제외':'')+(corrections?' · 정정 행 '+corrections+'행 제외':'')+' · 같은 체결번호는 건너뜁니다.');
+ const button=el(doc,'button',null,'원장에 저장'),cancel=el(doc,'button',null,'취소'),status=el(doc,'p');status.setAttribute('role','status');
+ button.type=cancel.type='button';cancel.hidden=true;button.disabled=!rows.length;
+ const line=el(doc,'div','tlg-row');line.append(button,cancel);
+ box.append(style,el(doc,'h4',null,'체결 원장 저장'),info,line,status,el(doc,'p',null,'원장은 로그인한 사용자별로 서버에 저장되며 업로드 단위로 되돌릴 수 있습니다. 계좌번호·비밀번호는 저장하지 않습니다.'));
+ let armed=false,busy=false;
+ const reset=()=>{armed=false;button.textContent='원장에 저장';button.classList.remove('warn');cancel.hidden=true};
+ cancel.addEventListener('click',()=>{if(!busy){reset();status.textContent='저장을 취소했습니다.'}});
+ button.addEventListener('click',async()=>{
+  if(busy||!rows.length)return;
+  if(!valid()){status.textContent='검토본이 만료됐습니다. 파일을 다시 검토하세요.';button.disabled=true;return}
+  if(!armed){armed=true;button.textContent='저장 확인 ('+rows.length+'행)';button.classList.add('warn');cancel.hidden=false;status.textContent='파일의 계좌·기간이 맞는지 확인한 뒤 한 번 더 누르세요.';return}
+  busy=true;button.disabled=true;cancel.hidden=true;status.textContent='원장 저장 중…';
+  try{
+   const r=await save(rows,(done,total)=>{status.textContent='원장 저장 중… '+done+'/'+total+'행'});
+   status.textContent='저장 완료 · 추가 '+r.added+'행 · 중복 건너뜀 '+r.skipped+'행';button.textContent='저장됨';
+   if(typeof onSaved==='function')onSaved(r);
+  }catch(e){reset();button.disabled=false;status.textContent='저장 실패 · '+message(e)+' · 일부 묶음이 저장됐을 수 있으니 업로드 기록을 확인하세요.'}
+  finally{busy=false}
+ });
+ host.append(box);
+ return {destroy(){box.remove()}};
+}
+
+// Upload history with whole-import undo.
+function mountPanel(host,{enabled=()=>true}={}){
+ const doc=host.ownerDocument,box=el(doc,'section','tlg-box'),style=el(doc,'style');style.textContent=CSS;
+ const load=el(doc,'button',null,'원장 업로드 기록'),status=el(doc,'p'),list=el(doc,'div','tlg-list');load.type='button';status.setAttribute('role','status');
+ box.append(style,el(doc,'h4',null,'체결 원장 관리'),el(doc,'div','tlg-row'),status,list);box.children[2].append(load);
+ status.textContent='저장된 원장의 업로드 기록(최근 10건)을 확인하고 잘못 올린 파일은 통째로 되돌릴 수 있습니다.';
+ let serial=0,closed=false;
+ async function refresh(){
+  if(closed||!enabled())return;const ticket=++serial;status.textContent='기록 조회 중…';list.replaceChildren();
+  try{
+   const s=await state();if(closed||ticket!==serial)return;
+   status.textContent='원장 전체 '+s.total+'건 · 업로드 '+s.imports.length+'회 표시';
+   for(const x of s.imports){
+    const row=el(doc,'div'),undoButton=el(doc,'button',null,'되돌리기');undoButton.type='button';let armed=false;
+    row.append(el(doc,'span',null,kst(x.importedAt)+' · '+x.count+'건'),undoButton);
+    undoButton.addEventListener('click',async()=>{
+     if(!armed){armed=true;undoButton.textContent='삭제 확인 ('+x.count+'건)';undoButton.classList.add('warn');return}
+     undoButton.disabled=true;status.textContent='되돌리는 중…';
+     try{const r=await undo(x.importId);status.textContent='되돌림 완료 · '+r.removed+'건 삭제'}catch(e){status.textContent='되돌리기 실패 · '+message(e);undoButton.disabled=false}
+    });
+    list.append(row);
+   }
+  }catch(e){if(!closed&&ticket===serial)status.textContent='기록 조회 실패 · '+message(e)}
+ }
+ load.addEventListener('click',refresh);
+ const off=source.subscribe(()=>{if(list.childElementCount)refresh()});
+ host.append(box);
+ return {refresh,destroy(){closed=true;serial++;off();box.remove()}};
+}
+
+root.MYInvestTradeLedgerV1=Object.freeze({source,savable,state,save,undo,trades,mountSave,mountPanel,CHUNK});
+})(globalThis);

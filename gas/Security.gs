@@ -331,6 +331,7 @@ function securityDoPost_(e) {
     if(action==='nhStockQuotes')return handleNhStockQuotesV2(body.token,body.items);
     if(action==='externalAccounts')return handleExternalAccountCatalog_(body.token);
     if(action==='saveExternalAccounts')return handleSaveExternalAccountCatalog_(body.token,body.accounts,body.brokers,body.expectedRevision,body.confirmReplace);
+    if(['tradeLedgerState','tradeLedgerRead','tradeLedgerAll','tradeLedgerSave','tradeLedgerUndo'].includes(action))return typeof handleTradeLedger_==='function'?handleTradeLedger_(action,body):jsonResponse({success:false,code:'LEDGER_DISABLED'});
     if(action==='externalHoldings')return handleExternalHoldingsV2(body.token);
     if(action==='externalHistory')return handleExternalHistory(body.token);
     if(action==='restoreExternalHoldings')return handleRestoreExternalHoldings(body.token,body.snapshotId,body.expectedRevision,body.confirmReplace);

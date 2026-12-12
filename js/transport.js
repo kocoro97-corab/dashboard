@@ -77,7 +77,7 @@
   }
   function isRelay(){return config().mode==='relay'}
   // Shared physical read budget. Auth and reviewed writes are never replayed.
-  const reads=new Set(['publicFetch','krxSavedClose','marketSavedV1','nhQuotes','nhExternalQuotes','nhAccounts','externalHoldings','externalHistory','externalAccounts','googleCalendarStatus','googleCalendarList','googleCalendarEvents','privateMorningBriefing','strategyPerformanceV1','personalCoachV1']);
+  const reads=new Set(['publicFetch','krxSavedClose','marketSavedV1','nhQuotes','nhExternalQuotes','nhAccounts','externalHoldings','externalHistory','externalAccounts','googleCalendarStatus','googleCalendarList','googleCalendarEvents','privateMorningBriefing','strategyPerformanceV1','personalCoachV1','tradeLedgerState','tradeLedgerRead','tradeLedgerAll']);
   const waiting=[],running=new Set(),publicPending=new Map();
   const sharedSavedKey=Symbol('shared-saved-indices'),savedTag='saved-indices';
   // Public relay bodies that physically completed after their consumer left the

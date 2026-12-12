@@ -95,3 +95,9 @@
 ## 승인 필요
 - 개발 Pages 배포: 완료(2fb5f197). 다음 게시도 같은 도구 + 게시별 승인.
 - 배포 완료 통보 후 Claude: Worker content/ETag 3파일 변경 확인, 12/9 job 재시도·ic5_heads 확인, 12/11 08:20~ KST 12/10 종가 수집 확인, Pages 진단 수치 분석.
+
+## 2026-12-12 거래내역 파일 원장 저장 (미배포)
+- gas/TradeLedger.gs: 사용자별 TradeLedger 시트, 저장(리비전 확인·confirmReplace·체결번호 중복 건너뜀)·업로드 단위 되돌리기·25행 조회(account-trade-history 계약)·분석용 전체(최근 5,000건). Security.gs doPost에서 tradeLedger* 분기, security_patch 모듈 목록에 TradeLedger 추가.
+- js/trade-ledger-v1.js: MYInvestTradeHistorySourceV1 등록(extPost 경유), 검토 통과 행만 2단계 확인 후 150행 묶음 저장, 업로드 기록·되돌리기. 브라우저 저장소 사용 없음.
+- js/trade-behavior-v1.js: 원장 FIFO 행동 지표(보유기간별 승률, 손절 지연 −7%, 손익비 1.5, 처분효과, 하루 10회 이상 과매매, 평균가 −3% 아래 추가매수). 투자코치 화면 상단 '원장 행동 분석' 버튼으로만 조회.
+- 남은 배포: GAS(main 병합 후 deploy-gas), 중계 Worker 허용 목록(relay/app.py·account_scope.py·worker.mjs·policy.json, worker_code_only 검토 해시 갱신 필요). 변경안은 /mnt/project-files/trade-ledger/relay-ledger.patch.
