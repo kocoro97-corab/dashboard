@@ -24,10 +24,10 @@ const money=(s,c)=>{if(!/^\d{1,20}$/.test(s||''))return '미확인';const n=BigI
 const ERR={AUTH_REQUIRED:'다시 로그인하세요.',NH_EXEC_FORBIDDEN:'증권사 체결 조회는 소유자 계정만 사용할 수 있습니다.',NH_EXEC_RANGE:'조회 기간은 오늘까지 최대 31일입니다.',NH_EXEC_DISABLED:'서버에 체결 조회 기능이 아직 배포되지 않았습니다.'};
 // 체결 id 접두어로 증권사를 구분한다(원장 형식은 그대로).
 const brokerOf=id=>/^nh(us)?:/.test(id||'')?'NH':/^toss:/.test(id||'')?'토스':'파일';
-function mount(host,{userKey=()=>null,post,ledger=root.MYInvestTradeLedgerV1,now=Date.now}={}){
+function mount(host,{userKey=()=>null,post,ledger=root.MYInvestTradeLedgerV1,now=Date.now,onRange=null}={}){
  const doc=host.ownerDocument,node=(t,x,c)=>{const e=doc.createElement(t);if(x!=null)e.textContent=x;if(c)e.className=c;return e};
  const box=node('section',null,'nhx-box'),style=node('style');
- style.textContent='.nhx-box{margin-top:10px;border:1px solid #2c3a52;border-radius:8px;padding:8px 10px;min-width:0}.nhx-box h3{margin:0 0 4px;font-size:14px}.nhx-box p{margin:4px 0;font-size:12px;overflow-wrap:anywhere}.nhx-row{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:flex-end}.nhx-row label{font-size:12px}.nhx-row input{max-width:100%}.nhx-row button{min-height:40px;font-weight:700}.nhx-row button.warn{border-color:#c98a2b}.nhx-quick{display:flex;flex-wrap:wrap;gap:4px}.nhx-quick button{min-height:32px;font-size:12px;font-weight:400}.nhx-auto{display:flex;gap:4px;align-items:center}.nhx-table{overflow:auto;max-height:360px;overscroll-behavior:contain}.nhx-table table{border-collapse:collapse;font-size:12px;min-width:100%}.nhx-table td,.nhx-table th{padding:3px 6px;border-top:1px solid #22304a;white-space:nowrap;text-align:right}.nhx-table td:nth-child(2),.nhx-table th:nth-child(2){text-align:left}';
+ style.textContent='.nhx-box{margin-top:10px;border:1px solid #2c3a52;border-radius:8px;padding:8px 10px;min-width:0}.nhx-box h3{margin:0 0 4px;font-size:14px}.nhx-box p{margin:4px 0;font-size:12px;overflow-wrap:anywhere}.nhx-row{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:flex-end}.nhx-row label{font-size:12px}.nhx-row input{max-width:100%}.nhx-row button{min-height:40px;font-weight:700}.nhx-quick button[aria-pressed=true]{background:#1f6feb;color:#fff;border-color:#1f6feb}.nhx-row button.warn{border-color:#c98a2b}.nhx-quick{display:flex;flex-wrap:wrap;gap:4px}.nhx-quick button{min-height:32px;font-size:12px;font-weight:400}.nhx-auto{display:flex;gap:4px;align-items:center}.nhx-table{overflow:auto;max-height:360px;overscroll-behavior:contain}.nhx-table table{border-collapse:collapse;font-size:12px;min-width:100%}.nhx-table td,.nhx-table th{padding:3px 6px;border-top:1px solid #22304a;white-space:nowrap;text-align:right}.nhx-table td:nth-child(2),.nhx-table th:nth-child(2){text-align:left}';
  const from=node('input'),to=node('input'),go=node('button','증권사 체결내역 조회'),stop=node('button','중지'),auto=node('input'),status=node('p','NH투자증권 일반계좌의 국내·해외주식 체결을 증권사에서 직접 조회합니다(조회 전용). 31일보다 긴 기간은 31일씩 나눠 차례로 조회합니다.'),progress=node('p'),table=node('div',null,'nhx-table'),saveBox=node('div');
  from.type=to.type='date';from.setAttribute('aria-label','증권사 조회 시작일');to.setAttribute('aria-label','증권사 조회 종료일');go.type=stop.type='button';stop.hidden=true;status.setAttribute('role','status');progress.setAttribute('aria-live','polite');
  auto.type='checkbox';auto.checked=true;auto.setAttribute('aria-label','구간마다 원장에 자동 저장');
@@ -42,14 +42,17 @@ function mount(host,{userKey=()=>null,post,ledger=root.MYInvestTradeLedgerV1,now
  const lb=node('label','증권사 ');lb.append(broker);
  const lf=node('label','시작일 '),lt=node('label','종료일 '),la=node('label',null,'nhx-auto');lf.append(from);lt.append(to);la.append(auto,doc.createTextNode('구간마다 원장에 자동 저장'));
  const quick=node('div',null,'nhx-quick');
- for(const [label,days] of [['1주',7],['1개월',30],['3개월',91],['6개월',182],['1년',365],['3년',1096]]){const b=node('button',label);b.type='button';b.addEventListener('click',()=>{to.value=kstDate(now());from.value=kstDate(now()-(days-1)*DAY);disarm()});quick.append(b)}
+ // 기간 버튼: 이 상자의 시작일·종료일을 채우고 눌린 버튼을 표시하며, 위 원장 조회 기간에도 같은 기간을 넣는다(onRange).
+ const presets=[];
+ const mark=()=>{for(const [b,d] of presets){const on=from.value===kstDate(now()-(d-1)*DAY)&&to.value===kstDate(now());b.setAttribute('aria-pressed',on?'true':'false')}};
+ for(const [label,days] of [['1주',7],['1개월',30],['3개월',91],['6개월',182],['1년',365],['3년',1096]]){const b=node('button',label);b.type='button';b.setAttribute('aria-pressed','false');b.addEventListener('click',()=>{to.value=kstDate(now());from.value=kstDate(now()-(days-1)*DAY);disarm();if(typeof onRange==='function')onRange(from.value,to.value)});presets.push([b,days]);quick.append(b)}
  const line=node('div',null,'nhx-row');line.append(lb,lf,lt,quick,la,go,stop);
  box.append(style,node('h3','증권사 체결내역 가져오기'),line,status,progress,table,saveBox,node('p','국내는 일별 주문체결 조회라 수수료·세금이 비어 있고, 해외는 일별 거래내역에서 미국 달러 체결과 해외 수수료·세금을 가져옵니다. 소수점 주식과 달러 외 통화는 제외됩니다. 이미 저장된 체결은 건너뛰고, 잘못 저장하면 아래 업로드 기록에서 구간별로 되돌릴 수 있습니다.'));
  host.append(box);
  let serial=0,closed=false,card=null,timer=null,armed=false,running=false;
  const clear=()=>{card?.destroy();card=null;clearTimeout(timer);table.replaceChildren();progress.textContent=''};
  const label=()=>{const pieces=range(from.value,to.value,now())?0:chunks(from.value,to.value).length;return pieces>1?'증권사 체결내역 조회 ('+pieces+'구간)':'증권사 체결내역 조회'};
- function disarm(){if(running)return;armed=false;go.classList.remove('warn');go.textContent=label();
+ function disarm(){mark();if(running)return;armed=false;go.classList.remove('warn');go.textContent=label();
   const b=broker.value,off=b==='TOSS'&&!tossReady();go.disabled=off;
   status.textContent=off?TOSS_OFF:BROKER[b].note}
  for(const el of [from,to,auto,broker])el.addEventListener('change',disarm);

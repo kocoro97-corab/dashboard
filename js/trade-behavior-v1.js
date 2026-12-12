@@ -106,6 +106,8 @@ function panel(doc,ctx){
    if(!v.trades.length){status.textContent='저장된 체결 원장이 없습니다. 계좌 > 거래내역에서 공식 파일을 검토해 저장하세요.';return}
    status.textContent='원장 '+v.total+'건'+(v.truncated?' 중 최근 '+v.trades.length+'건':'')+' 분석 · 화면을 떠나면 지워집니다.';
    for(const c of ['KRW','USD']){const m=model(v.trades,c);if(m.trades)out.append(render(doc,m))}
+   // 국내 매매는 저장 일봉과 붙여 가격 흐름 대비 매매를 본다(js/trade-price-coach-v1.js).
+   if(root.MYInvestTradePriceCoachV1&&v.trades.some(t=>t?.currency==='KRW'))out.append(root.MYInvestTradePriceCoachV1.section(doc,v.trades,{alive:()=>ticket===serial&&box.isConnected}));
   }catch(e){if(ticket===serial)status.textContent='원장 조회 실패 · '+String(e?.message||'').slice(0,100)}
   finally{if(ticket===serial)button.disabled=false}
  });

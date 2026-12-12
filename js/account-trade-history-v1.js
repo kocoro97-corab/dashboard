@@ -28,7 +28,7 @@ function create({host,context,source=root.MYInvestTradeHistorySourceV1,now=Date.
  const ledger=root.MYInvestTradeLedgerV1,saveBox=node('div'),ledgerBox=node('div');preview.append(saveBox);host.append(ledgerBox);
  const ledgerPanel=ledger&&source===ledger.source?ledger.mountPanel(ledgerBox,{enabled:()=>!!current()}):null;
  // Broker-side inquiry (NH domestic executions) sits above the file import; same save flow.
- const nhPanel=ledger&&source===ledger.source&&root.MYInvestNhTradeExecutionsV1?root.MYInvestNhTradeExecutionsV1.mount(nhBox,{userKey:()=>userKey(),ledger}):null;let saveCard=null;
+ const nhPanel=ledger&&source===ledger.source&&root.MYInvestNhTradeExecutionsV1?root.MYInvestNhTradeExecutionsV1.mount(nhBox,{userKey:()=>userKey(),ledger,onRange:(a,b)=>{from.value=a;to.value=b;clear('증권사 조회 기간과 같은 기간으로 맞췄습니다. 저장 거래내역 조회를 누르면 이 기간의 원장을 봅니다.')}}):null;let saveCard=null;
  const userKey=()=>{try{return context.authenticated()?(typeof LS==='function'?LS('invest_session_token'):source?.currentKey?.()??null):null;}catch{return null;}};
  const clearPreview=()=>{saveCard?.destroy();saveCard=null;previewSerial++;clearTimeout(previewTimer);previewTable=null;previewBytes=null;previewExpires=0;fileInput.value='';mappingBox.replaceChildren();previewBody.replaceChildren();sheet.replaceChildren();sheet.hidden=true;unit.value='';buy.value='BUY';sell.value='SELL';reviewButton.disabled=true;previewStatus.textContent='공식 파일 검토본 없음 · 원천·계좌·기초잔고 확인 전 저장 및 성과 분석 금지';};
  const current=()=>{const k=context.authenticated()&&typeof source?.read==='function'&&typeof source?.subscribe==='function'&&typeof source?.currentKey==='function'?source.currentKey():null;return typeof k==='string'&&k.length>0&&k.length<=256?k:null;};
