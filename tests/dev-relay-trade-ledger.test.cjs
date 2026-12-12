@@ -1,0 +1,40 @@
+'use strict';
+// Dev relay candidate: tradeLedger* reach GAS only with account reads / store on, exact keys,
+// write confirmation required. Synthetic upstream only.
+const {test}=require('node:test'),assert=require('node:assert/strict'),path=require('node:path');
+const MOD=path.join(__dirname,'../relay/worker/dev-relay-candidate/active-worker-1fd5de3a.mjs');
+const GAS='https://script.google.com/macros/s/SYNTHETIC_TEST_DEPLOYMENT/exec',HOST='relay-test.synthetic.workers.dev';
+const expected={freshTestEnvironment:true,testEnvironment:'nh-staging',gatewayVersion:2,storeEngine:'account-store-v2',scriptHash:'1'.repeat(64),sheetHash:'2'.repeat(64),sourceDigest:'3'.repeat(64)};
+async function harness(flags){
+  const mod=await import(MOD);
+  const rows=new Map(),storage={get:async k=>structuredClone(rows.get(k)),put:async(k,v)=>rows.set(k,structuredClone(v)),transaction:async fn=>fn(storage)};
+  const actor=new mod.RelayGate({storage},{}),gate={fetch:async(u,o)=>actor.fetch(new Request(u,o))};
+  const calls=[];
+  const fetcher=async(url,opts)=>{const b=JSON.parse(opts.body);if(url!==GAS)throw Error('public');calls.push(b);
+    const v=b.action==='appVersion'?{success:true,...expected}:b.action==='sessionInfo'?{success:true,mustChangePassword:false}:{success:true,echo:b.action};
+    return new Response(JSON.stringify(v),{status:200,headers:{'Content-Type':'application/json'}})};
+  const handler=mod.createHandler({fetcher});
+  const env={MYINVEST_ENABLED:'true',MYINVEST_EXPECTED_METADATA:JSON.stringify(expected),MYINVEST_GAS_URL:GAS,MYINVEST_PUBLIC_HOST:HOST,MYINVEST_PUBLIC_MARKET:'true',MYINVEST_PUBLIC_FUTURES:'true',MYINVEST_ACCOUNT_READS:flags.reads,MYINVEST_EXTERNAL_STORE:flags.store,GATE:{idFromName:()=>1,get:()=>gate}};
+  const send=async body=>{const r=await handler(new Request('https://'+HOST+'/api',{method:'POST',headers:{Origin:'https://kocoro97-corab.github.io','X-MyInvest-Dev-Client':'dashboard-v2-dev','Content-Type':'application/json','CF-Connecting-IP':'192.0.2.1',Authorization:'Bearer '+'a'.repeat(64)},body:JSON.stringify(body)}),env);return {status:r.status,...(await r.json())}};
+  return {send,calls};
+}
+const row={id:'SYN-1',at:1,listingId:'KR:MOCK',currency:'KRW',side:'BUY',quantity:1,priceMinor:null,grossMinor:'100',feeMinor:null,taxMinor:null};
+test('reads and writes are forwarded with exact keys when enabled',async()=>{
+  const h=await harness({reads:'true',store:'true'});
+  for(const body of [{action:'tradeLedgerState'},{action:'tradeLedgerAll'},{action:'tradeLedgerRead',offset:0,pageSize:25,filters:{side:'ANY'}},{action:'tradeLedgerRead',offset:25,pageSize:25,filters:{},revision:'r'},
+    {action:'tradeLedgerSave',trades:[row],expectedRevision:'r0',confirmReplace:true},{action:'tradeLedgerUndo',importId:'imp-12345678',expectedRevision:'r1',confirmReplace:true}]){
+    const r=await h.send(body);assert.equal(r.status,200,body.action+' '+JSON.stringify(r));assert.equal(r.echo,body.action);
+    const sent=h.calls.at(-1);assert.equal(sent.action,body.action);assert.equal(sent.token,'a'.repeat(64));
+  }
+});
+test('bad shapes and missing confirmation are rejected before GAS',async()=>{
+  const h=await harness({reads:'true',store:'true'});
+  const bad=[{action:'tradeLedgerSave',trades:[row],expectedRevision:'r0'},{action:'tradeLedgerSave',trades:[row],expectedRevision:'r0',confirmReplace:false},
+    {action:'tradeLedgerSave',trades:Array(201).fill(row),expectedRevision:'r0',confirmReplace:true},{action:'tradeLedgerSave',trades:[],expectedRevision:'r0',confirmReplace:true},
+    {action:'tradeLedgerRead',offset:0,pageSize:50,filters:{}},{action:'tradeLedgerRead',offset:-1,pageSize:25,filters:{}},{action:'tradeLedgerState',extra:1},{action:'tradeLedgerUndo',importId:'imp-1',confirmReplace:true}];
+  for(const body of bad){const before=h.calls.filter(c=>c.action===body.action).length;const r=await h.send(body);assert.ok(r.status>=400,JSON.stringify(body));assert.equal(h.calls.filter(c=>c.action===body.action).length,before)}
+});
+test('scope flags off block ledger actions',async()=>{
+  const h=await harness({reads:'false',store:'false'});
+  for(const body of [{action:'tradeLedgerState'},{action:'tradeLedgerSave',trades:[row],expectedRevision:'r0',confirmReplace:true}]){const r=await h.send(body);assert.equal(r.status,403);assert.equal(r.code,'RELAY_SCOPE_BLOCKED')}
+});
