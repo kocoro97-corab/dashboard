@@ -4,6 +4,7 @@
 Runs in the briefing environment (hosts: query1.finance.yahoo.com, home.treasury.gov).
 No credentials. Never fills a value it did not receive: failures go to `missing`.
 Charts are built only from received daily closes, in the dashboard Chart format.
+NYSE TICK has no free source; BREADTH_* items are labelled market-breadth proxies from Yahoo ETF closes.
 
   python3 collect_market.py [--out FILE] [--fixtures DIR]
 """
@@ -25,7 +26,12 @@ SYMBOLS = [
     ('CL=F', 'WTI', 'cmd', '달러', 2), ('BZ=F', '브렌트', 'cmd', '달러', 2), ('GC=F', '금', 'cmd', '달러', 1),
     ('^TNX', '미 10년 금리(Yahoo)', 'rate', '%', 3),
 ]
-UNAVAILABLE = [('NYSE_TICK', 'NYSE TICK', 'NO_FREE_SOURCE: Yahoo returns 404 for ^TICK; no approved free source')]
+UNAVAILABLE = [('NYSE_TICK', 'NYSE TICK',
+                'NO_FREE_SOURCE: Yahoo returns 404 for ^TICK; see BREADTH_RSP_SPY and BREADTH_SECTORS (proxies, not TICK)')]
+# Market-breadth proxies for the missing NYSE TICK, computed only from Yahoo daily closes.
+BREADTH_PAIR = ('RSP', 'SPY')  # equal-weight vs cap-weight S&P 500
+SECTORS = ('XLK', 'XLF', 'XLV', 'XLY', 'XLP', 'XLE', 'XLI', 'XLB', 'XLU', 'XLRE', 'XLC')  # SPDR sectors
+SECTOR_MIN = 9  # fewer received sectors than this is reported missing, not a partial count
 
 
 def fetch(url, fixtures=None, name=None):
@@ -76,6 +82,52 @@ def yahoo_item(sym, label, group, unit, dec, code, body):
         if prev[-1][1]:
             item['changePct'] = round((price - prev[-1][1]) / prev[-1][1] * 100, 2)
     return item, None
+
+
+def _changes(series):
+    return {b[0]: (b[1] - a[1]) / a[1] * 100 for a, b in zip(series, series[1:]) if a[1]}
+
+
+def _proxy(item_id, label, unit, value, day, parts, series, how):
+    syms = sorted(parts)
+    t = max(parts[s]['asOf'] for s in syms)
+    return {'id': item_id, 'label': label, 'group': 'breadth', 'unit': unit, 'value': value,
+            'tradingDay': day, 'asOf': t, 'asOfKst': max(parts[s]['asOfKst'] for s in syms),
+            'state': 'close' if all(parts[s]['state'] == 'close' for s in syms) else 'intraday_or_delayed',
+            'source': 'Yahoo Finance chart API (' + ', '.join(syms) + '로 계산)',
+            'url': 'https://finance.yahoo.com/quote/' + syms[0], 'proxyFor': 'NYSE_TICK',
+            'note': 'NYSE TICK이 아닌 시장 폭 대체 지표. ' + how, 'series': series[-7:]}
+
+
+def breadth(got):
+    """got: {symbol: yahoo item or None}. Returns (items, missing)."""
+    items, missing = [], []
+    a, b = (got.get(s) for s in BREADTH_PAIR)
+    if not (a and b) or 'changePct' not in a or 'changePct' not in b or a['tradingDay'] != b['tradingDay']:
+        missing.append({'id': 'BREADTH_RSP_SPY', 'label': '시장 폭: RSP−SPY 등락률 격차',
+                        'reason': 'NO_INPUT' if not (a and b) else 'MISMATCHED_INPUT'})
+    else:
+        ca, cb = _changes(a['series']), _changes(b['series'])
+        series = [(d, round(ca[d] - cb[d], 2)) for d in sorted(ca) if d in cb]
+        items.append(_proxy('BREADTH_RSP_SPY', '시장 폭: RSP−SPY 등락률 격차', '%p',
+                            round(a['changePct'] - b['changePct'], 2), a['tradingDay'], {s: got[s] for s in BREADTH_PAIR},
+                            series, '동일가중(RSP) 등락률 − 시가총액가중(SPY) 등락률. 양수면 중소형·다수 종목이 대형주보다 강함.'))
+    recv = {s: got[s] for s in SECTORS if got.get(s) and 'changePct' in got[s]}
+    days = {i['tradingDay'] for i in recv.values()}
+    if len(recv) < SECTOR_MIN or len(days) != 1:
+        missing.append({'id': 'BREADTH_SECTORS', 'label': '시장 폭: 상승 섹터 수',
+                        'reason': f'INSUFFICIENT_INPUT_{len(recv)}_OF_{len(SECTORS)}' if len(recv) < SECTOR_MIN
+                        else 'MISMATCHED_INPUT'})
+    else:
+        ch = {s: _changes(i['series']) for s, i in recv.items()}
+        dates = sorted(set.intersection(*(set(c) for c in ch.values())))
+        series = [(d, sum(1 for c in ch.values() if c[d] > 0)) for d in dates]
+        up = sum(1 for i in recv.values() if i['changePct'] > 0)
+        item = _proxy('BREADTH_SECTORS', '시장 폭: 상승 섹터 수', '개', up, days.pop(), recv, series,
+                      f'SPDR 섹터 ETF {len(recv)}개 중 전일 대비 상승한 개수.')
+        item.update({'total': len(recv), 'down': sum(1 for i in recv.values() if i['changePct'] < 0)})
+        items.append(item)
+    return items, missing
 
 
 def treasury(code, body):
@@ -131,6 +183,13 @@ def collect(fixtures=None, now=None):
         code, body = fetch(YAHOO.format(sym.replace('^', '%5E').replace('=', '%3D')), fixtures, 'yahoo-' + sym + '.json')
         item, err = yahoo_item(sym, label, group, unit, dec, code, body)
         (items.append(item) if item else missing.append({'id': sym, 'label': label, 'reason': err}))
+    got = {}
+    for sym in BREADTH_PAIR + SECTORS:
+        code, body = fetch(YAHOO.format(sym), fixtures, 'yahoo-' + sym + '.json')
+        got[sym] = yahoo_item(sym, sym, 'breadth', '%', 4, code, body)[0]
+    b_items, b_missing = breadth(got)
+    items += b_items
+    missing += b_missing
     k = now.astimezone(KST)
     code, body = fetch(TREASURY.format(y=k.year, ym=k.strftime('%Y%m')), fixtures, 'treasury.csv')
     t_items, err = treasury(code, body)
