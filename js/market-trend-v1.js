@@ -2,7 +2,7 @@
  * region's core indices, the dollar-won rate, the US 10-year yield, SOX and VIX,
  * drawn as small multiples with 1M/3M change, MA20/MA60 position and the
  * 52-week range. Public Yahoo daily chart through the existing relay (getTxt),
- * reusing completed receipts; one read per symbol per 10 minutes. No account data. */
+ * reading (never writing) completed receipts so the expanded chart keeps its own reads; one read per symbol per 10 minutes, failures included. No account data. */
 (function(root){
 'use strict';
 const finite=v=>typeof v==='number'&&Number.isFinite(v);
@@ -52,9 +52,9 @@ async function load(id,{now=Date.now()}={}){
   const url=URL_OF(id),receipts=root.MYInvestPublicOhlcvReceiptsV1;
   const saved=receipts?.read?.(url);
   let raw=saved?.raw,at=saved?.at??Date.now();
-  if(!raw){if(typeof root.getTxt!=='function'&&typeof getTxt!=='function')throw Error('transport');const scope=receipts?.begin?.();raw=await (root.getTxt||getTxt)(url);at=Date.now();if(raw&&scope)try{receipts.remember(url,raw,scope,at)}catch{}}
-  const bars=raw?parse(raw,id):null;const entry={at,bars};if(bars)cache.set(id,entry);return entry;
- })().finally(()=>pending.delete(id));
+  if(!raw){if(typeof root.getTxt!=='function'&&typeof getTxt!=='function')throw Error('transport');raw=await (root.getTxt||getTxt)(url);at=Date.now()}
+  const bars=raw?parse(raw,id):null;const entry={at,bars};cache.set(id,entry);return entry;
+ })().catch(()=>{const entry={at:Date.now(),bars:null};cache.set(id,entry);return entry}).finally(()=>pending.delete(id));
  pending.set(id,job);return job;
 }
 
@@ -109,11 +109,11 @@ function render(host,models,{onOpen}={}){
 // Draw now with what is cached, then read missing symbols (2 at a time) and redraw.
 function mount(host,{region='KR',onOpen,alive=()=>true}={}){
  const list=SETS[region]||SETS.KR,now=Date.now();
- const current=()=>list.map(([id,name])=>{const hit=cache.get(id);return hit&&now-hit.at<TTL*6?model(id,name,hit.bars):{id,name,status:pending.has(id)||!hit?'loading':'missing'}});
+ const current=()=>list.map(([id,name])=>{const hit=cache.get(id);return hit?.bars&&now-hit.at<TTL*6?model(id,name,hit.bars):{id,name,status:pending.has(id)||!hit?'loading':'missing'}});
  render(host,current(),{onOpen});
  const missing=list.filter(([id])=>{const hit=cache.get(id);return !hit||Date.now()-hit.at>=TTL});
  let i=0;const worker=async()=>{while(i<missing.length){const [id]=missing[i++];try{await load(id)}catch{}}};
- return Promise.all([worker(),worker()]).then(()=>{if(!alive())return;render(host,list.map(([id,name])=>{const hit=cache.get(id);return hit?model(id,name,hit.bars):{id,name,status:'missing'}}),{onOpen})});
+ return Promise.all([worker(),worker()]).then(()=>{if(!alive())return;render(host,list.map(([id,name])=>{const hit=cache.get(id);return hit?.bars?model(id,name,hit.bars):{id,name,status:'missing'}}),{onOpen})});
 }
 
 const api=Object.freeze({SETS,URL_OF,parse,model,tone,load,render,mount,_cache:cache});
