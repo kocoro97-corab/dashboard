@@ -16,7 +16,7 @@ window.extPost=async(action,extra)=>{calls.push({action,keys:Object.keys(extra).
  if(action==='tradeLedgerUndo'){const x=imports.find(i=>i.importId===extra.importId);imports=imports.filter(i=>i!==x);rev='u'+calls.length;return {success:true,removed:x.count,revision:rev}}
  if(action==='nhTradeExecutions'){window.nhAsk=extra;return {success:true,schemaVersion:1,market:'KR',from:extra.from,to:extra.to,days:5,accounts:1,calls:5,skipped:1,partial:false,
   rows:[{id:'nh:abcd1234:20260102:11',at:Date.parse('2026-01-02T01:00:00Z'),listingId:'KR:000001',currency:'KRW',side:'BUY',quantity:3,priceMinor:'1000',grossMinor:'3000',feeMinor:null,taxMinor:null,name:'가상종목',date:'20260102'},
-        {id:'nh:abcd1234:20260102:12',at:Date.parse('2026-01-02T02:00:00Z'),listingId:'KR:000001',currency:'KRW',side:'SELL',quantity:3,priceMinor:'1100',grossMinor:'3300',feeMinor:null,taxMinor:null,name:'가상종목',date:'20260102'}]}}
+        {id:'nhus:abcd1234:20260102:12',at:Date.parse('2026-01-02T02:00:00Z'),listingId:'US:MOCK',currency:'USD',side:'SELL',quantity:3,priceMinor:'1100',grossMinor:'3300',feeMinor:'5',taxMinor:'0',name:'가상해외',date:'20260102'}],overseas:1,notices:[]}}
  throw Error('UNEXPECTED');};
 window.view=MYInvestAccountTradeHistoryV1.create({host:document.querySelector('#host'),context:{authenticated:()=>true}});}'''
 
@@ -55,7 +55,7 @@ def main():
             assert page.evaluate('calls.filter(c=>c.action==="tradeLedgerUndo").length')==1
             # Broker-side inquiry: preview first, then the same two-step ledger save.
             page.get_by_role('button',name='증권사 체결내역 조회',exact=True).click()
-            page.wait_for_function('document.body.textContent.includes("체결 2건")')
+            page.wait_for_function('document.body.textContent.includes("체결 2건 (해외 1건)")&&document.body.textContent.includes("$33.00")')
             assert page.evaluate('Object.keys(nhAsk).sort().join()')=='from,to'
             assert page.evaluate('calls.filter(c=>c.action==="tradeLedgerSave").length')==1
             page.get_by_role('button',name='원장에 저장',exact=True).click()

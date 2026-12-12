@@ -1,5 +1,6 @@
-// NH domestic stock executions, inquiry only. Reads /krstock/inquiry/v1/dailyOrderExecution
-// day by day for the owner's general accounts and returns reviewable ledger rows.
+// NH stock executions, inquiry only. Domestic: /krstock/inquiry/v1/dailyOrderExecution
+// day by day. Overseas: /gbstock/inquiry/v1/dailyTransaction (buy 05 / sell 06) over the
+// range. Both from the official spec (PLUG-OpenAPI/nhplug-mcp specs). Returns reviewable ledger rows.
 // Nothing is saved here: the browser shows a preview and the user saves through
 // the existing trade ledger (revision check + confirm). Account numbers never
 // leave the server; row ids carry only a short one-way account tag.
@@ -24,10 +25,10 @@ function createNhTradeExecutionsV2_(io){
     const out=[];for(let t=a;t<=b;t+=86400000){const w=new Date(t).getUTCDay();if(w!==0&&w!==6)out.push(new Date(t).toISOString().slice(0,10).replace(/-/g,''))}
     return out;
   }
-  function pages(account,date){
+  function pages(path,input){
     const rows=[];let cts='',partial=false;const seen=new Set();
     for(let p=0;p<NH_EXECUTION_LIMITS.pages;p++){
-      const r=io.call('/krstock/inquiry/v1/dailyOrderExecution',{orr_dt:date,act_no:account,orr_mkt_cd:'00',ost_cns_dit:'0'},cts?{cts:cts,cts_flag:'Y'}:null);
+      const r=io.call(path,input,cts?{cts:cts,cts_flag:'Y'}:null);
       const code=String(r&&r.body&&r.body.rsp_cd||'');
       if(r&&r.http===200&&NH_EXECUTION_EMPTY_CODES.includes(code))return {rows:rows,partial:false};
       io.assert(r);
@@ -43,7 +44,7 @@ function createNhTradeExecutionsV2_(io){
   // Each order row (original, correction child) carries its own filled quantity
   // and average fill price; cancel rows carry none and drop out.
   function normalize(row,date,tag){
-    const side={'매수':'BUY','매도':'SELL'}[String(row.sby_dit_cd_nm||'').trim()];
+    const label=String(row.sby_dit_cd_nm||'').trim(),side=/매수/.test(label)&&!/매도/.test(label)?'BUY':/매도/.test(label)&&!/매수/.test(label)?'SELL':null;
     const qty=whole(row.tot_cns_qty),orderNo=digits(row.itg_orr_no)||digits(row.orr_no);
     let code=String(row.iem_cd||'').trim().toUpperCase();if(/^A[0-9A-Z]{6}$/.test(code))code=code.slice(1);
     if(!side||!qty||qty<1||!orderNo||!/^[0-9A-Z]{6}$/.test(code))return null;
@@ -59,21 +60,45 @@ function createNhTradeExecutionsV2_(io){
       priceMinor:price&&Number.isInteger(price)?String(price):null,grossMinor:String(gross),feeMinor:null,taxMinor:null,
       name:String(row.iem_nm||'').slice(0,40),date:date};
   }
+  const cents=v=>{const n=decimal(v);if(n===null)return null;const c=Math.round(n*100);return Number.isSafeInteger(c)&&Math.abs(c-n*100)<1e-6?c:null};
+  // Overseas daily transaction row (side known from the request code). USD only for now:
+  // the ledger stores KRW/USD; fractional shares are skipped.
+  function normalizeOverseas(row,side,tag){
+    const date=digits(row.ral_trd_dt)||digits(row.trd_dt),sno=digits(row.trd_sno),qty=decimal(row.trd_qty);
+    const code=String(row.iem_cd||row.oss_iem_cd||'').trim().toUpperCase(),currency=String(row.cur_cd_nm||'').trim();
+    if(!date||date.length!==8||!sno||!qty||!Number.isSafeInteger(qty)||qty<1||!/^[A-Z0-9][A-Z0-9.\-]{0,14}$/.test(code))return null;
+    if(!/USD|미국/.test(currency))return null;
+    const gross=cents(row.fc_trd_amt);if(!gross||gross<1)return null;
+    const price=cents(row.trd_uit_pr),fee=cents(row.ose_fee),tax=cents(row.fc_tax_sum);
+    const base=Date.UTC(Number(date.slice(0,4)),Number(date.slice(4,6))-1,Number(date.slice(6,8)),12);
+    return {id:'nhus:'+tag+':'+String(digits(row.trd_dt)||date)+':'+sno.replace(/^0+(?=\d)/,''),at:Math.min(io.clock(),base),listingId:'US:'+code,currency:'USD',side:side,quantity:qty,
+      priceMinor:price&&price>0?String(price):null,grossMinor:String(gross),feeMinor:fee!==null&&fee>=0?String(fee):null,taxMinor:tax!==null&&tax>=0?String(tax):null,
+      name:String(row.iem_krl_nm||row.oss_iem_nm||'').slice(0,40),date:date};
+  }
   function read(accounts,from,to){
-    const list=days(from,to),rows=[],seen=new Set(),notices=[];let partial=false,calls=0,skipped=0;
+    const list=days(from,to),rows=[],seen=new Set(),notices=[];let partial=false,calls=0,skipped=0,overseas=0;
+    const add=n=>{if(!n){skipped++;return}if(seen.has(n.id))return;seen.add(n.id);rows.push(n)};
     accounts.forEach(account=>{
       const tag=io.hash(account).slice(0,8);
       list.forEach(date=>{
         if(rows.length>=NH_EXECUTION_LIMITS.rows){partial=true;return}
-        const p=pages(account,date);calls++;if(p.partial){partial=true;notices.push(date+' 연속조회 제한')}
-        p.rows.forEach(x=>{const n=normalize(x,date,tag);if(!n){skipped++;return}if(seen.has(n.id))return;seen.add(n.id);rows.push(n)});
+        const p=pages('/krstock/inquiry/v1/dailyOrderExecution',{orr_dt:date,act_no:account,orr_mkt_cd:'00',ost_cns_dit:'0'});calls++;if(p.partial){partial=true;notices.push(date+' 연속조회 제한')}
+        p.rows.forEach(x=>add(normalize(x,date,tag)));
+      });
+      // Overseas errors stay per market so domestic results still arrive.
+      [['05','BUY'],['06','SELL']].forEach(([code,side])=>{
+        try{
+          const p=pages('/gbstock/inquiry/v1/dailyTransaction',{act_no:account,iqr_sta_dt:from.replace(/-/g,''),iqr_end_dt:to.replace(/-/g,''),act_trd_cfc_cd:code,iem_mlf_cd:'00001'});calls++;
+          if(p.partial){partial=true;notices.push('해외 연속조회 제한')}
+          p.rows.forEach(x=>{const n=normalizeOverseas(x,side,tag);if(n)overseas++;add(n)});
+        }catch(e){if(notices.indexOf('해외주식 조회 실패')<0)notices.push('해외주식 조회 실패')}
       });
     });
     rows.sort((a,b)=>a.at-b.at||a.id.localeCompare(b.id));
-    return {success:true,schemaVersion:1,market:'KR',from:from,to:to,days:list.length,accounts:accounts.length,calls:calls,
-      rows:rows.slice(0,NH_EXECUTION_LIMITS.rows),skipped:skipped,partial:partial||rows.length>NH_EXECUTION_LIMITS.rows,notices:notices.slice(0,5),asOf:io.clock()};
+    return {success:true,schemaVersion:1,market:'ALL',from:from,to:to,days:list.length,accounts:accounts.length,calls:calls,
+      rows:rows.slice(0,NH_EXECUTION_LIMITS.rows),overseas:overseas,skipped:skipped,partial:partial||rows.length>NH_EXECUTION_LIMITS.rows,notices:notices.slice(0,5),asOf:io.clock()};
   }
-  return {days:days,normalize:normalize,read:read};
+  return {days:days,normalize:normalize,normalizeOverseas:normalizeOverseas,read:read};
 }
 function nhTradeExecutionsV2_(){
   return createNhTradeExecutionsV2_({
@@ -81,8 +106,7 @@ function nhTradeExecutionsV2_(){
     hash:text=>Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,'nh-exec|'+text).map(b=>('0'+(b&255).toString(16)).slice(-2)).join('')
   });
 }
-// Owner only (same rule as NH balances). Domestic stocks only: the overseas
-// execution inquiry contract has not been verified yet.
+// Owner only (same rule as NH balances).
 function handleNhTradeExecutionsV2_(token,from,to){
   if(!sessionUser_(token))return jsonResponse({success:false,code:'AUTH_REQUIRED',message:'다시 로그인하세요.'});
   if(!verifyAdmin(token))return jsonResponse({success:false,code:'NH_EXEC_FORBIDDEN',message:'증권사 체결 조회는 소유자 계정만 사용할 수 있습니다.'});
