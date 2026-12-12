@@ -3,7 +3,7 @@
 /* KRX 전 종목 일별 시세(전 영업일 확정치) 읽기. 중계의 krxStockDaily 액션만 부르고
  * 결과는 이 탭 메모리에 10분 보관한다. 조회 결과는 조회처 관리자(krDaily·KRX)에 기록한다. */
 const TTL=10*60000,FIELDS=['code','name','venue','close','diff','rate','open','high','low','volume','value','marketCap'];
-const MESSAGES=Object.freeze({KRX_UNCONFIGURED:'중계에 KRX 인증키가 설정되지 않았습니다.',KRX_BUDGET:'오늘 KRX 호출 한도에 도달했습니다.',KRX_NOT_PUBLISHED:'KRX가 아직 해당일 자료를 공개하지 않았습니다(다음 영업일 오전 8시 이후).',
+const MESSAGES=Object.freeze({KRX_UNCONFIGURED:'중계에 KRX 인증키가 설정되지 않았습니다.',KRX_KEY_DENIED:'KRX가 인증키를 거부했습니다. KRX OpenAPI에서 유가증권·코스닥 일별매매정보 이용 신청을 확인하세요.',KRX_BUDGET:'오늘 KRX 호출 한도에 도달했습니다.',KRX_NOT_PUBLISHED:'KRX가 아직 해당일 자료를 공개하지 않았습니다(다음 영업일 오전 8시 이후).',
  KRX_EMPTY:'해당일 KRX 자료가 없습니다(휴장일).',KRX_RATE_LIMITED:'KRX 호출 제한 중입니다. 잠시 후 다시 시도하세요.',KRX_TIMEOUT:'KRX 응답 시간 초과',KRX_UPSTREAM:'KRX 응답 오류(인증키의 API 이용 신청 상태를 확인하세요).',
  RELAY_SCOPE_BLOCKED:'개발 중계에 KRX 일별 시세가 아직 배포되지 않았습니다.',AUTH_REQUIRED:'로그인이 필요합니다.'});
 const num=v=>typeof v==='number'&&Number.isFinite(v);
@@ -36,7 +36,7 @@ function create({post,now=()=>Date.now(),sources}={}){
     cache.set(key,{at:now(),value});
    }catch(error){
     const code=String(error?.diagnostic?.code||error?.code||'');
-    const busy=/RELAY_BUSY|RELAY_RATE|READ_COOLDOWN|AUTH_REQUIRED|RELAY_SCOPE_BLOCKED|KRX_UNCONFIGURED|KRX_BUDGET|KRX_NOT_PUBLISHED|KRX_EMPTY/.test(code);
+    const busy=/RELAY_BUSY|RELAY_RATE|READ_COOLDOWN|AUTH_REQUIRED|RELAY_SCOPE_BLOCKED|KRX_UNCONFIGURED|KRX_KEY_DENIED|KRX_BUDGET|KRX_NOT_PUBLISHED|KRX_EMPTY/.test(code);
     try{manager()?.record('krDaily','KRX',{ok:false,ms:now()-t0,reason:busy?'busy':/TIMEOUT/.test(code)?'timeout':code==='KRX_FORMAT'?'format':'network'})}catch{}
     value={ok:false,code:code||'KRX_FAILED',message:MESSAGES[code]||'KRX 일별 시세 조회 실패'+(code?' ('+code+')':'')};
    }
