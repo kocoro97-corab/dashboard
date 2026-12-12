@@ -755,7 +755,7 @@ __export(legacy_worker_exports, {
   default: () => legacy_worker_default
 });
 init_calendar_worker_node_globals();
-var policy = { "auth": ["appVersion", "login", "logout", "sessionInfo"], "newsQueries": ["(\uC0BC\uC131\uC804\uC790 OR SK\uD558\uC774\uB2C9\uC2A4 OR \uD55C\uBBF8\uBC18\uB3C4\uCCB4 OR \uC54C\uD14C\uC624\uC820) when:2d", "\uCF54\uC2A4\uD53C OR \uC99D\uC2DC OR \uB098\uC2A4\uB2E5 when:2d"], "productionDeployment": "AKfycbxySfUKUai418Ar7C8RI6gwBJpjSZXH4y8EX2JhJZG9nGz7RVB0WCZGl3H1wHxOWGVd", "productionSheetHash": "a151f7f6339a9f699aa24cc0d8b968e7c11777c374942250dda33bed11a52c95", "reads": ["externalAccounts", "externalHistory", "externalHoldings", "nhAccounts", "nhExternalQuotes"], "writes": ["restoreExternalHoldings", "saveExternalAccounts", "saveExternalHoldings"] };
+var policy = { "auth": ["appVersion", "login", "logout", "sessionInfo"], "newsQueries": ["(\uC0BC\uC131\uC804\uC790 OR SK\uD558\uC774\uB2C9\uC2A4 OR \uD55C\uBBF8\uBC18\uB3C4\uCCB4 OR \uC54C\uD14C\uC624\uC820) when:2d", "\uCF54\uC2A4\uD53C OR \uC99D\uC2DC OR \uB098\uC2A4\uB2E5 when:2d"], "productionDeployment": "AKfycbxySfUKUai418Ar7C8RI6gwBJpjSZXH4y8EX2JhJZG9nGz7RVB0WCZGl3H1wHxOWGVd", "productionSheetHash": "a151f7f6339a9f699aa24cc0d8b968e7c11777c374942250dda33bed11a52c95", "reads": ["externalAccounts", "externalHistory", "externalHoldings", "nhAccounts", "nhExternalQuotes", "tradeLedgerAll", "tradeLedgerRead", "tradeLedgerState"], "writes": ["restoreExternalHoldings", "saveExternalAccounts", "saveExternalHoldings", "tradeLedgerSave", "tradeLedgerUndo"] };
 var ORIGIN = "https://kocoro97-corab.github.io";
 var TOKEN = /^[a-fA-F0-9]{64}$/;
 var MAX_RESPONSE = 2 * 1024 * 1024;
@@ -1013,6 +1013,16 @@ function validatePayload(body) {
     if (body.externalAccountsVersion === 1) keys.push("externalAccountsVersion");
   }
   if (action === "restoreExternalHoldings") keys.push("snapshotId", "expectedRevision", "confirmReplace");
+  if (action === "tradeLedgerSave") {
+    keys.push("trades", "expectedRevision", "confirmReplace");
+    if (!Array.isArray(body.trades) || body.trades.length < 1 || body.trades.length > 200) throw failure("RELAY_BAD_REQUEST", 400);
+  }
+  if (action === "tradeLedgerUndo") keys.push("importId", "expectedRevision", "confirmReplace");
+  if (action === "tradeLedgerRead") {
+    keys.push("offset", "pageSize", "filters");
+    if ("revision" in body) keys.push("revision");
+    if (!Number.isSafeInteger(body.offset) || body.offset < 0 || body.pageSize !== 25 || !body.filters || typeof body.filters !== "object" || Array.isArray(body.filters)) throw failure("RELAY_BAD_REQUEST", 400);
+  }
   if (!equalKeys(body, keys)) throw failure("RELAY_BAD_REQUEST", 400);
   if (writes.has(action) && (body.confirmReplace !== true || typeof body.expectedRevision !== "string" || !body.expectedRevision)) throw failure("STORE_CONFIRM", 403);
 }
