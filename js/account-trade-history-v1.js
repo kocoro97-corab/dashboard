@@ -24,9 +24,11 @@ function create({host,context,source=root.MYInvestTradeHistorySourceV1,now=Date.
  fileInput.style.maxWidth='100%';for(const el of [buy,sell,unit,sheet])el.style.maxWidth='100%';
  for(const [v,t] of [['','금액 단위 선택'],['major','원·달러 단위'],['minor','원·센트 최소단위']]){const o=node('option',t);o.value=v;unit.append(o);}unit.setAttribute('aria-label','입력 금액 단위');
  buy.value='BUY';buy.setAttribute('aria-label','파일 매수 표시값');sell.value='SELL';sell.setAttribute('aria-label','파일 매도 표시값');reviewButton.disabled=true;
- preview.append(node('h3','공식 CSV·엑셀 검토'),previewStatus,fileInput,sheet,unit,node('label','매수 표시값 '),buy,node('label','매도 표시값 '),sell,mappingBox,reviewButton,previewBody);host.append(preview);
+ preview.append(node('h3','공식 CSV·엑셀 검토'),previewStatus,fileInput,sheet,unit,node('label','매수 표시값 '),buy,node('label','매도 표시값 '),sell,mappingBox,reviewButton,previewBody);const nhBox=node('div');host.append(nhBox,preview);
  const ledger=root.MYInvestTradeLedgerV1,saveBox=node('div'),ledgerBox=node('div');preview.append(saveBox);host.append(ledgerBox);
- const ledgerPanel=ledger&&source===ledger.source?ledger.mountPanel(ledgerBox,{enabled:()=>!!current()}):null;let saveCard=null;
+ const ledgerPanel=ledger&&source===ledger.source?ledger.mountPanel(ledgerBox,{enabled:()=>!!current()}):null;
+ // Broker-side inquiry (NH domestic executions) sits above the file import; same save flow.
+ const nhPanel=ledger&&source===ledger.source&&root.MYInvestNhTradeExecutionsV1?root.MYInvestNhTradeExecutionsV1.mount(nhBox,{userKey:()=>userKey(),ledger}):null;let saveCard=null;
  const userKey=()=>{try{return context.authenticated()?(typeof LS==='function'?LS('invest_session_token'):source?.currentKey?.()??null):null;}catch{return null;}};
  const clearPreview=()=>{saveCard?.destroy();saveCard=null;previewSerial++;clearTimeout(previewTimer);previewTable=null;previewBytes=null;previewExpires=0;fileInput.value='';mappingBox.replaceChildren();previewBody.replaceChildren();sheet.replaceChildren();sheet.hidden=true;unit.value='';buy.value='BUY';sell.value='SELL';reviewButton.disabled=true;previewStatus.textContent='공식 파일 검토본 없음 · 원천·계좌·기초잔고 확인 전 저장 및 성과 분석 금지';};
  const current=()=>{const k=context.authenticated()&&typeof source?.read==='function'&&typeof source?.subscribe==='function'&&typeof source?.currentKey==='function'?source.currentKey():null;return typeof k==='string'&&k.length>0&&k.length<=256?k:null;};
@@ -90,7 +92,7 @@ function create({host,context,source=root.MYInvestTradeHistorySourceV1,now=Date.
   }catch{previewBody.replaceChildren();previewStatus.textContent='필수 열 매핑과 금액 단위·매수/매도 표시값을 확인하세요.';}
  };reviewButton.addEventListener('click',reviewFile);
  const unsubscribe=typeof source?.subscribe==='function'?source.subscribe(check):null;check();
- return Object.freeze({check,destroy(){ledgerPanel?.destroy();closed=true;serial++;clearTimeout(timer);clearPreview();if(typeof unsubscribe==='function')unsubscribe();refresh.removeEventListener('click',first);more.removeEventListener('click',advance);for(const el of [from,to,side,market,listing])el.removeEventListener('change',resetFilters);fileInput.removeEventListener('change',selected);sheet.removeEventListener('change',changeSheet);reviewButton.removeEventListener('click',reviewFile);host.replaceChildren();}});
+ return Object.freeze({check,destroy(){ledgerPanel?.destroy();nhPanel?.destroy();closed=true;serial++;clearTimeout(timer);clearPreview();if(typeof unsubscribe==='function')unsubscribe();refresh.removeEventListener('click',first);more.removeEventListener('click',advance);for(const el of [from,to,side,market,listing])el.removeEventListener('change',resetFilters);fileInput.removeEventListener('change',selected);sheet.removeEventListener('change',changeSheet);reviewButton.removeEventListener('click',reviewFile);host.replaceChildren();}});
 }
 root.MYInvestAccountTradeHistoryV1=Object.freeze({create});
 })(globalThis);

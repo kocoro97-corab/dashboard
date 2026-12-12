@@ -14,6 +14,9 @@ window.extPost=async(action,extra)=>{calls.push({action,keys:Object.keys(extra).
  if(action==='tradeLedgerState')return {success:true,revision:rev,total:imports.reduce((s,x)=>s+x.count,0),imports};
  if(action==='tradeLedgerSave'){if(extra.expectedRevision!==rev)throw Error('LEDGER_CONFLICT');rev='r'+calls.length;imports.unshift({importId:'imp-synthetic-'+calls.length,importedAt:'2026-01-04T00:00:00Z',count:extra.trades.length});return {success:true,added:extra.trades.length,skipped:0,importId:imports[0].importId,revision:rev}}
  if(action==='tradeLedgerUndo'){const x=imports.find(i=>i.importId===extra.importId);imports=imports.filter(i=>i!==x);rev='u'+calls.length;return {success:true,removed:x.count,revision:rev}}
+ if(action==='nhTradeExecutions'){window.nhAsk=extra;return {success:true,schemaVersion:1,market:'KR',from:extra.from,to:extra.to,days:5,accounts:1,calls:5,skipped:1,partial:false,
+  rows:[{id:'nh:abcd1234:20260102:11',at:Date.parse('2026-01-02T01:00:00Z'),listingId:'KR:000001',currency:'KRW',side:'BUY',quantity:3,priceMinor:'1000',grossMinor:'3000',feeMinor:null,taxMinor:null,name:'가상종목',date:'20260102'},
+        {id:'nh:abcd1234:20260102:12',at:Date.parse('2026-01-02T02:00:00Z'),listingId:'KR:000001',currency:'KRW',side:'SELL',quantity:3,priceMinor:'1100',grossMinor:'3300',feeMinor:null,taxMinor:null,name:'가상종목',date:'20260102'}]}}
  throw Error('UNEXPECTED');};
 window.view=MYInvestAccountTradeHistoryV1.create({host:document.querySelector('#host'),context:{authenticated:()=>true}});}'''
 
@@ -25,7 +28,7 @@ def main():
             page.route('**/*',lambda route:route.abort())
             errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
             page.set_content('<html><body><main id="host" style="max-width:100%;min-width:0"></main></body></html>')
-            for name in ['official-trade-file-v1.js','trade-ledger-v1.js','account-trade-history-v1.js']:page.add_script_tag(path=str(ROOT/'js'/name))
+            for name in ['official-trade-file-v1.js','trade-ledger-v1.js','nh-trade-executions-v1.js','account-trade-history-v1.js']:page.add_script_tag(path=str(ROOT/'js'/name))
             # auth.js declares LS with const: a global binding that is not a window property.
             page.add_script_tag(content="const LS=k=>k==='invest_session_token'?'a'.repeat(64):null;")
             assert page.evaluate('window.LS===undefined')
@@ -50,9 +53,18 @@ def main():
             page.get_by_role('button',name='삭제 확인 (2건)',exact=True).click()
             page.wait_for_function('document.body.textContent.includes("원장 전체 0건")')
             assert page.evaluate('calls.filter(c=>c.action==="tradeLedgerUndo").length')==1
+            # Broker-side inquiry: preview first, then the same two-step ledger save.
+            page.get_by_role('button',name='증권사 체결내역 조회',exact=True).click()
+            page.wait_for_function('document.body.textContent.includes("체결 2건")')
+            assert page.evaluate('Object.keys(nhAsk).sort().join()')=='from,to'
+            assert page.evaluate('calls.filter(c=>c.action==="tradeLedgerSave").length')==1
+            page.get_by_role('button',name='원장에 저장',exact=True).click()
+            page.get_by_role('button',name='저장 확인 (2행)',exact=True).click()
+            page.wait_for_function('document.body.textContent.includes("저장 완료 · 추가 2행")&&calls.filter(c=>c.action==="tradeLedgerSave").length===2')
+            assert page.evaluate('calls.filter(c=>c.action==="tradeLedgerSave")[1].n')==2
             assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'),'overflow'
             page.evaluate('view.destroy()');assert not errors,errors
-            print(json.dumps({'width':width,'save_two_step':'PASS','revision_checked':'PASS','undo_two_step':'PASS'}))
+            print(json.dumps({'width':width,'save_two_step':'PASS','revision_checked':'PASS','undo_two_step':'PASS','broker_inquiry_save':'PASS'}))
             page.close()
         browser.close()
 

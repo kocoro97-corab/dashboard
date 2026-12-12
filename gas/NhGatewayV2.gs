@@ -6,6 +6,7 @@ function createNhGatewayV2_(io) {
     [api,'/n2/acctinfo','post','inquiry'],
     [api,'/krstock/inquiry/v1/balance','post','inquiry'],
     [api,'/gbstock/inquiry/v1/balance','post','inquiry'],
+    [api,'/krstock/inquiry/v1/dailyOrderExecution','post','inquiry'],
     [api,'/krstock/quote/v1/currentPrice','post','inquiry'],
     [api,'/gbstock/quote/v1/current','post','inquiry'],
     [api,'/krfuture/quote/v1/day','post','inquiry'],
