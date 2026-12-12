@@ -337,11 +337,13 @@ async function fillNhStocks(list,fr,onQuote,current){
     const batch=codes.slice(i,i+40),t0=Date.now();let data=null,code=null;
     try{data=await extPost('nhExternalQuotes',{codes:batch})}catch(e){code=String(e?.diagnostic?.code||e?.code||'')}
     if(!current())return n;
-    let got=0;
+    let got=0,late=0;
     for(const c of batch){const q=data?.prices?.[c],p=Number(q?.price),d=Number(q?.diff);
+      if(fr.has(c)){late++;continue}
       if(!(p>0)||!Number.isFinite(d)||p-d<=0||data?.errors?.[c])continue;
       Q[c]={p,prev:p-d};SRC[c]='H';QT[c]=Date.now();fr.add(c);got++;n++;if(typeof onQuote==='function')onQuote(c)}
-    const m=SOURCES();if(m)try{m.record('krStock','NH',{ok:got>0,ms:Date.now()-t0,
+    // 넘겨받은 종목을 네이버가 먼저 채웠으면 NH 성패로 치지 않는다.
+    const m=late===batch.length?null:SOURCES();if(m)try{m.record('krStock','NH',{ok:got>0,ms:Date.now()-t0,
       reason:got?undefined:code?(SOURCE_NOT_PROVIDER.has(code)||/RELAY_SCOPE|STORE_|ACCESS/.test(code)?'busy':/TIMEOUT/.test(code)?'timeout':'network'):data?'invalid':'empty'})}catch{}
   }
   return n;
@@ -354,20 +356,38 @@ async function fillDaumStocks(list,fr,onQuote,current,signal){
   if(DAUM_STOCK_OFF||!codes.length)return 0;
   await Promise.all([0,1].map(async()=>{
     while(i<codes.length&&current()&&!DAUM_STOCK_OFF){
-      const c=codes[i++],p=sourceProbe();let denied=false;
+      const c=codes[i++];if(fr.has(c))continue;const p=sourceProbe();let denied=false;
       const j=await getJSON('https://finance.daum.net/api/quotes/A'+c,{...(signal?{signal,marketCore:true}:{}),onReadFailure:p.opts.onReadFailure,onReadError:e=>{if(e?.code==='RELAY_PUBLIC_URL_DENIED')denied=true;p.opts.onReadError(e)}});
       if(denied){DAUM_STOCK_OFF=true;return}
       if(!current())return;
       const price=Number(j?.regularTradePrice)>0?Number(j.regularTradePrice):Number(j?.tradePrice),prev=Number(j?.prevClosingPrice);
       const ok=j?.symbolCode==='A'+c&&price>0&&prev>0;
       p.done('krStock','D',ok,current);
-      if(!ok)continue;
+      if(!ok||fr.has(c))continue;
       Q[c]={p:price,prev,observedAt:daumKst(String(j.tradeDate||''),String(j.tradeTime||''))};SRC[c]='D';QT[c]=receiptAt(j);fr.add(c);n++;if(typeof onQuote==='function')onQuote(c);
     }
   }));
   return n;
 }
-async function fillNaver(want,fr,onQuote=null,{includeFlow=true,forceFlow=false,signal,isCurrent,skipped}={}){
+// 국내 종목 탄력 분산: 네이버 종목 묶음(20종목)은 탭 전체에서 동시에 NAVER_KR.slots건까지만 보낸다.
+// 같은 종목을 이미 다른 칸이 요청 중이면 그 결과를 함께 쓰고, 묶음이 늦거나(자리 대기 포함) 응답이 없으면
+// 남은 종목을 쉬고 있는 다른 조회처(NH·다음)로 바로 넘긴다. 먼저 온 값을 쓰고 늦게 온 값은 버린다.
+const NAVER_KR={slots:4,running:0,queue:[],inflight:new Map()};
+const DISPATCH={joined:0,hedged:0,queued:0,peak:0,to:{}};
+function naverSlot(fn){
+  return new Promise((resolve,reject)=>{
+    const run=()=>{NAVER_KR.running++;DISPATCH.peak=Math.max(DISPATCH.peak,NAVER_KR.running);
+      Promise.resolve().then(fn).then(resolve,reject).finally(()=>{NAVER_KR.running--;const next=NAVER_KR.queue.shift();if(next)next()})};
+    if(NAVER_KR.running<NAVER_KR.slots)run();else{DISPATCH.queued++;NAVER_KR.queue.push(run)}
+  });
+}
+// 넘기기 기준 시간: 네이버 국내 종목 응답 중앙값의 2배(0.7~2.5초), 측정 전이면 1.5초.
+function hedgeDelay(){
+  let med=null;try{med=SOURCES()?.snapshot()?.find(k=>k.kind==='krStock')?.providers?.find(x=>x.provider==='N')?.medianMs??null}catch{}
+  return Number.isFinite(med)?Math.min(2500,Math.max(700,med*2)):1500;
+}
+try{window.MYInvestQuoteDispatchV1=Object.freeze({stats:()=>({...DISPATCH,to:{...DISPATCH.to},slots:NAVER_KR.slots,running:NAVER_KR.running,waiting:NAVER_KR.queue.length})})}catch{}
+async function fillNaver(want,fr,onQuote=null,{includeFlow=true,forceFlow=false,signal,isCurrent,skipped,hedge}={}){
   const scope=publicReadScope(isCurrent),current=()=>scope()&&!signal?.aborted,W=new Set(want),T=[];let n=0;
   // A display lease can outlive this refresh owner but not its route or login.
   const displayCurrent=publicReadScope();
@@ -386,7 +406,8 @@ async function fillNaver(want,fr,onQuote=null,{includeFlow=true,forceFlow=false,
     })===true;}catch{}
     if(used){W.delete(k);fr.add(k);n++;if(typeof onQuote==='function')onQuote(k)}
   }
-  const put=(k,o,j)=>{const q=nq(o);if(current()&&q&&W.has(k)){Q[k]=q;SRC[k]='N';QT[k]=receiptAt(j);rememberIndexClose(k,q,'N',naverObservedAt(o),QT[k]);fr.add(k);n++;if(typeof onQuote==='function')onQuote(k);return 1}return 0};
+  const t0=Date.now();
+  const put=(k,o,j)=>{const q=nq(o);if(current()&&q&&W.has(k)&&!fr.has(k)){Q[k]=q;SRC[k]='N';QT[k]=receiptAt(j);rememberIndexClose(k,q,'N',naverObservedAt(o),QT[k]);fr.add(k);n++;if(typeof onQuote==='function')onQuote(k);return 1}return 0};
   // 관리자가 네이버보다 다른 조회처를 먼저 쓰라고 하면(연속 실패·낮은 점수) 이번엔 넘긴다. 호출자가 넘긴 목록을 받을 때만.
   const sm=skipped instanceof Set?SOURCES():null;
   if(sm)for(const k of [...W]){const kind=sourceKind(k);let pass=false;try{pass=!!kind&&sm.skip(kind,'N')}catch{}if(pass){W.delete(k);skipped.add(k)}}
@@ -397,9 +418,20 @@ async function fillNaver(want,fr,onQuote=null,{includeFlow=true,forceFlow=false,
   if(wk.length)T.push(track('worldIndex','https://stock.naver.com/api/polling/worldstock/index?reutersCodes='+wk.join(','),j=>sum(narr(j).map(o=>{const rc=o?.reutersCode??o?.symbolCode;return Object.hasOwn(wi,rc)?put(wi[rc],o,j):0}))));
   [['majors/rpc',{FX_USDKRW:'KRW=X','.DXY':'DX-Y.NYB'}],['majors/bond',{'US10YT=RR':'^TNX'}],['energy',{CLcv1:'CL=F',LCOcv1:'BZ=F'}]].forEach(([ep,m])=>{
   if(Object.values(m).some(k=>W.has(k)))T.push(track('macro','https://stock.naver.com/api/securityService/marketindex/'+ep,j=>sum(narr(j).map(o=>{const k=m[o.reutersCode];return k?put(k,o,j):0}))))});
-  const kr=[...W].filter(isKR);for(let i=0;i<kr.length;i+=20){const g=kr.slice(i,i+20);
-  T.push(track('krStock','https://polling.finance.naver.com/api/realtime/domestic/stock/'+g.join(','),j=>{const a=narr(j);return sum(g.map(c=>put(c,a.find(d=>(d?.itemCode??d?.stockCode??d?.symbolCode)===c),j)))}))}
+  const kr=[...W].filter(isKR),mine=[],hedges=[];
+  // 다른 칸이 이미 요청 중인 종목은 같은 결과를 함께 쓴다(중복 요청 없음).
+  for(const c of kr){const job=NAVER_KR.inflight.get(c);if(!job){mine.push(c);continue}
+    DISPATCH.joined++;T.push(job.then(()=>{if(current()&&W.has(c)&&!fr.has(c)&&Q[c]&&SRC[c]==='N'&&QT[c]>=t0){fr.add(c);n++;if(typeof onQuote==='function')onQuote(c)}}))}
+  const wait=typeof hedge==='function'?hedgeDelay():0;
+  for(let i=0;i<mine.length;i+=20){const g=mine.slice(i,i+20);let release;const done=new Promise(r=>{release=r});
+    g.forEach(c=>NAVER_KR.inflight.set(c,done));
+    const timer=wait?setTimeout(()=>{const rest=g.filter(c=>W.has(c)&&!fr.has(c));if(rest.length&&current()){hedges.push(Promise.resolve().then(()=>hedge(rest)).catch(()=>0))}},wait):null;
+    // 자리를 기다리는 사이 다른 조회처가 채운 종목은 빼고 보낸다(모두 채워졌으면 보내지 않음).
+    T.push(naverSlot(()=>{const rest=g.filter(c=>!fr.has(c));if(!current()||!rest.length)return null;
+      return track('krStock','https://polling.finance.naver.com/api/realtime/domestic/stock/'+rest.join(','),j=>{const a=narr(j);return sum(rest.map(c=>put(c,a.find(d=>(d?.itemCode??d?.stockCode??d?.symbolCode)===c),j)))})})
+      .finally(()=>{clearTimeout(timer);g.forEach(c=>{if(NAVER_KR.inflight.get(c)===done)NAVER_KR.inflight.delete(c)});release()}))}
   await Promise.all(T.map(t=>t.catch(e=>{})));
+  if(hedges.length)await Promise.all(hedges);
   return n;
 }
 
@@ -460,7 +492,14 @@ async function refreshPublicQuoteLanes(want,onQuote,{includeFlow=true,forceFlow=
  const fetchGroup=async(symbols,flow)=>{
   if(!current()||signal?.aborted||!symbols.length&&!flow)return;
   const found=new Set(),skipped=new Set(),got=new Set();
-  await fillNaver(symbols,found,onQuote,{includeFlow:flow,forceFlow,signal,isCurrent:current,skipped});
+  const live0=()=>current()&&!signal?.aborted,add0=k=>{got.add(k);if(typeof onQuote==='function')onQuote(k)};
+  // 네이버 묶음이 늦을 때 넘길 곳: 관리자 순서의 NH·다음 중 지금 쓸 수 있고 쉬는 중이 아닌 곳을 번갈아.
+  let turn=0;
+  const hedge=codes=>{let order=['NH','D'];try{const o=SOURCES()?.order('krStock');if(o)order=o.filter(x=>x==='NH'||x==='D')}catch{}
+    const ok=order.filter(x=>(x==='NH'?nhStockReady():window.MYINVEST_TRANSPORT_CONFIG?.publicMarket===true&&!DAUM_STOCK_OFF)&&!(()=>{try{return SOURCES()?.skip('krStock',x)}catch{return false}})());
+    if(!ok.length)return 0;const to=ok[turn++%ok.length];DISPATCH.hedged+=codes.length;DISPATCH.to[to]=(DISPATCH.to[to]||0)+codes.length;
+    return to==='NH'?fillNhStocks(codes,found,add0,live0):fillDaumStocks(codes,found,add0,live0,signal)};
+  await fillNaver(symbols,found,onQuote,{includeFlow:flow,forceFlow,signal,isCurrent:current,skipped,hedge});
   // 네이버 다음 단계: 관리자의 국내 종목 순서(NH·다음·Yahoo)대로, 앞 단계가 못 받은 것만 넘긴다.
   // 국내 종목이 아닌 기호는 Yahoo 단계에서 함께 처리한다.
   const live=()=>current()&&!signal?.aborted,add=k=>{got.add(k);if(typeof onQuote==='function')onQuote(k)};

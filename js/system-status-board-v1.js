@@ -32,7 +32,13 @@ function sourceRows(list){
    samples:n(p.samples)??0,successRate:Number.isFinite(p.successRate)?p.successRate:null,medianMs:n(p.medianMs),p90Ms:n(p.p90Ms),score:Number.isFinite(p.score)?p.score:null,restLeftMs:n(p.restLeftMs)??0,lastReason:typeof p.lastReason==='string'?p.lastReason:null}})}));
 }
 
-function model({report,snapshot,session,hubStatus,routeSummary,sources,now=Date.now()}={}){
+// 국내 종목 분산 조회 요약 한 줄(이 탭 누적).
+function dispatchLine(d){
+ if(!d||typeof d!=='object')return null;const num=v=>Number.isSafeInteger(v)&&v>=0?v:0;
+ const to=Object.entries(d.to||{}).filter(([,v])=>num(v)>0).map(([k,v])=>({NH:'NH',D:'다음'}[k]||k)+' '+num(v));
+ return '분산 조회(이 탭): 같은 종목 합침 '+num(d.joined)+'건 · 늦거나 몰려서 넘긴 종목 '+num(d.hedged)+'건'+(to.length?' ('+to.join(' · ')+')':'')+' · 네이버 동시 최대 '+num(d.peak)+'/'+(num(d.slots)||4)+'묶음'+(num(d.queued)?' · 자리 대기 '+num(d.queued)+'회':'');
+}
+function model({report,snapshot,session,hubStatus,routeSummary,sources,dispatch,now=Date.now()}={}){
  const auth=report?.authenticated===true;
  const issues=arr(snapshot?.issues),checks=arr(snapshot?.checks),pages=arr(snapshot?.pages);
  const quotes=arr(report?.publicQuotes).filter(q=>Object.hasOwn(QUOTE_LABELS,q?.id)).map(q=>({
@@ -70,7 +76,7 @@ function model({report,snapshot,session,hubStatus,routeSummary,sources,now=Date.
  const level=!auth?'none':counts.activeIssues||counts.failChecks||counts.quoteBad?'bad':counts.quoteWarn||datasetBad||groupBad?'warn':observed?'ok':'none';
  const text={ok:'정상 · 화면 숫자 사용 가능',warn:'주의 · 지연·실패 항목 확인',bad:'오류 · 아래 빨간 항목 확인',none:auth?'관측 전 · 메뉴를 열면 판정':'로그인 후 판정'}[level];
  return {authenticated:auth,verdict:{level,text},session:SESSION_TEXT[session?.state]||'세션 미확인',version:typeof report?.version==='string'?report.version:null,
-  generatedAt:n(report?.generatedAt)??now,counts,quotes,datasets,groups,lanes,routes,recent,unvisitedPages,sources:sourceRows(sources)};
+  generatedAt:n(report?.generatedAt)??now,counts,quotes,datasets,groups,lanes,routes,recent,unvisitedPages,sources:sourceRows(sources),dispatch:dispatchLine(dispatch)};
 }
 
 const CSS='.sb-board{display:flex;flex-direction:column;gap:8px;margin:4px 0 10px}'+
@@ -169,7 +175,8 @@ function render(host,m,actions){
      sel.addEventListener('change',()=>{const [mode,id]=sel.value.split(':');try{actions.setPref(k.kind,mode==='pin'?{pin:id,off:[]}:mode==='off'?{pin:null,off:[id]}:{pin:null,off:[]})}catch{}});td.append(sel)}
     else td.textContent='자동';tr.append(td)}
    body.append(tr)})}
-  t.append(body);wrap.append(t);sp2.append(wrap,el(doc,'p','sb-muted','연속 3회 실패한 조회처는 5분 쉬고 다른 조회처를 먼저 씁니다. 표본 10회 이상 모이면 점수(성공률 60·속도 25·신선도 15)로 순서를 정하고, 점수 차가 5점 미만이면 바꾸지 않습니다.'));
+  t.append(body);wrap.append(t);sp2.append(wrap,el(doc,'p','sb-muted','연속 3회 실패한 조회처는 5분 쉬고 다른 조회처를 먼저 씁니다. 표본 10회 이상 모이면 점수(성공률 60·속도 25·신선도 15)로 순서를 정하고, 점수 차가 5점 미만이면 바꾸지 않습니다. 네이버 묶음이 평소의 2배 넘게 늦으면 남은 종목을 NH·다음에 나눠 넘기고 먼저 온 값을 씁니다.'));
+  if(m.dispatch)sp2.append(el(doc,'p','sb-muted',m.dispatch));
  }
 }
 
