@@ -168,7 +168,7 @@ async function fetchTopThemes({maxAge=TH_CACHE_MS,force=false,scopeKey=null}={})
     THM=top;THM_AT=Date.now();THM_COMPLETE_READ={rows:top,startedAt:receiptAt,received:THM_AT};
     // 그날 테마 요약(거래대금 합계·대장주)을 30분에 한 번 서버에 저장. 실패해도 화면과 무관.
     // 화면 조회와 겹치지 않게 1분 뒤 가장 최근 결과로 한 번만 보낸다(백그라운드 쓰기).
-    clearTimeout(window.__myInvestThemeSaveTimer);window.__myInvestThemeSaveTimer=setTimeout(()=>{try{window.MYInvestStockStoreV1?.shared?.saveThemes?.(THM)?.catch?.(()=>{})}catch(e){}},60000);
+    try{const g=globalThis;if(g.MYInvestStockStoreV1&&typeof g.setTimeout==='function'){g.clearTimeout(g.__myInvestThemeSaveTimer);g.__myInvestThemeSaveTimer=g.setTimeout(()=>{try{g.MYInvestStockStoreV1?.shared?.saveThemes?.(THM)?.catch?.(()=>{})}catch(e){}},60000)}}catch(e){}
     $('thS').textContent=(openKR()?'장중':'장마감')+' · 상승률·거래대금·거래량 종합 · '+new Date().toLocaleTimeString('ko-KR');
     return finish('ready');
   }catch(e){
