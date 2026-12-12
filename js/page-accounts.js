@@ -1,6 +1,6 @@
 (function(){
   'use strict';const {node,note,button}=DashboardPages;
-  // 일반계좌 조회 증권사 선택: NH(사용 가능) · 토스(고정 IP 중계 연결 후). 선택은 이 브라우저에만 기억한다.
+  // 일반계좌 조회 증권사 선택: NH(사용 가능) · 토스(집 PC 토스 중계 연결 시). 선택은 이 브라우저에만 기억한다.
   const BROKER_PICK_KEY='myinvest_account_broker_v1';
   function accountBrokerPicker(section){
     if(!section||typeof section.querySelector!=='function'||typeof section.prepend!=='function'||typeof document.createElement!=='function')return;
@@ -16,10 +16,14 @@
   }
   function applyBroker(section){
     const sel=section?.querySelector('#accountBrokerPick'),note=section?.querySelector('.acct-broker-note');if(!sel)return;
-    const toss=sel.value==='TOSS',ready=window.MYINVEST_TRANSPORT_CONFIG?.tossReads===true;
-    for(const el of section.children)if(!el.classList.contains('acct-broker'))el.style.display=toss?'none':'';
-    note.textContent=toss?(ready?'토스증권 계좌 조회는 다음 단계에서 이 화면에 연결됩니다.':'토스증권은 연결 준비 중입니다. 토스가 허용 IP에서만 응답해서 고정 IP 중계를 연결한 뒤 조회할 수 있습니다.'):'';
-    note.hidden=!toss;
+    const toss=sel.value==='TOSS',local=window.MYInvestTossLocalV1;
+    for(const el of section.children)if(!el.classList.contains('acct-broker')&&!el.classList.contains('acct-toss'))el.style.display=toss?'none':'';
+    // 토스: 집 PC 중계 연결 패널(보유종목은 화면에만). 다른 기기에서는 저장된 거래내역 안내만.
+    let host=section.querySelector('.acct-toss');
+    if(toss&&local?.mountPanel&&!host){host=document.createElement('div');host.className='acct-toss';section.querySelector('.acct-broker')?.after?.(host);if(host.isConnected!==false)section._tossPanel=local.mountPanel(host)}
+    if(host)host.style.display=toss?'':'none';
+    note.textContent=toss&&!local?'토스증권 연결 모듈을 불러오지 못했습니다.':'';
+    note.hidden=!note.textContent;
   }
   const tabs=[['overview','전체 자산'],['holdings','통합보유종목'],['nh','일반계좌'],['special','ISA·연금·IRP'],['ocr','외부계좌'],['analysis','자산·손익 분석'],['trades','거래내역']];
   const brokerStorageKey='myinvest_external_broker_choices_v1';
