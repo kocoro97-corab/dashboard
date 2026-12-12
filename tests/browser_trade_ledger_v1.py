@@ -13,6 +13,7 @@ STUB = '''()=>{window.calls=[];let rev='r0',imports=[];
 window.extPost=async(action,extra)=>{calls.push({action,keys:Object.keys(extra).sort(),n:extra.trades?.length??null,rev:extra.expectedRevision??null,confirm:extra.confirmReplace??null});
  if(action==='tradeLedgerState')return {success:true,revision:rev,total:imports.reduce((s,x)=>s+x.count,0),imports};
  if(action==='tradeLedgerSave'){if(extra.expectedRevision!==rev)throw Error('LEDGER_CONFLICT');rev='r'+calls.length;imports.unshift({importId:'imp-synthetic-'+calls.length,importedAt:'2026-01-04T00:00:00Z',count:extra.trades.length});return {success:true,added:extra.trades.length,skipped:0,importId:imports[0].importId,revision:rev}}
+ if(action==='tradeLedgerAll')return {success:true,trades:[],total:0,truncated:false};
  if(action==='tradeLedgerUndo'){const x=imports.find(i=>i.importId===extra.importId);imports=imports.filter(i=>i!==x);rev='u'+calls.length;return {success:true,removed:x.count,revision:rev}}
  if(action==='nhTradeExecutions'){window.nhAsk=extra;(window.nhAsks=window.nhAsks||[]).push(extra);return {success:true,schemaVersion:1,market:'KR',from:extra.from,to:extra.to,days:5,accounts:1,calls:5,skipped:1,partial:false,
   rows:[{id:'nh:abcd1234:'+extra.from.replace(/-/g,'')+':11',at:Date.parse('2026-01-02T01:00:00Z'),listingId:'KR:000001',currency:'KRW',side:'BUY',quantity:3,priceMinor:'1000',grossMinor:'3000',feeMinor:null,taxMinor:null,name:'가상종목',date:'20260102'},

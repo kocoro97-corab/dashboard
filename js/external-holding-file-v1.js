@@ -8,7 +8,7 @@ const doc=root.document;
 function mount(){
  const after=doc?.getElementById('externalUploadBtn');if(!after||doc.getElementById('externalHoldingFile'))return;
  const label=doc.createElement('label'),input=doc.createElement('input'),button=doc.createElement('button');
- label.append('잔고 파일 업로드(CSV·XLSX)',doc.createElement('br'),input);input.type='file';input.id='externalHoldingFile';input.accept='.csv,.tsv,.xlsx,.xls,.htm,.html';input.style.maxWidth='100%';
+ label.append('잔고 파일 업로드(CSV·XLSX, ISA·연금·IRP·다른 증권사)',doc.createElement('br'),input);input.type='file';input.id='externalHoldingFile';input.accept='.csv,.tsv,.xlsx,.xls,.htm,.html';input.style.maxWidth='100%';
  button.type='button';button.id='externalHoldingFileBtn';button.textContent='잔고 파일 반영';
  after.after(label,button);
  button.addEventListener('click',async()=>{
@@ -22,6 +22,8 @@ function mount(){
    if(stats.missing.length){say('잔고 파일에서 '+stats.missing.map(k=>({name:'종목',qty:'잔고수량',avg:'매입가·매입금액'})[k]).join('·')+' 열을 찾지 못했습니다.');return}
    if(!holdings.length){say('국내 보유종목을 찾지 못했습니다.'+(stats.foreign?' 해외 '+stats.foreign+'개는 아직 지원하지 않습니다.':''));return}
    const type=root.ExternalAccountUI?.inputType?root.ExternalAccountUI.inputType():(doc.getElementById('externalAccountType')?.value==='BROKER'?'GENERAL':doc.getElementById('externalAccountType')?.value);
+   // NH 일반계좌 잔고는 계좌 연결(API)로 들어오므로 여기에 또 넣으면 통합보유종목에 두 번 잡힌다.
+   if(type==='GENERAL'&&root.confirm&&!root.confirm('다른 증권사 계좌로 올립니다. NH 일반종합계좌 잔고는 계좌 연결로 자동 반영되니, 그 잔고 파일이면 취소하세요. 계속할까요?'))return;
    const rows=holdings.map(h=>({accountType:type,code:h.code,name:h.name,quantity:h.quantity,avgPrice:h.avgPrice,source:'file'}));
    root.ExternalCore?.validate?.(rows);
    if(!root.extImport(rows))return;

@@ -73,15 +73,17 @@ function create({host,context,source=root.MYInvestTradeHistorySourceV1,now=Date.
  refresh.addEventListener('click',first);more.addEventListener('click',advance);
  const resetFilters=()=>clear('필터가 바뀌었습니다. 첫 페이지부터 조회하세요.');for(const el of [from,to,side,market,listing])el.addEventListener('change',resetFilters);
  function mappings(){mappingBox.replaceChildren();for(const field of root.MYInvestOfficialTradeFileV1.fields){const label=node('label',field+' '),select=node('select');label.style.display='block';select.style.maxWidth='100%';select.dataset.field=field;select.setAttribute('aria-label','열 '+field);const empty=node('option','미지정');empty.value='';select.append(empty);for(const header of previewTable.headers){const o=node('option',header);o.value=header;select.append(o);}if(previewTable.headers.includes(field))select.value=field;label.append(select);mappingBox.append(label);}reviewButton.disabled=false;}
- function applyBroker(encoding){
+ async function applyBroker(encoding){
   if(!brokerRows)return;previewBody.replaceChildren();saveCard?.destroy();saveCard=null;
-  const {table,stats}=BF.convert(brokerRows,{account:account.value,now:now()});
+  // 해외 종목(ISIN)이 있으면 미국 ISIN→티커 표를 받아 NH 체결 조회와 같은 US:티커로 맞춘다.
+  const rowsAt=brokerRows,usMap=BF.hasForeignCode(rowsAt)?await BF.loadUsMap():null;if(rowsAt!==brokerRows)return;
+  const {table,stats}=BF.convert(rowsAt,{account:account.value,now:now(),usMap});
   if(!table){previewTable=null;reviewButton.disabled=true;mappingBox.replaceChildren();previewStatus.textContent='열 이름 줄('+stats.headerRow+'번째 줄)에서 '+stats.missing.map(k=>BF.FIELD_LABEL[k]||k).join('·')+' 열을 찾지 못했습니다. 찾은 열: '+stats.headers.join(', ').slice(0,300);return}
   previewTable=table;unit.value='major';buy.value='BUY';sell.value='SELL';mappings();mappingBox.hidden=true;
-  previewStatus.textContent=(encoding?encoding+' · ':'')+'계좌 '+account.selectedOptions[0].textContent+' · 매매 '+stats.trades+'건 인식(국내 '+stats.kr+' · 미국 '+stats.us+')'+(stats.nonTrade?' · 입출금 등 제외 '+stats.nonTrade:'')+(stats.cancel?' · 취소·정정 제외 '+stats.cancel:'')+(stats.foreign?' · 미국 외 해외 제외 '+stats.foreign:'')+(stats.noCode?' · 종목코드 없음 '+stats.noCode:'')+(stats.bad?' · 형식 오류 '+stats.bad:'')+(stats.trades?'. "파일 검증·미리보기"를 누르세요.':'. 이 파일에는 주식 매수·매도 행이 없습니다.');
+  previewStatus.textContent=(encoding?encoding+' · ':'')+'계좌 '+account.selectedOptions[0].textContent+' · 매매 '+stats.trades+'건 인식(국내 '+stats.kr+' · 미국 '+stats.us+')'+(stats.unmapped?' · 티커 미확인 '+stats.unmapped+'(ISIN으로 저장)':'')+(stats.nonTrade?' · 입출금 등 제외 '+stats.nonTrade:'')+(stats.cancel?' · 취소·정정 제외 '+stats.cancel:'')+(stats.foreign?' · 미국 외 해외 제외 '+stats.foreign:'')+(stats.noCode?' · 종목코드 없음 '+stats.noCode:'')+(stats.bad?' · 형식 오류 '+stats.bad:'')+(stats.trades?'. "파일 검증·미리보기"를 누르세요.':'. 이 파일에는 주식 매수·매도 행이 없습니다.');
   previewExpires=now()+180000;clearTimeout(previewTimer);previewTimer=setTimeout(clearPreview,180000);
  }
- account.addEventListener('change',()=>{if(brokerRows&&format.value==='broker')applyBroker('')});
+ account.addEventListener('change',()=>{if(brokerRows&&format.value==='broker')applyBroker('').catch(e=>{previewStatus.textContent=BF.MESSAGES[e?.code||e?.message]||'파일을 다시 읽지 못했습니다.'})});
  format.addEventListener('change',()=>clearPreview());
  async function prepareFile(file){
   clearPreview();if(!file||!userKey()||!root.MYInvestOfficialTradeFileV1)return;
@@ -93,7 +95,7 @@ function create({host,context,source=root.MYInvestTradeHistorySourceV1,now=Date.
     if(closed||ticket!==previewSerial||u!==userKey()||k!==current())return;
     brokerRows=r.rows;previewBytes=r.sheetNames?bytes:null;
     if(r.sheetNames&&r.sheetNames.length>1){for(const [i,name] of r.sheetNames.entries()){const o=node('option',name);o.value=String(i);sheet.append(o)}sheet.hidden=false}
-    applyBroker(r.encoding);return;
+    await applyBroker(r.encoding);return;
    }
    const bytes=new Uint8Array(await file.arrayBuffer());let table;
    if(/\.xlsx$/i.test(file.name))table=await root.MYInvestOfficialTradeFileV1.xlsx(bytes);
@@ -107,7 +109,7 @@ function create({host,context,source=root.MYInvestTradeHistorySourceV1,now=Date.
   }catch(e){if(!closed&&ticket===previewSerial){clearPreview();previewStatus.textContent=BF?.MESSAGES[e?.code||e?.message]||(format.value==='broker'?'파일 읽기 실패 · 증권사에서 내려받은 거래내역(CSV·XLSX·HTML형 XLS)인지 확인하세요.':'파일 읽기 실패 · UTF-8 CSV/TSV 또는 수식·매크로 없는 제한 크기의 XLSX를 확인하세요.');}}
  }
  const selected=()=>prepareFile(fileInput.files?.[0]);fileInput.addEventListener('change',selected);
- const changeSheet=async()=>{if(!previewBytes)return;const ticket=++previewSerial,u=userKey(),k=current();try{if(brokerRows&&format.value==='broker'){const r=await BF.readRows(previewBytes,'x.xlsx',{sheetIndex:Number(sheet.value)});if(closed||ticket!==previewSerial||u!==userKey()||k!==current())return;brokerRows=r.rows;applyBroker('');return}const table=await root.MYInvestOfficialTradeFileV1.xlsx(previewBytes,{sheetIndex:Number(sheet.value)});if(closed||ticket!==previewSerial||u!==userKey()||k!==current())return;previewTable=table;previewBody.replaceChildren();mappings();}catch{clearPreview();}};sheet.addEventListener('change',changeSheet);
+ const changeSheet=async()=>{if(!previewBytes)return;const ticket=++previewSerial,u=userKey(),k=current();try{if(brokerRows&&format.value==='broker'){const r=await BF.readRows(previewBytes,'x.xlsx',{sheetIndex:Number(sheet.value)});if(closed||ticket!==previewSerial||u!==userKey()||k!==current())return;brokerRows=r.rows;await applyBroker('');return}const table=await root.MYInvestOfficialTradeFileV1.xlsx(previewBytes,{sheetIndex:Number(sheet.value)});if(closed||ticket!==previewSerial||u!==userKey()||k!==current())return;previewTable=table;previewBody.replaceChildren();mappings();}catch{clearPreview();}};sheet.addEventListener('change',changeSheet);
  const reviewFile=()=>{
   if(!previewTable||!userKey())return;
   try{

@@ -35,10 +35,38 @@ function savable(result){
  }
  return {rows:out,invalid,corrections};
 }
+// 같은 계좌의 같은 거래가 두 경로(증권사 조회 API ↔ 증권사 파일 업로드)로 두 번 저장되지 않게 한다.
+// 체결 id 접두어로 증권사·계좌(장부)와 경로를 가르고, 장부가 같고 경로가 다른 기존 행과
+// (KST 날짜, 종목, 매수/매도) 묶음 단위로 비교한다. 수량 합이 같고 금액 차이가 1% 이내면 이미 있는 거래로 보고 건너뛰고,
+// 수량이 다르면 자동으로 고르지 않고 "확인 필요"로 남긴다(저장하지 않음). 표준 형식 파일(계좌 불명)은 비교하지 않는다.
+function bookOf(id){const s=String(id||'');let m=/^nhf:(gen|isa|irp):/.exec(s);if(m)return {book:'nh-'+m[1],kind:'file'};if(/^(nh|nhus):/.test(s))return {book:'nh-gen',kind:'api'};if(/^toss:/.test(s))return {book:'toss',kind:'api'};return null}
+const dayKst=at=>new Date(at+9*3600000).toISOString().slice(0,10);
+function crossDedupe(rows,existing){
+ const groups=new Map(),key=(b,r)=>b.book+'|'+dayKst(r.at)+'|'+r.listingId+'|'+r.side;
+ const add=(map,r,tag)=>{const b=bookOf(r?.id);if(!b||!Number.isSafeInteger(r.at))return null;const k=key(b,r)+'|'+tag+b.kind;const g=map.get(k)||{qty:0,gross:0n,rows:[]};g.qty+=Number(r.quantity)||0;try{g.gross+=BigInt(r.grossMinor||0)}catch{}g.rows.push(r);map.set(k,g);return k};
+ for(const r of Array.isArray(existing)?existing:[])add(groups,r,'old:');
+ const incoming=new Map(),keep=[],dup=[],conflicts=[];
+ for(const r of rows){const k=add(incoming,r,'new:');if(!k)keep.push(r)}
+ for(const [k,g] of incoming){
+  const [book,day,listing,side,tagKind]=k.split('|'),kind=tagKind.slice(4),other=groups.get([book,day,listing,side].join('|')+'|old:'+(kind==='api'?'file':'api'));
+  if(!other){keep.push(...g.rows);continue}
+  const diff=g.gross>other.gross?g.gross-other.gross:other.gross-g.gross,tol=other.gross/100n>1n?other.gross/100n:1n;
+  if(g.qty===other.qty&&diff<=tol)dup.push(...g.rows);
+  else conflicts.push({book,day,listingId:listing,side,qty:g.qty,existingQty:other.qty,rows:g.rows.length});
+ }
+ const order=new Map(rows.map((r,i)=>[r,i]));keep.sort((a,b)=>order.get(a)-order.get(b));
+ return {rows:keep,duplicates:dup.length,conflicts};
+}
 async function state(){return call('tradeLedgerState')}
 async function save(rows,progress){
  if(!Array.isArray(rows)||!rows.length)throw Error('저장할 행이 없습니다.');
- let rev=(await state()).revision;const result={added:0,skipped:0,imports:[]};
+ // 다른 경로로 이미 저장된 같은 거래는 건너뛴다(원장 최근 5,000건 기준).
+ let cross={rows,duplicates:0,conflicts:[]};
+ if(rows.some(r=>bookOf(r.id))){const all=await trades();cross=crossDedupe(rows,all.trades)}
+ rows=cross.rows;
+ const result={added:0,skipped:0,imports:[],crossSkipped:cross.duplicates,conflicts:cross.conflicts};
+ if(!rows.length)return result;
+ let rev=(await state()).revision;
  try{
   for(let i=0;i<rows.length;i+=CHUNK){
    const r=await call('tradeLedgerSave',{trades:rows.slice(i,i+CHUNK),expectedRevision:rev,confirmReplace:true});
@@ -65,6 +93,7 @@ async function trades(){
 const CSS='.tlg-box{margin-top:8px;border:1px solid #2c3a52;border-radius:8px;padding:8px 10px;min-width:0}.tlg-box h4{margin:0 0 4px;font-size:13px}.tlg-box p{margin:4px 0;font-size:12px;overflow-wrap:anywhere}.tlg-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.tlg-box button.warn{border-color:#c98a2b}.tlg-list{display:grid;gap:4px;margin-top:6px;font-size:12px}.tlg-list div{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;justify-content:space-between;border-top:1px solid #22304a;padding-top:4px}.tlg-list span{overflow-wrap:anywhere;min-width:0}';
 const kst=iso=>{const t=Date.parse(iso);return Number.isFinite(t)?new Date(t).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}):'-'};
 function el(doc,t,c,x){const e=doc.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}
+const crossText=r=>(r.crossSkipped?' · 다른 경로(증권사 조회/파일)에 이미 있는 거래 '+r.crossSkipped+'행 건너뜀':'')+(r.conflicts?.length?' · 수량이 달라 저장하지 않은 묶음 '+r.conflicts.length+'개('+r.conflicts.slice(0,3).map(c=>c.day+' '+c.listingId.replace(/^(KR|US):/,'')+' '+(c.side==='BUY'?'매수':'매도')+' '+c.qty+'주/기존 '+c.existingQty+'주').join(', ')+') 확인 필요':'');
 const message=e=>String(e?.message||'').slice(0,120)||'원장 처리 실패';
 
 // Save card under a reviewed file. valid() says the preview still belongs to this session.
@@ -86,7 +115,7 @@ function mountSave(host,result,{valid=()=>true,onSaved}={}){
   busy=true;button.disabled=true;cancel.hidden=true;status.textContent='원장 저장 중…';
   try{
    const r=await save(rows,(done,total)=>{status.textContent='원장 저장 중… '+done+'/'+total+'행'});
-   status.textContent='저장 완료 · 추가 '+r.added+'행 · 중복 건너뜀 '+r.skipped+'행';button.textContent='저장됨';
+   status.textContent='저장 완료 · 추가 '+r.added+'행 · 중복 건너뜀 '+r.skipped+'행'+crossText(r);button.textContent='저장됨';
    if(typeof onSaved==='function')onSaved(r);
   }catch(e){reset();button.disabled=false;status.textContent='저장 실패 · '+message(e)+' · 일부 묶음이 저장됐을 수 있으니 업로드 기록을 확인하세요.'}
   finally{busy=false}
@@ -125,5 +154,5 @@ function mountPanel(host,{enabled=()=>true}={}){
  return {refresh,destroy(){closed=true;serial++;off();box.remove()}};
 }
 
-root.MYInvestTradeLedgerV1=Object.freeze({source,savable,state,save,undo,trades,mountSave,mountPanel,CHUNK});
+root.MYInvestTradeLedgerV1=Object.freeze({source,savable,state,save,undo,trades,mountSave,mountPanel,CHUNK,crossDedupe,bookOf,crossText});
 })(globalThis);

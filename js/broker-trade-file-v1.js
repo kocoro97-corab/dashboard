@@ -90,12 +90,12 @@ function sideOf(v){const s=String(v??'').replace(/\s+/g,'');if(/취소|정정|�
 function fnv(s){let h=0x811c9dc5;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,0x01000193)>>>0}return h.toString(16).padStart(8,'0')}
 
 // 원본 행 → 표준 표({headers:FIELDS, rows}) + 요약. account: gen|isa|irp
-function convert(rows,{account='gen',now=Date.now()}={}){
+function convert(rows,{account='gen',now=Date.now(),usMap=null}={}){
  if(!ACCOUNTS.some(a=>a[0]===account))fail('ACCOUNT_REQUIRED');
  const at=findHeader(rows);if(at<0)fail('HEADER_NOT_FOUND');
  const headers=headersOf(rows[at]),col=columns(headers),need=['date','side','qty','gross'].filter(k=>col[k]===undefined);
  if(col.code===undefined)need.push('code');
- const stats={headerRow:at+1,headers,matched:Object.fromEntries(Object.entries(col).map(([k,v])=>[k,Array.isArray(v)?v.map(i=>headers[i]):headers[v]])),missing:need,total:0,trades:0,nonTrade:0,cancel:0,noCode:0,foreign:0,kr:0,us:0,bad:0,future:0};
+ const stats={headerRow:at+1,headers,matched:Object.fromEntries(Object.entries(col).map(([k,v])=>[k,Array.isArray(v)?v.map(i=>headers[i]):headers[v]])),missing:need,total:0,trades:0,nonTrade:0,cancel:0,noCode:0,foreign:0,kr:0,us:0,unmapped:0,bad:0,future:0};
  if(need.length)return {table:null,stats};
  const out=[],count=new Map(),today=new Date(now+9*3600000).toISOString().slice(0,10);
  for(const r of rows.slice(at+1)){
@@ -103,8 +103,9 @@ function convert(rows,{account='gen',now=Date.now()}={}){
   if(/합계|소계|총계/.test(r.slice(0,3).join('')))continue;
   stats.total++;
   const side=sideOf(cell(col.side));if(side===null){stats.nonTrade++;continue}if(side==='CANCEL'){stats.cancel++;continue}
-  // 시장 구분: 국내 종목코드(6자리·KR ISIN)는 원화, 미국 ISIN(US…)은 달러. 그 밖의 해외는 집계만 한다.
-  const rawCode=cell(col.code).toUpperCase(),code=codeOf(rawCode),us=!code&&/^US[0-9A-Z]{9}[0-9]$/.test(rawCode);
+  // 시장 구분: 국내 종목코드(6자리·KR ISIN)는 원화, 미국 상장(ISIN이 미국 종목표에 있거나 US…)은 달러. 그 밖의 해외는 집계만 한다.
+  // 미국 종목은 NH 체결 조회(티커 AAPL 형식)와 같은 US:티커로 저장해야 두 경로가 같은 종목으로 묶인다(usMap: ISIN→티커).
+  const rawCode=cell(col.code).toUpperCase(),code=codeOf(rawCode),ticker=usMap?.get?.(rawCode)||null,us=!code&&(!!ticker||/^US[0-9A-Z]{9}[0-9]$/.test(rawCode));
   if(!code&&!us){if(/^(?!KR)[A-Z]{2}[0-9A-Z]{9}[0-9]$/.test(rawCode)||/외화|해외/.test(cell(col.side)))stats.foreign++;else stats.noCode++;continue}
   const dayCell=col.realDate!==undefined&&cell(col.realDate)?cell(col.realDate):cell(col.date);
   const day=dateOf(dayCell),q=digits(cell(col.qty)),g=digits(cell(col.gross)),p=col.price!==undefined?digits(cell(col.price)):null;
@@ -119,7 +120,7 @@ function convert(rows,{account='gen',now=Date.now()}={}){
   const gross=minor(g);let feeV=minor(fee);
   // 수수료·세금 열이 0인데 정산금액이 거래금액과 다르면 그 차이를 수수료로 본다(해외 거래 수수료가 정산금액에만 들어오는 경우).
   const settle=minor(set);if(settle!==null&&!(feeV>0n)&&!(tax>0n)){const diff=side==='BUY'?settle-gross:gross-settle;if(diff>0n)feeV=diff}
-  const unitSeen=p&&p.int?p.int+'.'+p.frac:'',listing=us?'US:'+rawCode:'KR:'+code;
+  const unitSeen=p&&p.int?p.int+'.'+p.frac:'',listing=us?'US:'+(ticker||rawCode):'KR:'+code;if(us&&!ticker)stats.unmapped++;
   const sig=[account,day,listing,side,q.int,gross,unitSeen].join('|'),n=(count.get(sig)||0)+1;count.set(sig,n);
   // 체결단가는 원장 정책상 비워 둔다(거래금액÷수량으로 만들지 않음). 단가 열은 서명에만 쓴다.
   out.push(['nhf:'+account+':'+day.replace(/-/g,'')+':'+fnv(sig)+':'+n,day+'T00:00:00+09:00',listing,us?'USD':'KRW',side,q.int,'',major(gross),feeV===null?'':major(feeV),tax===null?'':major(tax),'']);
@@ -151,12 +152,20 @@ function convertHoldings(rows){
  const holdings=[...map.values()].map(h=>({name:h.name,code:h.code,quantity:h.quantity,avgPrice:Math.round(h.cost/h.quantity),source:'file'}));stats.holdings=holdings.length;
  return {holdings,stats};
 }
+// 미국 ISIN→티커 표(data/nh-us-isin-ticker-v1.txt, NH 해외종목 마스터에서 만든 공개 종목 정보). 해외 줄이 있을 때만 받는다.
+let usJob=null;
+function parseUsMap(text){const m=new Map();for(const line of String(text||'').split('\n')){const x=/^([A-Z]{2}[0-9A-Z]{9}[0-9])=([A-Z0-9][A-Z0-9.\-]{0,14})$/.exec(line.trim());if(x)m.set(x[1],x[2])}return m}
+function loadUsMap({fetchImpl=root.fetch,url='data/nh-us-isin-ticker-v1.txt'}={}){
+ if(!usJob)usJob=Promise.resolve().then(()=>fetchImpl(url,{cache:'force-cache'})).then(r=>r&&r.ok?r.text():'').then(parseUsMap).catch(()=>new Map()).then(m=>{if(!m.size)usJob=null;return m});
+ return usJob;
+}
+const hasForeignCode=rows=>rows.some(r=>Array.isArray(r)&&r.some(x=>/^(?!KR)[A-Z]{2}[0-9A-Z]{9}[0-9]$/.test(String(x??'').trim().toUpperCase())));
 const accountOf=id=>{const m=/^nhf:(gen|isa|irp):/.exec(id||'');return m?ACCOUNTS.find(a=>a[0]===m[1])[1]:/^(nh|nhus|toss):/.test(id||'')?'일반종합':null};
 const MESSAGES=Object.freeze({XLS_BINARY:'엑셀 97-2003(.xls) 형식은 읽지 못합니다. 엑셀에서 "다른 이름으로 저장 → Excel 통합 문서(.xlsx)" 또는 CSV로 저장해 올려 주세요.',
  HEADER_NOT_FOUND:'열 이름 줄(거래일자·종목·수량·금액 등)을 찾지 못했습니다. 위쪽 30줄 안에 열 이름이 있는 거래내역 파일인지 확인하세요.',
  ENCODING:'파일 글자 인코딩을 읽지 못했습니다.',FILE_LIMIT:'파일이 8MB보다 큽니다. 기간을 나눠 내려받으세요.',ROW_LIMIT:'행이 너무 많습니다. 기간을 나눠 내려받으세요.',ACCOUNT_REQUIRED:'계좌 구분을 고르세요.'});
 const FIELD_LABEL=Object.freeze({date:'거래일자',code:'종목코드',side:'매매구분',qty:'수량',gross:'거래금액'});
-const api={ACCOUNTS,readRows,convertHoldings,findHeader,headersOf,columns,convert,decodeText,accountOf,MESSAGES,FIELD_LABEL,dateOf,codeOf,sideOf};
+const api={ACCOUNTS,readRows,convertHoldings,parseUsMap,loadUsMap,hasForeignCode,findHeader,headersOf,columns,convert,decodeText,accountOf,MESSAGES,FIELD_LABEL,dateOf,codeOf,sideOf};
 if(typeof module==='object'&&module.exports)module.exports=api;
 else root.MYInvestBrokerTradeFileV1=Object.freeze(api);
 })(globalThis);

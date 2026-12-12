@@ -67,3 +67,10 @@ test('미국 주식(ISIN·달러) 거래는 달러 센트로 바꾸고 정산금
  const r=review(table,{mapping:Object.fromEntries(table.headers.map(h=>[h,h])),moneyUnit:'major',buyValue:'BUY',sellValue:'SELL'});
  assert.equal(r.invalid,0,JSON.stringify(r.items.map(x=>x.errors)));assert.equal(r.items[0].normalized.grossMinor,'4600');assert.equal(r.items[0].normalized.feeMinor,'7');
 });
+test('미국 ISIN은 종목표로 NH 체결 조회와 같은 티커로 맞춘다',()=>{
+ const m=B.parseUsMap('# 주석\nUS0000000001=SYNT\nKYG000000001=ADRX\nbad=line\n');assert.equal(m.size,2);
+ const rows=[['거래일자','종목코드','거래수량','거래금액','적요코드한글약명'],['20261012','US0000000001','1','10','외화증권매수'],['20261012','KYG000000001','2','20','외화증권매수'],['20261012','US0000000009','1','5','외화증권매수']];
+ const {table,stats}=B.convert(rows,{account:'gen',usMap:m,now:Date.UTC(2027,0,1)});
+ assert.deepEqual(table.rows.map(r=>r[2]),['US:SYNT','US:ADRX','US:US0000000009']);assert.equal(stats.unmapped,1);assert.equal(stats.us,3);
+ assert.equal(B.hasForeignCode(rows),true);assert.equal(B.hasForeignCode([['005930']]),false);
+});
