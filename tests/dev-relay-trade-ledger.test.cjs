@@ -47,3 +47,22 @@ test('NH execution inquiry is an account read with exact date keys only',async()
   }
   const off=await harness({reads:'false',store:'false'});const r=await off.send({action:'nhTradeExecutions',from:'2026-12-01',to:'2026-12-11'});assert.equal(r.status,403);
 });
+test('krxStockDaily: 세션 확인 후 D1·KRX 읽기, 허용 키만, 표시 허용이 꺼지면 차단',async()=>{
+  const {fakeD1,fakeKrx}=await import('./krx-stock-daily-read.test.mjs');
+  const mod=await import(MOD);
+  const rows=new Map(),storage={get:async k=>structuredClone(rows.get(k)),put:async(k,v)=>rows.set(k,structuredClone(v)),delete:async k=>rows.delete(k),transaction:async fn=>fn(storage)};
+  const actor=new mod.RelayGate({storage},{}),gate={fetch:async(u,o)=>actor.fetch(new Request(u,o))};
+  const calls=[];
+  const fetcher=async(url,opts)=>{const b=JSON.parse(opts.body);calls.push(b);const v=b.action==='appVersion'?{success:true,...expected}:{success:true,mustChangePassword:false};return new Response(JSON.stringify(v),{status:200,headers:{'Content-Type':'application/json'}})};
+  const handler=mod.createHandler({fetcher}),db=fakeD1(),k=fakeKrx(),orig=globalThis.fetch;globalThis.fetch=k.f;
+  try{
+    const env=on=>({MYINVEST_ENABLED:'true',MYINVEST_EXPECTED_METADATA:JSON.stringify(expected),MYINVEST_GAS_URL:GAS,MYINVEST_PUBLIC_HOST:HOST,MYINVEST_PUBLIC_MARKET:'true',MYINVEST_PUBLIC_FUTURES:'true',MYINVEST_ACCOUNT_READS:'false',MYINVEST_EXTERNAL_STORE:'false',MYINVEST_KRX_DISPLAY_ENABLED:on,KRX_API_KEY:'SYNTHETIC',MARKET_D1:db,GATE:{idFromName:()=>1,get:()=>gate}});
+    const send=async(body,on='true')=>{const r=await handler(new Request('https://'+HOST+'/api',{method:'POST',headers:{Origin:'https://kocoro97-corab.github.io','X-MyInvest-Dev-Client':'dashboard-v2-dev','Content-Type':'application/json','CF-Connecting-IP':'192.0.2.1',Authorization:'Bearer '+'b'.repeat(64)},body:JSON.stringify(body)}),env(on));return {status:r.status,...(await r.json())}};
+    const ok=await send({action:'krxStockDaily',top:3});
+    assert.equal(ok.status,200,JSON.stringify(ok));assert.equal(ok.success,true);assert.equal(ok.source,'KRX');assert.equal(ok.rows.length,3);assert.equal(ok.fields[10],'value');
+    assert.ok(calls.some(c=>c.action==='sessionInfo'),'세션 확인');assert.ok(calls.every(c=>c.action!=='krxStockDaily'),'GAS로 보내지 않음');
+    const n=k.calls.length;const again=await send({action:'krxStockDaily',codes:['100001']});assert.equal(again.rows.length,1);assert.equal(k.calls.length,n);
+    for(const body of [{action:'krxStockDaily',top:3,extra:1},{action:'krxStockDaily',top:999},{action:'krxStockDaily',sort:'x'}]){const r=await send(body);assert.ok(r.status>=400,JSON.stringify(body))}
+    const off=await send({action:'krxStockDaily'},'false');assert.equal(off.status,403);assert.equal(off.code,'RELAY_SCOPE_BLOCKED');
+  }finally{globalThis.fetch=orig}
+});

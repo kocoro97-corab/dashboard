@@ -1,4 +1,5 @@
 import {createKrxSavedCloseRead} from "./myinvest-index-close-worker-local/worker/krx-saved-close-read.mjs";
+import {createKrxStockDailyRead} from "./myinvest-index-close-worker-local/worker/krx-stock-daily-read.mjs";
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -803,7 +804,7 @@ var auth = new Set(policy.auth);
 var reads = new Set(policy.reads);
 var writes = new Set(policy.writes);
 var safeMessages = /* @__PURE__ */ new Set(["\uB85C\uADF8\uC778 \uC815\uBCF4 \uB610\uB294 \uACC4\uC815 \uC2B9\uC778 \uC0C1\uD0DC\uB97C \uD655\uC778\uD558\uC138\uC694.", "\uC18C\uC720\uC790 NH \uACC4\uC88C \uC794\uACE0\uB294 \uAD00\uB9AC\uC790\uB9CC \uC870\uD68C\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4.", "12\uC790 \uC774\uC0C1 \uBE44\uBC00\uBC88\uD638\uB85C \uBCC0\uACBD\uD55C \uD6C4 \uC774\uC6A9\uD558\uC138\uC694.", "\uB85C\uADF8\uC778 \uC2DC\uB3C4\uAC00 \uB9CE\uC2B5\uB2C8\uB2E4. 15\uBD84 \uD6C4 \uB2E4\uC2DC \uC2DC\uB3C4\uD558\uC138\uC694.", "\uACC4\uC815 \uC815\uBCF4\uAC00 \uBCC0\uACBD\uB410\uC2B5\uB2C8\uB2E4. \uB2E4\uC2DC \uB85C\uADF8\uC778\uD558\uC138\uC694.", "\uB2E4\uC2DC \uB85C\uADF8\uC778\uD558\uC138\uC694."]);
-var safeCode = /* @__PURE__ */ new Set(["AUTH_REQUIRED", "STORE_CONFLICT", "STORE_CONFIRM", "STORE_INVALID", "STORE_DUPLICATE", "STORE_NOT_FOUND", "STORE_SCHEMA", "STORE_WRITE_FAILED", "STORE_RECOVERY_REQUIRED", "STORE_ACCOUNT_IN_USE", "STORE_CATALOG_LIMIT", "STORE_CLIENT_UPGRADE_REQUIRED"]);
+var safeCode = /* @__PURE__ */ new Set(["AUTH_REQUIRED", "STORE_CONFLICT", "STORE_CONFIRM", "STORE_INVALID", "STORE_DUPLICATE", "STORE_NOT_FOUND", "STORE_SCHEMA", "STORE_WRITE_FAILED", "STORE_RECOVERY_REQUIRED", "STORE_ACCOUNT_IN_USE", "STORE_CATALOG_LIMIT", "STORE_CLIENT_UPGRADE_REQUIRED", "KRX_NOT_PUBLISHED", "KRX_EMPTY", "KRX_UNCONFIGURED", "KRX_BUDGET", "KRX_RATE_LIMITED", "KRX_TIMEOUT", "KRX_UPSTREAM"]);
 var publicCodes = /* @__PURE__ */ new Set(["AUTH_REQUIRED", "DEV_PAGE_REQUIRED", "INVALID_CODES", "RELAY_ACCESS_CLOSED", "RELAY_BAD_REQUEST", "RELAY_BAD_RESPONSE", "RELAY_BUSY", "RELAY_CONFIG_INVALID", "RELAY_CONTENT_TYPE", "RELAY_GAS_ACCESS_REQUIRED", "RELAY_HTTPS_REQUIRED", "RELAY_ISOLATION_REQUIRED", "RELAY_METHOD_DENIED", "RELAY_NON_JSON", "RELAY_ORIGIN_DENIED", "RELAY_PATH_DENIED", "RELAY_PREFLIGHT_DENIED", "RELAY_PUBLIC_FAILED", "RELAY_PUBLIC_URL_DENIED", "RELAY_RATE_LIMIT", "RELAY_REDIRECT_DENIED", "RELAY_REQUEST_SIZE", "RELAY_RESPONSE_INVALID", "RELAY_RESPONSE_TOO_LARGE", "RELAY_SCOPE_BLOCKED", "RELAY_TARGET_MISMATCH", "RELAY_UPSTREAM_HTTP", "RELAY_UPSTREAM_NETWORK", "RELAY_WRITE_OUTCOME_UNKNOWN", "STORE_CONFIRM"]);
 function equalKeys(value, keys) {
   return Object.keys(value).sort().join("|") === [...keys].sort().join("|");
@@ -1034,6 +1035,10 @@ function validatePayload(body) {
     keys.push("tradingDay", "indexIds");
     if (typeof body.tradingDay !== "string" || !Array.isArray(body.indexIds) || body.indexIds.length < 1 || body.indexIds.length > 2) throw failure("RELAY_BAD_REQUEST", 400);
   }
+  if (action === "krxStockDaily") {
+    // All optional; the reader validates values. Only these names may appear.
+    for (const k of ["tradingDay", "top", "codes", "sort"]) if (k in body) keys.push(k);
+  }
   if (action === "nhQuotes") {
     keys.push("items");
     if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 2 || new Set(body.items.map((x) => x?.k)).size !== body.items.length || body.items.some((x) => !x || !equalKeys(x, ["k", "t", "c"]) || x.t !== "fut" || !{ k3: "A01", k4: "A06" }[x.k] || x.c !== { k3: "A01", k4: "A06" }[x.k])) throw failure("RELAY_BAD_REQUEST", 403);
@@ -1150,7 +1155,7 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
         throw failure("RELAY_BAD_REQUEST", 400);
       }
       if (!body || Array.isArray(body) || typeof body !== "object" || ["token", "backendUrl", "gasUrl", "targetUrl", "stagingBinding"].some((k) => k in body)) throw failure("RELAY_BAD_REQUEST", 400);
-      const action = body.action, allowed = auth.has(action) || config.market && (action === "publicFetch" || action === "publicFetchBatch" || env.MYINVEST_KRX_DISPLAY_ENABLED === "true" && action === "krxSavedClose") || config.futures && action === "nhQuotes" || config.accounts && reads.has(action) || config.store && writes.has(action);
+      const action = body.action, allowed = auth.has(action) || config.market && (action === "publicFetch" || action === "publicFetchBatch" || env.MYINVEST_KRX_DISPLAY_ENABLED === "true" && (action === "krxSavedClose" || action === "krxStockDaily")) || config.futures && action === "nhQuotes" || config.accounts && reads.has(action) || config.store && writes.has(action);
       if (!allowed) throw failure("RELAY_SCOPE_BLOCKED", 403);
       const bearer = request.headers.get("Authorization");
       if (["appVersion", "login"].includes(action)) {
@@ -1173,7 +1178,7 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
       }
       lease = (await quota.json()).lease;
       if (typeof lease !== "string") throw failure("RELAY_CONFIG_INVALID", 503);
-      const readSignal = (action === "publicFetch" || action === "publicFetchBatch" || action === "krxSavedClose") ? readDeadline() : null, gateway = gatewayFactory(config, fetcher, proof, readSignal, marks, gate), v0 = Date.now(), metadata = await readWithin(() => gateway.verify(), readSignal);
+      const readSignal = (action === "publicFetch" || action === "publicFetchBatch" || action === "krxSavedClose" || action === "krxStockDaily") ? readDeadline() : null, gateway = gatewayFactory(config, fetcher, proof, readSignal, marks, gate), v0 = Date.now(), metadata = await readWithin(() => gateway.verify(), readSignal);
       marks.push("verify;dur=" + (Date.now() - v0));
       let result;
       if (action === "appVersion") result = { ...metadata, relayProfile: "persistent", developmentPublicMarket: config.market, developmentPublicFutures: config.futures, developmentIndustryMarket: config.market, developmentFuturesReadVersion: 2, developmentReadResilienceVersion: 1, developmentFiveMinuteReferenceVersion: config.market ? 1 : 0, developmentPublicBatchVersion: config.market ? 1 : 0, developmentPublicBatchMax: config.market ? PUBLIC_BATCH_MAX : 0, developmentAccountReads: config.accounts, developmentExternalStore: config.store, developmentExternalTestStore: false };
@@ -1185,6 +1190,15 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
         if (value.status !== "ok") throw failure("RELAY_BUSY", 503);
         result = { success: true, items: value.items };
       }
+      else if (action === "krxStockDaily") {
+        const read = createKrxStockDailyRead({db:env.MARKET_D1, readKey:() => env.KRX_API_KEY, authorizeSession: (token) => publicSessionOk(token, gateway.post, marks, gate)});
+        const { token: _t, action: _a, ...query } = body;
+        const value = await readWithin(() => read(body.token, query, readSignal), readSignal);
+        if (value.status === "denied") throw failure("AUTH_REQUIRED", 401);
+        if (value.status === "invalid") throw failure("RELAY_BAD_REQUEST", 400);
+        if (value.status === "ok") result = { success: true, tradingDay: value.tradingDay, source: value.source, fields: value.fields, counts: value.counts, storedAt: value.storedAt, rows: value.rows };
+        else result = { success: false, code: "KRX_" + ({ "not-published": "NOT_PUBLISHED", empty: "EMPTY", unconfigured: "UNCONFIGURED", budget: "BUDGET", "rate-limited": "RATE_LIMITED", timeout: "TIMEOUT" }[value.status] || "UPSTREAM"), layer: "krx", ...(value.tradingDay ? { tradingDay: value.tradingDay } : {}) };
+      }
       else if (action === "publicFetch") result = { success: true, text: await readWithin(() => gateway.public(body.url, body.token), readSignal) };
       else if (action === "publicFetchBatch") result = { success: true, items: await gateway.publicBatch(body.urls, body.token) };
       else {
@@ -1193,7 +1207,7 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
         result = await gateway.post(body);
         if (action === "nhQuotes") result = futureResult(result, body.items);
       }
-      if (result.success !== true) result = { success: false, code: safeCode.has(result.code) ? result.code : "GAS_REJECTED", layer: ["gas", "storage", "nh"].includes(result.layer) ? result.layer : "gas", ...safeMessages.has(result.message) ? { message: result.message } : {}, mustChangePassword: result.mustChangePassword === true };
+      if (result.success !== true) result = { success: false, code: safeCode.has(result.code) ? result.code : "GAS_REJECTED", layer: ["gas", "storage", "nh", "krx"].includes(result.layer) ? result.layer : "gas", ...safeMessages.has(result.message) ? { message: result.message } : {}, ...(result.layer === "krx" && typeof result.tradingDay === "string" && /^\d{4}-\d\d-\d\d$/.test(result.tradingDay) ? { tradingDay: result.tradingDay } : {}), mustChangePassword: result.mustChangePassword === true };
       return reply(200, result);
     } catch (error) {
       const code = attemptedWrite ? "RELAY_WRITE_OUTCOME_UNKNOWN" : publicCodes.has(error.code) ? error.code : "RELAY_BAD_RESPONSE";

@@ -2,7 +2,7 @@
 """Dev relay candidate (trade ledger allowlist): replace only module content, keeping bindings, secrets and cron.
 
 Uses Cloudflare `PUT /accounts/{account}/workers/scripts/{name}/content` with the same
-27-module layout and entry path as the live script. Needs a token with Workers Scripts
+27-module layout of the live script plus the KRX stock daily module, same entry path. Needs a token with Workers Scripts
 Edit, given as CLOUDFLARE_API_TOKEN (or injected by a proxy). Default is --check only.
 """
 import argparse, hashlib, json, os, sys, urllib.request, uuid
@@ -12,6 +12,8 @@ NAME = 'myinvest-v2-dev-relay'
 ENTRY = 'myinvest-index-close-worker-local/worker/krx-pilot-entry-candidate.mjs'
 # Live after the 2026-12-12 NH executions upload (version b605330c, ETag 82f2e8de…).
 EXPECTED_ETAG_PREFIX = '82f2e8de'
+# 2026-12-12: KRX 전 종목 일별 시세(krxStockDaily) 읽기 모듈 추가 → 28모듈.
+EXTRA_MODULES = ['myinvest-index-close-worker-local/worker/krx-stock-daily-read.mjs']
 SUMS = Path(__file__).resolve().parent.parent / 'krx-deployed-snapshot' / 'DEPLOYED_SHA256SUMS'
 ROOT = Path(__file__).resolve().parent
 API = 'https://api.cloudflare.com/client/v4'
@@ -26,8 +28,8 @@ def call(method, url, data=None, headers=None):
 
 
 def modules():
-    names = [line.split()[1] for line in SUMS.read_text().splitlines() if line.strip()]
-    if len(names) != 27 or ENTRY not in names:
+    names = [line.split()[1] for line in SUMS.read_text().splitlines() if line.strip()] + EXTRA_MODULES
+    if len(names) != 28 or ENTRY not in names or len(set(names)) != len(names):
         sys.exit('MODULE_SET_CHANGED')
     return [(n, (ROOT / n).read_bytes()) for n in names]
 
