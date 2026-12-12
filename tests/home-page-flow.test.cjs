@@ -61,7 +61,8 @@ test('home renders market-specific priorities, actual changes, partial asset lab
  assert.match(text(x.container),/주요 지수 동반 상승/);
 });
 test('home controls switch markets without changing account settings',async()=>{
- const x=setup();x.findButton('미국').click();
+ // 밤 9시~아침 7시(KST)에는 자동 선택이 이미 미국이라 '미국'을 눌러도 새 요청이 없다: 한국을 먼저 고른다.
+ const x=setup();x.findButton('한국').click();x.findButton('미국').click();
  assert.equal(x.instance.getStatus().market,'US');
  assert.equal(x.find('homev4-main').children[0].children[0].textContent,'S&P 500');
  await Promise.resolve();await Promise.resolve();
