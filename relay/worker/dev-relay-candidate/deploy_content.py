@@ -10,8 +10,8 @@ from pathlib import Path
 
 NAME = 'myinvest-v2-dev-relay'
 ENTRY = 'myinvest-index-close-worker-local/worker/krx-pilot-entry-candidate.mjs'
-# Live after the 2026-12-12 NH executions upload (version b605330c, ETag 82f2e8de…).
-EXPECTED_ETAG_PREFIX = '82f2e8de'
+# Live after the 2026-12-12 KRX stock daily upload (version b8bb5d6d, ETag facffb83…).
+EXPECTED_ETAG_PREFIX = 'facffb83'
 # 2026-12-12: KRX 전 종목 일별 시세(krxStockDaily) 읽기 모듈 추가 → 28모듈.
 EXTRA_MODULES = ['myinvest-index-close-worker-local/worker/krx-stock-daily-read.mjs']
 SUMS = Path(__file__).resolve().parent.parent / 'krx-deployed-snapshot' / 'DEPLOYED_SHA256SUMS'
