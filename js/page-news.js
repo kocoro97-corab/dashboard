@@ -129,6 +129,7 @@ function normalizeBrief(row){
 root.MYInvestBriefingData=Object.freeze({normalize:normalizeBrief});
 function create(){
  const legacy=DashboardPages.legacy({ids:['newsSection'],intro:'기존 뉴스 피드: 실제 수신 기사만 표시합니다. 기사 게시시각·출처·원문 링크를 확인하세요.',refresh:(ctx,force)=>ctx.news(force)});
+ let driversHost=null,driversKey=null,driversTimer=null,driversObserver=null,headingEls=[];
  let view,eventsArea,symbolsArea,status,ctxRef,active=false,filter='all',newsVersion=0,newsEpoch=0,symbolsKey=null,newsTodayOnly=false,newsDayHost=null,newsDayStatus=null,todayButton=null,recentButton=null,retryNewsButton=null,newsReadJob=null,newsReadState='idle';
  let newsScope='all',scopeButtons=[],articleMatches=new WeakMap();
 
@@ -223,6 +224,23 @@ function create(){
   if(newsDayHost.getAttribute('aria-busy')!==String(newsReadState==='loading'))newsDayHost.setAttribute('aria-busy',String(newsReadState==='loading'));
   if(retryNewsButton)retryNewsButton.disabled=newsReadState==='loading';
   if(newsDayStatus.textContent!==summary)newsDayStatus.textContent=summary;
+  scheduleDrivers();
+ }
+ // Summary row above the briefing/news split. Reads only what is already in memory or on screen.
+ function scheduleDrivers(){if(!active||!driversHost)return;clearTimeout(driversTimer);driversTimer=setTimeout(drawDrivers,150)}
+ function drawDrivers(){
+  const api=root.MYInvestNewsDriversV1;if(!active||!driversHost||!api)return;
+  try{
+   const nodes=newsDayHost?[...newsDayHost.querySelectorAll('.news')]:[];
+   const articles=nodes.map(n=>{const a=n.querySelector('a'),href=String(a?.getAttribute('href')||'');return {title:(n.querySelector('strong')?.textContent||'').trim(),href:/^https:\/\//i.test(href)?href:'',source:(n.querySelector('.mini')?.textContent||'').trim().split(' · ')[0]}});
+   const held=new Set(holdings().map(x=>x.code));let holdingArticles=0;if(held.size)for(const n of nodes){const r=articleMatches.get(n);if(r&&r.codes.some(c=>held.has(c)))holdingArticles++}
+   let period=null;try{period=root.MYInvestEventContext?.collect({horizonDays:2})??null}catch{period=null}
+   const reader=view?.querySelector('[data-news-block="private-original"]');
+   headingEls=reader?[...reader.querySelectorAll('article h1,article h2,article h3')].filter(h=>!h.closest('[hidden]')):[];
+   const m={drivers:api.drivers({themeList:typeof THM_LIST!=='undefined'?THM_LIST:null,themeRows:typeof THM!=='undefined'?THM:[],articles}),agenda:api.agenda(period),outline:api.outline(headingEls.map(h=>h.textContent)),holdingArticles};
+   const key=JSON.stringify(m);if(key===driversKey)return;driversKey=key;
+   api.render(driversHost,m,{onHolding:()=>{newsScope='holding';filterNewsByDay();newsDayHost?.scrollIntoView?.({block:'start'})},onOutline:i=>headingEls[i]?.scrollIntoView?.({block:'start'}),onTheme:()=>{root.location.hash='#/sectors'}});
+  }catch{}
  }
  function selectNewsMode(todayOnly){
   newsTodayOnly=todayOnly;filterNewsByDay();
@@ -289,8 +307,11 @@ function create(){
    });
    openBriefing.dataset.todayBriefingAccess='true';nav.append(openBriefing);view.append(nav);
   status=el('p','뉴스 피드 갱신 전에는 기존 수신 자료가 표시될 수 있습니다.','nev5-muted');view.append(status);
+  driversHost=el('div');driversHost.dataset.newsBlock='drivers';driversKey=null;view.append(driversHost);
   const split=el('div',undefined,'nev5-split'),splitMain=el('div',undefined,'nev5-split-main'),splitSide=el('div',undefined,'nev5-split-side');split.append(splitMain,splitSide);view.append(split);
   const privateHost=el('div');privateHost.dataset.newsBlock='private-original';splitMain.append(privateHost);
+  if(typeof root.MutationObserver==='function'){driversObserver=new root.MutationObserver(scheduleDrivers);driversObserver.observe(privateHost,{childList:true,subtree:true})}
+  {const hub=root.MYInvestDataHub;for(const id of ['themes.day','calendar.near'])hub?.need?.(id)?.then?.(scheduleDrivers,()=>{})}
    privateOriginal=(root.MYInvestPrivateBriefingHost||root.MYInvestPrivateOriginalBriefing)?.mount(privateHost)||null;
    root.addEventListener('myinvest-private-briefing-capability',refreshPrivateAfterConnection);
    void privateOriginal?.refreshIfNeeded();
@@ -330,7 +351,7 @@ function create(){
    symbols();
    await outcome?.annotations;
    return {dataState:sourceFailed?'degraded':'ready'};
-  },unmount(){active=false;root.removeEventListener('myinvest-private-briefing-capability',refreshPrivateAfterConnection);root.removeEventListener('myinvest:news-feed',filterNewsByDay);root.removeEventListener('myinvest:instrument-names',invalidateTitleMatches);invalidateTitleMatches();krNamesKey=null;newsEpoch++;newsVersion++;symbolsKey=null;closeCalendar();newsDayHost=null;newsDayStatus=null;todayButton=null;recentButton=null;retryNewsButton=null;newsReadJob=null;newsReadState='idle';newsScope='all';scopeButtons=[];articleMatches=new WeakMap();archivePanel?.destroy?.();archivePanel=null;sharedPublicFeed?.destroy?.();sharedPublicFeed=null;privateOriginal?.destroy?.();privateOriginal=null;ctxRef=null;newsHoldings=()=>[];briefingArea=null;view?.remove();legacy.unmount()},getStatus:()=>({status:active?'ready':'unmounted',events:loadEvents().length})};
+  },unmount(){active=false;clearTimeout(driversTimer);driversTimer=null;driversObserver?.disconnect();driversObserver=null;driversHost=null;driversKey=null;headingEls=[];root.removeEventListener('myinvest-private-briefing-capability',refreshPrivateAfterConnection);root.removeEventListener('myinvest:news-feed',filterNewsByDay);root.removeEventListener('myinvest:instrument-names',invalidateTitleMatches);invalidateTitleMatches();krNamesKey=null;newsEpoch++;newsVersion++;symbolsKey=null;closeCalendar();newsDayHost=null;newsDayStatus=null;todayButton=null;recentButton=null;retryNewsButton=null;newsReadJob=null;newsReadState='idle';newsScope='all';scopeButtons=[];articleMatches=new WeakMap();archivePanel?.destroy?.();archivePanel=null;sharedPublicFeed?.destroy?.();sharedPublicFeed=null;privateOriginal?.destroy?.();privateOriginal=null;ctxRef=null;newsHoldings=()=>[];briefingArea=null;view?.remove();legacy.unmount()},getStatus:()=>({status:active?'ready':'unmounted',events:loadEvents().length})};
 
 }
 root.MYInvestCalendar=Object.freeze({open:()=>{openCalendar();const id=++economicRequest;Promise.resolve(root.MYInvestEventContext?.refreshAll()).then(()=>{if(id===economicRequest&&calendarDialog?.isConnected)calendarRedraw?.()}).catch(()=>{});return true},close:closeCalendar});DashboardPages.register('news',create);

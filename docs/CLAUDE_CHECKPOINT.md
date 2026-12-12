@@ -75,6 +75,7 @@
 - 시스템 상태판(12/12, 사용자 승인): `js/system-status-board-v1.js`(순수 model/render) → 검증·진단 화면 상단. 판정 띠·시세 신호등 19칸·공유 캐시(hub.status에 settledAt/ok/loading 추가)·기능군 8칸·속도 막대. 새 조회 없음. 1440 높이 389px, 412 넘침 0.
 - 포트폴리오 위험(12/12, 사용자 승인): `js/portfolio-risk-v1.js` → 전체 자산 탭 KPI 아래 위험 띠·보유 지도(평가액×수익률)·집중도(상위1/3/5·실질 분산)·종목별 위험표(평단 −7%/+15%). 기존 pv-kpi 4칸·도넛 유지, 넓은 화면 패널 3열. 일간 손익·업종 집중도는 별도 승인 필요.
 - 로컬 브라우저 시험: `pip install playwright==1.56.0` 후 sitecustomize로 executable_path=/usr/bin/google-chrome 지정(CDN 차단). browser_market_feature_review는 변경 전에도 실패(기존).
+- 뉴스 요약 행(12/12, 사용자 승인): `js/news-drivers-v1.js` → 뉴스 화면 상단 시장 동인(강·약 테마 3개+대표 종목+제목 매칭 기사)·오늘내일 일정·브리핑 소제목 목차·보유종목 언급 기사 바로가기. themes.day·calendar.near는 공유 계층 need. browser_briefing_v2_integration은 변경 전에도 실패(기존).
 - 다음: 시장 기본 지수 차트(추가 조회·테스트 조건 변경 필요 → 승인 후), 산업·테마 기간 전환·4분면, 뉴스 전략 요약·시장 동인.
 
 ## 차단 / 미해결
