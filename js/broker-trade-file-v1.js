@@ -152,15 +152,17 @@ function convertHoldings(rows){
  const holdings=[...map.values()].map(h=>({name:h.name,code:h.code,quantity:h.quantity,avgPrice:Math.round(h.cost/h.quantity),source:'file'}));stats.holdings=holdings.length;
  return {holdings,stats};
 }
-// 미국 ISIN→티커 표(data/nh-us-isin-ticker-v1.txt, NH 해외종목 마스터에서 만든 공개 종목 정보). 해외 줄이 있을 때만 받는다.
+// 미국 ISIN→티커 표(js/nh-us-isin-ticker-v1.js 전역 문자열, 없으면 data/nh-us-isin-ticker-v1.txt). NH 해외종목 마스터에서 만든 공개 종목 정보.
 let usJob=null;
 function parseUsMap(text){const m=new Map();for(const line of String(text||'').split('\n')){const x=/^([A-Z]{2}[0-9A-Z]{9}[0-9])=([A-Z0-9][A-Z0-9.\-]{0,14})$/.exec(line.trim());if(x)m.set(x[1],x[2])}return m}
 function loadUsMap({fetchImpl=root.fetch,url='data/nh-us-isin-ticker-v1.txt'}={}){
+ // 게시본은 js/nh-us-isin-ticker-v1.js가 표를 전역 문자열로 싣는다(게시 도구가 새 스크립트만 추가 가능).
+ if(typeof root.MYINVEST_NH_US_ISIN_V1==='string'){const m=parseUsMap(root.MYINVEST_NH_US_ISIN_V1.replace(/\\n/g,'\n'));if(m.size)return Promise.resolve(m)}
  if(!usJob)usJob=Promise.resolve().then(()=>fetchImpl(url,{cache:'force-cache'})).then(r=>r&&r.ok?r.text():'').then(parseUsMap).catch(()=>new Map()).then(m=>{if(!m.size)usJob=null;return m});
  return usJob;
 }
 const hasForeignCode=rows=>rows.some(r=>Array.isArray(r)&&r.some(x=>/^(?!KR)[A-Z]{2}[0-9A-Z]{9}[0-9]$/.test(String(x??'').trim().toUpperCase())));
-const accountOf=id=>{const m=/^nhf:(gen|isa|irp):/.exec(id||'');return m?ACCOUNTS.find(a=>a[0]===m[1])[1]:/^(nh|nhus|toss):/.test(id||'')?'일반종합':null};
+const accountOf=id=>{const m=/^nh[fi]:(gen|isa|irp):/.exec(id||'');return m?ACCOUNTS.find(a=>a[0]===m[1])[1]:/^(nh|nhus|toss):/.test(id||'')?'일반종합':null};
 const MESSAGES=Object.freeze({XLS_BINARY:'엑셀 97-2003(.xls) 형식은 읽지 못합니다. 엑셀에서 "다른 이름으로 저장 → Excel 통합 문서(.xlsx)" 또는 CSV로 저장해 올려 주세요.',
  HEADER_NOT_FOUND:'열 이름 줄(거래일자·종목·수량·금액 등)을 찾지 못했습니다. 위쪽 30줄 안에 열 이름이 있는 거래내역 파일인지 확인하세요.',
  ENCODING:'파일 글자 인코딩을 읽지 못했습니다.',FILE_LIMIT:'파일이 8MB보다 큽니다. 기간을 나눠 내려받으세요.',ROW_LIMIT:'행이 너무 많습니다. 기간을 나눠 내려받으세요.',ACCOUNT_REQUIRED:'계좌 구분을 고르세요.'});
