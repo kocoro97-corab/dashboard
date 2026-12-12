@@ -39,4 +39,17 @@
 #readConnectionStatus .read-status-actions small{font-size:10px;line-height:1.3;color:var(--muted)}
 .shell-heading.shell-heading-hidden{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
 .shell-quick{display:flex;gap:6px;align-items:center;margin-left:auto;margin-right:6px;flex-shrink:0}.shell-quick button{white-space:nowrap}
-#appContainer header:has(>.shell-quick){grid-template-columns:minmax(0,1fr) auto auto}
+/* One-line header: brand, clock and session on the left; actions on the right. */
+body #appContainer>header{display:flex;flex-wrap:nowrap;align-items:center;gap:8px;padding:6px 10px}
+#appContainer>header>div:first-child{display:flex;align-items:center;gap:10px;min-width:0;flex:1 1 auto;overflow:hidden}
+#appContainer>header .brand{white-space:nowrap;font-size:16px;flex-shrink:0}
+#appContainer>header>div:first-child>.sub:not(#clock){display:none}
+#appContainer>header #clock{white-space:nowrap;flex-shrink:0;font-size:11px}
+#appContainer>header #sessionTimerBox{display:flex;align-items:center;gap:6px;white-space:nowrap;flex-shrink:0;margin:0}
+#appContainer>header #sessionBar{width:48px}
+.shell-quick{margin-left:0}
+#appContainer>header .dense-header-tools{flex-shrink:0}
+@media(min-width:1001px){body #appContainer>header .dense-header-panel{display:flex;align-items:center;gap:8px;flex-wrap:nowrap}body #appContainer>header .dense-header-panel>#status{width:auto}#appContainer>header .dense-header-panel .hr{flex-wrap:nowrap;gap:6px}#appContainer>header button{min-height:32px;padding:4px 10px;font-size:12px;white-space:nowrap}#appContainer>header #status{max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px}}
+@media(min-width:1001px) and (max-width:1399px){#appContainer>header #status{display:none}}
+@media(max-width:1000px){.dense-header-tools{position:relative}body #appContainer>header .dense-header-tools>summary{display:block;white-space:nowrap}.dense-header-tools[open] .dense-header-panel{position:absolute;top:calc(100% + 6px);right:0;width:min(330px,calc(100vw - 16px));padding:9px;border:1px solid var(--line);border-radius:8px;background:var(--panel);z-index:15000;box-shadow:0 8px 24px #0008}.dense-header-panel .hr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}.dense-header-panel .badge{align-self:center}}
+@media(max-width:600px){#appContainer>header .brand{font-size:13px}#appContainer>header #clock,#appContainer>header #sessionBar{display:none}#appContainer>header>div:first-child{gap:6px}body #appContainer>header .shell-quick button{font-size:0;min-width:44px;padding:0 10px}body #appContainer>header .shell-quick button::first-letter{font-size:18px}}

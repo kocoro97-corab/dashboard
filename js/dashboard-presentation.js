@@ -4,7 +4,7 @@ let headerTools=null,lastCompact=null,lastNavLink=null,lastNavWidth=0;
 const done=new WeakSet();
 let lastViewportWidth=null,lastTop=null,lastFooter=null;
 function enhance(viewport,contentChanged){
- const compact=innerWidth<600;if(headerTools&&lastCompact!==compact){headerTools.open=!compact;lastCompact=compact}
+ const compact=innerWidth<=1000;if(headerTools&&lastCompact!==compact){headerTools.open=!compact;lastCompact=compact}
  const width=viewport.clientWidth, widthChanged=width!==lastViewportWidth;
  const breakpointChanged=lastViewportWidth===null||(width<600)!==(lastViewportWidth<600);
  lastViewportWidth=width;
@@ -27,7 +27,7 @@ function enhance(viewport,contentChanged){
  const selectors=['.sva>p.sva-muted','.str4>p.str4-muted','.nev5>p.nev5-muted','.miv-market>p.mini','.account-report>.page-note','.page-content>.page-note'];
  if(contentChanged)for(const el of viewport.querySelectorAll(selectors.join(','))){if(done.has(el)||el.closest('details')||el.id||el.querySelector('button,input,a'))continue;const text=el.textContent;if(text.length<55||/오류|실패|미조회|부분 합계|저장 전|미연결|미구현|미확인|손실|불완전|합성|차단/.test(text))continue;done.add(el);const box=document.createElement('details'),summary=document.createElement('summary');box.className='dense-details';summary.textContent='출처·분석 범위 및 참고';el.replaceWith(box);box.append(summary,el)}
 }
-function start(){const app=document.getElementById('appContainer'),header=app?.querySelector('header'),session=document.getElementById('sessionTimerBox');if(header&&session){const brand=header.firstElementChild,controls=header.querySelector('.hr');for(const button of session.querySelectorAll('button'))controls.append(button);brand.append(session);const tools=document.createElement('details'),summary=document.createElement('summary'),panel=document.createElement('div');tools.className='dense-header-tools';summary.textContent='메뉴';panel.className='dense-header-panel';tools.append(summary,panel);panel.append(controls);const status=document.getElementById('status');if(status)panel.append(status);header.append(tools);headerTools=tools;lastCompact=innerWidth<600;tools.open=!lastCompact}// The instrument directory is not required for the initial dashboard paint.
+function start(){const app=document.getElementById('appContainer'),header=app?.querySelector('header'),session=document.getElementById('sessionTimerBox');if(header&&session){const brand=header.firstElementChild,controls=header.querySelector('.hr');for(const button of session.querySelectorAll('button'))controls.append(button);brand.append(session);const tools=document.createElement('details'),summary=document.createElement('summary'),panel=document.createElement('div');tools.className='dense-header-tools';summary.textContent='메뉴';panel.className='dense-header-panel';tools.append(summary,panel);panel.append(controls);const status=document.getElementById('status');if(status)panel.append(status);header.append(tools);headerTools=tools;lastCompact=innerWidth<=1000;tools.open=!lastCompact}// The instrument directory is not required for the initial dashboard paint.
  // Schedule it as background read-only enrichment; pages that need it can still call load() immediately.
  // The 1.4 MB directory is unnecessary on the signed-out screen.
  // Queue once per signed-in state, after the UI is ready; search can load immediately on demand.
