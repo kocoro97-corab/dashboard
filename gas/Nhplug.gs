@@ -563,6 +563,16 @@ function nhExternalPrice_(o) {
   }
   return null;
 }
+// 대시보드 조회처 후보용: 전일대비(부호 반영)·등락률·거래대금. 읽을 수 없으면 넣지 않는다.
+function nhExternalChange_(o) {
+  const num=function(v){const t=String(v==null?'':v).replace(/[,\s]/g,'');return /^[+-]?\d+(?:\.\d+)?$/.test(t)?Number(t):null};
+  const sign=String(o.prdy_vrss_sign==null?'':o.prdy_vrss_sign).trim(),down=sign==='4'||sign==='5',flat=sign==='3';
+  const diff=num(o.prdy_vrss),rate=num(o.prdy_ctrt),value=num(o.acml_tr_pbmn),out={};
+  if(diff!=null&&(flat||down||/^[12]$/.test(sign)))out.diff=flat?0:down?-Math.abs(diff):Math.abs(diff);
+  if(rate!=null&&out.diff!=null)out.rate=flat?0:down?-Math.abs(rate):Math.abs(rate);
+  if(value!=null&&value>=0)out.value=value;
+  return out;
+}
 function handleNhExternalQuotes(token, codes) {
   if(!sessionUser_(token))return jsonResponse({success:false,code:'AUTH_REQUIRED',layer:'gas',message:'로그인이 필요합니다.'});
   if(!Array.isArray(codes)||!codes.length||codes.length>40)return jsonResponse({success:false,code:'INVALID_CODES',layer:'gas',message:'종목코드는 1~40개까지 요청할 수 있습니다.'});
@@ -592,7 +602,7 @@ function handleNhExternalQuotes(token, codes) {
       if(o.iem_cd&&String(o.iem_cd).trim()!==code){reject('NH_SYMBOL_MISMATCH','nh',r.http,rsp,fields);return}
       const price=nhExternalPrice_(o);
       if(price==null){reject('NH_NO_PRICE','nh',r.http,rsp,fields);return}
-      prices[code]={price:price,name:String(o.iem_nm||''),updatedAt:Utilities.formatDate(new Date(),'Asia/Seoul','yyyy-MM-dd HH:mm:ss')};
+      prices[code]=Object.assign({price:price,name:String(o.iem_nm||''),updatedAt:Utilities.formatDate(new Date(),'Asia/Seoul','yyyy-MM-dd HH:mm:ss')},nhExternalChange_(o));
     }catch(error){
       // Upstream exceptions can contain URLs with credentials. Classify; never echo them.
       const tokenFailure=/토큰|TOKEN|APP_KEY|APP_SECRET|oauth/i.test(String(error&&error.message||''));

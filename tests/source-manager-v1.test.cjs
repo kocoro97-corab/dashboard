@@ -16,12 +16,12 @@ test('표본이 적으면 기본 순서를 유지한다',()=>{
 test('연속 실패 3회면 쉬게 하고 5분 뒤 복귀한다',()=>{
  const c=clock(),m=SM.create({now:c.now,persist:false});
  feed(m,c,'krStock','N',3,{ok:false});
- assert.deepEqual([...m.order('krStock')],['Y','N']);
+ assert.deepEqual([...m.order('krStock')],['NH','Y','N']);
  assert.equal(m.skip('krStock','N'),true);
  const snap=m.snapshot().find(x=>x.kind==='krStock');
  assert.equal(snap.providers.find(p=>p.provider==='N').state,'resting');
  c.add(SM.REST_MS);
- assert.deepEqual([...m.order('krStock')],['N','Y']);
+ assert.deepEqual([...m.order('krStock')],['N','NH','Y']);
 });
 
 test('점수 차가 충분하면 더 빠르고 안정된 조회처를 먼저 쓴다',()=>{

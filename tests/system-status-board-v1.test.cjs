@@ -48,12 +48,12 @@ test('age formatting',()=>{assert.equal(age(5000),'5초');assert.equal(age(12500
 test('조회처 관리자 스냅숏을 표시용 행으로 정리한다',()=>{
  const SM=require('../js/source-manager-v1.js');let t=Date.UTC(2026,11,11,1,0);
  const m=SM.create({now:()=>t,persist:false});
- for(let i=0;i<3;i++){m.record('krStock','N',{ok:false,ms:9000,reason:'timeout'});t+=1000}
- m.record('krStock','Y',{ok:true,ms:420});
+ for(let i=0;i<3;i++){m.record('worldIndex','N',{ok:false,ms:9000,reason:'timeout'});t+=1000}
+ m.record('worldIndex','Y',{ok:true,ms:420});
  const board=require('../js/system-status-board-v1.js');
  const out=board.model({sources:m.snapshot(),now:t});
- const kr=out.sources.find(x=>x.kind==='krStock');
- assert.equal(kr.label,'국내 종목');
+ const kr=out.sources.find(x=>x.kind==='worldIndex');
+ assert.equal(kr.label,'해외 지수');
  const n=kr.providers.find(p=>p.provider==='N'),y=kr.providers.find(p=>p.provider==='Y');
  assert.equal(n.state,'쉬는 중');assert.equal(n.level,'bad');assert.equal(n.lastReason,'시간 초과');assert.equal(n.successRate,0);
  assert.equal(y.state,'사용 중');assert.equal(y.medianMs,420);

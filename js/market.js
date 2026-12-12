@@ -328,6 +328,24 @@ function sourceProbe(){
         else if(stage==='unverified_response')return;else reason=stage==='malformed_response'?'format':stage?'empty':'invalid'}
       try{m.record(kind,provider,{ok,ms:Date.now()-t0,reason})}catch{}}};
 }
+// NH 국내 종목 현재가(조회 전용, 개발 중계의 소유자 계좌 읽기가 켜진 세션만). 전일대비가 있어야 표시한다.
+const nhStockReady=()=>{try{const c=window.MYINVEST_TRANSPORT_CONFIG;return c?.devSession===true&&c?.persistentRelay===true&&c?.accountReads===true&&
+  LS('invest_is_admin')==='true'&&LS('invest_password_change')!==true&&typeof extPost==='function'}catch{return false}};
+async function fillNhStocks(list,fr,onQuote,current){
+  const codes=[...new Set(list.filter(isKR))];let n=0;
+  for(let i=0;i<codes.length&&current();i+=40){
+    const batch=codes.slice(i,i+40),t0=Date.now();let data=null,code=null;
+    try{data=await extPost('nhExternalQuotes',{codes:batch})}catch(e){code=String(e?.diagnostic?.code||e?.code||'')}
+    if(!current())return n;
+    let got=0;
+    for(const c of batch){const q=data?.prices?.[c],p=Number(q?.price),d=Number(q?.diff);
+      if(!(p>0)||!Number.isFinite(d)||p-d<=0||data?.errors?.[c])continue;
+      Q[c]={p,prev:p-d};SRC[c]='H';QT[c]=Date.now();fr.add(c);got++;n++;if(typeof onQuote==='function')onQuote(c)}
+    const m=SOURCES();if(m)try{m.record('krStock','NH',{ok:got>0,ms:Date.now()-t0,
+      reason:got?undefined:code?(SOURCE_NOT_PROVIDER.has(code)||/RELAY_SCOPE|STORE_|ACCESS/.test(code)?'busy':/TIMEOUT/.test(code)?'timeout':'network'):data?'invalid':'empty'})}catch{}
+  }
+  return n;
+}
 async function fillNaver(want,fr,onQuote=null,{includeFlow=true,forceFlow=false,signal,isCurrent,skipped}={}){
   const scope=publicReadScope(isCurrent),current=()=>scope()&&!signal?.aborted,W=new Set(want),T=[];let n=0;
   // A display lease can outlive this refresh owner but not its route or login.
@@ -422,7 +440,12 @@ async function refreshPublicQuoteLanes(want,onQuote,{includeFlow=true,forceFlow=
   if(!current()||signal?.aborted||!symbols.length&&!flow)return;
   const found=new Set(),skipped=new Set(),got=new Set();
   await fillNaver(symbols,found,onQuote,{includeFlow:flow,forceFlow,signal,isCurrent:current,skipped});
-  if(current()&&!signal?.aborted)await fillQuotes(symbols.filter(s=>!found.has(s)),k=>{got.add(k);if(typeof onQuote==='function')onQuote(k)},schedule,signal,current);
+  // NH: 관리자 순서에서 Yahoo보다 앞이면 Yahoo 전에, 뒤면 Yahoo가 못 받은 종목만.
+  const live=()=>current()&&!signal?.aborted,nhOn=nhStockReady()&&symbols.some(isKR);
+  let nhFirst=true;try{const o=SOURCES()?.order('krStock');if(o)nhFirst=o.indexOf('NH')<o.indexOf('Y')}catch{}
+  if(nhOn&&nhFirst&&live())await fillNhStocks(symbols.filter(s=>!found.has(s)),found,k=>{got.add(k);if(typeof onQuote==='function')onQuote(k)},live);
+  if(live())await fillQuotes(symbols.filter(s=>!found.has(s)&&!got.has(s)),k=>{got.add(k);if(typeof onQuote==='function')onQuote(k)},schedule,signal,current);
+  if(nhOn&&!nhFirst&&live())await fillNhStocks(symbols.filter(s=>!found.has(s)&&!got.has(s)),found,k=>{got.add(k);if(typeof onQuote==='function')onQuote(k)},live);
   // 쉬게 한 네이버는 다른 조회처가 모두 못 받았을 때만 마지막으로 다시 시도한다.
   const back=[...skipped].filter(s=>!got.has(s));
   if(back.length&&current()&&!signal?.aborted)await fillNaver(back,found,onQuote,{includeFlow:false,signal,isCurrent:current});

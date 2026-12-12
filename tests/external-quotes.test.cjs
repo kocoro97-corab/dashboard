@@ -381,3 +381,12 @@ test('queued quote chunks require a live consumer; overlapping manual work stays
  assert.deepEqual(calls[1],['100041']);
  assert.equal(f.run('extQuoteScope().pending.size'),0);
 });
+
+test('NH 현재가: 전일대비 부호·등락률·거래대금을 함께 돌려준다',()=>{
+  const up=backend({rsp_cd:'00000',Output_0:{iem_cd:'035720',iem_nm:'카카오',stck_prpr:'41,000',prdy_vrss_sign:'2',prdy_vrss:'500',prdy_ctrt:'1.23',acml_tr_pbmn:'123456789000'}}).quote(['035720']);
+  assert.equal(up.prices['035720'].price,41000);assert.equal(up.prices['035720'].diff,500);assert.equal(up.prices['035720'].rate,1.23);assert.equal(up.prices['035720'].value,123456789000);
+  const down=backend({rsp_cd:'00000',Output_0:{iem_cd:'035720',stck_prpr:'41000',prdy_vrss_sign:'5',prdy_vrss:'500',prdy_ctrt:'1.20'}}).quote(['035720']);
+  assert.equal(down.prices['035720'].diff,-500);assert.equal(down.prices['035720'].rate,-1.2);
+  const none=backend({rsp_cd:'00000',Output_0:{iem_cd:'035720',stck_prpr:'41000'}}).quote(['035720']);
+  assert.equal(none.prices['035720'].price,41000);assert.equal('diff' in none.prices['035720'],false);
+});
