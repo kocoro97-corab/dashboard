@@ -75,7 +75,7 @@ test('키가 없거나 공개 전이면 부르지 않는다',async()=>{
 
 test('하루 호출 상한을 넘으면 멈춘다',async()=>{
  const db=fakeD1(),k=fakeKrx({empty:new Set(['20261210','20261209','20261208','20261207','20261204','20261203','20261202'])}),now=()=>at('2026-12-11T09:30:00+09:00');
- db.meter.set('2026-12-11',24);
+ db.meter.set('2026-12-11',44);
  const r=await createKrxStockDailyRead({db,readKey:()=>'K',authorizeSession:async()=>true,fetchImpl:k.f,now})('t',{tradingDay:'2026-12-10'});
  assert.equal(r.status,'budget');assert.equal(k.calls.length,0);
 });

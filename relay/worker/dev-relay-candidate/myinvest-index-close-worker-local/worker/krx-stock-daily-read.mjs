@@ -5,7 +5,7 @@
 const ORIGIN='https://data-dbg.krx.co.kr';
 export const KRX_STOCK_SERIES=Object.freeze({KOSPI:'stk_bydd_trd',KOSDAQ:'ksq_bydd_trd'});
 const VENUES=Object.keys(KRX_STOCK_SERIES);
-const MAX_BODY=4*1024*1024,MAX_ROWS=6000,MIN_ROWS=300,DAILY_CALL_CAP=24,LOOKBACK=6,TOP_MAX=300,CODES_MAX=100;
+const MAX_BODY=4*1024*1024,MAX_ROWS=6000,MIN_ROWS=300,DAILY_CALL_CAP=44,LOOKBACK=6,TOP_MAX=300,CODES_MAX=100;
 const KST=9*3600000,DAY=86400000;
 const isDay=s=>typeof s==='string'&&/^\d{4}-\d\d-\d\d$/.test(s)&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s;
 const kstDay=t=>new Date(t+KST).toISOString().slice(0,10);
@@ -58,7 +58,9 @@ async function readBody(response){
 const SCHEMA=['CREATE TABLE IF NOT EXISTS krx_stock_daily_v1 (day TEXT NOT NULL, venue TEXT NOT NULL, rows TEXT NOT NULL, count INTEGER NOT NULL, stored_at INTEGER NOT NULL, PRIMARY KEY(day, venue))',
  'CREATE TABLE IF NOT EXISTS krx_stock_daily_meter_v1 (day TEXT PRIMARY KEY, calls INTEGER NOT NULL)'];
 
-export function createKrxStockDailyRead({db,readKey,authorizeSession,fetchImpl=globalThis.fetch,now=Date.now,timeoutMs=10000}={}){
+// onDay(day): 하루치를 읽거나 새로 받은 뒤 알림(일봉 보관 모듈이 막대로 옮길 때 사용).
+// 하루 KRX 호출 상한 44 = 화면 요청 24 + 과거 일봉 채우기 20(하루 10일 × 2시장).
+export function createKrxStockDailyRead({db,readKey,authorizeSession,fetchImpl=globalThis.fetch,now=Date.now,timeoutMs=10000,onDay}={}){
  if(typeof db?.prepare!=='function'||typeof readKey!=='function'||typeof authorizeSession!=='function'||typeof fetchImpl!=='function')
   throw TypeError('KRX_STOCK_DAILY_CONFIG');
  let ready=null;const flights=new Map();
@@ -118,7 +120,7 @@ export function createKrxStockDailyRead({db,readKey,authorizeSession,fetchImpl=g
   })().finally(()=>flights.delete(day));
   flights.set(day,job);return job;
  }
- return async (session,{tradingDay,top,codes,sort}={},signal)=>{
+ const handler=async (session,{tradingDay,top,codes,sort}={},signal)=>{
   const at=now();
   const n=top===undefined?100:top,list=codes===undefined?null:codes,order=sort===undefined?'value':sort;
   if(!Number.isSafeInteger(at)||(tradingDay!==undefined&&(!isDay(tradingDay)||tradingDay>kstDay(at)))||!Number.isSafeInteger(n)||n<1||n>TOP_MAX||
@@ -135,10 +137,14 @@ export function createKrxStockDailyRead({db,readKey,authorizeSession,fetchImpl=g
    day=prevDay(day);
   }
   if(result?.status!=='ok')return {status:result?.status||'empty',tradingDay:tradingDay??null};
+  if(typeof onDay==='function')try{onDay(day)}catch{}
   const rows=VENUES.flatMap(v=>result.have[v]?.rows||[]);
   const idx={value:10,rate:5,marketCap:11}[order];
   const picked=list?rows.filter(r=>list.includes(r[0])):[...rows].sort((a,b)=>b[idx]-a[idx]).slice(0,n);
   return {status:'ok',tradingDay:day,source:'KRX',fields:['code','name','venue','close','diff','rate','open','high','low','volume','value','marketCap'],
    counts:Object.fromEntries(VENUES.map(v=>[v,result.have[v]?.rows.length||0])),storedAt:Math.max(...VENUES.map(v=>result.have[v]?.storedAt||0)),rows:picked};
  };
+ // 과거 일봉 채우기용: 세션 확인 뒤 호출자만 쓴다(하루치 받기·저장, 상한 공유).
+ handler.loadDay=(day,signal)=>isDay(day)?load(day,signal):Promise.resolve({status:'invalid'});
+ return handler;
 }

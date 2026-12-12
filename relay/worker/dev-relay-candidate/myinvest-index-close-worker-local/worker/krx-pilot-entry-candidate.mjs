@@ -3,6 +3,9 @@ import active from '../../active-worker-1fd5de3a.mjs';
 export * from '../../active-worker-1fd5de3a.mjs';
 import {composeKrxCloseRelay} from './krx-close-relay-entry.mjs';
 import {createKrxPilotHost} from './krx-pilot-host.mjs';
+import {createIntradayCollector,intradaySlot} from './krx-intraday-collect.mjs';
+import {createKrxStockHistory} from './krx-stock-history.mjs';
+import {createKrxStockDailyRead,krxLatestCandidate} from './krx-stock-daily-read.mjs';
 
 export function readDeploymentInputs(env) {
  try {
@@ -16,9 +19,33 @@ export function readDeploymentInputs(env) {
   return {calendar:p.calendar,rights:p.rights,budget:p.budget};
  } catch { return null; }
 }
-export default composeKrxCloseRelay(active,{
+const closeRelay=composeKrxCloseRelay(active,{
  buildHost:(_,env)=> {
   const input=readDeploymentInputs(env);
   return input ? createKrxPilotHost(input) : null;
  },
 });
+
+// 같은 */5 예약 실행에 덧붙이는 종목 저장 작업(지수 종가 수집과 서로 기다리지 않음).
+// 장중(평일 09:00~15:35 KST): 주도주 후보 5분 흐름 기록. 그 밖: 과거 일봉 하루치 채우기(하루 10일 한도).
+export async function runStockStore(event,env,{now=Date.now,fetchImpl=globalThis.fetch}={}){
+ if(env?.MYINVEST_KRX_DISPLAY_ENABLED!=='true'||event?.cron!=='*/5 * * * *'||!Number.isSafeInteger(event?.scheduledTime)||typeof env.MARKET_D1?.prepare!=='function')return {status:'held'};
+ const at=event.scheduledTime;
+ if(intradaySlot(at))return createIntradayCollector({db:env.MARKET_D1,fetchImpl,now}).collect(at);
+ if(typeof env.KRX_API_KEY!=='string'||!/^[!-~]{1,256}$/.test(env.KRX_API_KEY))return {status:'held'};
+ const history=createKrxStockHistory({db:env.MARKET_D1,now});
+ const [day]=await history.missing(krxLatestCandidate(at),{limit:1});
+ if(!day)return {status:'complete'};
+ if(!await history.takeBackfill())return {status:'budget'};
+ const got=await createKrxStockDailyRead({db:env.MARKET_D1,readKey:()=>env.KRX_API_KEY,authorizeSession:async()=>true,fetchImpl,now}).loadDay(day);
+ if(got.status!=='ok')return {status:'backfill-'+got.status,day};
+ const r=await history.ingest(day);return {...r,status:r.status==='ok'?'backfill':'backfill-'+r.status,day};
+}
+
+export default Object.freeze(Object.create(Object.getPrototypeOf(closeRelay),{
+ ...Object.getOwnPropertyDescriptors(closeRelay),
+ scheduled:{enumerable:true,value:async(event,env,ctx)=>{
+  const [close,store]=await Promise.allSettled([closeRelay.scheduled(event,env,ctx),runStockStore(event,env)]);
+  return {...(close.status==='fulfilled'&&close.value&&typeof close.value==='object'?close.value:{status:'failed'}),stockStore:store.status==='fulfilled'?store.value?.status:'failed'};
+ }},
+}));

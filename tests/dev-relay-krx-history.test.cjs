@@ -1,0 +1,68 @@
+'use strict';
+// 개발 중계: krxStockDaily 저장 뒤 일봉 보관으로 옮기고, krxLeaders·krxStockSeries로 읽기. 합성 KRX·실제 SQLite.
+const {test}=require('node:test'),assert=require('node:assert/strict'),path=require('node:path');
+const MOD=path.join(__dirname,'../relay/worker/dev-relay-candidate/active-worker-1fd5de3a.mjs');
+const GAS='https://script.google.com/macros/s/SYNTHETIC_TEST_DEPLOYMENT/exec',HOST='relay-test.synthetic.workers.dev';
+const expected={freshTestEnvironment:true,testEnvironment:'nh-staging',gatewayVersion:2,storeEngine:'account-store-v2',scriptHash:'1'.repeat(64),sheetHash:'2'.repeat(64),sourceDigest:'3'.repeat(64)};
+test('krxStockDaily → 일봉 보관 → krxLeaders·krxStockSeries, 과거 채우기는 응답 뒤에',async()=>{
+  const {fakeKrx}=await import('./krx-stock-daily-read.test.mjs');const {sqliteD1}=await import('./helpers/sqlite-d1.mjs');
+  const mod=await import(MOD);
+  const rows=new Map(),storage={get:async k=>structuredClone(rows.get(k)),put:async(k,v)=>rows.set(k,structuredClone(v)),delete:async k=>rows.delete(k),transaction:async fn=>fn(storage)};
+  const actor=new mod.RelayGate({storage},{}),gate={fetch:async(u,o)=>actor.fetch(new Request(u,o))};
+  const fetcher=async(url,opts)=>{const b=JSON.parse(opts.body);const v=b.action==='appVersion'?{success:true,...expected}:{success:true,mustChangePassword:false};return new Response(JSON.stringify(v),{status:200,headers:{'Content-Type':'application/json'}})};
+  const handler=mod.createHandler({fetcher}),db=sqliteD1(),k=fakeKrx({count:350}),orig=globalThis.fetch;globalThis.fetch=k.f;
+  const pending=[];const ctx={waitUntil:p=>pending.push(p)};const settle=async()=>{while(pending.length)await pending.shift()};
+  try{
+    const env={MYINVEST_ENABLED:'true',MYINVEST_EXPECTED_METADATA:JSON.stringify(expected),MYINVEST_GAS_URL:GAS,MYINVEST_PUBLIC_HOST:HOST,MYINVEST_PUBLIC_MARKET:'true',MYINVEST_PUBLIC_FUTURES:'true',MYINVEST_ACCOUNT_READS:'false',MYINVEST_EXTERNAL_STORE:'false',MYINVEST_KRX_DISPLAY_ENABLED:'true',KRX_API_KEY:'SYNTHETIC',MARKET_D1:db,GATE:{idFromName:()=>1,get:()=>gate}};
+    const send=async body=>{const r=await handler(new Request('https://'+HOST+'/api',{method:'POST',headers:{Origin:'https://kocoro97-corab.github.io','X-MyInvest-Dev-Client':'dashboard-v2-dev','Content-Type':'application/json','CF-Connecting-IP':'192.0.2.1',Authorization:'Bearer '+'b'.repeat(64)},body:JSON.stringify(body)}),env,ctx);return {status:r.status,...(await r.json())}};
+    const empty=await send({action:'krxLeaders',minValue:0});assert.equal(empty.success,true);assert.equal(empty.rows.length,0);assert.equal(empty.storedDays,0);
+    await settle();// 과거 채우기 하루치(최신 공개일)
+    const d=await send({action:'krxStockDaily',top:3});assert.equal(d.success,true);await settle();
+    const l=await send({action:'krxLeaders',minValue:0,top:5});
+    assert.equal(l.status,200,JSON.stringify(l));assert.equal(l.success,true);assert.equal(l.rows.length,5);assert.equal(l.fields[10],'new20');assert.ok(l.storedDays>=1);
+    await settle();const l2=await send({action:'krxLeaders',minValue:0,top:1});await settle();assert.ok(l2.storedDays>=2,'요청마다 과거 하루씩 채움: '+l2.storedDays);
+    const s=await send({action:'krxStockSeries',codes:[l.rows[0][0]],days:5});assert.equal(s.success,true);assert.ok(s.series[l.rows[0][0]].length>=1);
+    for(const body of [{action:'krxLeaders',filter:'x'},{action:'krxLeaders',extra:1},{action:'krxStockSeries'},{action:'krxStockSeries',codes:['bad']}]){const r=await send(body);assert.ok(r.status>=400,JSON.stringify(body))}
+  }finally{globalThis.fetch=orig}
+});
+
+async function setup(){
+  const {sqliteD1}=await import('./helpers/sqlite-d1.mjs');const mod=await import(MOD);
+  const rows=new Map(),storage={get:async k=>structuredClone(rows.get(k)),put:async(k,v)=>rows.set(k,structuredClone(v)),delete:async k=>rows.delete(k),transaction:async fn=>fn(storage)};
+  const actor=new mod.RelayGate({storage},{}),gate={fetch:async(u,o)=>actor.fetch(new Request(u,o))};
+  const fetcher=async(url,opts)=>{const b=JSON.parse(opts.body);const v=b.action==='appVersion'?{success:true,...expected}:{success:true,mustChangePassword:false};return new Response(JSON.stringify(v),{status:200,headers:{'Content-Type':'application/json'}})};
+  const handler=mod.createHandler({fetcher}),db=sqliteD1();
+  const env={MYINVEST_ENABLED:'true',MYINVEST_EXPECTED_METADATA:JSON.stringify(expected),MYINVEST_GAS_URL:GAS,MYINVEST_PUBLIC_HOST:HOST,MYINVEST_PUBLIC_MARKET:'true',MYINVEST_PUBLIC_FUTURES:'true',MYINVEST_ACCOUNT_READS:'false',MYINVEST_EXTERNAL_STORE:'false',MYINVEST_KRX_DISPLAY_ENABLED:'true',KRX_API_KEY:'SYNTHETIC',MARKET_D1:db,GATE:{idFromName:()=>1,get:()=>gate}};
+  const send=async(body,e=env)=>{const r=await handler(new Request('https://'+HOST+'/api',{method:'POST',headers:{Origin:'https://kocoro97-corab.github.io','X-MyInvest-Dev-Client':'dashboard-v2-dev','Content-Type':'application/json','CF-Connecting-IP':'192.0.2.1',Authorization:'Bearer '+'b'.repeat(64)},body:JSON.stringify(body)}),e,{waitUntil:()=>{}});return {status:r.status,...(await r.json())}};
+  return {send,db,env};
+}
+test('관심 종목·매매일 고정·장중 흐름 읽기, 허용 키만',async()=>{
+  const {send,db}=await setup();
+  assert.deepEqual((await send({action:'krxWatch',codes:['005930','000660']})).codes,['000660','005930']);
+  assert.deepEqual((await send({action:'krxWatch'})).codes,['000660','005930']);
+  assert.equal((await send({action:'krxIntradayPin',day:'2026-12-14',codes:['005930']})).success,true);
+  assert.equal((await send({action:'krxIntraday',codes:['005930']})).code,'KRX_EMPTY');
+  db.raw.prepare("INSERT INTO krx_tick_v1 VALUES ('2026-12-14','005930','0905',70000,1.2,1000,10)").run();db.raw.prepare("INSERT INTO krx_tick_day_v1 VALUES ('2026-12-14',1)").run();
+  const s=await send({action:'krxIntraday',codes:['005930']});assert.equal(s.day,'2026-12-14');assert.deepEqual(s.series['005930'][0],['0905',70000,1.2,1000,10]);
+  for(const body of [{action:'krxWatch',codes:Array(51).fill(0).map((_,i)=>String(100000+i))},{action:'krxIntraday'},{action:'krxIntradayPin',day:'2026-12-14'},{action:'krxIntraday',codes:['005930'],extra:1}]){const r=await send(body);assert.ok(r.status>=400,JSON.stringify(body).slice(0,80))}
+});
+test('테마 요약은 오늘 것만 저장, 추이는 날짜별 상위',async()=>{
+  const {send}=await setup();const today=new Date(Date.now()+9*3600000).toISOString().slice(0,10);
+  const th=(no,value)=>({no,name:'테마'+no,rate:2.5,value,leader:'005930',leaderName:'예시',leaderValue:Math.floor(value/2),members:5});
+  assert.equal((await send({action:'krxThemeSave',day:today,themes:[th('1',3e11),th('2',5e11)]})).saved,2);
+  const r=await send({action:'krxThemes',top:1});assert.deepEqual(r.days,[today]);assert.equal(r.rows.length,1);assert.equal(r.rows[0][1],'2');
+  for(const body of [{action:'krxThemeSave',day:'2020-01-01',themes:[th('1',1)]},{action:'krxThemeSave',day:today,themes:[{...th('1',1),value:-1}]},{action:'krxThemes',days:999}]){const x=await send(body);assert.ok(x.status>=400,JSON.stringify(body).slice(0,80))}
+});
+test('예약 실행: 장중엔 5분 흐름, 장외엔 과거 일봉 하루치, 표시 허용 꺼지면 보류',async()=>{
+  const {runStockStore}=await import('../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/krx-pilot-entry-candidate.mjs');
+  const {sqliteD1}=await import('./helpers/sqlite-d1.mjs');const {fakeKrx}=await import('./krx-stock-daily-read.test.mjs');
+  const db=sqliteD1(),env={MYINVEST_KRX_DISPLAY_ENABLED:'true',MARKET_D1:db,KRX_API_KEY:'SYNTHETIC'},k=fakeKrx({count:350});
+  const ev=s=>({cron:'*/5 * * * *',scheduledTime:Date.parse(s)});
+  const off=await runStockStore(ev('2026-12-14T20:00:00+09:00'),env,{now:()=>Date.parse('2026-12-14T20:00:00+09:00'),fetchImpl:k.f});
+  assert.equal(off.status,'backfill');assert.equal(off.day,'2026-12-11');
+  const watched=[];const naver=async url=>{const codes=url.split('/').pop().split(',');watched.push(...codes);return new Response(JSON.stringify({datas:codes.map(c=>({itemCode:c,closePrice:'1000',fluctuationsRatio:'1',accumulatedTradingValue:'10',localTradedAt:'2026-12-15T10:00:00+09:00'}))}),{status:200,headers:{'content-type':'application/json'}})};
+  const on=await runStockStore(ev('2026-12-15T10:00:00+09:00'),env,{now:()=>Date.parse('2026-12-15T10:00:00+09:00'),fetchImpl:naver});
+  assert.equal(on.status,'ok');assert.equal(on.count,100,'전일 거래대금 상위 100');
+  assert.equal((await runStockStore(ev('2026-12-15T10:00:00+09:00'),{...env,MYINVEST_KRX_DISPLAY_ENABLED:'false'})).status,'held');
+  assert.equal((await runStockStore({cron:'0 * * * *',scheduledTime:1},env)).status,'held');
+});

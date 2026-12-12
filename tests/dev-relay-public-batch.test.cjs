@@ -40,7 +40,8 @@ async function harness({upstream=()=>({status:200,body:'{}'}),session=()=>true,a
 test('candidate = deployed snapshot except the reviewed relay entry module',()=>{
   const sums=fs.readFileSync(path.join(SNAP,'DEPLOYED_SHA256SUMS'),'utf8').trim().split('\n').map(l=>l.split(/\s+/)[1]);
   const changed=sums.filter(n=>{const a=fs.readFileSync(path.join(DIR,n)),b=fs.readFileSync(path.join(SNAP,n));return !a.equals(b)});
-  assert.deepEqual(changed,['active-worker-1fd5de3a.mjs']);
+  // 2026-12-12: 종목 저장 예약 작업(runStockStore)을 붙이려고 예약 진입점도 바뀜(검토 대상 2개).
+  assert.deepEqual(changed.sort(),['active-worker-1fd5de3a.mjs','myinvest-index-close-worker-local/worker/krx-pilot-entry-candidate.mjs'].sort());
 });
 test('appVersion advertises the batch only with public market reads on',async()=>{
   const h=await harness();const r=await h.send({action:'appVersion'});
