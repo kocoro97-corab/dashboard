@@ -137,8 +137,8 @@ const layer={browser:'브라우저',relay:'중계',gas:'GAS',nh:'NH',storage:'�
 const time=value=>value?new Date(value).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',hour12:false}):'미확인';
 const table=headers=>{const t=node('table'),head=node('tr');for(const h of headers)head.append(node('th',h));t.append(head);return t};
 DashboardPages.register('diagnostics',()=>{
- let view,summary,issues,coverage,checks,copyText,copyStatus,sessionStatus,performanceHost,performanceDetails,integratedHost,warmRender=null,probe=null,resourcePanel=null,active=false,filter='all',pageFilter='all';
- function draw(){if(!active)return;const data=hub.snapshot();renderIntegrated(data);warmRender?.();const fail=data.issues.filter(r=>r.active).length,unvisited=data.pages.filter(r=>r.status==='NOT_VISITED').length;
+ let view,boardHost=null,summary,issues,coverage,checks,copyText,copyStatus,sessionStatus,performanceHost,performanceDetails,integratedHost,warmRender=null,probe=null,resourcePanel=null,active=false,filter='all',pageFilter='all';
+ function draw(){if(!active)return;const data=hub.snapshot();const report=renderIntegrated(data);drawBoard(data,report);warmRender?.();const fail=data.issues.filter(r=>r.active).length,unvisited=data.pages.filter(r=>r.status==='NOT_VISITED').length;
   const session=sessionEvidence();if(sessionStatus)sessionStatus.textContent='세션: 화면 활동 기준 60분 · 서버 정책 '+(session?.serverPolicyIdleMs?session.serverPolicyIdleMs/60000+'분':'미확인')+' · 현재 인증 세션 '+(session?.serverIdleMs?session.serverIdleMs/60000+'분':'미확인')+' · 서버 응답 '+(sessionStates[session.state]||'미확인')+(session?.code?' · '+session.code:'');
   summary.replaceChildren();for(const [title,value] of [['수집 오류',fail],['해결 기록',data.issues.length-fail],['미점검 메뉴',unvisited],['실행 전 검사',data.checks.filter(r=>r.status==='NOT_RUN').length],['실행 중 검사',data.checks.filter(r=>r.status==='RUNNING').length],['검사 오류',data.checks.filter(r=>r.status==='FAIL').length]]){const card=node('div');card.append(node('small',title),node('strong',String(value)));summary.append(card)}
   const rows=data.issues.filter(r=>(filter==='all'||(filter==='active'?r.active:!r.active))&&(pageFilter==='all'||r.page===pageFilter));issues.replaceChildren();
@@ -153,7 +153,8 @@ DashboardPages.register('diagnostics',()=>{
   return root.MYInvestDiagnosticSummaryV2.build({snapshot:data,session:sessionEvidence(),routes:meter?.snapshot?.(),data:meter?.dataSnapshot?.(),relay:root.DashboardTransport?.readState?.(),publicRows,now,version:buildVersion});
  }
  const krxReadback=data=>data.authenticated===true?(root.MyInvestKrxSavedClosePanel?.evidence?.()??null):null;
- function renderIntegrated(data){if(!integratedHost)return;const report=integrated(data);integratedHost.replaceChildren();
+ function drawBoard(data,report){const board=root.MYInvestSystemBoardV1;if(!boardHost||!board||!report)return;try{board.render(boardHost,board.model({report,snapshot:data,session:sessionEvidence(),hubStatus:root.MYInvestDataHub?.status?.(),routeSummary:root.MYInvestWebPerformance?.snapshot?.()?.summary,now:Date.now()}))}catch{boardHost.replaceChildren()}}
+ function renderIntegrated(data){if(!integratedHost)return null;const report=integrated(data);integratedHost.replaceChildren();
   const state={REVIEW:'확인 필요',IN_PROGRESS:'진행 중',OBSERVED_PARTIAL:'일부 관측 · 종합 미확정',NOT_OBSERVED:'미관측'};
   const t=table(['기능군','현재 관측 상태','오류/회복 기록']);for(const g of report.groups){const tr=node('tr');tr.append(node('td',g.label),node('td',state[g.status]),node('td',g.activeIssueIndexes.length+' / '+g.recoveredRecords));t.append(tr)}
   integratedHost.append(node('p','현재 로그인 및 공개 시세 메모리의 수동·자동 실행 결과를 모아 표시합니다. 미관측·화면 연결·일부 관측은 정상 완료 판정이 아닙니다. 개발 빌드: '+(report.version||'미확인'),'dv-muted'),t);
@@ -178,6 +179,7 @@ DashboardPages.register('diagnostics',()=>{
    krx.append(rows);
   }
   integratedHost.append(krx);
+  return report;
  }
  const DevelopmentDiagnosticLabels={home:'홈',market:'글로벌 시장',sectors:'산업·테마',stocks:'종목 분석',strategy:'투자 전략',news:'뉴스·이벤트',accounts:'내 계좌관리',settings:'설정',diagnostics:'검증·진단',shared:'공통'};
  async function copy(){const meter=root.MYInvestWebPerformance;const relay=root.DashboardTransport?.readState?.();
@@ -273,7 +275,7 @@ DashboardPages.register('diagnostics',()=>{
   )
  }
  function mount(container){active=true;view=node('section',null,'dv-center');const style=node('style');style.textContent='.dv-center{min-width:0;color:inherit}.dv-center p{font-size:12px;color:#b6c5d9}.dv-center h2{font-size:18px;margin:12px 0}.dv-center h3{font-size:15px;margin:12px 0 8px}.dv-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr));gap:8px}.dv-summary>div{padding:10px;background:#172238;border:1px solid #344158;border-radius:8px}.dv-summary strong{display:block;font-size:22px}.dv-center table{width:100%;min-width:0;table-layout:fixed;border-collapse:collapse;font-size:12px}.dv-center td,.dv-center th{padding:7px;border-bottom:1px solid #344158;text-align:left;white-space:normal;overflow-wrap:anywhere}.dv-center button,.dv-center select{min-height:40px;padding:7px 10px;border:1px solid #52637c;border-radius:7px;background:#172238;color:#fff}.dv-actions{display:flex;flex-wrap:wrap;gap:7px;margin:10px 0}.dv-center a{color:#9bc8ff}.dv-center textarea{width:100%;box-sizing:border-box;min-height:100px}.dv-center details{margin:12px 0}.dv-center summary{cursor:pointer;min-height:35px;font-weight:700}';
-  view.append(style,node('h2','개발 검증·진단'),node('p','현재 로그인에서 수집한 오류와 연결 검사를 통합합니다. 전체 API를 자동 실행하지 않으며 최근 100개 진단 항목을 유지합니다.'));
+  view.append(style,node('h2','개발 검증·진단'),node('p','현재 로그인에서 수집한 오류와 연결 검사를 통합합니다. 전체 API를 자동 실행하지 않으며 최근 100개 진단 항목을 유지합니다.'));boardHost=node('div');view.append(boardHost);
   summary=node('div',null,'dv-summary');issues=node('div',null,'dv-issues');coverage=node('div');checks=node('div');copyText=node('textarea');copyText.readOnly=true;copyText.hidden=true;copyText.setAttribute('aria-label','통합 검증 결과');copyStatus=node('p');copyStatus.setAttribute('role','status');
   const actions=node('div',null,'dv-actions'),select=node('select');select.setAttribute('aria-label','오류 상태 필터');for(const [value,text] of [['all','전체 기록'],['active','발생 오류'],['resolved','해결 기록']]){const option=node('option',text);option.value=value;select.append(option)}select.value=filter;select.addEventListener('change',()=>{filter=select.value;draw()});
   const pageSelect=node('select');pageSelect.setAttribute('aria-label','오류 메뉴 필터');for(const [value,text] of [['all','전체 메뉴'],...Object.entries(DevelopmentDiagnosticLabels)]){const option=node('option',text);option.value=value;pageSelect.append(option)}pageSelect.value=pageFilter;pageSelect.addEventListener('change',()=>{pageFilter=pageSelect.value;draw()});

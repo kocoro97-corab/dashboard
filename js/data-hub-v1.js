@@ -45,7 +45,7 @@ function create({local,now=Date.now,pages=[]}={}){
   inflight.set(id,job);return job;
  }
  function clear(){stats.clear();inflight.clear();settled.clear()}
- const status=()=>Object.fromEntries(Object.keys(DATASETS).map(id=>[id,{...stat(id),ttl:DATASETS[id].ttl}]));
+ const status=()=>Object.fromEntries(Object.keys(DATASETS).map(id=>{const last=settled.get(id);return [id,{...stat(id),ttl:DATASETS[id].ttl,settledAt:last?last.at:null,ok:last?last.result===true:null,loading:inflight.has(id),defined:loaders.has(id)}]}));
  return Object.freeze({datasets:DATASETS,recordVisit,order,count,define,need,clear,status,usage});
 }
 const api=Object.freeze({create,DATASETS});
