@@ -63,7 +63,7 @@ async def main():
       async def briefing():
        await h.go('news');assert await h.page.locator('.nev5-brief').count()==1;assert await h.page.locator('.nev5-news-top #newsSection').count()==1
        # Private original block precedes live news; the legacy public file stays collapsed (0a374fb layout).
-       private=await h.page.locator('[data-news-block=private-original]').bounding_box();news=await h.page.locator('[data-news-block=live-news]').bounding_box();assert news['y']>=private['y']+private['height']
+       private=await h.page.locator('[data-news-block=private-original]').bounding_box();news=await h.page.locator('[data-news-block=live-news]').bounding_box();assert news['y']>=private['y']+private['height'] or news['x']>=private['x']+private['width']  # wide screens place live news beside the briefing
        assert await h.page.locator('.nev5-legacy-public').get_attribute('open') is None;assert await h.page.locator('.nev5-legacy-public .mifv1').count()==1
        assert await h.page.locator('.nev5-management').get_attribute('open') is None
        await h.page.locator('.nev5-management > summary').click()

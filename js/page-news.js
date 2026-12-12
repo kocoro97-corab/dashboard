@@ -281,7 +281,7 @@ function create(){
  const items=loadEvents().sort((a,b)=>a.date.localeCompare(b.date));const today=new Date().toLocaleDateString('sv-SE');const future=items.filter(x=>x.date>=today),past=items.filter(x=>x.date<today);for(const [label,rows] of [['예정 · 사용자 입력',future],['지난 일정 · 사용자 입력',past]]){eventsArea.append(el('h4',label));if(!rows.length){eventsArea.append(el('p','등록된 일정 없음','nev5-muted'));continue}for(const x of rows.slice(0,50)){const line=el('div',undefined,'nev5-row');line.append(el('span',x.date+' · '+(CALENDAR_CATEGORIES[x.category]?.label||'기타')+' · '+x.title));line.append(btn('삭제',()=>{try{localStorage.setItem(EVENT_KEY,JSON.stringify(loadEvents().filter(y=>y.id!==x.id)))}catch{status.textContent='일정을 삭제하지 못했습니다.';return}events()}));eventsArea.append(line)}}}
  function mount(container,ctx){
   active=true;newsEpoch++;symbolsKey=null;ctxRef=ctx;newsHoldings=()=>holdings().map(x=>x.code);view=el('section',undefined,'nev5');const style=el('style');style.textContent=css;view.append(style,el('h2','뉴스·투자 브리핑'));
-  const nav=el('div',undefined,'nev5-nav');for(const [name,page] of [['글로벌 시장','market'],['섹터·테마','sectors'],['AI 종목분석','stocks'],['투자전략','strategy']])nav.append(btn(name,()=>root.location.hash='#/'+page));
+  const nav=el('div',undefined,'nev5-nav');
   const calendarButton=btn('▦ 투자 캘린더',()=>root.MYInvestCalendar?.open());calendarButton.dataset.investCalendarTrigger='true';nav.append(calendarButton);
   const openBriefing=btn('오늘의 AI 뉴스·투자전략 원문 보기',()=>{
      view.querySelector('[data-news-block="private-original"]')?.scrollIntoView?.({block:'start',behavior:'instant'});
@@ -289,13 +289,14 @@ function create(){
    });
    openBriefing.dataset.todayBriefingAccess='true';nav.append(openBriefing);view.append(nav);
   status=el('p','뉴스 피드 갱신 전에는 기존 수신 자료가 표시될 수 있습니다.','nev5-muted');view.append(status);
-  const privateHost=el('div');privateHost.dataset.newsBlock='private-original';view.append(privateHost);
+  const split=el('div',undefined,'nev5-split'),splitMain=el('div',undefined,'nev5-split-main'),splitSide=el('div',undefined,'nev5-split-side');split.append(splitMain,splitSide);view.append(split);
+  const privateHost=el('div');privateHost.dataset.newsBlock='private-original';splitMain.append(privateHost);
    privateOriginal=(root.MYInvestPrivateBriefingHost||root.MYInvestPrivateOriginalBriefing)?.mount(privateHost)||null;
    root.addEventListener('myinvest-private-briefing-capability',refreshPrivateAfterConnection);
    void privateOriginal?.refreshIfNeeded();
-   const oldPublic=el('details',undefined,'nev5-legacy-public');oldPublic.append(el('summary','기존 공개 브리핑 파일 보기 (ChatGPT 원문과 별도)'));view.append(oldPublic);
+   const oldPublic=el('details',undefined,'nev5-legacy-public');oldPublic.append(el('summary','기존 공개 브리핑 파일 보기 (ChatGPT 원문과 별도)'));splitMain.append(oldPublic);
    const sharedHost=el('div');sharedHost.dataset.newsBlock='briefing';oldPublic.append(sharedHost);
-  const briefStyle=el('style');briefStyle.textContent=BRIEF_CSS+'.nev5-legacy-public>summary{padding:9px;cursor:pointer}.nev5-news-top{display:block}.nev5-news-top>.page-content{max-height:none}.nev5-management{margin:12px 0;min-width:0}.nev5-management>summary{cursor:pointer;min-height:40px;padding:9px;background:#172238;border:1px solid #344158;border-radius:8px}.mifv1-stale{color:#ffd383}';view.append(briefStyle);
+  const briefStyle=el('style');briefStyle.textContent=BRIEF_CSS+'.nev5-legacy-public>summary{padding:9px;cursor:pointer}.nev5-news-top{display:block}.nev5-news-top>.page-content{max-height:none}.nev5-management{margin:12px 0;min-width:0}.nev5-management>summary{cursor:pointer;min-height:40px;padding:9px;background:#172238;border:1px solid #344158;border-radius:8px}.mifv1-stale{color:#ffd383}.nev5-split{display:grid;gap:10px;min-width:0}.nev5-split-main,.nev5-split-side{min-width:0}@media(min-width:1100px){.nev5-split{grid-template-columns:minmax(0,1fr) minmax(360px,32%);align-items:start}.nev5-split-side .nev5-news-top{margin-top:0}}';view.append(briefStyle);
   const newsTop=el('section',undefined,'nev5-news-top');newsTop.dataset.newsBlock='live-news';newsTop.append(el('h3','실시간 주요 뉴스'));
   newsDayHost=newsTop;newsTodayOnly=false;newsReadJob=null;newsReadState='idle';newsScope='all';scopeButtons=[];articleMatches=new WeakMap();
   const newsActions=el('div',undefined,'nev5-nav');
@@ -307,7 +308,7 @@ function create(){
   newsActions.append(todayButton,recentButton,retryNewsButton,sourceLink);newsTop.append(newsActions);
   const scopeNav=el('div',undefined,'nev5-nav');scopeNav.setAttribute('aria-label','수신 기사 종목 범위');for(const [scope,label] of [['all','전체 기사'],['holding','보유종목 언급'],['watch','관심종목 언급']]){const b=btn(label,()=>{newsScope=scope;filterNewsByDay()});scopeButtons.push([scope,b]);scopeNav.append(b)}newsTop.append(scopeNav);
   newsDayStatus=el('p','수신된 기사 게시일 확인 중…','nev5-muted');newsDayStatus.setAttribute('role','status');newsTop.append(newsDayStatus);
-  view.append(newsTop);
+  splitSide.append(newsTop);
   symbolsArea=el('section');symbolsArea.dataset.newsBlock='symbols';view.append(symbolsArea);
   const management=el('details',undefined,'nev5-management');management.dataset.newsBlock='history';management.append(el('summary','지난 브리핑 조회·관리'));view.append(management);
   const archiveHost=el('div');management.append(archiveHost);archivePanel=root.MYInvestBriefingPanelV1?.mount(archiveHost,{onChange:()=>sharedPublicFeed?.refreshLocal?.()});
