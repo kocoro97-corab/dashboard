@@ -4,7 +4,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import apply_user_layout_test_gas as t
 
-SEC = subprocess.run(["git", "show", "737e8d1:tests/staging/Security.test-gas-v14-phase2.gs"], cwd=ROOT, capture_output=True, text=True).stdout
+# CI는 얕은 복제라 과거 커밋을 git show로 읽을 수 없다 → 737e8d1 시점 후보 파일을 고정 사본으로 둔다.
+SEC = (ROOT / "tests" / "fixtures" / "user-layout" / "Security-737e8d1-candidate.gs").read_text(encoding="utf-8")
 LAYOUT = "function handleUserLayout_(){}\n"
 AFTER = t.sha(t.patched_security(SEC))
 DEPS = "function externalStoreSheet_(){}function securityWithLock_(){}function sessionUser_(){}function jsonResponse(){}"
