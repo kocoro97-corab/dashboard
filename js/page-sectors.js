@@ -401,7 +401,7 @@ async function series(ctx,symbol,{refresh=false,onReuse}={}){
 // 한 조회처가 실패·형식 오류·시간 초과면 다음 조회처로 넘어가고, 결과는 관리자에 기록한다.
 const KR_DAILY_TIMEOUT_MS=6000,SERIES_PROVIDER=new WeakMap();
 // NH 일봉(기간별시세)은 소유자 계좌 읽기 세션에서만 쓴다. 중계·GAS가 막으면 이 화면 세션 동안 끈다.
-let nhDailyOff=false;
+let nhDailyOff=false,daumDailyOff=false;
 const nhDailyReady=()=>{if(nhDailyOff)return false;try{const c=root.MYINVEST_TRANSPORT_CONFIG;return c?.devSession===true&&c?.persistentRelay===true&&c?.accountReads===true&&typeof LS==='function'&&LS('invest_is_admin')==='true'&&LS('invest_password_change')!==true&&(typeof extPost==='function'||typeof root.extPost==='function')}catch{return false}};
 function krDailyCode(symbol){
  if(symbol==='^KS11')return {kind:'index',code:'KOSPI',index:true};
@@ -436,6 +436,14 @@ async function readKrDailyFrom(provider,ctx,symbol,info,signal,force){
   const rows=list.filter(Array.isArray).map(b=>({day:String(b[0]),c:Number(b[4]),v:null}));
   return {value:krDailyValue(symbol,rows,info),meta:null,sourceAt:Date.now(),reused:false,accept:null};
  }
+ if(provider==='D'){
+  const read=u=>ctx.seriesRead?ctx.seriesRead(u,{signal,dailyForce:force}):ctx.data.publicRead(u,{signal,dailyForce:force});
+  let raw;try{raw=await read('https://finance.daum.net/api/charts/A'+info.code+'/days?limit=130&adjusted=true')}catch(e){if(/URL_DENIED/.test(String(e?.diagnostic?.code||e?.code||e?.message||'')))daumDailyOff=true;throw e}if(signal.aborted)throw readCancelled();
+  const j=raw?JSON.parse(raw):null,list=Array.isArray(j?.data)?j.data:Array.isArray(j)?j:null;if(!list)throw Error('DAUM_DAILY_FORMAT');
+  if(list.some(d=>d?.symbolCode&&String(d.symbolCode)!=='A'+info.code))throw Error('DAUM_DAILY_MISMATCH');
+  const rows=list.map(d=>({day:String(d?.date||d?.tradeDate||'').replace(/^(\d{4})(\d{2})(\d{2})$/,'$1-$2-$3').slice(0,10),c:krNum(d?.tradePrice),v:krNum(d?.candleAccTradeVolume)}));
+  return {value:krDailyValue(symbol,rows,info),meta:null,sourceAt:Date.now(),reused:false,accept:null};
+ }
  if(provider==='NH'){
   const fn=typeof extPost==='function'?extPost:root.extPost;if(typeof fn!=='function')throw Error('NO_TRANSPORT');
   let d;try{d=await fn('nhStockDaily',{codes:[info.code],days:130})}catch(e){const code=String(e?.diagnostic?.code||e?.code||e?.message||'');if(/BLOCKED|DISABLED|NOT_ALLOWED|UNKNOWN_ACTION|OWNER_ONLY|SCOPE/.test(code))nhDailyOff=true;throw e}
@@ -452,7 +460,7 @@ async function readSeriesElastic(ctx,symbol,signal,force=false){
  if(!info||!manager)return readSeries(ctx,symbol,signal,force);
  // 서버 KRX 일봉은 최근 KRX 일별 조회 성공(하루 이내)이 있어야 시도한다(승인 전·저장 전에는 헛호출하지 않음).
  const krxStored=!info.index&&(()=>{try{const k=manager.snapshot().find(x=>x.kind==='krDaily')?.providers.find(x=>x.provider==='KRX');return Number.isFinite(k?.lastOk)&&Date.now()-k.lastOk<86400000}catch{return false}})();
- const order=manager.order('krDaily').filter(p=>(p!=='KRX'||krxStored)&&(p!=='NH'||!info.index&&nhDailyReady()));
+ const order=manager.order('krDaily').filter(p=>(p!=='KRX'||krxStored)&&(p!=='NH'||!info.index&&nhDailyReady())&&(p!=='D'||!info.index&&!daumDailyOff&&root.MYINVEST_TRANSPORT_CONFIG?.publicMarket===true));
  let lastError=null;
  for(const provider of order){
   if(signal.aborted)throw readCancelled();
