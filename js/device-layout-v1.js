@@ -36,7 +36,7 @@ const pages=new Map(),listeners=new Set();let lastProfile=null;
 const BASE_CSS='.dl-on{display:grid!important;grid-template-columns:minmax(0,1fr)!important}.dl-root,.dl-top,.dl-bottom,.dl-lane{display:grid;gap:var(--dl-gap,7px);min-width:0;align-content:start}'+
  '.dl-lanes{display:grid;gap:var(--dl-gap,7px);align-items:start;min-width:0}.dl-top:empty,.dl-bottom:empty,.dl-lanes:empty{display:none}.dl-rest{display:grid!important;grid-template-columns:minmax(0,1fr)!important;gap:var(--dl-gap,7px)!important;min-width:0}.dl-rest:empty{display:none!important}[data-dl-hidden="1"]{display:none!important}'+
  '.dl-root.dl-editing{position:relative}.dl-editing .dl-top,.dl-editing .dl-bottom,.dl-editing .dl-lane{display:grid!important;min-height:36px;outline:1px dashed #4b6a94;outline-offset:2px;border-radius:6px}.dl-editing .dl-lanes{display:grid!important}[data-dl-faded="1"]{opacity:.3}'+
- '.dl-box{position:absolute;border:2px dashed #72b5ff;border-radius:8px;pointer-events:none;z-index:7}.dl-box.dl-off{border-color:#6b7a90}.dl-bar{position:absolute;left:4px;top:4px;display:flex;gap:4px;pointer-events:auto;align-items:center}'+
+ '.dl-box{position:absolute;border:2px dashed #72b5ff;border-radius:8px;pointer-events:none;z-index:7;cursor:grab;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}.dl-box.dl-off{border-color:#6b7a90}.dl-bar{position:absolute;left:4px;top:4px;display:flex;gap:4px;pointer-events:auto;align-items:center}'+
  '.dl-bar button{min-height:34px;min-width:34px;border:1px solid #72b5ff;background:#10233f;color:#e9eef7;border-radius:7px;font-size:12px;padding:2px 8px}.dl-bar .dl-grip{cursor:grab;touch-action:none;font-weight:700}.dl-box.dl-dragging{opacity:.5}'+
  '.dl-mark{position:absolute;height:4px;background:#ffd37a;border-radius:2px;z-index:8;pointer-events:none}.dl-split{position:absolute;width:16px;margin-left:-8px;cursor:col-resize;touch-action:none;z-index:8;display:flex;justify-content:center}.dl-split::after{content:"";width:4px;border-radius:2px;background:#72b5ff;opacity:.8}'+
  '.dl-dock{position:fixed;left:50%;transform:translateX(-50%);bottom:12px;z-index:10001;display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:center;max-width:96vw;background:#111a2b;border:1px solid #72b5ff;border-radius:10px;padding:8px 10px;color:#e9eef7;font-size:12px;box-shadow:0 6px 20px rgba(0,0,0,.6)}.dl-dock button{min-height:38px;padding:4px 10px}'+
@@ -165,6 +165,13 @@ function setUserScope(page,profile,value,targets){
  state.pages[page][profile]=value;for(const [t,v] of Object.entries(others))state.pages[page][t]=v;state.dirty=true;
  const ok=save(state);apply(page);pushAfterEdit();return ok;
 }
+// 기본값 복원: 고른 기기 화면들의 사용자 배치를 지워 페이지 기본 배치로 되돌린다(복사본을 저장하지 않음).
+function resetScope(page,profiles){
+ state=load();const map=state.pages?.[page];
+ if(map)for(const t of new Set(profiles||[]))delete map[t];
+ if(map&&!Object.keys(map).length)delete state.pages[page];
+ state.dirty=true;const ok=save(state);apply(page);pushAfterEdit();return ok;
+}
 function scopePicker(doc,profile){
  const wrap=doc.createElement('div');wrap.className='dl-scope';const sel=doc.createElement('select');sel.setAttribute('aria-label','적용 범위');
  for(const [v,t] of [['one','이 기기 화면만 ('+LABEL[profile]+')'],['pick','기기 선택'],['all','전체 기기']]){const o=doc.createElement('option');o.value=v;o.textContent=t;sel.append(o)}
@@ -195,7 +202,18 @@ function startEdit(page){
  function rel(el,root){const a=el.getBoundingClientRect(),b=root.getBoundingClientRect();return {x:a.left-b.left,y:a.top-b.top,w:a.width,h:a.height,r:a.right-b.left,b:a.bottom-b.top}}
  function blockRect(id,root){const list=els(id).filter(e=>e.getClientRects().length);if(!list.length)return null;const rs=list.map(e=>rel(e,root));const x=Math.min(...rs.map(r=>r.x)),y=Math.min(...rs.map(r=>r.y)),r=Math.max(...rs.map(r=>r.r)),b=Math.max(...rs.map(r=>r.b));return {x,y,w:r-x,h:Math.max(b-y,30)}}
  function containers(root){const out=[];const top=root.querySelector(':scope>.dl-top'),bottom=root.querySelector(':scope>.dl-bottom');if(top)out.push(['top',top]);root.querySelectorAll(':scope>.dl-lanes>.dl-lane').forEach((l,i)=>out.push([i,l]));if(bottom)out.push(['bottom',bottom]);return out}
+ // 균형 맞추기: 열에 놓인 블록을 순서대로, (누적 높이 ÷ 열 너비)가 가장 작은 열에 배정한다. 위·아래 전체 폭 블록은 그대로.
+ function balance(){
+  const root=entry.root;if(!root||draft.lanes.length<2)return;
+  const laneEls=[...root.querySelectorAll(':scope>.dl-lanes>.dl-lane')];const total=draft.lanes.reduce((a,b)=>a+b,0),rootW=root.getBoundingClientRect().width||1;
+  const items=[];for(const id of draft.order){const p=draft.place[id];if(p==='top'||p==='bottom'||draft.hidden.has(id))continue;const r=blockRect(id,root);if(!r)continue;
+   const w=laneEls[Number(p)]?.getBoundingClientRect().width||r.w||1;items.push({id,area:r.h*w})}
+  // 큰 블록부터 가장 덜 찬 열에 넣는다(LPT). 열 안의 위아래 순서는 원래 순서를 유지한다.
+  items.sort((a,b)=>b.area-a.area);const fill=draft.lanes.map(()=>0);
+  for(const it of items){let best=0,score=Infinity;draft.lanes.forEach((f,i)=>{const v=fill[i]+it.area/(rootW*f/total);if(v<score-1){score=v;best=i}});fill[best]+=it.area/(rootW*draft.lanes[best]/total);draft.place[it.id]=best}
+ }
  function decorate(){
+  if(ed.dragging)return;
   const root=entry.root;if(!root)return;root.classList.add('dl-editing');ed.layer?.remove();
   const layer=doc.createElement('div');layer.className='dl-layer';ed.layer=layer;root.append(layer);
   for(const id of draft.order){
@@ -207,7 +225,16 @@ function startEdit(page){
    const wide=doc.createElement('button');wide.type='button';const p=draft.place[id];wide.textContent=p==='top'||p==='bottom'?'↔ 열로':'↔ 전체 폭';wide.setAttribute('aria-label',label(id)+' 너비 바꾸기');
    eye.addEventListener('click',()=>{draft.hidden.has(id)?draft.hidden.delete(id):draft.hidden.add(id);render()});
    wide.addEventListener('click',()=>{draft.place[id]=p==='top'||p==='bottom'?0:'top';render()});
-   grip.addEventListener('pointerdown',e=>dragBlock(e,id,box));
+   grip.addEventListener('pointerdown',e=>dragBlock(e,id,box,grip));
+   // 블록 자체도 끌 수 있다: 마우스는 바로, 터치는 0.35초 길게 눌러서(짧게 밀면 화면 스크롤).
+   box.style.pointerEvents='auto';
+   box.addEventListener('pointerdown',e=>{if(e.target.closest('button')||e.button>0)return;
+    if(e.pointerType==='mouse'){dragBlock(e,id,box,box);return}
+    const x0=e.clientX,y0=e.clientY;let timer=null;
+    const cancel=()=>{clearTimeout(timer);box.removeEventListener('pointermove',early);box.removeEventListener('pointerup',cancel);box.removeEventListener('pointercancel',cancel)};
+    const early=ev=>{if(Math.abs(ev.clientX-x0)+Math.abs(ev.clientY-y0)>10)cancel()};
+    box.addEventListener('pointermove',early);box.addEventListener('pointerup',cancel);box.addEventListener('pointercancel',cancel);
+    timer=setTimeout(()=>{cancel();try{root.navigator?.vibrate?.(15)}catch{}dragBlock({pointerId:e.pointerId,clientX:x0,clientY:y0,preventDefault(){}},id,box,box)},350)});
    bar.append(grip,eye);if(draft.lanes.length>1||p==='top'||p==='bottom')bar.append(wide);box.append(bar);layer.append(box);
   }
   // 열 경계선
@@ -215,10 +242,16 @@ function startEdit(page){
   for(let i=0;i<lanes.length-1;i++){const a=rel(lanes[i],root),b=rel(lanes[i+1],root);const sp=doc.createElement('div');sp.className='dl-split';sp.setAttribute('role','separator');sp.setAttribute('aria-label',(i+1)+'열과 '+(i+2)+'열 경계 · 끌어서 너비 조절');
    Object.assign(sp.style,{left:((a.r+b.x)/2)+'px',top:Math.min(a.y,b.y)+'px',height:Math.max(a.h,b.h,60)+'px'});sp.addEventListener('pointerdown',e=>dragSplit(e,i,lanes));layer.append(sp)}
  }
- function dragBlock(e,id,box){
-  e.preventDefault();const root=entry.root,grip=e.currentTarget;try{grip.setPointerCapture(e.pointerId)}catch{}
-  box.classList.add('dl-dragging');const mark=doc.createElement('div');mark.className='dl-mark';ed.layer.append(mark);let target=null;
-  const move=ev=>{
+ function dragBlock(e,id,box,grip){
+  e.preventDefault();const root=entry.root;try{grip.setPointerCapture(e.pointerId)}catch{}
+  ed.dragging=true;box.classList.add('dl-dragging');const mark=doc.createElement('div');mark.className='dl-mark';ed.layer.append(mark);let target=null,last=null,frame=null;
+  const win=doc.defaultView;
+  // 터치 끌기 중 화면 스크롤 막기 + 화면 위·아래 끝에 가면 자동 스크롤
+  const noScroll=ev=>{if(ed.dragging)ev.preventDefault()};doc.addEventListener('touchmove',noScroll,{passive:false});
+  const edge=()=>{frame=null;if(!ed.dragging||!last)return;const h=win.innerHeight,y=last.clientY,dock=ed.dock?.getBoundingClientRect().top||h;
+   const dy=y<80?-Math.ceil((80-y)/4):y>Math.min(h,dock)-60?Math.ceil((y-(Math.min(h,dock)-60))/4):0;
+   if(dy){win.scrollBy(0,dy);move(last,true)}frame=win.requestAnimationFrame(edge)};
+  const move=(ev,fromEdge)=>{last=ev;if(!fromEdge&&frame===null)frame=win.requestAnimationFrame(edge);
    const rb=root.getBoundingClientRect(),x=ev.clientX-rb.left,y=ev.clientY-rb.top;let best=null;
    for(const [where,el] of containers(root)){const c=rel(el,root);const inside=x>=c.x-8&&x<=c.x+c.w+8&&y>=c.y-12&&y<=c.y+Math.max(c.h,36)+12;if(!inside)continue;
     const ids=draft.order.filter(k=>k!==id&&String(draft.place[k])===String(where)&&!(blockRect(k,root)===null));let before=null,lineY=c.y+Math.max(c.h,36);
@@ -226,7 +259,7 @@ function startEdit(page){
     best={where,before,x:c.x,w:c.w,y:lineY}}
    target=best;mark.style.display=best?'block':'none';if(best)Object.assign(mark.style,{left:best.x+'px',width:best.w+'px',top:best.y+'px'});
   };
-  const up=()=>{grip.removeEventListener('pointermove',move);grip.removeEventListener('pointerup',up);grip.removeEventListener('pointercancel',up);mark.remove();box.classList.remove('dl-dragging');
+  const up=()=>{grip.removeEventListener('pointermove',move);grip.removeEventListener('pointerup',up);grip.removeEventListener('pointercancel',up);doc.removeEventListener('touchmove',noScroll);if(frame!==null)win.cancelAnimationFrame(frame);frame=null;ed.dragging=false;mark.remove();box.classList.remove('dl-dragging');
    if(!target){decorate();return}
    draft.place[id]=target.where;draft.order=draft.order.filter(k=>k!==id);
    if(target.before)draft.order.splice(draft.order.indexOf(target.before),0,id);
@@ -235,27 +268,37 @@ function startEdit(page){
   grip.addEventListener('pointermove',move);grip.addEventListener('pointerup',up);grip.addEventListener('pointercancel',up);
  }
  function dragSplit(e,i,lanes){
-  e.preventDefault();const sp=e.currentTarget;try{sp.setPointerCapture(e.pointerId)}catch{}
+  e.preventDefault();const sp=e.currentTarget;try{sp.setPointerCapture(e.pointerId)}catch{}ed.dragging=true;
   const left=lanes[i].getBoundingClientRect().left,right=lanes[i+1].getBoundingClientRect().right,pair=draft.lanes[i]+draft.lanes[i+1],grid=lanes[i].parentElement;
   const move=ev=>{const ratio=Math.min(1,Math.max(0,(ev.clientX-left)/Math.max(1,right-left)));const a=Math.min(pair-1,Math.max(1,Math.round(ratio*pair)));draft.lanes[i]=a;draft.lanes[i+1]=pair-a;grid.style.gridTemplateColumns=draft.lanes.map(f=>'minmax(0,'+f+'fr)').join(' ')};
-  const up=()=>{sp.removeEventListener('pointermove',move);sp.removeEventListener('pointerup',up);sp.removeEventListener('pointercancel',up);render()};
+  const up=()=>{sp.removeEventListener('pointermove',move);sp.removeEventListener('pointerup',up);sp.removeEventListener('pointercancel',up);ed.dragging=false;render()};
   sp.addEventListener('pointermove',move);sp.addEventListener('pointerup',up);sp.addEventListener('pointercancel',up);
  }
  function finish(saveIt){
-  entry.preview=null;entry.editing=null;ed.layer?.remove();ed.dock?.remove();ed.ro?.disconnect?.();root.removeEventListener?.('resize',onWin);
+  entry.preview=null;entry.editing=null;ed.layer?.remove();ed.dock?.remove();ed.unpad?.();ed.ro?.disconnect?.();root.removeEventListener?.('resize',onWin);
   entry.root?.classList.remove('dl-editing');
-  if(saveIt)setUserScope(page,profile,{lanes:draft.lanes,order:draft.order,place:draft.place,hidden:[...draft.hidden]},dockScope.targets());else apply(page);
+  if(saveIt&&ed.reset&&same(draft,fromDefaults()))resetScope(page,[profile,...dockScope.targets()]);
+  else if(saveIt)setUserScope(page,profile,{lanes:draft.lanes,order:draft.order,place:draft.place,hidden:[...draft.hidden]},dockScope.targets());else apply(page);
  }
  const dock=doc.createElement('div');dock.className='dl-dock';dock.setAttribute('role','toolbar');dock.setAttribute('aria-label','배치 편집');ed.dock=dock;
  const info=doc.createElement('span');info.textContent=(entry.title||page)+' · '+LABEL[profile]+' 배치 편집';
  const btn=(t,f)=>{const b=doc.createElement('button');b.type='button';b.textContent=t;b.addEventListener('click',f);return b};
- const minus=btn('열 −',()=>{if(draft.lanes.length<=1)return;const last=draft.lanes.length-1;for(const k of Object.keys(draft.place))if(draft.place[k]===last)draft.place[k]=last-1;draft.lanes=to12(draft.lanes.slice(0,-1));render()});
- const plus=btn('열 +',()=>{if(draft.lanes.length>=4)return;draft.lanes=to12([...draft.lanes,draft.lanes.reduce((a,b)=>a+b,0)/draft.lanes.length]);render()});
+ // 열 수를 바꾸면 블록을 열 높이가 고르게 다시 나눈다(빈 열·한쪽 쏠림 방지).
+ const rebalance=()=>{render();for(let k=0;k<3;k++){balance();render()}};
+ const minus=btn('열 −',()=>{if(draft.lanes.length<=1)return;const last=draft.lanes.length-1;for(const k of Object.keys(draft.place))if(draft.place[k]===last)draft.place[k]=last-1;draft.lanes=to12(draft.lanes.slice(0,-1));rebalance()});
+ const plus=btn('열 +',()=>{if(draft.lanes.length>=4)return;draft.lanes=to12([...draft.lanes,draft.lanes.reduce((a,b)=>a+b,0)/draft.lanes.length]);rebalance()});
+ const fit=btn('균형 맞추기',rebalance);fit.title='열마다 높이가 비슷해지도록 블록을 다시 나눕니다';
+ function fromDefaults(){const d=entry.defaults?.[profile];const c=d?{lanes:d.lanes,order:d.order,place:d.place||{},hidden:d.hidden||[]}:{lanes:[1],order:[],place:{},hidden:[]};
+  const ids=entry.blocks.map(b=>b.id),order=(c.order||[]).filter(x=>ids.includes(x));for(const x of ids)if(!order.includes(x))order.push(x);
+  const lanes=to12((c.lanes||[1]).map(Number)),place={};for(const b of entry.blocks)place[b.id]=normPlace(c.place?.[b.id]??b.place??lanes.length-1,lanes.length);
+  return {lanes,order,place,hidden:new Set(c.hidden)}}
+ const same=(a,b)=>JSON.stringify([a.lanes,a.order,a.order.map(k=>String(a.place[k])),[...a.hidden].sort()])===JSON.stringify([b.lanes,b.order,b.order.map(k=>String(b.place[k])),[...b.hidden].sort()]);
  const dockScope=scopePicker(doc,profile);
- dock.append(info,minus,plus,dockScope.el,btn('기본값',()=>{const d=entry.defaults?.[profile];const c=d?{lanes:d.lanes,order:d.order,place:d.place||{},hidden:new Set(d.hidden||[])}:null;if(!c)return;   const ids=entry.blocks.map(b=>b.id),order=(c.order||[]).filter(x=>ids.includes(x));for(const x of ids)if(!order.includes(x))order.push(x);
-   draft.lanes=to12((c.lanes||[1]).map(Number));draft.order=order;draft.place={};for(const b of entry.blocks)draft.place[b.id]=normPlace(c.place?.[b.id]??b.place??draft.lanes.length-1,draft.lanes.length);draft.hidden=new Set(c.hidden);render()}),
+ dock.append(info,minus,plus,fit,dockScope.el,btn('기본값',()=>{const d=fromDefaults();draft.lanes=d.lanes;draft.order=d.order;draft.place=d.place;draft.hidden=d.hidden;ed.reset=true;render()}),
   btn('취소',()=>finish(false)),btn('완료',()=>finish(true)));
  doc.body.append(dock);
+ // 아래 고정 편집 띠가 마지막 블록을 가리지 않게 편집 중에는 아래 여백을 띠 높이만큼 준다.
+ const padBefore=doc.body.style.paddingBottom;ed.unpad=()=>{doc.body.style.paddingBottom=padBefore};try{doc.body.style.paddingBottom=(Math.ceil(dock.getBoundingClientRect().height)+24)+'px'}catch{}
  const onWin=()=>{if(entry.editing===ed)decorate()};root.addEventListener?.('resize',onWin);
  try{ed.ro=new root.ResizeObserver(()=>{if(entry.editing===ed&&!entry.root?.querySelector('.dl-dragging'))requestAnimationFrame(()=>{if(entry.editing===ed&&ed.layer&&!ed.layer.querySelector('.dl-dragging,.dl-mark'))decorate()})});ed.ro.observe(entry.container)}catch{}
  render();
@@ -303,15 +346,15 @@ function openEditor(page){
   cols.addEventListener('change',()=>{const n=Number(cols.value);draft.lanes=[...WIDTHS[n][0][0]];for(const id of Object.keys(draft.place))draft.place[id]=normPlace(draft.place[id],n);paintWidths();paint()});
   paint();
   const foot=el('div',null,'dl-foot'),reset=el('button','기본값으로'),ok=el('button','저장'),cancel=el('button','닫기'),note=el('p');reset.type=ok.type=cancel.type='button';note.setAttribute('aria-live','polite');
-  reset.addEventListener('click',()=>{setUser(page,profile,null);draw()});
   const scope=scopePicker(doc,profile);
+  reset.addEventListener('click',()=>{resetScope(page,[profile,...scope.targets()]);draw()});
   ok.addEventListener('click',()=>{if(setUserScope(page,profile,{lanes:draft.lanes,order:draft.order,place:draft.place,hidden:draft.hidden},scope.targets()))close();else note.textContent='브라우저 저장 공간에 저장하지 못했습니다.'});
   cancel.addEventListener('click',close);foot.append(reset,cancel,ok);box.append(scope.el,foot,note);
  }
  draw();doc.body.append(overlay);overlay.querySelector('select')?.focus();
 }
 
-const api={PROFILES,detect,current,override,setOverride,attach,config,openEditor,startEdit,sync,setUserScope,onChange(f){listeners.add(f);return()=>listeners.delete(f)},_reset(){state=load();pages.clear();lastProfile=null}};
+const api={PROFILES,detect,current,override,setOverride,attach,config,openEditor,startEdit,sync,setUserScope,resetScope,onChange(f){listeners.add(f);return()=>listeners.delete(f)},_reset(){state=load();pages.clear();lastProfile=null}};
 if(typeof module==='object'&&module.exports)module.exports=api;
 root.MYInvestDeviceLayoutV1=Object.freeze(api);
 })(globalThis);

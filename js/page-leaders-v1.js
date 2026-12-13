@@ -8,7 +8,7 @@
 const PREF_KEY='myinvest_leaders_top20_v1';
 const METRICS=Object.freeze({turnover:'거래대금',rate:'등락률',combined:'종합(등락률·거래대금)'});
 const FILTERS=Object.freeze({all:'전체',up:'상승 종목',leader:'테마 대장주만',big:'거래대금 1천억↑',new20:'20일 신고가',new60:'60일 신고가'});
-const LAYOUTS=Object.freeze({cards:'카드형',table:'압축 표형'});
+const LAYOUTS=Object.freeze({cards:'카드형',table:'목록형'});
 const BASES=Object.freeze({theme:'상위 테마 구성종목(당일)',krx:'KRX 전 종목(전 영업일)'});
 const DEFAULTS=Object.freeze({market:'KR',metric:'turnover',filter:'all',layout:'cards',basis:'theme'});
 const finite=v=>typeof v==='number'&&Number.isFinite(v);
@@ -70,7 +70,7 @@ const CSS='.ldt{display:grid;gap:8px;min-width:0}.ldt-controls{display:flex;flex
 '.ldt-card{border:1px solid #465775;border-radius:8px;background:#172238;padding:7px 9px;min-width:0;display:grid;gap:3px}.ldt-card button.ldt-name{all:unset;cursor:pointer;font-weight:700;font-size:13px;overflow-wrap:anywhere}.ldt-card button.ldt-name:focus-visible{outline:2px solid #9bd8ff}'+
 '.ldt-line{display:flex;justify-content:space-between;gap:6px;font-variant-numeric:tabular-nums;font-size:13px}.ldt-up{color:#ff6b6b}.ldt-down{color:#5ea8ff}.ldt-themes{font-size:11px;color:#b6c5d9;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'+
 '.ldt-badges{display:flex;flex-wrap:wrap;gap:3px}.ldt-badges span{font-size:10px;border:1px solid #2e6b4b;background:#142a20;border-radius:5px;padding:0 4px}.ldt-badges span.lead{border-color:#b88935;background:#2a2213}'+
-'.ldt-table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:12px;font-variant-numeric:tabular-nums}.ldt-table :is(th,td){border-bottom:1px solid #2c3a52;padding:4px;text-align:right;overflow-wrap:anywhere}.ldt-table :is(th,td):nth-child(2){text-align:left;width:40%}.ldt-table :is(th,td):first-child{width:9%;text-align:center}.ldt-table button{all:unset;cursor:pointer;font-weight:600}'+
+'.ldt-table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:12px;font-variant-numeric:tabular-nums}.ldt-table :is(th,td){border-bottom:1px solid #2c3a52;padding:4px;text-align:right;overflow-wrap:anywhere}.ldt-table :is(th,td):nth-child(2){text-align:left;width:38%}.ldt-table tr:hover td{background:#1b2944}.ldt-table td{padding:5px 4px}.ldt-view{display:flex;gap:0;align-self:end}.ldt-view button{min-height:40px;border:1px solid #465775;background:#172238;color:#e7eef9;padding:4px 12px;font-size:12px}.ldt-view button:first-child{border-radius:7px 0 0 7px}.ldt-view button:last-child{border-radius:0 7px 7px 0;border-left:0}.ldt-view button[aria-pressed="true"]{background:#264365;border-color:#72b5ff;font-weight:700}.ldt-rows{list-style:none;margin:0;padding:0;display:grid;font-size:12px;font-variant-numeric:tabular-nums}.ldt-row{display:grid;grid-template-columns:28px minmax(0,1fr) 78px 64px 96px;gap:6px;align-items:center;padding:5px 4px;border-bottom:1px solid #2c3a52}.ldt-row>span{text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ldt-row>.ldt-rank{text-align:center;color:#b6c5d9}.ldt-row>.ldt-rname{text-align:left;display:flex;gap:6px;align-items:baseline;min-width:0}.ldt-rname button{all:unset;cursor:pointer;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:1;min-width:0}.ldt-rname button:focus-visible{outline:2px solid #9bd8ff}.ldt-rname small{color:#b6c5d9;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}.ldt-view button{white-space:nowrap}#appContainer .ldt-rows button,.ldt-rows button{min-height:0;padding:0}.ldt-head{color:#b6c5d9;font-size:11px;padding-top:2px}.ldt-head>span:nth-child(2){text-align:left}.ldt-row:not(.ldt-head):hover{background:#1b2944}@media(max-width:519px){.ldt-row{grid-template-columns:22px minmax(0,1fr) 58px 78px;gap:4px}.ldt-row>.ldt-price{display:none}.ldt-rname{flex-direction:column;gap:0!important}.ldt-view button{min-height:34px;padding:3px 8px}}.ldt-table :is(th,td):first-child{width:9%;text-align:center}.ldt-table button{all:unset;cursor:pointer;font-weight:600}'+
 '.ldt-spark{height:22px;min-width:0}.ldt-spark svg{display:block;width:100%;height:22px}'+
 '.ldt-links{display:flex;flex-wrap:wrap;gap:8px;font-size:12px}#appContainer .ldt-card button.ldt-plan{min-height:28px;padding:2px 10px;justify-self:start;font-size:12px}';
 
@@ -143,10 +143,11 @@ function create(){
   status.textContent+=statsNote();
   if(!r.rows.length){output.append(node('p',(prefs.filter==='new20'||prefs.filter==='new60')&&!sm?'신고가 판정 자료(전 종목 일봉)를 아직 받지 못했습니다.':'선택 조건에 맞는 종목이 없습니다.','ldt-status'));return}
   if(prefs.layout==='table'){
-   const table=node('table',null,'ldt-table'),head=node('tr');for(const h of ['#','종목','등락률','거래대금'])head.append(node('th',h));table.append(head);
-   r.rows.forEach((x,i)=>{const tr=node('tr'),name=node('td'),b=node('button',x.name);b.type='button';b.addEventListener('click',()=>select(x,false));name.append(b,node('div',x.leaderOf.length?'대장주 · '+x.leaderOf[0]:x.themes[0]||'','ldt-themes'));
-    const rate=node('td',fmtPct(x.rate),x.rate>0?'ldt-up':x.rate<0?'ldt-down':null);tr.append(node('td',String(i+1)),name,rate,node('td',fmtWon(x)));table.append(tr)});
-   output.append(table);
+   // 목록형: 표 대신 줄 목록(좁은 화면의 표 쌓기 변환을 피하고 한 줄에 한 종목).
+   const list=node('ol',null,'ldt-rows'),head=node('li',null,'ldt-row ldt-head');head.setAttribute('aria-hidden','true');for(const [h,c] of [['#','ldt-rank'],['종목','ldt-rname'],['현재가','ldt-price'],['등락률'],['거래대금']])head.append(node('span',h,c||null));list.append(head);
+   r.rows.forEach((x,i)=>{const li=node('li',null,'ldt-row'),name=node('span',null,'ldt-rname'),b=node('button',x.name);b.type='button';b.setAttribute('aria-label','AI 종목분석 · '+x.name);b.addEventListener('click',()=>select(x,false));name.append(b,node('small',x.leaderOf.length?'대장주 · '+x.leaderOf[0]:x.themes[0]||''));
+    li.append(node('span',String(i+1),'ldt-rank'),name,node('span',Number.isFinite(x.price)?x.price.toLocaleString('ko-KR'):'—','ldt-price'),node('span',fmtPct(x.rate),x.rate>0?'ldt-up':x.rate<0?'ldt-down':null),node('span',fmtWon(x)));list.append(li)});
+   output.append(list);
   }else{
    const ol=node('ol',null,'ldt-list');
    r.rows.forEach((x,i)=>{const li=node('li',null,'ldt-card'),b=node('button',(i+1)+'. '+x.name+' ('+x.code+')','ldt-name');b.type='button';b.setAttribute('aria-label','AI 종목분석 · '+x.name);b.addEventListener('click',()=>select(x,false));
@@ -203,7 +204,10 @@ function create(){
   const pick=(label,entries,k)=>{const wrap=node('label',label),s=node('select');s.setAttribute('aria-label',label);
    for(const [v,t] of Object.entries(entries)){const o=node('option',t);o.value=v;s.append(o)}s.value=prefs[k];
    s.addEventListener('change',()=>{prefs={...prefs,[k]:s.value};savePrefs(root.localStorage,prefs);draw(true)});wrap.append(s);box.append(wrap)};
-  pick('시장',{KR:'한국',US:'미국'},'market');pick('목록 기준',BASES,'basis');pick('순위 기준',METRICS,'metric');pick('종목 유형',FILTERS,'filter');pick('보기',LAYOUTS,'layout');
+  pick('시장',{KR:'한국',US:'미국'},'market');pick('목록 기준',BASES,'basis');pick('순위 기준',METRICS,'metric');pick('종목 유형',FILTERS,'filter');// 카드형·목록형은 눈에 띄게 바로 누르는 두 버튼으로 고른다(마지막 선택은 저장).
+  const seg=node('div',null,'ldt-view');seg.setAttribute('role','group');seg.setAttribute('aria-label','보기 방식');
+  for(const [v,t] of Object.entries(LAYOUTS)){const b=button(t,()=>{if(prefs.layout===v)return;prefs={...prefs,layout:v};savePrefs(root.localStorage,prefs);for(const x of seg.children)x.setAttribute('aria-pressed',String(x.dataset.view===prefs.layout));draw(true)});b.dataset.view=v;b.setAttribute('aria-pressed',String(prefs.layout===v));seg.append(b)}
+  box.append(seg);
   const go=button('조회',()=>reload());go.className='ldt-query';go.setAttribute('aria-label','선택한 조건으로 다시 조회');box.append(go);
   return box;
  }
