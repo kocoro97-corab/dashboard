@@ -36,6 +36,8 @@ class CollectMarketTest(unittest.TestCase):
     def full(self):
         for sym, *_ in cm.SYMBOLS:
             self.put('yahoo-' + sym + '.json', yahoo(105.0, END + 60, END, list(zip(DAYS, [100, 101, 102, 100, 105]))))
+        for sym in cm.BREADTH_PAIR + cm.SECTORS:
+            self.put('yahoo-' + sym + '.json', yahoo(105.0, END + 60, END, list(zip(DAYS, [100, 101, 102, 100, 105]))))
         self.put('treasury.csv', b'\xef\xbb\xbfDate,1 Mo,2 Yr,10 Yr\n12/10/2026,4.1,4.78,4.93\n12/09/2026,4.1,4.80,4.94\n')
 
     def test_complete_collection_has_sources_times_and_valid_charts(self):
@@ -95,6 +97,45 @@ class CollectMarketTest(unittest.TestCase):
         r = cm.collect(self.dir, now=datetime(2027, 1, 2, 0, 0, tzinfo=timezone.utc))
         self.assertIn('UST10Y', {i['id'] for i in r['items']})
         self.assertNotIn('UST', {m['id'] for m in r['missing']})
+
+    def etf(self, sym, closes):
+        self.put('yahoo-' + sym + '.json', yahoo(closes[-1], END + 60, END, list(zip(DAYS, closes))))
+
+    def test_breadth_proxies_from_yahoo_closes(self):
+        self.full()
+        self.etf('RSP', [100, 101, 102, 100, 102])  # +2.0%
+        self.etf('SPY', [100, 100, 100, 100, 101])  # +1.0%
+        for s in ('XLE', 'XLU', 'XLP'):
+            self.etf(s, [100, 101, 102, 100, 99])  # down
+        r = cm.collect(self.dir, now=datetime(2026, 12, 10, 22, 0, tzinfo=timezone.utc))
+        by = {i['id']: i for i in r['items']}
+        g = by['BREADTH_RSP_SPY']
+        self.assertEqual((g['value'], g['unit'], g['state'], g['tradingDay'], g['proxyFor']),
+                         (1.0, '%p', 'close', '2026-12-10', 'NYSE_TICK'))
+        self.assertEqual(g['series'][-1], ('2026-12-10', 1.0))
+        s = by['BREADTH_SECTORS']
+        self.assertEqual((s['value'], s['total'], s['down']), (8, 11, 3))
+        self.assertEqual(s['series'][-1], ('2026-12-10', 8))
+        self.assertIn('NYSE TICK이 아닌', s['note'])
+        self.assertFalse({'RSP', 'SPY', 'XLK'} & set(by))  # inputs are not briefing items
+        self.assertEqual([m['id'] for m in r['missing']], ['NYSE_TICK'])
+
+    def test_breadth_missing_inputs_are_reported_not_filled(self):
+        self.full()
+        os.remove(os.path.join(self.dir, 'yahoo-SPY.json'))
+        for s in ('XLK', 'XLF', 'XLV'):
+            os.remove(os.path.join(self.dir, 'yahoo-' + s + '.json'))
+        r = cm.collect(self.dir)
+        miss = {m['id']: m['reason'] for m in r['missing']}
+        self.assertEqual(miss['BREADTH_RSP_SPY'], 'NO_INPUT')
+        self.assertEqual(miss['BREADTH_SECTORS'], 'INSUFFICIENT_INPUT_8_OF_11')
+        self.assertFalse({'BREADTH_RSP_SPY', 'BREADTH_SECTORS'} & {i['id'] for i in r['items']})
+
+    def test_breadth_day_mismatch_is_missing(self):
+        self.full()
+        self.put('yahoo-RSP.json', yahoo(105.0, END - 86400 + 60, END - 86400, list(zip(DAYS[:-1], [100, 101, 102, 100]))))
+        r = cm.collect(self.dir)
+        self.assertEqual({m['id']: m['reason'] for m in r['missing']}['BREADTH_RSP_SPY'], 'MISMATCHED_INPUT')
 
     def test_chart_needs_two_points(self):
         self.assertIsNone(cm.chart('bar', [{'label': 'a', 'changePct': 1.0}], 'changePct', '%', 'x'))
