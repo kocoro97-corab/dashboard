@@ -320,6 +320,7 @@ function securityDoPost_(e) {
     if(action==='externalHoldings')return handleExternalHoldingsV2(body.token);
     if(action==='externalHistory')return handleExternalHistory(body.token);
     if(action==='restoreExternalHoldings')return handleRestoreExternalHoldings(body.token,body.snapshotId,body.expectedRevision,body.confirmReplace);
+    if(action==='nhStockDaily')return typeof handleNhStockDailyV2_==='function'?handleNhStockDailyV2_(body.token,body.codes,body.days):jsonResponse({success:false,code:'NH_DAILY_DISABLED'});
     if(action==='nhTradeExecutions')return typeof handleNhTradeExecutionsV2_==='function'?handleNhTradeExecutionsV2_(body.token,body.from,body.to):jsonResponse({success:false,code:'NH_EXEC_DISABLED'});
     if(action==='nhAccounts'&&!verifyAdmin(body.token))return jsonResponse({success:false,message:'소유자 NH 계좌 잔고는 관리자만 조회할 수 있습니다.'});
     if(action==='protectedHoldings'){
