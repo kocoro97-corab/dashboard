@@ -365,3 +365,23 @@ test('equivalent new analysis object renews action bindings, old controls cannot
  current.click();assert.notEqual(field.value,'999999');
  strategy.instance.unmount();
 });
+
+test('position calculator has no risk default, offers 1%/2% picks and checks leader rules',async()=>{
+ const x=environment();x.root.InvestWorkflow.select('SERV',{name:'Serve Robotics',mode:'swing'});
+ const strategy=x.mount('strategy');await strategy.entry;await flush();
+ const nodes=desc(strategy.container),out=nodes.find(n=>n.dataset.module==='strategy-basic-risk-plan');
+ const input=label=>nodes.find(n=>n.tagName==='LABEL'&&n.children[0]?.textContent===label).children[1];
+ assert.equal(input('1회 허용 손실 (%)').value,'');
+ input('계획 자본금').value='10000000';input('가정 진입가').value='10000';input('가정 손절가').value='9500';input('가정 목표가').value='11500';
+ input('가정 진입가').listeners.input();
+ assert.match(texts(out),/1회 허용 손실을 고르세요/);
+ const two=byButton(strategy.container,'계좌 2%');two.click();
+ assert.equal(input('1회 허용 손실 (%)').value,'2');assert.equal(two.attrs['aria-pressed'],'true');
+ const t=texts(out);
+ // risk 200,000 / 500 per share = 400 shares, allocation 30% = 300 shares -> 300 shares, 3,000,000 = 30%
+ assert.match(t,/계획 수량 300주/);assert.match(t,/계좌 대비 비중 30\.0%/);assert.match(t,/손절폭 5\.0%/);
+ assert.match(t,/주도주 원칙 점검/);assert.match(t,/✓ 손익비 3\.00:1 · 3:1 이상/);assert.match(t,/✓ 종목당 비중/);
+ input('가정 손절가').value='8500';input('가정 손절가').listeners.input();
+ assert.match(texts(out),/! 손절폭 15\.0% · 10% 초과/);assert.match(texts(out),/! 손익비 1\.00:1/);
+ strategy.instance.unmount();
+});
