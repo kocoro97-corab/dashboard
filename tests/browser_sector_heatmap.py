@@ -230,9 +230,10 @@ async def weighted_domestic(browser, artifact, tmp, fallback_only=False):
         await panel.get_by_role('button', name='동일 크기').click()
         await panel.get_by_role('button', name='거래대금 비례').click()
         assert await plot.count() == 0
+        # 거래대금 비례 보기에서는 자동 실행 없이 버튼으로 그 기간 분석을 실행한다.
         await panel.get_by_role('button', name='지도 60일').click()
         assert await panel.get_by_text('60일 등락률 자료 미확보', exact=True).is_visible()
-        await panel.get_by_role('button', name='기존 분석 경로 이용').click()
+        await panel.get_by_role('button', name='60일 분석 실행').click()
         await end(h, expect='ready')
         assert await p.get_by_role('group',name='지도 기간').get_by_role('button',name='지도 60일').get_attribute('aria-pressed') == 'true'
         assert await plot.count() == 0

@@ -1303,6 +1303,8 @@ function create(){
  // Visualization state is local to this page. Changing its controls must
  // never schedule analytics, read a provider, or publish a new strategy rank.
  let mapPeriod=null,mapMetric='change',mapSelection=null,mapLayout='equal',mapShowAll=false;
+ // 지도 기간 버튼을 눌렀는데 그 기간 자료가 없으면 해당 기간 분석을 한 번 자동 실행한다(시장·범위·기간·지표별 1회, 재사용은 분석 TTL).
+ let mapAsked=false;const mapAutoRuns=new Set();
  const mapLabels={change:'등락률',relative:'상대강도',turnover:'거래대금'};
  const mapScale=(key,v,peak)=>v===null?'unknown':key==='turnover'?(peak>0&&v/peak>=0.5?'amount-strong':'amount'):
   v===0?'flat':(v>0?'up':'down')+(Math.abs(v)>=2?'-strong':'');
@@ -1537,7 +1539,7 @@ function create(){
   const section=make('section',undefined,'stv2-map');
   section.setAttribute('aria-label','산업·테마 시장 지도');
   section.append(make('h3',(category==='theme'?'테마':'산업')+' 시장 지도'),
-   make('p','기존 분석자료를 탐색합니다. 기간·색상·면적 변경은 기존 분석을 변경하거나 다시 조회하지 않습니다.','stv2-muted'));
+   make('p','기존 분석자료를 탐색합니다. 색상·면적 변경은 다시 조회하지 않고, 자료가 없는 기간을 누르면 그 기간 분석을 한 번 실행합니다.','stv2-muted'));
   if(mapPeriod===null)mapPeriod=period;
   const controls=make('div',undefined,'stv2-map-controls'),content=make('div');
   const rotationHost=make('div');
@@ -1551,10 +1553,11 @@ function create(){
    group.append(make('strong',{'지도 기간':'기간','지도 지표':'표시 지표','지도 면적':'타일 면적'}[label],'stv2-muted'),row);
    controls.append(group);
   }
-  mapButtons('지도 기간',Object.keys(PERIODS).map(k=>[k,PERIODS[k]+'일']),()=>mapPeriod,v=>{mapPeriod=v;mapSelection=null});
+  mapButtons('지도 기간',Object.keys(PERIODS).map(k=>[k,PERIODS[k]+'일']),()=>mapPeriod,v=>{mapPeriod=v;mapSelection=null;mapAsked=true});
   mapButtons('지도 지표',Object.entries(mapLabels),()=>mapMetric,v=>{mapMetric=v});
   mapButtons('지도 면적',[['equal','동일 크기'],['turnover','거래대금 비례']],()=>mapLayout,v=>{mapLayout=v});
   function drawMap(focusGroup=false){
+   const asked=mapAsked;mapAsked=false;
    const snapshot=mapSnapshots();
    for(const [b,id,get] of filters)b.setAttribute('aria-pressed',String(id===get()));
    content.replaceChildren();
@@ -1587,7 +1590,7 @@ function create(){
     if(mapMetric==='turnover'||useSaved||priorPreview?.deferred)
      missing.append(make('p','현재 지도에서 새 원천을 조회하지 않습니다. 기존 시장·단타·스윙 분석에서 확보된 자료만 표시합니다.','stv2-muted'));
     else{
-     const action=button('기존 분석 경로 이용',()=>{
+     const action=button(day+'일 분석 실행',()=>{
       if(!active||!section.isConnected||analysisBusy||loading||industryBusy)return;
       const term=mapPeriod,analysisTerm=market==='KR'&&day===1&&mapMetric==='relative'?'5d':term;
       const nextMode=analysisTerm==='1d'?'day':'swing';
@@ -1595,7 +1598,11 @@ function create(){
       scheduleAnalytics();
      });
      action.disabled=analysisBusy||loading||industryBusy;
-     missing.append(make('p',market==='KR'&&day===1&&mapMetric==='relative'?'국내 당일 수신값에 기준 대비가 없습니다. 기존 스윙 분석이 확보한 공통 일봉으로 확인합니다.':'기간·지표 전환은 자동 조회하지 않습니다. 필요한 경우 기존 분석을 실행하세요.','stv2-muted'),action);
+     const autoKey=market+':'+category+':'+mapPeriod+':'+mapMetric,failed=marketErrors.get(market)||(analysisKey===keyFor()?analysisError:'');
+     // 거래대금 비례 면적은 당일 자료 전용이라, 그 보기에서는 자동 실행하지 않고 버튼으로만 실행한다.
+     const auto=asked&&mapLayout!=='turnover'&&!mapAutoRuns.has(autoKey);
+     missing.append(make('p',analysisBusy||loading||industryBusy?day+'일 분석 자료를 받는 중입니다…':failed&&mapAutoRuns.has(autoKey)?'자동 분석 실패 · '+failed+' · 아래 버튼으로 다시 시도하세요.':market==='KR'&&day===1&&mapMetric==='relative'?'국내 당일 수신값에 기준 대비가 없습니다. 스윙 분석이 확보한 공통 일봉으로 확인합니다.':(mapLayout==='turnover'?'거래대금 비례 보기에서는 자동 조회하지 않습니다. 아래 버튼으로 이 기간 분석을 실행하세요.':'이 기간 자료가 아직 없습니다. 기간 버튼을 누르면 해당 기간 분석을 한 번 자동 실행합니다.'),'stv2-muted'),action);
+     if(auto&&!action.disabled){mapAutoRuns.add(autoKey);setTimeout(()=>{if(active&&action.isConnected)action.click()},0)}
     }
     content.append(missing);
    }
