@@ -66,3 +66,16 @@ test('예약 실행: 장중엔 5분 흐름, 장외엔 과거 일봉 하루치, �
   assert.equal((await runStockStore(ev('2026-12-15T10:00:00+09:00'),{...env,MYINVEST_KRX_DISPLAY_ENABLED:'false'})).status,'held');
   assert.equal((await runStockStore({cron:'0 * * * *',scheduledTime:1},env)).status,'held');
 });
+test('조회처 일봉 저장·기간 분석 미리보기: 세션 필요, 허용 키만, KRX 표시가 꺼지면 차단',async()=>{
+  const {send,env}=await setup();
+  const d=new Date(Date.now()+9*3600000-7*86400000);while([0,6].includes(d.getUTCDay()))d.setUTCDate(d.getUTCDate()-1);
+  const day=d.toISOString().slice(0,10);
+  const ok=await send({action:'dailyBarSave',items:[{code:'005930',src:'N',bars:[[day,null,null,null,70000,null]]}]});assert.equal(ok.success,true,JSON.stringify(ok));assert.equal(ok.saved,1);
+  const s=await send({action:'krxStockSeries',codes:['005930'],days:20});assert.equal(s.success,true,JSON.stringify(s));assert.deepEqual(s.series['005930'][0].slice(4),[70000,null,null,'N']);
+  const key='sector-preview:v1:["KR","theme","5d"]',wire=JSON.stringify({body:'{}',hash:'a'.repeat(64)});
+  assert.equal((await send({action:'sectorPreviewSave',key,wire,received:Date.now()-1000})).success,true);
+  assert.equal((await send({action:'sectorPreviewRead',key})).wire,wire);
+  for(const body of [{action:'dailyBarSave',items:[]},{action:'dailyBarSave',items:[{code:'005930',src:'Z',bars:[[day,null,null,null,1,null]]}]},{action:'dailyBarSave',items:[{code:'005930',src:'N',bars:[[day,null,null,null,1,null]]}],extra:1},
+    {action:'sectorPreviewSave',key:'x',wire,received:1},{action:'sectorPreviewRead'},{action:'sectorPreviewRead',key,extra:1}]){const r=await send(body);assert.ok(r.status>=400,JSON.stringify(body))}
+  const off=await send({action:'sectorPreviewRead',key},{...env,MYINVEST_KRX_DISPLAY_ENABLED:'false'});assert.equal(off.status,403);
+});

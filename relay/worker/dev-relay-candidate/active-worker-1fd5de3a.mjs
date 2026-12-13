@@ -1054,6 +1054,15 @@ function validatePayload(body) {
   if (action === "krxIntradayPin") keys.push("day", "codes");
   // 테마 일별 요약 저장(산업·테마 화면이 보냄)·추이 읽기.
   if (action === "krxThemeSave") keys.push("day", "themes");
+  if (action === "dailyBarSave") {
+    keys.push("items");
+    if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 20 || JSON.stringify(body.items).length > 120e3) throw failure("RELAY_BAD_REQUEST", 400);
+  }
+  if (action === "sectorPreviewSave") {
+    keys.push("key", "wire", "received");
+    if (typeof body.wire !== "string" || body.wire.length > 9e3) throw failure("RELAY_BAD_REQUEST", 400);
+  }
+  if (action === "sectorPreviewRead") keys.push("key");
   if (action === "krxThemes") for (const k of ["days", "no", "top"]) if (k in body) keys.push(k);
   if (action === "nhQuotes") {
     keys.push("items");
@@ -1181,7 +1190,7 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
         throw failure("RELAY_BAD_REQUEST", 400);
       }
       if (!body || Array.isArray(body) || typeof body !== "object" || ["token", "backendUrl", "gasUrl", "targetUrl", "stagingBinding"].some((k) => k in body)) throw failure("RELAY_BAD_REQUEST", 400);
-      const action = body.action, allowed = auth.has(action) || config.market && (action === "publicFetch" || action === "publicFetchBatch" || env.MYINVEST_KRX_DISPLAY_ENABLED === "true" && (action === "krxSavedClose" || action === "krxStockDaily" || action === "krxLeaders" || action === "krxStockSeries" || action === "krxIntraday" || action === "krxWatch" || action === "krxIntradayPin" || action === "krxThemeSave" || action === "krxThemes")) || config.futures && action === "nhQuotes" || config.accounts && reads.has(action) || config.store && writes.has(action);
+      const action = body.action, allowed = auth.has(action) || config.market && (action === "publicFetch" || action === "publicFetchBatch" || env.MYINVEST_KRX_DISPLAY_ENABLED === "true" && (action === "krxSavedClose" || action === "krxStockDaily" || action === "krxLeaders" || action === "krxStockSeries" || action === "krxIntraday" || action === "krxWatch" || action === "krxIntradayPin" || action === "krxThemeSave" || action === "krxThemes" || action === "dailyBarSave" || action === "sectorPreviewSave" || action === "sectorPreviewRead")) || config.futures && action === "nhQuotes" || config.accounts && reads.has(action) || config.store && writes.has(action);
       if (!allowed) throw failure("RELAY_SCOPE_BLOCKED", 403);
       const bearer = request.headers.get("Authorization");
       if (["appVersion", "login"].includes(action)) {
@@ -1204,7 +1213,7 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
       }
       lease = (await quota.json()).lease;
       if (typeof lease !== "string") throw failure("RELAY_CONFIG_INVALID", 503);
-      const readSignal = (action === "publicFetch" || action === "publicFetchBatch" || action === "krxSavedClose" || action === "krxStockDaily" || action === "krxLeaders" || action === "krxStockSeries" || action === "krxIntraday" || action === "krxWatch" || action === "krxIntradayPin" || action === "krxThemeSave" || action === "krxThemes") ? readDeadline() : null, gateway = gatewayFactory(config, fetcher, proof, readSignal, marks, gate), v0 = Date.now(), metadata = await readWithin(() => gateway.verify(), readSignal);
+      const readSignal = (action === "publicFetch" || action === "publicFetchBatch" || action === "krxSavedClose" || action === "krxStockDaily" || action === "krxLeaders" || action === "krxStockSeries" || action === "krxIntraday" || action === "krxWatch" || action === "krxIntradayPin" || action === "krxThemeSave" || action === "krxThemes" || action === "dailyBarSave" || action === "sectorPreviewSave" || action === "sectorPreviewRead") ? readDeadline() : null, gateway = gatewayFactory(config, fetcher, proof, readSignal, marks, gate), v0 = Date.now(), metadata = await readWithin(() => gateway.verify(), readSignal);
       marks.push("verify;dur=" + (Date.now() - v0));
       let result;
       if (action === "appVersion") result = { ...metadata, relayProfile: "persistent", developmentUserLayout: !!(config.accounts && config.store), developmentPublicMarket: config.market, developmentPublicFutures: config.futures, developmentIndustryMarket: config.market, developmentFuturesReadVersion: 2, developmentReadResilienceVersion: 1, developmentFiveMinuteReferenceVersion: config.market ? 1 : 0, developmentPublicBatchVersion: config.market ? 1 : 0, developmentPublicBatchMax: config.market ? PUBLIC_BATCH_MAX : 0, developmentAccountReads: config.accounts, developmentExternalStore: config.store, developmentExternalTestStore: false };
@@ -1246,6 +1255,14 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
         if (value.status === "empty") result = { success: false, code: "KRX_EMPTY", layer: "krx" };
         else result = action === "krxLeaders" ? { success: true, tradingDay: value.day, storedDays: value.storedDays, source: "KRX", fields: value.fields, rows: value.rows }
           : { success: true, source: "KRX", from: value.from, to: value.to, fields: value.fields, series: value.series };
+      }
+      else if (action === "dailyBarSave" || action === "sectorPreviewSave" || action === "sectorPreviewRead") {
+        if (await readWithin(() => publicSessionOk(body.token, gateway.post, marks, gate), readSignal) !== true) throw failure("AUTH_REQUIRED", 401);
+        const history = createKrxStockHistory({db:env.MARKET_D1});
+        const value = await readWithin(() => action === "dailyBarSave" ? history.saveBars(body.items) : action === "sectorPreviewSave" ? history.savePreview(body.key, body.wire, body.received) : history.readPreview(body.key), readSignal);
+        if (value.status === "invalid") throw failure("RELAY_BAD_REQUEST", 400);
+        if (value.status === "budget") result = { success: false, code: "DAILY_BAR_BUDGET", layer: "relay" };
+        else result = action === "dailyBarSave" ? { success: true, saved: value.saved } : action === "sectorPreviewSave" ? { success: true } : { success: true, wire: value.wire, received: value.received };
       }
       else if (action === "krxThemeSave" || action === "krxThemes") {
         if (await readWithin(() => publicSessionOk(body.token, gateway.post, marks, gate), readSignal) !== true) throw failure("AUTH_REQUIRED", 401);

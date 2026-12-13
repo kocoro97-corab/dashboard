@@ -55,3 +55,38 @@ test('전 종목 하루치 저장은 D1 안에서 처리(Worker가 행을 만들
  const before=db.raw.prepare('SELECT COUNT(*) c FROM krx_name_v1').get().c;await h.ingest('2026-12-11');
  assert.equal(db.raw.prepare('SELECT COUNT(*) c FROM krx_name_v1').get().c,before);
 });
+test('조회처 일봉 저장: 확정된 평일만, KRX가 우선, 같은 날은 먼저 들어온 값 유지, 하루 상한',async()=>{
+ const db=sqliteD1(),now=Date.parse('2026-12-11T08:00:00Z');// KST 17:00 금요일
+ const h=createKrxStockHistory({db,now:()=>now});
+ const bars=weekdays('2026-12-11',5).map((d,i)=>[d,null,null,null,1000+i,null]);
+ assert.equal((await h.saveBars([{code:'000001',src:'N',bars}])).status,'ok');
+ assert.equal((await h.saveBars([{code:'000001',src:'D',bars:[[bars[0][0],null,null,null,1,null]]}])).status,'ok');
+ await put(db,h,'2026-12-11',[row('000001',2000)]);
+ const r=await h.series(['000001'],{days:5});
+ assert.equal(r.status,'ok');const s=r.series['000001'];
+ assert.equal(s.length,5);assert.deepEqual(s[0].slice(4),[1000,null,null,'N'],'먼저 들어온 네이버 값 유지');
+ assert.equal(s.at(-1)[4],2000);assert.equal(s.at(-1)[7],'KRX','KRX 일봉이 우선');
+ for(const bad of [
+  [{code:'000001',src:'X',bars}],[{code:'1',src:'N',bars}],[{code:'000001',src:'N',bars:[['2026-12-12',null,null,null,1,null]]}],
+  [{code:'000001',src:'N',bars:[['2026-12-13',null,null,null,1,null]]}],[{code:'000001',src:'N',bars:[['2026-12-10',null,null,null,0,null]]}],
+  [{code:'000001',src:'N',bars:[['2026-12-10',100,90,80,95,null]]}],[{code:'000001',src:'N',bars:[]}]])
+  assert.equal((await h.saveBars(bad)).status,'invalid',JSON.stringify(bad));
+ const early=createKrxStockHistory({db,now:()=>Date.parse('2026-12-11T05:00:00Z')});// KST 14:00
+ assert.equal((await early.saveBars([{code:'000002',src:'Y',bars:[['2026-12-11',null,null,null,5,null]]}])).status,'invalid','장중 당일 봉은 저장하지 않음');
+ const big=weekdays('2026-12-11',200).map(d=>[d,null,null,null,10,null]);
+ for(let i=0;i<5;i++)assert.equal((await h.saveBars(Array.from({length:10},(_,k)=>({code:String(100000+i*10+k),src:'Y',bars:big})))).status,'ok');
+ assert.equal((await h.saveBars(Array.from({length:10},(_,k)=>({code:String(200000+k),src:'Y',bars:big.slice(1)})))).status,'ok');
+ assert.equal((await h.saveBars([{code:'999999',src:'Y',bars:big}])).status,'budget','하루 12,000행 넘으면 거절');
+});
+test('기간 분석 미리보기: 키 형식 고정, 더 최근 것만 덮어씀',async()=>{
+ const db=sqliteD1(),h=createKrxStockHistory({db,now:()=>Date.parse('2026-12-11T08:00:00Z')});
+ const key='sector-preview:v1:["KR","theme","5d"]',wire=r=>JSON.stringify({body:'{"r":'+r+'}',hash:'a'.repeat(64)});
+ assert.equal((await h.readPreview(key)).wire,null);
+ assert.equal((await h.savePreview(key,wire(1),100)).status,'ok');
+ assert.equal((await h.savePreview(key,wire(0),50)).status,'ok');
+ assert.equal((await h.readPreview(key)).wire,wire(1),'오래된 값은 덮어쓰지 않음');
+ await h.savePreview(key,wire(2),200);assert.equal((await h.readPreview(key)).received,200);
+ for(const [k,w,r] of [['sector-preview:v1:["KR","theme","7d"]',wire(1),1],[key,'x',1],[key,wire(1),0],[key,'{"body":"x","hash":"z"}',1],[key,wire(1).padEnd(9001,' '),1]])
+  assert.equal((await h.savePreview(k,w,r)).status,'invalid');
+ assert.equal((await h.readPreview('other')).status,'invalid');
+});

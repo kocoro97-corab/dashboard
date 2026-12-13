@@ -2,6 +2,11 @@
 // 무료 Worker는 요청당 처리 시간이 짧으므로 하루치가 들어올 때 지표를 한 번 계산해 두고,
 // 화면 요청은 계산된 표(krx_stat_v1)만 읽는다. 시세 외 계좌 자료는 다루지 않는다.
 const KEEP_DAYS=250,STAT_DAYS=60,SERIES_CODES_MAX=20,LIST_MAX=300;
+const BAR_SOURCES=['Y','NH','N','D'],BAR_ITEMS_MAX=20,BAR_ROWS_MAX=2000,BAR_DAILY_CAP=12000,BAR_KEEP_DAYS=400,PREVIEW_MAX=9000;
+const PREVIEW_KEY=/^sector-preview:v1:\["(?:KR|US)","(?:industry|theme)","(?:1d|5d|20d|60d)"\]$/;
+const kstNow=t=>new Date(t+9*3600000),kstDay=t=>kstNow(t).toISOString().slice(0,10);
+const dayShift=(d,n)=>new Date(Date.parse(d+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
+const price=v=>v===null||Number.isSafeInteger(v)&&v>0&&v<=1e9;
 const isDay=s=>typeof s==='string'&&/^\d{4}-\d\d-\d\d$/.test(s);
 const CODE=/^[0-9][0-9A-Z]{5}$/;
 const SCHEMA=[
@@ -13,6 +18,11 @@ const SCHEMA=[
  'CREATE TABLE IF NOT EXISTS krx_hist_meter_v1 (day TEXT PRIMARY KEY, n INTEGER NOT NULL)',
  'CREATE TABLE IF NOT EXISTS krx_name_v1 (code TEXT PRIMARY KEY, name TEXT NOT NULL, venue TEXT NOT NULL)',
  // 지표: 최신 영업일 기준. new20/new60 = 오늘 고가가 최근 20/60영업일 최고가, big = 등락률 10% 이상.
+ // 조회처 일봉(Yahoo·NH·네이버·다음): 화면이 검증해 보낸 확정 종가. 같은 날은 먼저 들어온 값을 둔다. KRX 일봉(krx_bar_v1)이 있으면 그것이 우선.
+ 'CREATE TABLE IF NOT EXISTS daily_bar_v1 (code TEXT NOT NULL, day TEXT NOT NULL, open INTEGER, high INTEGER, low INTEGER, close INTEGER NOT NULL, value INTEGER, src TEXT NOT NULL, saved_at INTEGER NOT NULL, PRIMARY KEY(code, day)) WITHOUT ROWID',
+ 'CREATE TABLE IF NOT EXISTS daily_bar_meter_v1 (day TEXT PRIMARY KEY, n INTEGER NOT NULL)',
+ // 산업·테마 기간 분석 미리보기(화면이 만든 8KiB 이하 서명 묶음). 더 최근 것만 덮어쓴다.
+ 'CREATE TABLE IF NOT EXISTS sector_preview_v1 (key TEXT PRIMARY KEY, wire TEXT NOT NULL, received INTEGER NOT NULL, saved_at INTEGER NOT NULL)',
  'CREATE TABLE IF NOT EXISTS krx_stat_v1 (code TEXT PRIMARY KEY, day TEXT NOT NULL, close INTEGER NOT NULL, rate REAL NOT NULL, value INTEGER NOT NULL, high20 INTEGER, high60 INTEGER, value20 INTEGER, days INTEGER NOT NULL, new20 INTEGER NOT NULL, new60 INTEGER NOT NULL, big INTEGER NOT NULL)'];
 
 export function createKrxStockHistory({db,now=Date.now}={}){
@@ -70,11 +80,55 @@ export function createKrxStockHistory({db,now=Date.now}={}){
  // 종목별 일봉(최대 20종목, 최대 250일).
  async function series(codes,{days:n=120}={}){
   if(!Array.isArray(codes)||!codes.length||codes.length>SERIES_CODES_MAX||codes.some(c=>typeof c!=='string'||!CODE.test(c))||!Number.isSafeInteger(n)||n<1||n>KEEP_DAYS)return {status:'invalid'};
-  const list=await days(n);if(!list.length)return {status:'empty'};
-  const from=list[list.length-1];
-  const r=await db.prepare(`SELECT code,day,open,high,low,close,rate,value FROM krx_bar_v1 WHERE code IN (${codes.map(()=>'?').join(',')}) AND day>=? ORDER BY code,day`).bind(...codes,from).all();
-  const out={};for(const x of r?.results||[])(out[x.code]??=[]).push([x.day,x.open,x.high,x.low,x.close,x.rate,x.value]);
-  return {status:'ok',from,to:list[0],fields:['day','open','high','low','close','rate','value'],series:out};
+  const list=await days(n);
+  // KRX 영업일 목록이 n일에 못 미치면(승인 전·채우는 중) 달력 기준으로 넉넉히 자른다.
+  const cut=dayShift(kstDay(now()),-Math.ceil(n*7/5)-10),from=list.length>=n?list[list.length-1]:cut;
+  const marks=codes.map(()=>'?').join(',');
+  const [k,e]=await db.batch([
+   db.prepare(`SELECT code,day,open,high,low,close,rate,value FROM krx_bar_v1 WHERE code IN (${marks}) AND day>=? ORDER BY code,day`).bind(...codes,from),
+   db.prepare(`SELECT code,day,open,high,low,close,value,src FROM daily_bar_v1 WHERE code IN (${marks}) AND day>=? ORDER BY code,day`).bind(...codes,from)]);
+  const by={};
+  for(const x of e?.results||[])(by[x.code]??=new Map()).set(x.day,[x.day,x.open,x.high,x.low,x.close,null,x.value,x.src]);
+  for(const x of k?.results||[])(by[x.code]??=new Map()).set(x.day,[x.day,x.open,x.high,x.low,x.close,x.rate,x.value,'KRX']);
+  const out={};for(const [code,m] of Object.entries(by))out[code]=[...m.values()].sort((a,b)=>a[0]<b[0]?-1:1).slice(-n);
+  if(!list.length&&!Object.keys(out).length)return {status:'empty'};
+  return {status:'ok',from,to:list[0]||null,fields:['day','open','high','low','close','rate','value','src'],series:out};
+ }
+ // 조회처 일봉 저장: [{code,src,bars:[[day,open,high,low,close,value]]}]. 확정된 날(KST 16시 이후 당일 포함)만, 평일만, 하루 저장 상한.
+ async function saveBars(items){
+  const t=now(),today=kstDay(t),afterClose=kstNow(t).getUTCHours()>=16,oldest=dayShift(today,-BAR_KEEP_DAYS);
+  const dayOk=d=>isDay(d)&&d>=oldest&&(d<today||d===today&&afterClose)&&(w=>w>0&&w<6)(new Date(d+'T00:00:00Z').getUTCDay());
+  const barOk=b=>Array.isArray(b)&&b.length===6&&dayOk(b[0])&&price(b[4])&&b[4]!==null&&[b[1],b[2],b[3]].every(price)&&(b[5]===null||Number.isSafeInteger(b[5])&&b[5]>=0)&&
+   (b[2]===null||b[2]>=b[4]&&(b[1]===null||b[2]>=b[1]))&&(b[3]===null||b[3]<=b[4]&&(b[1]===null||b[3]<=b[1]));
+  if(!Array.isArray(items)||!items.length||items.length>BAR_ITEMS_MAX||new Set(items.map(x=>x?.code)).size!==items.length)return {status:'invalid'};
+  let total=0;
+  for(const x of items){
+   if(!x||typeof x!=='object'||!CODE.test(x.code||'')||!BAR_SOURCES.includes(x.src)||!Array.isArray(x.bars)||!x.bars.length||!x.bars.every(barOk)||new Set(x.bars.map(b=>b[0])).size!==x.bars.length)return {status:'invalid'};
+   total+=x.bars.length;
+  }
+  if(total>BAR_ROWS_MAX)return {status:'invalid'};
+  await ensure();
+  const m=await db.prepare('INSERT INTO daily_bar_meter_v1 (day,n) VALUES (?,?) ON CONFLICT(day) DO UPDATE SET n=n+excluded.n RETURNING n').bind(today,total).first();
+  if(!m||m.n>BAR_DAILY_CAP)return {status:'budget'};
+  const rows=items.flatMap(x=>x.bars.map(b=>[x.code,b[0],b[1],b[2],b[3],b[4],b[5],x.src,t])),st=[];
+  for(let i=0;i<rows.length;i+=10){const part=rows.slice(i,i+10);
+   st.push(db.prepare('INSERT INTO daily_bar_v1 (code,day,open,high,low,close,value,src,saved_at) VALUES '+part.map(()=>'(?,?,?,?,?,?,?,?,?)').join(',')+' ON CONFLICT(code,day) DO NOTHING').bind(...part.flat()))}
+  // 하루 첫 저장 때 오래된 일봉·계량 기록 정리.
+  if(m.n===total)st.push(db.prepare('DELETE FROM daily_bar_v1 WHERE day<?').bind(oldest),db.prepare('DELETE FROM daily_bar_meter_v1 WHERE day<?').bind(dayShift(today,-30)));
+  await db.batch(st);return {status:'ok',saved:total};
+ }
+ async function savePreview(key,wire,received){
+  const t=now();
+  if(typeof key!=='string'||!PREVIEW_KEY.test(key)||typeof wire!=='string'||!wire.length||wire.length>PREVIEW_MAX||!Number.isSafeInteger(received)||received<=0||received>t+300000)return {status:'invalid'};
+  try{const w=JSON.parse(wire);if(typeof w?.body!=='string'||!/^[a-f0-9]{64}$/.test(w?.hash||''))return {status:'invalid'}}catch{return {status:'invalid'}}
+  await ensure();
+  await db.prepare('INSERT INTO sector_preview_v1 (key,wire,received,saved_at) VALUES (?,?,?,?) ON CONFLICT(key) DO UPDATE SET wire=excluded.wire,received=excluded.received,saved_at=excluded.saved_at WHERE excluded.received>sector_preview_v1.received').bind(key,wire,received,t).run();
+  return {status:'ok'};
+ }
+ async function readPreview(key){
+  if(typeof key!=='string'||!PREVIEW_KEY.test(key))return {status:'invalid'};
+  await ensure();const r=await db.prepare('SELECT wire,received FROM sector_preview_v1 WHERE key=?').bind(key).first();
+  return {status:'ok',wire:r?.wire||null,received:r?.received||null};
  }
  // 과거 채우기 대상: 최신 영업일부터 거꾸로 아직 없는 날(주말 제외). 최근 60일 먼저.
  async function missing(latest,{limit=1}={}){
@@ -115,5 +169,5 @@ export function createKrxStockHistory({db,now=Date.now}={}){
   return {status:'ok',days:list.reverse(),fields:['day','no','name','rate','value','leader','leaderName','leaderValue','members'],
    rows:(r?.results||[]).map(x=>[x.day,x.no,x.name,x.rate,x.value,x.leader,x.leader_name,x.leader_value,x.members])};
  }
- return Object.freeze({ingest,recompute,leaders,series,missing,days,hasDay,takeBackfill,saveThemes,themes});
+ return Object.freeze({ingest,recompute,leaders,series,missing,days,hasDay,takeBackfill,saveThemes,themes,saveBars,savePreview,readPreview});
 }
