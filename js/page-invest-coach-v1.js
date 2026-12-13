@@ -313,8 +313,8 @@ function create(){
   mount(container,context){
    ctx=context;phase='mounted';pageDormant=false;view=el('section',null,'icv1');view.dataset.investCoach='v1';
    const back=el('a','투자 전략으로 돌아가기');back.href='#/strategy';
-   const intro=section('MY AI 투자코치');
-   intro.append(note('개인 투자 기록을 돌아보는 보조 도구입니다. 투자 판단과 주문은 직접 결정하며 이 화면은 거래를 실행하지 않습니다.'));
+   // 메뉴 이름·성격 설명은 상단 메뉴와 겹치므로 두지 않는다.
+   const intro=el('section',null,'icv1-panel');intro.setAttribute('aria-label','투자코치 보기 조건');
    notice=el('p','코칭 화면 준비 중');notice.id='coach-filter-status';notice.tabIndex=-1;notice.setAttribute('role','status');notice.setAttribute('aria-live','polite');intro.append(notice);
    controls=el('fieldset',null,'icv1-filters');controls.disabled=true;controls.append(el('legend','보기 조건'));
    periodKind=selectField(controls,'기간 구분','kind');period=selectField(controls,'기간','period');

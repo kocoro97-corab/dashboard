@@ -111,7 +111,7 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as pw:
        rows=page.locator('.stv2-overview table tr').all()[1:];codes=[r.locator('td').first.inner_text() for r in rows];assert codes==['KCC글라스 (344820)','씨앤투스 (352700)','SK하이닉스 (000660)','카카오 (035720)','삼성전자 (005930)'];assert [r.locator('td').nth(3).inner_text() for r in rows]==['500','400','300','200','100'];page.screenshot(path=str(args.output/(str(width)+'-sectors-leaders.png')))
       check('LEADERS_TURNOVER_ORDER_DEDUP_AND_NAMES',leaders)
       def refresh():
-       page.get_by_role('button',name='현재 시장 섹터·테마 새로고침',exact=True).click();page.wait_for_function('()=>!THM_BUSY');page.wait_for_selector('.stv2-heading button:not([disabled])');assert sum(r['url']==LIST for r in requests)==2
+       page.get_by_role('button',name='현재 시장 섹터·테마 새로고침',exact=True).click();page.wait_for_function('()=>!THM_BUSY');page.wait_for_selector('.stv2-toolbar .stv2-refresh:not([disabled])');assert sum(r['url']==LIST for r in requests)==2
       check('EXPLICIT_REFRESH_FETCHES_ONCE',refresh)
       def modes():
        page.locator('.stv2-toolbar .stv2-tabs').first.get_by_role('button',name='미국',exact=True).click();page.wait_for_function('()=>document.querySelector(".stv2").textContent.includes("미국 11개 섹터 ETF 상대강도")');assert '개별 미국 테마' in page.locator('.stv2').text_content();assert page.locator('.stv2-overview').count()==0

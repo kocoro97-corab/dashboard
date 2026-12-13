@@ -34,7 +34,7 @@ async def features(browser,artifact,tmp,width):
   await h.page.clock.set_fixed_time('2026-11-17T03:00:00Z');await h.login('sectors');await h.page.wait_for_function('()=>!THM_BUSY&&THM.length>0')
   async def toolbar():
    assert await selected_market(h)=='KR';assert await h.page.locator('.stv2-toolbar .stv2-tabs').count()==2;assert await h.page.get_by_role('button',name='5일',exact=True).count()==0
-   heading=await h.page.locator('.stv2-heading h2').bounding_box();refresh=await h.page.get_by_role('button',name='현재 시장 섹터·테마 새로고침',exact=True).bounding_box();assert refresh['x']>heading['x'];assert abs(refresh['y']-heading['y'])<20
+   assert await h.page.locator('.stv2-heading h2').count()==0;refresh=h.page.locator('.stv2-toolbar').get_by_role('button',name='현재 시장 섹터·테마 새로고침',exact=True);assert await refresh.count()==1
    await h.page.get_by_role('button',name='스윙',exact=True).click();assert await h.page.get_by_role('button',name='5일',exact=True).get_attribute('aria-pressed')=='true';await h.page.get_by_role('button',name='20일',exact=True).click();await h.page.get_by_role('button',name='단타',exact=True).click();assert await h.page.get_by_role('button',name='60일',exact=True).count()==0;await h.page.get_by_role('button',name='스윙',exact=True).click();assert await h.page.get_by_role('button',name='5일',exact=True).get_attribute('aria-pressed')=='true';assert await h.page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
   await check(h,'COMPACT_TOOLBAR_AND_SWING_DEFAULT_5_DAYS',toolbar)
   async def common_dates():

@@ -301,8 +301,8 @@ function create(){
   mount(container,context){
    ctx=context;phase='mounted';view=element('section',null,'spv1');view.dataset.strategyPerformance='v1';
    const back=element('a','투자 전략으로 돌아가기');back.href='#/strategy';
-   const intro=section('과거 투자전략 성과');
-   intro.append(element('p','신규 투자와 보유 대응은 분리합니다. 이 화면의 과거 기록은 현재 매매 신호나 주문이 아닙니다.','spv1-muted'));
+   // 메뉴 이름·성격 설명은 상단 메뉴와 겹치므로 두지 않는다.
+   const intro=element('section',null,'spv1-panel');intro.setAttribute('aria-label','전략 성과 조건');
    status=element('p','검증 자료를 준비하고 있습니다.');status.setAttribute('role','status');status.setAttribute('aria-live','polite');
    filters=element('fieldset',null,'spv1-filters');filters.disabled=true;
    filters.append(element('legend','기간과 분석 범위'));
