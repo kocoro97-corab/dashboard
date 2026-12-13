@@ -36,5 +36,16 @@ test('서버 저장: 꺼져 있으면 요청하지 않고, 켜지면 버전이 �
  server={revision:'other',layout:{v:1,pages:{market:{pc:{lanes:[2,1],order:[],place:{},hidden:[]}}}}};calls.length=0;
  assert.equal(await dl.sync(true),true);assert.deepEqual(calls,['userLayoutState','userLayoutRead']);
  const after=JSON.parse(store.get('myinvest_device_layout_v1'));assert.deepEqual(Object.keys(after.pages),['market']);assert.equal(after.serverRev,'other');
+ // 이 기기에서 방금 한 편집(올리지 못한 것)은 서버의 다른 버전보다 우선한다: 받아 오지 않고 다시 저장.
+ const mine={lanes:[1,1],order:[],place:{},hidden:[]};
+ store.set('myinvest_device_layout_v1',JSON.stringify({pages:{home:{unfold:mine}},serverRev:'other',dirty:true}));dl._reset();
+ server={revision:'third',layout:{v:1,pages:{home:{unfold:{lanes:[3,1],order:[],place:{},hidden:[]}}}}};calls.length=0;
+ assert.equal(await dl.sync(true),true);assert.deepEqual(calls,['userLayoutState','userLayoutSave']);
+ assert.deepEqual(server.layout.pages,{home:{unfold:mine}});
+ // 기본값 복원: 서버 버전이 달라 거절돼도 현재 버전을 확인해 한 번 다시 저장(서버 저장본이 되돌리지 않음).
+ server={revision:'fourth',layout:server.layout};calls.length=0;
+ dl.resetScope('home',['unfold']);for(let i=0;i<10&&calls.length<3;i++)await new Promise(r=>setTimeout(r,0));
+ assert.deepEqual(calls,['userLayoutSave','userLayoutState','userLayoutSave']);assert.deepEqual(server.layout.pages,{});
+ assert.equal(JSON.parse(store.get('myinvest_device_layout_v1')).dirty,false);
  delete globalThis.extPost;delete globalThis.LS;delete globalThis.MYINVEST_TRANSPORT_CONFIG;
 });

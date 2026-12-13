@@ -39,7 +39,7 @@ const BASE_CSS='.dl-on{display:grid!important;grid-template-columns:minmax(0,1fr
  '.dl-box{position:absolute;border:2px dashed #72b5ff;border-radius:8px;pointer-events:none;z-index:7;cursor:grab;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}.dl-box.dl-off{border-color:#6b7a90}.dl-bar{position:absolute;left:4px;top:4px;display:flex;gap:4px;pointer-events:auto;align-items:center}'+
  '.dl-bar button{min-height:34px;min-width:34px;border:1px solid #72b5ff;background:#10233f;color:#e9eef7;border-radius:7px;font-size:12px;padding:2px 8px}.dl-bar .dl-grip{cursor:grab;touch-action:none;font-weight:700}.dl-box.dl-dragging{opacity:.5}'+
  '.dl-mark{position:absolute;height:4px;background:#ffd37a;border-radius:2px;z-index:8;pointer-events:none}.dl-split{position:absolute;width:16px;margin-left:-8px;cursor:col-resize;touch-action:none;z-index:8;display:flex;justify-content:center}.dl-split::after{content:"";width:4px;border-radius:2px;background:#72b5ff;opacity:.8}'+
- '.dl-dock{position:fixed;left:50%;transform:translateX(-50%);bottom:12px;z-index:10001;display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:center;max-width:96vw;background:#111a2b;border:1px solid #72b5ff;border-radius:10px;padding:8px 10px;color:#e9eef7;font-size:12px;box-shadow:0 6px 20px rgba(0,0,0,.6)}.dl-dock button{min-height:38px;padding:4px 10px}'+
+ '.dl-tip{color:#ffd37a;font-size:11px}.dl-dock{position:fixed;left:50%;transform:translateX(-50%);bottom:12px;z-index:10001;display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:center;max-width:96vw;background:#111a2b;border:1px solid #72b5ff;border-radius:10px;padding:8px 10px;color:#e9eef7;font-size:12px;box-shadow:0 6px 20px rgba(0,0,0,.6)}.dl-dock button{min-height:38px;padding:4px 10px}'+
  '.dl-scope{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;font-size:12px}.dl-scope select{min-height:34px}.dl-scope small{color:#9fb1c9;flex-basis:100%}.dl-scope-boxes{display:flex;flex-wrap:wrap;gap:4px 10px}.dl-scope-boxes[hidden]{display:none}.dl-scope-boxes input{width:18px;height:18px}.dl-dock .dl-scope small{display:none}'+
  '.dl-edit-btn{min-height:34px;font-size:12px}.dl-overlay{position:fixed;inset:0;z-index:10000;background:rgba(0,0,0,.7);overflow:auto;padding:12px}'+
  '.dl-dialog{max-width:560px;margin:4vh auto;background:#111a2b;border:1px solid #35445c;border-radius:10px;padding:12px;color:#e9eef7}.dl-dialog h3{margin:0 0 6px;font-size:15px}.dl-dialog p{margin:4px 0;font-size:12px;color:#9fb1c9}'+
@@ -105,9 +105,14 @@ function tokenNow(){try{return typeof LS==='function'?LS('invest_session_token')
 function serverReady(){return root.MYINVEST_TRANSPORT_CONFIG?.userLayout===true&&!!tokenNow()&&typeof postFn()==='function'}
 let syncedFor=null,syncing=null,lastServer=null;
 const userPages=()=>{const p=state.pages;return p&&typeof p==='object'&&!Array.isArray(p)?p:{}};
-async function push(){
- state=load();const res=await postFn()('userLayoutSave',{layout:{v:1,pages:userPages()},expectedRevision:state.serverRev||'none',confirmReplace:true});
- if(res?.success!==true)throw Error('LAYOUT_WRITE_FAILED');
+// 같은 사용자의 여러 기기: 방금 한 편집(완료·기본값)이 가장 최신이므로, 서버 버전이 달라 거절되면
+// 서버의 현재 버전을 확인해 한 번만 다시 저장한다(서버 저장본이 편집을 덮어 되돌리지 않게).
+async function push(retry=true){
+ state=load();let res=null,err=null;try{res=await postFn()('userLayoutSave',{layout:{v:1,pages:userPages()},expectedRevision:state.serverRev||'none',confirmReplace:true})}catch(e){err=e}
+ if(res?.success!==true){
+  if(retry){const st=await postFn()('userLayoutState',{});if(st?.success===true&&(st.revision||'')!==(state.serverRev||'')){state=load();state.serverRev=st.revision||'';save(state);return push(false)}}
+  throw err||Error('LAYOUT_WRITE_FAILED');
+ }
  state=load();state.serverRev=res.revision;state.dirty=false;save(state);lastServer={ok:true,at:res.updatedAt||null};return res;
 }
 function sync(force){
@@ -115,7 +120,7 @@ function sync(force){
  syncing=(async()=>{try{
   const st=await postFn()('userLayoutState',{});if(st?.success!==true)return null;
   state=load();const local=state.serverRev||'';
-  if(st.revision===local){if(state.dirty)await push()}
+  if(st.revision===local||state.dirty&&st.revision){if(state.dirty){if(st.revision!==local){state.serverRev=st.revision;save(state)}await push(false)}}
   else if(!st.revision){if(Object.keys(userPages()).length)await push()}
   else{
    const r=await postFn()('userLayoutRead',{});
@@ -128,8 +133,8 @@ function sync(force){
 function pushAfterEdit(){
  if(!serverReady())return;
  push().catch(e=>{lastServer={ok:false,code:String(e?.message||'')};
-  // 다른 기기에서 먼저 바꿨으면 덮어쓰지 않고 서버 배치를 받아 온다.
-  if(/다른 기기|CONFLICT/.test(String(e?.message||''))){syncedFor=null;state=load();state.dirty=false;state.serverRev=state.serverRev||'';save(state);void sync(true)}});
+  // 저장 실패 시 편집은 이 브라우저에 남겨 두고(dirty), 다음 로그인 동기화 때 다시 올린다.
+ });
 }
 if(root.addEventListener)root.addEventListener('myinvest:development-session',()=>{if(tokenNow()!==syncedFor)void sync()});
 function serverText(){
@@ -185,7 +190,7 @@ function scopePicker(doc,profile){
 function editButton(page,doc,label){
  const b=doc.createElement('button');b.type='button';b.className='dl-edit-btn';
  const paint=()=>{if(!b.isConnected&&b.dataset.painted){listeners.delete(paint);return}b.dataset.painted='1';b.textContent=(label||'배치')+' · '+SHORT[current()];b.title='화면 배치 편집 · 지금 화면: '+LABEL[current()]};
- paint();listeners.add(paint);b.addEventListener('click',()=>openEditor(page));return b;
+ paint();listeners.add(paint);b.addEventListener('click',()=>startEdit(page));return b;
 }
 
 // 화면에서 직접 편집: 블록을 끌어 옮기고(손잡이 ≡), 열 경계선을 끌어 너비를 바꾸고, 눈 버튼으로 숨기고, ↔ 로 전체 폭/열을 바꾼다.
@@ -281,7 +286,7 @@ function startEdit(page){
   else if(saveIt)setUserScope(page,profile,{lanes:draft.lanes,order:draft.order,place:draft.place,hidden:[...draft.hidden]},dockScope.targets());else apply(page);
  }
  const dock=doc.createElement('div');dock.className='dl-dock';dock.setAttribute('role','toolbar');dock.setAttribute('aria-label','배치 편집');ed.dock=dock;
- const info=doc.createElement('span');info.textContent=(entry.title||page)+' · '+LABEL[profile]+' 배치 편집';
+ const info=doc.createElement('span');info.textContent=(entry.title||page)+' · '+LABEL[profile]+' 배치 편집';const tip=doc.createElement('small');tip.className='dl-tip';tip.textContent='블록을 길게 눌러(마우스는 바로) 끌어 옮기기 · 파란 세로선을 끌어 너비 조절 · 완료를 눌러야 저장';info.append(doc.createElement('br'),tip);
  const btn=(t,f)=>{const b=doc.createElement('button');b.type='button';b.textContent=t;b.addEventListener('click',f);return b};
  // 열 수를 바꾸면 블록을 열 높이가 고르게 다시 나눈다(빈 열·한쪽 쏠림 방지).
  const rebalance=()=>{render();for(let k=0;k<3;k++){balance();render()}};
@@ -294,7 +299,8 @@ function startEdit(page){
   return {lanes,order,place,hidden:new Set(c.hidden)}}
  const same=(a,b)=>JSON.stringify([a.lanes,a.order,a.order.map(k=>String(a.place[k])),[...a.hidden].sort()])===JSON.stringify([b.lanes,b.order,b.order.map(k=>String(b.place[k])),[...b.hidden].sort()]);
  const dockScope=scopePicker(doc,profile);
- dock.append(info,minus,plus,fit,dockScope.el,btn('기본값',()=>{const d=fromDefaults();draft.lanes=d.lanes;draft.order=d.order;draft.place=d.place;draft.hidden=d.hidden;ed.reset=true;render()}),
+ const listBtn=btn('목록 편집',()=>{finish(false);openEditor(page)});listBtn.title='블록 목록에서 위치·숨김·열 너비를 고르는 편집 창';
+ dock.append(info,minus,plus,fit,dockScope.el,listBtn,btn('기본값',()=>{const d=fromDefaults();draft.lanes=d.lanes;draft.order=d.order;draft.place=d.place;draft.hidden=d.hidden;ed.reset=true;render()}),
   btn('취소',()=>finish(false)),btn('완료',()=>finish(true)));
  doc.body.append(dock);
  // 아래 고정 편집 띠가 마지막 블록을 가리지 않게 편집 중에는 아래 여백을 띠 높이만큼 준다.
