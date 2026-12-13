@@ -197,7 +197,10 @@ function editButton(page,doc,label){
 // 터치·마우스 모두 pointer 이벤트로 처리한다. 완료를 눌러야 저장되고, 취소하면 원래 배치로 돌아간다.
 function to12(lanes){const sum=lanes.reduce((a,b)=>a+b,0)||1;const out=lanes.map(x=>Math.max(1,Math.round(x/sum*12)));let d=12-out.reduce((a,b)=>a+b,0);for(let i=0;d!==0&&i<48;i++){const k=i%out.length;if(d>0){out[k]++;d--}else if(out[k]>1){out[k]--;d++}}return out}
 function startEdit(page){
- const entry=pages.get(page);if(!entry||entry.editing)return;const doc=entry.container.ownerDocument;
+ const entry=pages.get(page);if(!entry)return;
+ // 편집 띠가 사라진(화면이 다시 그려진) 편집 상태는 끝난 것으로 보고 새로 시작한다.
+ if(entry.editing){if(entry.editing.dock?.isConnected)return;entry.editing.layer?.remove();entry.editing.ro?.disconnect?.();entry.editing.unpad?.();entry.editing=null;entry.preview=null}
+ const doc=entry.container.ownerDocument;
  const profile=current(),base=config(page,profile)||{lanes:[1],order:entry.blocks.map(b=>b.id),place:Object.fromEntries(entry.blocks.map(b=>[b.id,0])),hidden:new Set(),vars:{}};
  const draft={lanes:to12(base.lanes),order:[...base.order],place:{...base.place},hidden:new Set(base.hidden),vars:{...(base.vars||{})},gap:base.gap};
  const ed={profile,draft,layer:null,dock:null,ro:null};entry.editing=ed;

@@ -253,7 +253,8 @@ DashboardPages.register('home',()=>{
  const HOME_LAYOUT_CSS='.homev4.dl-on[data-dl-profile="pc"] .homev4-main{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}.homev4.dl-on[data-dl-profile="pc"] .homev4-support{grid-template-columns:repeat(auto-fit,minmax(190px,1fr))}'+
   '.homev4.dl-on[data-dl-profile="tabL"] .homev4-main{grid-template-columns:repeat(auto-fill,minmax(max(118px,calc((100% - 36px) / 7)),1fr))}';
  const HOME_LAYOUTS={
-  unfold:{lanes:[1,1],order:['session','leadSum','main','support','summary','assets','krx','actions','themes','agenda','news'],place:{session:'top',leadSum:'top',main:'top',support:'top',summary:0,assets:0,krx:0,actions:0,themes:1,agenda:1,news:'bottom'}},
+  // 펼침 기본 배치 = 기기별 배치 도입 전 원래 홈(한 열 전체 폭, 사용자 12/13 지정).
+  unfold:{lanes:[1],order:['session','leadSum','main','support','summary','themes','agenda','assets','news','krx','actions'],place:{}},
   fold:{lanes:[1],order:['main','leadSum','session','summary','themes','support','agenda','news','assets','krx','actions'],place:{}},
   pc:{lanes:[5,2],order:['session','leadSum','main','support','themes','news','summary','agenda','assets','krx','actions'],place:{session:'top',leadSum:0,main:0,support:0,themes:0,news:0,summary:1,agenda:1,assets:1,krx:1,actions:1}},
   tabL:{lanes:[3,1],order:['session','leadSum','main','support','themes','news','summary','agenda','assets','krx','actions'],place:{session:'top',leadSum:0,main:0,support:0,themes:0,news:0,summary:1,agenda:1,assets:1,krx:1,actions:1}},
