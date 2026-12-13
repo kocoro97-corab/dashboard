@@ -8,7 +8,7 @@ function enhance(viewport,contentChanged){
  const width=viewport.clientWidth, widthChanged=width!==lastViewportWidth;
  const breakpointChanged=lastViewportWidth===null||(width<600)!==(lastViewportWidth<600);
  lastViewportWidth=width;
- const top=Math.ceil(viewport.getBoundingClientRect().top+(root.scrollY||document.documentElement.scrollTop||0)),footer=Math.ceil(document.getElementById('devBanner')?.getBoundingClientRect().height||0);
+ const top=Math.ceil(viewport.getBoundingClientRect().top+(root.scrollY||document.documentElement?.scrollTop||0)),footer=Math.ceil(document.getElementById('devBanner')?.getBoundingClientRect().height||0);
  if(top!==lastTop){viewport.style.setProperty('--dense-viewport-top',top+'px');lastTop=top}
  if(footer!==lastFooter){viewport.style.setProperty('--dense-footer-height',footer+'px');lastFooter=footer}
  const nav=document.getElementById('dashboardNav'),selected=nav?.querySelector('[aria-current="page"]');
