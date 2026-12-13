@@ -373,11 +373,13 @@ async function series(ctx,symbol,{refresh=false,onReuse}={}){
  SERIES_PENDING.set(symbol,entry);
  // Providing a signal bypasses getTxt's direct-mode default timeout.
  const timeout=root.DashboardTransport?.isRelay?.()===false?root.setTimeout(()=>controller.abort(),9000):null;
- entry.job=readSeries(ctx,symbol,controller.signal,refresh).then(({value,meta,sourceAt,accept,reused})=>{
+ entry.job=readSeriesElastic(ctx,symbol,controller.signal,refresh).then(({value,meta,sourceAt,accept,reused})=>{
   const previous=SERIES_CACHE.get(symbol);
   if(controller.signal.aborted||!current()||epoch!==seriesEpoch||
      SERIES_PENDING.get(symbol)?.request!==request||previous?.request>request)throw readCancelled();
-  const selected=reuseOrCorrect(previous?.token===token?previous?.value:null,value);
+  // 조회처가 바뀐 경우(예: Yahoo → 네이버)는 값 비교 없이 새 결과를 쓴다(조회처마다 수정주가·소수점 처리가 다를 수 있음).
+  const prior=previous?.token===token&&(SERIES_PROVIDER.get(previous.value)??'Y')===(SERIES_PROVIDER.get(value)??'Y')?previous.value:null;
+  const selected=reuseOrCorrect(prior,value);
   if(!selected)throw Error('CHART_OBSERVATION_REGRESSION');
   if(previous&&root.MYInvestPublicSectorEvidenceV1&&!sameAnalysisInput(previous.value,selected))root.MYInvestPublicSectorEvidenceV1?.advance(symbol);
   EVIDENCE_VERSIONS.set(selected,root.MYInvestPublicSectorEvidenceV1?.version(symbol)??0);
@@ -393,6 +395,69 @@ async function series(ctx,symbol,{refresh=false,onReuse}={}){
   if(SERIES_PENDING.get(symbol)===entry)SERIES_PENDING.delete(symbol);
  });
  return joinSeries(symbol,entry,signal);
+}
+// 국내 일봉(기간 분석)은 조회처 관리자의 krDaily 순서대로 탄력 운영한다: 서버 저장 KRX 일봉 → Yahoo → 네이버 일봉
+// (점수·연속 실패 쉼은 관리자가 판단). KRX는 서버 저장이 확인된 뒤(최근 KRX 일별 성공 기록)만, 지수는 KRX 저장 대상이 아니라 제외.
+// 한 조회처가 실패·형식 오류·시간 초과면 다음 조회처로 넘어가고, 결과는 관리자에 기록한다.
+const KR_DAILY_TIMEOUT_MS=6000,SERIES_PROVIDER=new WeakMap();
+function krDailyCode(symbol){
+ if(symbol==='^KS11')return {kind:'index',code:'KOSPI',index:true};
+ if(symbol==='^KQ11')return {kind:'index',code:'KOSDAQ',index:true};
+ const m=/^(\d{6})\.(KS|KQ)$/.exec(symbol);return m?{kind:'stock',code:m[1],index:false}:null;
+}
+function krDailyValue(symbol,rows,info){
+ // rows: [{day:'YYYY-MM-DD',c,v}] 오름차순. 오늘 장중 봉(16시 이전)은 확정 종가가 아니므로 뺀다.
+ const kst=new Date(Date.now()+9*3600000),today=kst.toISOString().slice(0,10),afterClose=kst.getUTCHours()*60+kst.getUTCMinutes()>=16*60;
+ const seen=new Set(),bars=rows.filter(r=>/^\d{4}-\d{2}-\d{2}$/.test(r.day)&&Number.isFinite(r.c)&&r.c>0&&(r.day<today||r.day===today&&afterClose)&&!seen.has(r.day)&&seen.add(r.day)).sort((a,b)=>a.day<b.day?-1:1);
+ if(bars.length<2)throw Error('INSUFFICIENT_BARS');
+ const times=bars.map(r=>Math.floor(Date.parse(r.day+'T15:30:00+09:00')/1000)),days=bars.map(r=>r.day);
+ return immutableSeries({symbol,currentPrice:null,currentObservedAt:null,basisObservation:'unspecified',instrumentType:info.index?'INDEX':'EQUITY',
+  bars:bars.map(r=>r.c),times,last:times.at(-1)*1000,volume:bars.map(r=>Number.isFinite(r.v)?r.v:null),currency:'KRW',exchange:info.index?(info.code==='KOSDAQ'?'KOSDAQ':'KOSPI'):(/\.KQ$/.test(symbol)?'KOSDAQ':'KOSPI'),
+  sessionDates:days,sessionProof:{status:'ready',zone:'Asia/Seoul',closedDates:days,excludedOpenBars:rows.length-bars.length,sourceCloseDay:days.at(-1),sourceCloseClock:'15:30'}});
+}
+const krNum=v=>{const n=parseFloat(String(v==null?'':v).replace(/[,+\s]/g,''));return Number.isFinite(n)?n:null};
+async function readKrDailyFrom(provider,ctx,symbol,info,signal,force){
+ if(provider==='Y')return readSeries(ctx,symbol,signal,force);
+ if(provider==='N'){
+  const url=p=>'https://m.stock.naver.com/api/'+info.kind+'/'+info.code+'/price?pageSize=60&page='+p;
+  const read=u=>ctx.seriesRead?ctx.seriesRead(u,{signal,dailyForce:force}):ctx.data.publicRead(u,{signal,dailyForce:force});
+  const pages=await Promise.all([read(url(1)),read(url(2))]);if(signal.aborted)throw readCancelled();
+  const rows=[];for(const raw of pages){const list=raw?JSON.parse(raw):null;if(!Array.isArray(list))throw Error('NAVER_DAILY_FORMAT');
+   for(const d of list)rows.push({day:String(d?.localTradedAt||'').slice(0,10),c:krNum(d?.closePrice),v:krNum(d?.accumulatedTradingVolume)})}
+  return {value:krDailyValue(symbol,rows,info),meta:null,sourceAt:Date.now(),reused:false,accept:null};
+ }
+ if(provider==='KRX'){
+  const fn=typeof extPost==='function'?extPost:root.extPost;if(typeof fn!=='function')throw Error('NO_TRANSPORT');
+  const d=await fn('krxStockSeries',{codes:[info.code],days:130});if(signal.aborted)throw readCancelled();
+  const list=d?.success===true?d.series?.[info.code]:null;if(!Array.isArray(list)||!list.length)throw Error('KRX_SERIES_EMPTY');
+  const rows=list.filter(Array.isArray).map(b=>({day:String(b[0]),c:Number(b[4]),v:null}));
+  return {value:krDailyValue(symbol,rows,info),meta:null,sourceAt:Date.now(),reused:false,accept:null};
+ }
+ throw Error('UNKNOWN_PROVIDER');
+}
+async function readSeriesElastic(ctx,symbol,signal,force=false){
+ const info=krDailyCode(symbol),manager=root.MYInvestSourceManagerV1?.shared;
+ if(!info||!manager)return readSeries(ctx,symbol,signal,force);
+ // 서버 KRX 일봉은 최근 KRX 일별 조회 성공(하루 이내)이 있어야 시도한다(승인 전·저장 전에는 헛호출하지 않음).
+ const krxStored=!info.index&&(()=>{try{const k=manager.snapshot().find(x=>x.kind==='krDaily')?.providers.find(x=>x.provider==='KRX');return Number.isFinite(k?.lastOk)&&Date.now()-k.lastOk<86400000}catch{return false}})();
+ const order=manager.order('krDaily').filter(p=>p!=='KRX'||krxStored);
+ let lastError=null;
+ for(const provider of order){
+  if(signal.aborted)throw readCancelled();
+  const child=new AbortController(),stop=()=>child.abort();signal.addEventListener('abort',stop,{once:true});
+  const timer=setTimeout(()=>child.abort(),KR_DAILY_TIMEOUT_MS),t0=Date.now();
+  try{
+   const out=await Promise.race([readKrDailyFrom(provider,ctx,symbol,info,child.signal,force),new Promise((_,reject)=>child.signal.addEventListener('abort',()=>reject(Error('KR_DAILY_TIMEOUT')),{once:true}))]);
+   try{manager.record('krDaily',provider,{ok:true,ms:Date.now()-t0})}catch{}
+   if(out.value)SERIES_PROVIDER.set(out.value,provider);
+   return out;
+  }catch(error){
+   if(signal.aborted)throw error;
+   const msg=String(error?.message||'');lastError=error;
+   try{manager.record('krDaily',provider,{ok:false,ms:Date.now()-t0,reason:/TIMEOUT/.test(msg)?'timeout':/FORMAT|INVALID|MISMATCH|INSUFFICIENT/.test(msg)?'format':/EMPTY/.test(msg)?'empty':'network'})}catch{}
+  }finally{clearTimeout(timer);signal.removeEventListener('abort',stop)}
+ }
+ throw lastError||Error('PUBLIC_DATA_UNAVAILABLE');
 }
 async function readSeries(ctx,symbol,signal,force=false){
  // Reuse the existing permitted history route; 1y covers 60 trading-day windows.

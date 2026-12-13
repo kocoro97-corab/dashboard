@@ -13,7 +13,7 @@ const KINDS=Object.freeze({
  worldIndex:{label:'해외 지수',providers:['N','Y']},
  macro:{label:'환율·금리·원자재',providers:['N','Y']},
  krClose:{label:'국내 지수 마감',providers:['KRX','N','Y']},
- krDaily:{label:'국내 종목 일별',providers:['KRX','Y']}
+ krDaily:{label:'국내 종목 일별',providers:['KRX','Y','N']}
 });
 const NAMES=Object.freeze({N:'네이버',Y:'Yahoo',D:'다음',NH:'NH',KRX:'KRX'});
 const REASONS=Object.freeze({timeout:'시간 초과',format:'형식 오류',invalid:'값 검증 실패',empty:'값 없음',network:'통신 실패',busy:'중계 대기'});
