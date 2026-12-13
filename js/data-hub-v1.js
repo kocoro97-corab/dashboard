@@ -9,7 +9,12 @@ const DATASETS=Object.freeze({
  'themes.day':Object.freeze({menus:Object.freeze(['home','sectors','stocks','strategy']),ttl:600000}),
  'news.feed':Object.freeze({menus:Object.freeze(['news','home','strategy']),ttl:180000}),
  'calendar.near':Object.freeze({menus:Object.freeze(['home','news','strategy']),ttl:900000}),
- 'flow.kr':Object.freeze({menus:Object.freeze(['home','market']),ttl:60000})
+ 'flow.kr':Object.freeze({menus:Object.freeze(['home','market']),ttl:60000}),
+ // 개발 중계 KRX 저장본(전 영업일 확정치·일봉 통계): 하루 단위 자료라 30분 재사용.
+ 'krx.top':Object.freeze({menus:Object.freeze(['leaders']),ttl:1800000}),
+ 'krx.leaders':Object.freeze({menus:Object.freeze(['leaders','home','stocks']),ttl:1800000}),
+ // 지수·금리 1년 일봉 추세(Yahoo 공개 일봉, 종목당 10분 보관).
+ 'trend.market':Object.freeze({menus:Object.freeze(['market','home']),ttl:600000})
 });
 const USAGE_KEY='myinvest_v2_dev:menu_usage_v1',MAX_COUNT=100000;
 function create({local,now=Date.now,pages=[]}={}){

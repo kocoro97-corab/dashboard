@@ -7,7 +7,7 @@ const store=()=>{const m=new Map();return {m,getItem:k=>m.has(k)?m.get(k):null,s
 const pages=['home','market','sectors','stocks','strategy','news','accounts'];
 test('usage order puts datasets of the most visited menus first',()=>{
  const local=store(),hub=Hub.create({local,pages});
- assert.deepEqual(hub.order('home'),['themes.day','news.feed','calendar.near','flow.kr']);
+ assert.deepEqual(hub.order('home'),['themes.day','news.feed','calendar.near','flow.kr','krx.leaders','trend.market','krx.top']);
  for(let i=0;i<5;i++)hub.recordVisit('news');
  assert.deepEqual(hub.order('home').slice(0,2),['news.feed','calendar.near']);
  hub.recordVisit('unknown-page');assert.equal(hub.usage()['unknown-page'],undefined);
@@ -21,9 +21,9 @@ test('idle rotation appends shared datasets on every page, after market targets'
  const hub=Hub.create({local:store(),pages});globalThis.MYInvestDataHub=hub;
  try{
   const home=Idle.rotationTargets({page:'home',market:'KR'},false).map(x=>x.kind+':'+(x.id??x.market));
-  assert.deepEqual(home.slice(-4),['dataset:themes.day','dataset:news.feed','dataset:calendar.near','dataset:flow.kr']);
+  assert.deepEqual(home.slice(-7),['dataset:themes.day','dataset:news.feed','dataset:calendar.near','dataset:flow.kr','dataset:krx.leaders','dataset:trend.market','dataset:krx.top']);
   assert.ok(home.indexOf('market-inputs:KR')<home.indexOf('dataset:themes.day'));
-  assert.deepEqual(Idle.rotationTargets({page:'news',market:'KR'},false).map(x=>x.id),['news.feed','calendar.near','themes.day','flow.kr'],'current menu breaks ties');
+  assert.deepEqual(Idle.rotationTargets({page:'news',market:'KR'},false).map(x=>x.id),['news.feed','calendar.near','themes.day','flow.kr','krx.top','krx.leaders','trend.market'],'current menu breaks ties');
   assert.deepEqual(Idle.rotationTargets({page:'home',market:'KR'},true).filter(x=>x.kind==='dataset'),[],'partial foreground keeps the existing minimum');
  }finally{delete globalThis.MYInvestDataHub}
 });
@@ -35,9 +35,10 @@ test('idle queue warms datasets in usage order and reuses within the TTL',async(
   const idle=Idle.create({state:()=>s,readState:()=>({active:0,queued:0,limit:2,backpressureMs:0}),load:async item=>{loads.push(item.id);return true},
    later:(fn,ms)=>{timers.push({fn,at:clock+ms});return timers.length},clearLater:()=>{},now:()=>clock});
   idle.schedule('news');
-  for(let i=0;i<10;i++){const next=timers.shift();if(!next)break;clock=Math.max(clock,next.at);await next.fn();await new Promise(r=>setImmediate(r))}
-  assert.deepEqual(loads,['news.feed','calendar.near','themes.day','flow.kr']);
-  const stats=idle.publicStats();assert.equal(stats.completed,4);
+  for(let i=0;i<20;i++){const next=timers.shift();if(!next)break;clock=Math.max(clock,next.at);await next.fn();await new Promise(r=>setImmediate(r))}
+  // 첫 한 바퀴(7개)는 사용 순서대로 받는다.
+  assert.deepEqual(loads.slice(0,7),['news.feed','calendar.near','themes.day','flow.kr','krx.top','krx.leaders','trend.market']);
+  const stats=idle.publicStats();assert.equal(stats.completed,loads.length);
  }finally{delete globalThis.MYInvestDataHub}
 });
 test('need shares one in-flight read per dataset and counts failures',async()=>{

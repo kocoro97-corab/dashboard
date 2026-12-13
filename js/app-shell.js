@@ -48,6 +48,24 @@
     const events=root.MYInvestEventContext;if(signal?.aborted||!events)return 'skipped';
     count('requests');await events.refreshAll(false);return true;
   });
+  // TOP20 KRX 전 종목 목록: 마지막 보기 설정(순위 기준)에 맞는 정렬로 받아 두면 메뉴가 같은 캐시를 바로 쓴다.
+  const relayReady=()=>ctx.development()&&started&&ctx.authenticated();
+  hub?.define('krx.top',async({signal,count})=>{
+    const svc=root.MYInvestKrxStockDailyV1?.shared;if(signal?.aborted||!svc||!relayReady())return 'skipped';
+    let metric='turnover';try{metric=JSON.parse(root.localStorage?.getItem('myinvest_leaders_top20_v1')||'{}')?.metric||metric}catch{/* default order */}
+    count('requests');const v=await svc.load({top:300,sort:metric==='rate'?'rate':'value'});return v?.ok===true;
+  });
+  hub?.define('krx.leaders',async({signal,count})=>{
+    const svc=root.MYInvestStockStoreV1?.shared;if(signal?.aborted||!svc||!relayReady())return 'skipped';
+    count('requests');const v=await svc.leaders();return v?.ok===true;
+  });
+  hub?.define('trend.market',async({signal,count})=>{
+    const api=root.MYInvestMarketTrendV1;if(signal?.aborted||!api||!ctx.publicConnected())return 'skipped';
+    const hour=Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Seoul',hour:'2-digit',hourCycle:'h23'}).format(Date.now()));
+    const set=api.SETS[hour>=7&&hour<21?'KR':'US']||[];count('requests');
+    const out=[];for(const [id] of set){if(signal?.aborted)return 'skipped';out.push(await api.load(id))}
+    return out.some(e=>e?.bars)?true:false;
+  });
   hub?.define('flow.kr',async({signal,count})=>{
     // Investor flow is only read while the KR market is open, through the market page's shared state.
     if(signal?.aborted||!ctx.publicConnected()||typeof openKR!=='function'||!openKR()||typeof readMarketFlow!=='function')return 'skipped';
