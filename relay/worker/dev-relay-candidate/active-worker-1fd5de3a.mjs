@@ -857,6 +857,8 @@ function allowedMarketUrl(value) {
     if (host === "news.google.com" && p === "/rss/search") return equalKeys(q, ["q", "hl", "gl", "ceid"]) && policy.newsQueries.includes(q.q) && q.hl === "ko" && q.gl === "KR" && q.ceid === "KR:ko";
     // 국내 종목 현재가(조회처 후보, 쿼리 없음): /api/quotes/A005930
     if (host === "finance.daum.net" && !entries.length && /^\/api\/quotes\/A[0-9][0-9A-Z]{5}$/.test(p)) return true;
+    // 국내 종목 일봉(조회처 후보): /api/charts/A005930/days?limit=130&adjusted=true
+    if (host === "finance.daum.net" && /^\/api\/charts\/A[0-9][0-9A-Z]{5}\/days$/.test(p)) return equalKeys(q, ["limit", "adjusted"]) && /^(?:[5-9]|[1-9][0-9]|1[0-9][0-9]|2[0-5][0-9]|260)$/.test(q.limit) && q.adjusted === "true";
     return host === "finance.daum.net" && p === "/api/home/sec" && equalKeys(q, ["path"]) && /^\/api\/futures\/KR[A-Z0-9]{10}$/.test(q.path);
   } catch {
     return false;

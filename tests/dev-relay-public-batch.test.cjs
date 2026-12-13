@@ -141,6 +141,15 @@ test('A01 short NH name passes the relay re-check only when YYMM matches the exp
   reply={success:true,data:{k4:{p:1100,prev:1101,basis:0,code:'A06'+(y%10)+'3000',name:'선물 '+yymm+'월(kp)',t:'09:10:00',expiry,contractVerified:true,observedAt:Date.now()-1000}},errors:{}};
   const r=await h.send({action:'nhQuotes',items:[{k:'k4',t:'fut',c:'A06'}]});assert.equal(r.data.k4,undefined);assert.equal(r.errors.k4,'NH_CONTRACT_NAME');
 });
+test('다음 국내 종목 일봉 주소는 limit 5~260·adjusted=true만 허용',async()=>{
+  const h=await harness({upstream:url=>({status:200,body:JSON.stringify({data:[{date:'2026-12-11 00:00:00',tradePrice:70000}]})})});
+  for(const url of ['https://finance.daum.net/api/charts/A005930/days?limit=130&adjusted=true','https://finance.daum.net/api/charts/A0080G0/days?limit=5&adjusted=true'.replace('A0080G0','A0080G0'.slice(0,7)),'https://finance.daum.net/api/charts/A000660/days?limit=260&adjusted=true']){
+    const ok=await h.send({action:'publicFetch',url});assert.equal(ok.status,200,url+' '+JSON.stringify(ok));
+  }
+  for(const url of ['https://finance.daum.net/api/charts/A005930/days?limit=261&adjusted=true','https://finance.daum.net/api/charts/A005930/days?limit=4&adjusted=true','https://finance.daum.net/api/charts/A005930/days?limit=130','https://finance.daum.net/api/charts/A005930/days?limit=130&adjusted=false','https://finance.daum.net/api/charts/A005930/days?limit=130&adjusted=true&x=1','https://finance.daum.net/api/charts/A005930/minutes?limit=130&adjusted=true','https://finance.daum.net/api/charts/005930/days?limit=130&adjusted=true']){
+    const r=await h.send({action:'publicFetch',url});assert.equal(r.status,403,url);assert.equal(r.code,'RELAY_PUBLIC_URL_DENIED');
+  }
+});
 test('다음 국내 종목 현재가 주소만 허용(쿼리·다른 경로 거부)',async()=>{
   const h=await harness({upstream:url=>({status:200,body:JSON.stringify({symbolCode:'A005930',tradePrice:70000,prevClosingPrice:69000})})});
   const ok=await h.send({action:'publicFetch',url:'https://finance.daum.net/api/quotes/A005930'});
