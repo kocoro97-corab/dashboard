@@ -47,6 +47,16 @@ test('NH execution inquiry is an account read with exact date keys only',async()
   }
   const off=await harness({reads:'false',store:'false'});const r=await off.send({action:'nhTradeExecutions',from:'2026-12-01',to:'2026-12-11'});assert.equal(r.status,403);
 });
+test('NH daily bars are an account read with codes and days only',async()=>{
+  const h=await harness({reads:'true',store:'false'});
+  const ok=await h.send({action:'nhStockDaily',codes:['005930','000660'],days:130});assert.equal(ok.status,200);assert.equal(ok.echo,'nhStockDaily');
+  assert.deepEqual(Object.keys(h.calls.at(-1)).sort(),['action','codes','days','stagingBinding','token']);
+  const plain=await h.send({action:'nhStockDaily',codes:['005930']});assert.equal(plain.status,200);
+  for(const body of [{action:'nhStockDaily',codes:[]},{action:'nhStockDaily',codes:['5930']},{action:'nhStockDaily',codes:['005930','000660','035720','035420','051910','068270']},{action:'nhStockDaily',codes:['005930'],days:1000},{action:'nhStockDaily',codes:['005930'],days:'130'},{action:'nhStockDaily',codes:['005930'],act_no:'1'}]){
+    const before=h.calls.length;const r=await h.send(body);assert.ok(r.status>=400,JSON.stringify(body));assert.equal(h.calls.length,before);
+  }
+  const off=await harness({reads:'false',store:'false'});const r=await off.send({action:'nhStockDaily',codes:['005930']});assert.equal(r.status,403);
+});
 test('krxStockDaily: 세션 확인 후 D1·KRX 읽기, 허용 키만, 표시 허용이 꺼지면 차단',async()=>{
   const {fakeD1,fakeKrx}=await import('./krx-stock-daily-read.test.mjs');
   const mod=await import(MOD);
