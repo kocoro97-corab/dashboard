@@ -400,6 +400,9 @@ async function series(ctx,symbol,{refresh=false,onReuse}={}){
 // (점수·연속 실패 쉼은 관리자가 판단). KRX는 서버 저장이 확인된 뒤(최근 KRX 일별 성공 기록)만, 지수는 KRX 저장 대상이 아니라 제외.
 // 한 조회처가 실패·형식 오류·시간 초과면 다음 조회처로 넘어가고, 결과는 관리자에 기록한다.
 const KR_DAILY_TIMEOUT_MS=6000,SERIES_PROVIDER=new WeakMap();
+// NH 일봉(기간별시세)은 소유자 계좌 읽기 세션에서만 쓴다. 중계·GAS가 막으면 이 화면 세션 동안 끈다.
+let nhDailyOff=false;
+const nhDailyReady=()=>{if(nhDailyOff)return false;try{const c=root.MYINVEST_TRANSPORT_CONFIG;return c?.devSession===true&&c?.persistentRelay===true&&c?.accountReads===true&&typeof LS==='function'&&LS('invest_is_admin')==='true'&&LS('invest_password_change')!==true&&(typeof extPost==='function'||typeof root.extPost==='function')}catch{return false}};
 function krDailyCode(symbol){
  if(symbol==='^KS11')return {kind:'index',code:'KOSPI',index:true};
  if(symbol==='^KQ11')return {kind:'index',code:'KOSDAQ',index:true};
@@ -433,6 +436,15 @@ async function readKrDailyFrom(provider,ctx,symbol,info,signal,force){
   const rows=list.filter(Array.isArray).map(b=>({day:String(b[0]),c:Number(b[4]),v:null}));
   return {value:krDailyValue(symbol,rows,info),meta:null,sourceAt:Date.now(),reused:false,accept:null};
  }
+ if(provider==='NH'){
+  const fn=typeof extPost==='function'?extPost:root.extPost;if(typeof fn!=='function')throw Error('NO_TRANSPORT');
+  let d;try{d=await fn('nhStockDaily',{codes:[info.code],days:130})}catch(e){const code=String(e?.diagnostic?.code||e?.code||e?.message||'');if(/BLOCKED|DISABLED|NOT_ALLOWED|UNKNOWN_ACTION|OWNER_ONLY|SCOPE/.test(code))nhDailyOff=true;throw e}
+  if(signal.aborted)throw readCancelled();
+  if(d?.success!==true&&/DISABLED|OWNER_ONLY/.test(String(d?.code||'')))nhDailyOff=true;
+  const list=d?.success===true?d.series?.[info.code]:null;if(!Array.isArray(list)||!list.length)throw Error('NH_SERIES_EMPTY');
+  const rows=list.filter(Array.isArray).map(b=>({day:String(b[0]),c:Number(b[4]),v:null}));
+  return {value:krDailyValue(symbol,rows,info),meta:null,sourceAt:Date.now(),reused:false,accept:null};
+ }
  throw Error('UNKNOWN_PROVIDER');
 }
 async function readSeriesElastic(ctx,symbol,signal,force=false){
@@ -440,7 +452,7 @@ async function readSeriesElastic(ctx,symbol,signal,force=false){
  if(!info||!manager)return readSeries(ctx,symbol,signal,force);
  // 서버 KRX 일봉은 최근 KRX 일별 조회 성공(하루 이내)이 있어야 시도한다(승인 전·저장 전에는 헛호출하지 않음).
  const krxStored=!info.index&&(()=>{try{const k=manager.snapshot().find(x=>x.kind==='krDaily')?.providers.find(x=>x.provider==='KRX');return Number.isFinite(k?.lastOk)&&Date.now()-k.lastOk<86400000}catch{return false}})();
- const order=manager.order('krDaily').filter(p=>p!=='KRX'||krxStored);
+ const order=manager.order('krDaily').filter(p=>(p!=='KRX'||krxStored)&&(p!=='NH'||!info.index&&nhDailyReady()));
  let lastError=null;
  for(const provider of order){
   if(signal.aborted)throw readCancelled();
