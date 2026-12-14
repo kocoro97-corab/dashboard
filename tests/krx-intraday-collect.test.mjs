@@ -50,8 +50,18 @@ test('장중 거래대금 순위: 가장 최근 슬롯만 거래대금 순, 개�
  const db=sqliteD1();seed(db,30);const c=createIntradayCollector({db,fetchImpl:naver().f});
  assert.equal((await c.top(20)).status,'empty');
  await c.collect(at('2026-12-14T10:01:00+09:00'));await c.collect(at('2026-12-14T10:06:00+09:00'));
- db.raw.prepare("UPDATE krx_tick_v1 SET value=? WHERE code='200007' AND t='1005'").run(9e12);
+ const s0=await c.top(5);assert.equal(s0.t,'1005');assert.equal(s0.rows.length,5);
+ // 5분 기록을 직접 고치면 요약을 지워 다시 만들게 한다(요약이 없을 때 한 번 다시 만드는 경로).
+ db.raw.prepare("UPDATE krx_tick_v1 SET value=? WHERE code='200007' AND t='1005'").run(9e12);db.raw.prepare('DELETE FROM krx_tick_sum_v1').run();
  const r=await c.top(5);assert.equal(r.status,'ok');assert.equal(r.day,'2026-12-14');assert.equal(r.t,'1005');
  assert.equal(r.rows.length,5);assert.equal(r.rows[0][0],'200007');assert.deepEqual(r.fields,['code','price','rate','value','volume']);
  for(const bad of [0,151,1.5,'20'])assert.equal((await c.top(bad)).status,'invalid');
+});
+
+test('하루 요약: 슬롯마다 한 줄만 갱신, 최고가는 하루 최대, 같은 슬롯 재실행은 그대로',async()=>{
+ const {mergeSummary}=await import('../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/krx-intraday-collect.mjs');
+ let m=mergeSummary({},[['005930',100,1,10,5]],'0900');m=mergeSummary(m,[['005930',120,2,20,6]],'0905');m=mergeSummary(m,[['005930',110,1.5,30,7]],'0910');
+ assert.deepEqual(m['005930'],[110,1.5,30,7,'0910',120]);
+ assert.deepEqual(mergeSummary(m,[['005930',90,0,5,1]],'0905')['005930'],[110,1.5,30,7,'0910',120],'늦게 온 이전 슬롯은 마지막 값을 바꾸지 않음');
+ assert.deepEqual(mergeSummary(m,[['bad',1,1,1,1]],'0915'),m);
 });

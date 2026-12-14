@@ -10,7 +10,9 @@ const SCHEMA=[
  'CREATE TABLE IF NOT EXISTS krx_tick_v1 (day TEXT NOT NULL, code TEXT NOT NULL, t TEXT NOT NULL, price INTEGER NOT NULL, rate REAL, value INTEGER, volume INTEGER, PRIMARY KEY(day, code, t)) WITHOUT ROWID',
  'CREATE TABLE IF NOT EXISTS krx_tick_day_v1 (day TEXT PRIMARY KEY, ticks INTEGER NOT NULL)',
  'CREATE TABLE IF NOT EXISTS krx_watch_v1 (code TEXT PRIMARY KEY, added_at INTEGER NOT NULL)',
- 'CREATE TABLE IF NOT EXISTS krx_pin_v1 (day TEXT NOT NULL, code TEXT NOT NULL, PRIMARY KEY(day, code)) WITHOUT ROWID'];
+ 'CREATE TABLE IF NOT EXISTS krx_pin_v1 (day TEXT NOT NULL, code TEXT NOT NULL, PRIMARY KEY(day, code)) WITHOUT ROWID',
+ // 하루 요약 한 줄: 종목별 마지막 슬롯 값과 오늘 최고가. 순위·단타 재료 읽기가 5분 기록 전체를 훑지 않게(D1 읽기 한도 보호).
+ 'CREATE TABLE IF NOT EXISTS krx_tick_sum_v1 (day TEXT PRIMARY KEY, t TEXT NOT NULL, last TEXT NOT NULL)'];
 const num=v=>{if(v==null)return null;const n=parseFloat(String(v).replace(/[,+\s]/g,''));return Number.isFinite(n)?n:null};
 function signed(o,v){if(v==null)return null;const c=o?.compareToPreviousPrice||o?.fluctuationsType||{},cd=String(c.code||''),tx=String(c.name||'')+String(c.text||'');
  return cd==='4'||cd==='5'||/FALL|하락|하한/.test(tx)?-Math.abs(v):cd==='1'||cd==='2'||/RIS|상승|상한/.test(tx)?Math.abs(v):v}
@@ -28,6 +30,14 @@ export function parseNaverStock(o,day){
  const rate=signed(o,num(o.fluctuationsRatio)),raw=num(o.accumulatedTradingValueRaw),mil=num(o.accumulatedTradingValue);
  const value=raw!=null?Math.round(raw):mil!=null?Math.round(mil*1e6):null,volume=num(o.accumulatedTradingVolumeRaw??o.accumulatedTradingVolume);
  return [code,price,rate,Number.isSafeInteger(value)?value:null,Number.isSafeInteger(volume)?volume:null];
+}
+// 요약 병합(순수): last = {code:[price,rate,value,volume,t,hi]}. 같은 슬롯을 다시 넣어도 결과가 같다.
+export function mergeSummary(last,rows,t){
+ const out={...(last&&typeof last==='object'?last:{})};
+ for(const r of rows){const [code,price,rate,value,volume]=r;if(!CODE.test(code||'')||!(price>0))continue;const p=out[code];
+  if(p&&p[4]>t){out[code]=[p[0],p[1],p[2],p[3],p[4],Math.max(p[5]||0,price)];continue}
+  out[code]=[price,rate??null,value??null,volume??null,t,Math.max(p?.[5]||0,price)]}
+ return out;
 }
 export function createIntradayCollector({db,fetchImpl=globalThis.fetch,now=Date.now,timeoutMs=8000}={}){
  if(typeof db?.prepare!=='function'||typeof db?.batch!=='function'||typeof fetchImpl!=='function')throw TypeError('KRX_INTRADAY_CONFIG');
@@ -60,9 +70,34 @@ export function createIntradayCollector({db,fetchImpl=globalThis.fetch,now=Date.
   for(let i=0;i<rows.length;i+=ROWS_PER_STMT){const part=rows.slice(i,i+ROWS_PER_STMT);
    st.push(db.prepare('INSERT OR IGNORE INTO krx_tick_v1 (day,code,t,price,rate,value,volume) VALUES '+part.map(()=>'(?,?,?,?,?,?,?)').join(',')).bind(...part.flatMap(r=>[slot.day,r[0],slot.t,r[1],r[2],r[3],r[4]])))}
   st.push(db.prepare('INSERT INTO krx_tick_day_v1 (day,ticks) VALUES (?,1) ON CONFLICT(day) DO UPDATE SET ticks=ticks+1').bind(slot.day));
+  // 요약 한 줄 갱신: 읽기 1행·쓰기 1행. 요약이 없던 날(배포 직후)은 오늘 기록으로 한 번 만든다.
+  let prev=null;try{prev=await summaryRow(slot.day)}catch{}
+  const base=prev?prev.last:await rebuild(slot.day).catch(()=>({}));
+  const merged=mergeSummary(base,rows,slot.t),tMax=Object.values(merged).reduce((m,x)=>x[4]>m?x[4]:m,slot.t);
+  st.push(db.prepare('INSERT INTO krx_tick_sum_v1 (day,t,last) VALUES (?,?,?) ON CONFLICT(day) DO UPDATE SET t=excluded.t,last=excluded.last').bind(slot.day,tMax,JSON.stringify(merged)));
   await db.batch(st);
   if(slot.t==='0900')await prune();
   return {status:'ok',...slot,count:rows.length};
+ }
+ async function summaryRow(day){
+  await ensure();
+  const r=day?await db.prepare('SELECT day,t,last FROM krx_tick_sum_v1 WHERE day=?').bind(day).first():await db.prepare('SELECT day,t,last FROM krx_tick_sum_v1 ORDER BY day DESC LIMIT 1').first();
+  if(!r)return null;let last={};try{last=JSON.parse(r.last)||{}}catch{}
+  return {day:r.day,t:r.t,last};
+ }
+ // 요약이 없는 날 한 번만: 그날 5분 기록에서 마지막 값·최고가를 만든다(배포 직후 첫 실행용).
+ async function rebuild(day){
+  const r=await db.prepare(`SELECT k.code,k.price,k.rate,k.value,k.volume,h.hi,h.t FROM krx_tick_v1 k JOIN (SELECT code,MAX(price) AS hi,MAX(t) AS t FROM krx_tick_v1 WHERE day=?1 GROUP BY code) h ON h.code=k.code AND h.t=k.t WHERE k.day=?1`).bind(day).all();
+  const out={};for(const x of r?.results||[])if(CODE.test(x.code))out[x.code]=[x.price,x.rate,x.value,x.volume,x.t,x.hi];return out;
+ }
+ // 가장 최근 기록일의 요약. 요약이 그날 것이 아니면 한 번 만들어 저장한다.
+ async function latestSummary(){
+  await ensure();
+  const d=(await db.prepare('SELECT day FROM krx_tick_day_v1 ORDER BY day DESC LIMIT 1').first())?.day;if(!d)return null;
+  const s=await summaryRow(d);if(s)return s;
+  const last=await rebuild(d),t=Object.values(last).reduce((m,x)=>x[4]>m?x[4]:m,'');if(!t)return null;
+  try{await db.prepare('INSERT INTO krx_tick_sum_v1 (day,t,last) VALUES (?,?,?) ON CONFLICT(day) DO NOTHING').bind(d,t,JSON.stringify(last)).run()}catch{}
+  return {day:d,t,last};
  }
  // 20영업일 밖 기록 정리(고정한 매매일 기록은 1년 보관).
  async function prune(){
@@ -101,21 +136,18 @@ export function createIntradayCollector({db,fetchImpl=globalThis.fetch,now=Date.
  // 읽기 전용. 대상은 수집 후보(전 영업일 거래대금 상위 100 + 관심 + 고정)뿐이라 전체 시장 순위는 아니다.
  async function top(n=100){
   const limit=Number.isInteger(n)&&n>=1&&n<=TOP+WATCH_MAX?n:null;if(limit===null)return {status:'invalid'};
-  await ensure();
-  const d=(await db.prepare('SELECT day FROM krx_tick_day_v1 ORDER BY day DESC LIMIT 1').first())?.day;if(!d)return {status:'empty'};
-  const t=(await db.prepare('SELECT MAX(t) AS t FROM krx_tick_v1 WHERE day=?').bind(d).first())?.t;if(!t)return {status:'empty'};
-  const r=await db.prepare('SELECT code,price,rate,value,volume FROM krx_tick_v1 WHERE day=? AND t=? ORDER BY value DESC LIMIT ?').bind(d,t,limit).all();
-  const rows=(r?.results||[]).filter(x=>CODE.test(x.code)).map(x=>[x.code,x.price,x.rate,x.value,x.volume]);
-  return rows.length?{status:'ok',day:d,t,fields:['code','price','rate','value','volume'],rows}:{status:'empty'};
+  const sum=await latestSummary();if(!sum)return {status:'empty'};
+  const rows=Object.entries(sum.last).filter(([c,x])=>CODE.test(c)&&x[4]===sum.t).map(([c,x])=>[c,x[0],x[1],x[2],x[3]])
+   .sort((a,b)=>(b[3]??-1)-(a[3]??-1)).slice(0,limit);
+  return rows.length?{status:'ok',day:sum.day,t:sum.t,fields:['code','price','rate','value','volume'],rows}:{status:'empty'};
  }
  // 단타 후보 재료: 오늘 마지막 슬롯의 가격·거래대금 + 오늘 최고가(5분 기록 중 최대) + 20일 평균 거래대금 등 일봉 지표(krx_stat2_v1).
  // extra: 화면이 가진 오늘 테마 구성종목 코드(최대 100) — 5분 기록이 없어도 일봉 지표만 돌려준다. 판정은 화면이 한다.
  async function dayTop(extra=[]){
   if(!Array.isArray(extra)||extra.length>100||(extra.length&&!okCodes(extra,100)))return {status:'invalid'};
   await ensure();
-  const d=(await db.prepare('SELECT day FROM krx_tick_day_v1 ORDER BY day DESC LIMIT 1').first())?.day;
-  let ticks=[];
-  if(d){const r=await db.prepare(`SELECT k.code,k.price,k.rate,k.value,h.hi,h.t FROM krx_tick_v1 k JOIN (SELECT code,MAX(price) AS hi,MAX(t) AS t FROM krx_tick_v1 WHERE day=?1 GROUP BY code) h ON h.code=k.code AND h.t=k.t WHERE k.day=?1`).bind(d).all();ticks=r?.results||[]}
+  const sum=await latestSummary(),d=sum?.day||null;
+  const ticks=sum?Object.entries(sum.last).filter(([c])=>CODE.test(c)).map(([code,x])=>({code,price:x[0],rate:x[1],value:x[2],hi:x[5],t:x[4]})):[];
   const codes=[...new Set([...ticks.map(x=>x.code),...extra])].filter(c=>CODE.test(c));
   const stat=new Map();
   for(let i=0;i<codes.length;i+=90){const part=codes.slice(i,i+90);

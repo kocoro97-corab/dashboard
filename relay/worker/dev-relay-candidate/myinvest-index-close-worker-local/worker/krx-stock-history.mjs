@@ -3,7 +3,7 @@
 // 화면 요청은 계산된 표(krx_stat_v1)만 읽는다. 시세 외 계좌 자료는 다루지 않는다.
 const KEEP_DAYS=250,STAT_DAYS=60,SERIES_CODES_MAX=20,LIST_MAX=300;
 // 과거 채우기 하루 쓰기 한도(UTC 날짜, 행 수). D1 무료 쓰기 10만 행/일 중 장중 기록·일봉 저장 몫을 남긴다.
-const BACKFILL_ROW_CAP=48000,PERIOD_TOP_MAX=60;
+const BACKFILL_ROW_CAP=20000,PERIOD_TOP_MAX=60;
 const BAR_SOURCES=['Y','NH','N','D'],BAR_ITEMS_MAX=20,BAR_ROWS_MAX=2000,BAR_DAILY_CAP=12000,BAR_KEEP_DAYS=400,PREVIEW_MAX=9000;
 const PREVIEW_KEY=/^sector-preview:v1:\["(?:KR|US)","(?:industry|theme)","(?:1d|5d|20d|60d)"\]$/;
 const kstNow=t=>new Date(t+9*3600000),kstDay=t=>kstNow(t).toISOString().slice(0,10);
@@ -29,6 +29,13 @@ const SCHEMA=[
  'CREATE TABLE IF NOT EXISTS krx_stat_meta_v1 (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
  'CREATE TABLE IF NOT EXISTS krx_stat_v1 (code TEXT PRIMARY KEY, day TEXT NOT NULL, close INTEGER NOT NULL, rate REAL NOT NULL, value INTEGER NOT NULL, high20 INTEGER, high60 INTEGER, value20 INTEGER, days INTEGER NOT NULL, new20 INTEGER NOT NULL, new60 INTEGER NOT NULL, big INTEGER NOT NULL)'];
 
+// 같은 기준일·같은 조건의 목록은 Worker 메모리에 10분 재사용한다(일봉 지표는 하루 1~2번만 바뀜, D1 읽기 한도 보호).
+const MEMO=new Map(),MEMO_MS=600000,MEMO_MAX=40;
+function memo(key,at,make){
+ const hit=MEMO.get(key);if(hit&&at-hit.at<MEMO_MS)return hit.value;
+ return make().then(v=>{if(v?.status==='ok'){if(MEMO.size>=MEMO_MAX)MEMO.delete(MEMO.keys().next().value);MEMO.set(key,{at,value:v})}return v});
+}
+export function clearHistoryMemo(){MEMO.clear()}
 export function createKrxStockHistory({db,now=Date.now}={}){
  if(typeof db?.prepare!=='function'||typeof db?.batch!=='function')throw TypeError('KRX_HISTORY_CONFIG');
  let ready=null;
@@ -66,6 +73,7 @@ export function createKrxStockHistory({db,now=Date.now}={}){
     LEFT JOIN (SELECT json_extract(j.value,'$[0]') AS code,json_extract(j.value,'$[11]') AS mcap FROM krx_stock_daily_v1 d, json_each(d.rows) j WHERE d.day=?2 AND d.venue IN ('KOSPI','KOSDAQ')) m ON m.code=a.code
     WHERE a.d1=?2`).bind(from,latest),
    db.prepare("INSERT INTO krx_stat_meta_v1 (key,value) VALUES ('stat2',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(JSON.stringify({day:latest,days:list.length}))]);
+  MEMO.clear();
   return {status:'ok',day:latest,days:list.length};
  }
  async function stat2Meta(){await ensure();try{const r=await db.prepare("SELECT value FROM krx_stat_meta_v1 WHERE key='stat2'").first();return r?.value?JSON.parse(r.value):null}catch{return null}}
@@ -82,6 +90,8 @@ export function createKrxStockHistory({db,now=Date.now}={}){
   const minCap=num(o.minCap,0,1e15,1e11),minValue=num(o.minValue,0,1e14,5e9),near=num(o.near,0,0.5,0.03),hiPct=num(o.hiPct,0.5,1,0.85),loPct=num(o.loPct,1,5,1.3),rsPct=num(o.rsPct,0.01,1,0.2),top=num(o.top,1,PERIOD_TOP_MAX,30);
   if(!['5d','20d','60d'].includes(P)||[minCap,minValue,near,hiPct,loPct,rsPct,top].some(Number.isNaN)||!Number.isInteger(top))return {status:'invalid'};
   await ensure();
+  const m0=await stat2Meta();
+  return memo('p|'+(m0?.day||'')+'|'+(m0?.days||0)+'|'+[P,minCap,minValue,near,hiPct,loPct,rsPct,top].join(','),now(),async()=>{
   const base=`FROM krx_stat2_v1 WHERE substr(code,6,1)='0' AND COALESCE(name,'') NOT LIKE '%스팩%' AND value>0 AND COALESCE(mcap,0)>=?1 AND COALESCE(v20,0)>=?2`;
   const cond={'5d':'n>=10 AND c5>0 AND close>ma5 AND v5>v5p AND close>=h20p*(1-?3)',
    '20d':'n>=61 AND c20>0 AND ma20>ma60 AND close>=h60p*(1-?3) AND upv20>dnv20',
@@ -94,6 +104,7 @@ export function createKrxStockHistory({db,now=Date.now}={}){
   const rows=r?.results||[];const meta=await stat2Meta();
   const F=['code','name','venue','close','rate','value','mcap','ret','mret','pr','ma5','ma20','ma60','ma120','h20p','h60p','h250','l250','v20','v5','v5p','upv20','dnv20','n'];
   return {status:rows.length||meta?'ok':'empty',day:meta?.day||null,days:meta?.days||0,fields:F,rows:rows.map(x=>F.map(k=>x[k]??null))};
+  });
  }
  // 하루치 막대 저장: krxStockDaily가 이미 저장한 압축 행(krx_stock_daily_v1.rows, 검증 완료)을
  // D1 안에서 json_each로 풀어 넣는다. Worker는 행을 읽거나 만들지 않아 처리 시간이 거의 들지 않는다.
@@ -125,12 +136,15 @@ export function createKrxStockHistory({db,now=Date.now}={}){
  async function leaders({minValue=100000000000,filter='all',top=100}={}){
   if(!Number.isSafeInteger(minValue)||minValue<0||!['all','new20','new60','big'].includes(filter)||!Number.isSafeInteger(top)||top<1||top>LIST_MAX)return {status:'invalid'};
   await ensure();
+  const d0=(await days(1))[0]||'';
+  return memo('l|'+d0+'|'+minValue+'|'+filter+'|'+top,now(),async()=>{
   const where=filter==='all'?'':` AND s.${filter}=1`;
   const r=await db.prepare(`SELECT s.code,n.name,n.venue,s.day,s.close,s.rate,s.value,s.high20,s.high60,s.value20,s.days,s.new20,s.new60,s.big
    FROM krx_stat_v1 s LEFT JOIN krx_name_v1 n ON n.code=s.code WHERE s.value>=?${where} ORDER BY s.value DESC LIMIT ?`).bind(minValue,top).all();
   const rows=r?.results||[];const all=await days(KEEP_DAYS);
   return {status:'ok',day:rows[0]?.day||all[0]||null,storedDays:all.length,fields:['code','name','venue','close','rate','value','high20','high60','value20','days','new20','new60','big'],
    rows:rows.map(x=>[x.code,x.name||'',x.venue||'',x.close,x.rate,x.value,x.high20,x.high60,x.value20,x.days,!!x.new20,!!x.new60,!!x.big])};
+  });
  }
  // 종목별 일봉(최대 20종목, 최대 250일).
  async function series(codes,{days:n=120}={}){

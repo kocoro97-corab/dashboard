@@ -1273,7 +1273,8 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
           const [day] = await history.missing(krxLatestCandidate(Date.now()), { limit: 1 });
           if (!day || !await history.takeBackfill()) return;
           const got = await reader.loadDay(day);
-          if (got.status === "ok") await history.ingest(day);
+          // 예약 실행과 같은 하루 한도에 함께 센다(D1 쓰기 한도 보호).
+          if (got.status === "ok") { const r = await history.ingest(day); if (r?.status === "ok") await history.chargeBackfill(r.count); }
         })().catch(() => {}));
         if (value.status === "empty") result = { success: false, code: "KRX_EMPTY", layer: "krx" };
         else result = action === "krxLeaders" ? { success: true, tradingDay: value.day, storedDays: value.storedDays, source: "KRX", fields: value.fields, rows: value.rows }
