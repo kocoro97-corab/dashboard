@@ -347,7 +347,7 @@ function mountDurableReference(page){
   const r=closes[symbol];
   if(!r||!allowed()||session()!==closeOwner||!(r.observedAt<=at)||at-r.observedAt>=CLOSE_MAX_AGE)return null;
   let shape=closeShapes.get(symbol);
-  if(!shape||shape.observedAt!==r.observedAt)closeShapes.set(symbol,shape=Object.freeze({price:r.price,valid:true,delta:null,stale:true,
+  if(!shape||shape.observedAt!==r.observedAt)closeShapes.set(symbol,shape=Object.freeze({price:r.price,valid:true,prev:Number.isFinite(r.prev)&&r.prev>0?r.prev:null,delta:Number.isFinite(r.prev)&&r.prev>0?(r.price/r.prev-1)*100:null,stale:true,
    savedReference:true,savedClose:true,tradingDay:r.tradingDay,observedAt:r.observedAt,receivedAt:r.receivedAt,storedAt:r.storedAt,
    until:r.observedAt+CLOSE_MAX_AGE,source:(r.source==='Y'?'Yahoo':'네이버')+' 저장 종가 '+r.tradingDay+' · 실시간 아님'}));
   return shape;

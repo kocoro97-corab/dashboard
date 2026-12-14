@@ -53,6 +53,8 @@ def inspect_screen_controls(page):
     page.locator('#tKR').click();assert page.locator('#tKR').evaluate("el=>el.classList.contains('active')")
     page.locator('#tUS').click();assert page.locator('#tUS').evaluate("el=>el.classList.contains('active')")
     page.locator('button[onclick="closeModal()"]').click()
+    # 좁은 화면에서는 메뉴 단추를 누르면 메뉴가 닫힌다 → 다시 연다.
+    if tools.count() and not tools.evaluate('e=>e.open'):tools.locator('summary').click()
     page.locator('button[onclick="openDg()"]').click()
     assert page.locator('#dg').evaluate("el=>el.classList.contains('on')")
     assert page.locator('#saveProxyBtn').is_disabled()

@@ -42,6 +42,15 @@ function quote(id){
 // 받은 값이 오래돼(유효시간 지남) 표시가 '실시간 아님'이어도, 저장 종가보다 관측이 새롭거나 같으면 받은 값을 우선한다(홈과 같은 값·등락률).
 function observedMs(v){const n=typeof v==='number'?v:Date.parse(v||'');return Number.isFinite(n)?n:null}
 function cardQuote(id,now,durableRef){
+ // 홈과 같은 공용 규칙으로 값을 고른다(같은 값·같은 등락률·같은 출처 문구).
+ const S=root.MYInvestMarketQuoteViewV1;if(!S?.observe)return legacyCardQuote(id,now,durableRef);
+ const m=S.observe(id,{now,durableRef});if(!m?.valid)return null;
+ const reference=m.kind!=='live'||m.stale===true;
+ return {p:m.price,delta:m.delta??null,stale:reference||m.expired===true,staleReason:reference?'실시간 아님':m.expired?'수신 유효시간 지남':'',source:m.closeReference?'KRX 공식 마감':m.source,
+  observed:(m.barTimeOnly?'원본 봉 시각 ':'')+timeLabel(m.observedAt,'관측시각 미확인'),received:m.receivedAt!=null?timeLabel(m.receivedAt,'수신시각 미확인'):'수신시각 미제공',
+  closeReference:m.closeReference||null,origin:m.origin,tradingDay:m.tradingDay,durableShown:!!m.durableShown,contractReference:m.contractReference===true,shared:m,line:S.sourceLine(m)};
+}
+function legacyCardQuote(id,now,durableRef){
  const latest=quote(id),latestAt=observedMs(typeof Q!=='undefined'?Q[id]?.observedAt:null);
  const newer=ref=>latest&&latestAt!==null&&(observedMs(ref)===null||latestAt>=observedMs(ref));
  const close0=(!latest||latest.stale)&&(root.MyInvestKrxSavedClosePanel?.latestDatedCloseForDisplay??root.MyInvestKrxSavedClosePanel?.latestCloseForDisplay)?.(id);
@@ -115,7 +124,7 @@ function create(){
   const full=q?q.source+(q.stale?' · 이전 자료 · '+q.staleReason:'')+' · 관측 '+q.observed+' · 수신 '+q.received:'시세 미연결 · 상세 화면에서 연결 상태 확인';
   setAttr(c.node,'title',name+' · '+full);setAttr(c.node,'aria-label',name+' · '+(q?format(q.p):'미연결'));
   const time=q?.received.match(/\d{2}:\d{2}:\d{2}/)?.[0];
-  setText(c.provenance,q?.closeReference?'KRX 공식 마감 · '+q.closeReference.tradingDay+(q.origin?' · 리비전 '+q.origin.finalRevision:'')+' · 실시간 아님':q?.tradingDay?q.source+' · '+q.tradingDay+' · 실시간 아님':q?(q.contractReference?q.source+' · 실시간 아님':q.stale?'이전 자료':q.source)+(time?' · '+time:''):'수신 없음');
+  setText(c.provenance,q?.line?q.line:q?.closeReference?'KRX 공식 마감 · '+q.closeReference.tradingDay+(q.origin?' · 리비전 '+q.origin.finalRevision:'')+' · 실시간 아님':q?.tradingDay?q.source+' · '+q.tradingDay+' · 실시간 아님':q?(q.contractReference?q.source+' · 실시간 아님':q.stale?'이전 자료':q.source)+(time?' · '+time:''):'수신 없음');
  }
  // Coalesce same-turn source notifications. Explicit user draws still run
  // immediately and supersede a queued paint; a retired mount cannot paint.
@@ -171,7 +180,9 @@ function create(){
  }
  function drawRisk(now){
   if(!risk)return;
-  const fresh=id=>{const q=quote(id);return q&&!q.stale&&q.delta!==null?q:null};
+  // 홈과 같은 값·같은 기준(최근 수신 또는 4일 이내 원천 관측, 등락률 있음)으로 판정한다.
+  const S=root.MYInvestMarketQuoteViewV1;
+  const fresh=S?.observe?id=>{const m=S.observe(id,{now,durableRef});return S.usable(m,now)?{p:m.price,delta:m.delta,kind:m.kind}:null}:id=>{const q=quote(id);return q&&!q.stale&&q.delta!==null?q:null};
   const main=region==='KR'?['^KS11','KOSPI']:['^GSPC','S&P 500'];
   const rules=[
    [main[1],fresh(main[0]),q=>q.delta>0.5?1:q.delta<-0.5?-1:0,q=>(q.delta>0?'+':'')+q.delta.toFixed(2)+'%'],
@@ -182,13 +193,20 @@ function create(){
   ];
   const seen=rules.filter(r=>r[1]),score=seen.reduce((s,r)=>s+r[2](r[1]),0);
   const verdict=seen.length<3?['판정 보류','']:score>=2?['위험선호','risk-on']:score<=-2?['위험회피','risk-off']:['중립·혼조',''];
-  const key=JSON.stringify([region,verdict,seen.map(r=>[r[0],r[3](r[1])])]);if(key===lastRisk)return;lastRisk=key;
+  // 홈 상단과 같은 시장 방향(국내·미국)도 함께 보여 준다.
+  const P=root.HomeMarketPolicy,dirOpts=S?.observe?{observe:id=>S.observe(id,{now,durableRef}),usable:S.usable}:{};
+  const dirs=P?.marketRegime?[['국내',P.marketRegime('KR',typeof Q!=='undefined'?Q:{},typeof SRC!=='undefined'?SRC:{},typeof QT!=='undefined'?QT:{},now,dirOpts)],['미국',P.marketRegime('US',typeof Q!=='undefined'?Q:{},typeof SRC!=='undefined'?SRC:{},typeof QT!=='undefined'?QT:{},now,dirOpts)]]:[];
+  const dirText=j=>j.status==='insufficient'?'판단 보류':(j.status==='last-close'?'종가 기준 ':'')+j.title.replace(/^최근 확인 종가 기준 · /,'').replace('주요 지수 ','');
+  const reference=seen.some(r=>r[1].kind&&r[1].kind!=='live');
+  const key=JSON.stringify([region,verdict,reference,seen.map(r=>[r[0],r[3](r[1])]),dirs.map(([n,j])=>[n,j.title,j.basis])]);if(key===lastRisk)return;lastRisk=key;
   const head=el('span',undefined,'miv-chip miv-verdict '+verdict[1]);head.append(el('b','시장 심리'),verdict[0]+(seen.length>=3?' ('+(score>0?'+':'')+score+')':''));
   setAttr(head,'title','규칙 기반 관측 · 주 지수·SOX·VIX·달러/원·금의 최근 수신값 · 매매 신호 아님 · 확인 '+seen.length+'/5');
   const chips=seen.map(r=>{const v=r[2](r[1]),c=el('span',undefined,'miv-chip '+(v>0?'on':v<0?'off':''));c.append(el('b',r[0]),r[3](r[1])+(v>0?' ▲선호':v<0?' ▼회피':''));return c});
   const missing=rules.filter(r=>!r[1]).map(r=>r[0]);
   if(missing.length){const m=el('span',undefined,'miv-chip');m.append(el('b','미확인'),missing.join('·'));chips.push(m)}
-  risk.replaceChildren(head,...chips);
+  const dirChips=dirs.map(([n,j])=>{const c=el('span',undefined,'miv-chip '+(j.status==='insufficient'?'':/상승/.test(j.title)?'on':/하락/.test(j.title)?'off':''));c.append(el('b',n),dirText(j));setAttr(c,'title',j.title+' · '+j.basis);return c});
+  if(reference){const m=el('span',undefined,'miv-chip');m.append(el('b','기준'),'최근 종가 포함');chips.push(m)}
+  risk.replaceChildren(head,...dirChips,...chips);
  }
  // Indicators outside the selection, shown only when another menu already holds a fresh quote.
  function drawReference(selected){

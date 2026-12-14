@@ -76,6 +76,9 @@ function create({post,now=()=>Date.now(),doc=root.document}={}){
  const send=()=>post||(typeof extPost==='function'?extPost:root.extPost);
  const cache=new Map();let box=null,lastFocus=null,ticket=0;
  async function series(code){
+  // 다른 화면과 같은 종목 일봉을 한 번만 읽도록 공용 일봉 저장소를 먼저 쓴다(시험에서 post를 넣으면 직접 읽음).
+  const shared=!post&&root.MYInvestDailySeriesV1?.shared;
+  if(shared&&KR.test(code)){try{return await shared.get(code,{days:DAYS})}catch{return null}}
   const hit=cache.get(code);if(hit&&now()-hit.at<TTL)return hit.value;
   const fn=send();if(typeof fn!=='function'||!KR.test(code))return null;
   let value=null;try{const d=await fn('krxStockSeries',{codes:[code],days:DAYS});value=d?.success===true&&Array.isArray(d.series?.[code])?d.series[code]:null}catch{value=null}
@@ -133,8 +136,14 @@ function create({post,now=()=>Date.now(),doc=root.document}={}){
    const s=summarize(rows);
    if(!s){note.textContent='서버에 저장된 일봉이 아직 없습니다. 종목 분석에서 확인하세요.';return}
    const live=intra&&intra.rows.length?intra.rows.at(-1):null,livePrice=live&&Number.isFinite(live[1])?live[1]:null,liveRate=live&&Number.isFinite(live[2])?live[2]:null;
-   const shown=livePrice??s.last.c,rate=livePrice!==null?liveRate:s.rate,cls=rate>0?'spk-up':rate<0?'spk-down':'';
-   price.append(el('strong',fmt(shown)),el('span',pct(rate),cls),el('small',livePrice!==null?'장중 '+String(live[0]).replace(/^(\d\d)(\d\d)$/,'$1:$2')+' (5분 기록)':s.last.day+' 종가'));
+   // 공용 현재가와 맞춘다: 5분 기록을 내놓고, 다른 화면이 더 새로 받은 값이 있으면 그 값을 보여 준다.
+   const hub=root.MYInvestQuoteHubV1,hhmm=live?String(live[0]).replace(/^(\d\d)(\d\d)$/,'$1:$2'):'';
+   const liveAt=livePrice!==null&&intra?.day?hub?.toMs?.(intra.day+'T'+hhmm+':00'):null;
+   if(liveAt&&hub?.offer){try{hub.offer(code,{price:livePrice,rate:liveRate,observedAt:liveAt,source:'S'})}catch{}}
+   let h=null;try{h=hub?.read?.(code)||null}catch{h=null}
+   const base=liveAt||Date.parse(s.last.day+'T15:30:00+09:00'),useHub=!!h&&h.observedAt>base&&h.rate!==null;
+   const shown=useHub?h.price:livePrice??s.last.c,rate=useHub?h.rate:livePrice!==null?liveRate:s.rate,cls=rate>0?'spk-up':rate<0?'spk-down':'';
+   price.append(el('strong',fmt(shown)),el('span',pct(rate),cls),el('small',useHub?h.label:livePrice!==null?'장중 '+hhmm+' (5분 기록)':s.last.day+' 종가'));
    chart.append(candles(s.bars.slice(-80)));
    if(live&&intra.rows.length>1){const ip=chartPath(intra.rows.map(r=>Number(r[1])),320,48);if(ip){const t=el('p','오늘 5분 흐름','spk-note');const sv=svg(null,ip);sv.setAttribute('viewBox','0 0 320 48');chart.append(t,sv)}}
    for(const [k,v,c] of [['5일',pct(s.r5),s.r5],['20일',pct(s.r20),s.r20],['20일 고점 대비',pct(s.fromHigh),s.fromHigh],['20일 고가',fmt(s.hi20)],['20일 저가',fmt(s.lo20)],['20일선',s.aboveMa===null?'—':s.aboveMa?'위':'아래']]){

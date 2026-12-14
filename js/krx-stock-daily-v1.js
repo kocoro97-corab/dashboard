@@ -57,7 +57,10 @@ function create({post,now=()=>Date.now(),sources}={}){
     const d=await fn('krxIntradayTop',{top:100}),f=d?.fields;
     if(!Array.isArray(f)||f.join()!=='code,price,rate,value,volume'||!Array.isArray(d.rows)||!/^\d{4}-\d\d-\d\d$/.test(d.day||'')||!/^\d{4}$/.test(d.t||''))throw Object.assign(Error('형식'),{diagnostic:{code:'KRX_FORMAT'}});
     const rows=d.rows.filter(r=>Array.isArray(r)&&typeof r[0]==='string'&&/^[0-9][0-9A-Z]{5}$/.test(r[0])&&num(r[1])&&num(r[2])&&num(r[3])).map(r=>({code:r[0],price:r[1],rate:r[2],value:r[3],volume:num(r[4])?r[4]:null}));
+    const at=d.day+'T'+d.t.slice(0,2)+':'+d.t.slice(2)+':00+09:00';for(const r of rows)r.observedAt=at;
     value={ok:true,day:d.day,t:d.t,rows,receivedAt:now()};
+    // 서버 5분 기록 값도 공용 현재가 보관소에 내놓는다(더 새로운 값만 반영된다).
+    try{const hub=root.MYInvestQuoteHubV1;if(hub?.offer)for(const r of rows)hub.offer(r.code,{price:r.price,rate:r.rate,observedAt:at,receivedAt:value.receivedAt,source:'S'})}catch{}
    }catch(error){const code=String(error?.diagnostic?.code||error?.code||'');value={ok:false,code:code||'KRX_FAILED',message:code==='KRX_EMPTY'?'오늘 장중 기록이 아직 없습니다.':code==='RELAY_SCOPE_BLOCKED'||code==='RELAY_BAD_REQUEST'?'개발 중계에 장중 순위가 아직 배포되지 않았습니다.':'장중 순위 조회 실패'+(code?' ('+code+')':'')}}
    intra={at:now(),value};return value;
   })().finally(()=>{intraFlight=null});

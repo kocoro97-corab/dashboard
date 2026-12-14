@@ -24,10 +24,10 @@ function merge(day,close,at){
   out[r.code]={price:r.close,observedAt:close.tradingDay+'T15:30:00+09:00',updatedAt:null,source:'KRX 종가 '+close.tradingDay.slice(5).replace('-','/'),receivedMs:at,ttl:CLOSE_TTL,kind:'close'};
  const F=day?.fields;
  if(Array.isArray(F)&&Array.isArray(day.rows)&&typeof day.day==='string'){
-  const i={code:F.indexOf('code'),price:F.indexOf('price'),t:F.indexOf('t')};
+  const i={code:F.indexOf('code'),price:F.indexOf('price'),t:F.indexOf('t'),rate:F.indexOf('rate')};
   for(const r of day.rows){const code=r?.[i.code],p=r?.[i.price],t=String(r?.[i.t]||'');
    if(!CODE.test(code||'')||!(p>0)||!/^\d{4}$/.test(t))continue;
-   out[code]={price:p,observedAt:day.day+'T'+t.slice(0,2)+':'+t.slice(2)+':00+09:00',updatedAt:null,source:'서버 5분 '+t.slice(0,2)+':'+t.slice(2),receivedMs:at,ttl:INTRA_TTL,kind:'intraday'}}
+   out[code]={price:p,observedAt:day.day+'T'+t.slice(0,2)+':'+t.slice(2)+':00+09:00',updatedAt:null,source:'서버 5분 '+t.slice(0,2)+':'+t.slice(2),receivedMs:at,ttl:INTRA_TTL,kind:'intraday',rate:i.rate>=0&&Number.isFinite(r[i.rate])?r[i.rate]:null}}
  }
  return out;
 }
@@ -55,6 +55,9 @@ function create({post,now=()=>Date.now(),daily=()=>root.MYInvestKrxStockDailyV1?
     reader?.load?reader.load({codes:list}):fn('krxStockDaily',{codes:list}).then(d=>({ok:d?.success!==false,tradingDay:d?.tradingDay,rows:(d?.rows||[]).map(r=>({code:r[0],close:r[3]}))}))]);
    const next=merge(dayRes.status==='fulfilled'?dayRes.value:null,closeRes.status==='fulfilled'?closeRes.value:null,now());
    table={...table,...next};
+   // 서버 5분 기록은 공용 현재가에도 내놓는다(더 새로운 값이 있으면 공용 쪽이 그대로 둔다). 종가는 현재가로 섞지 않는다.
+   const hub=root.MYInvestQuoteHubV1;
+   if(hub?.offer)for(const [code,e] of Object.entries(next))if(e.kind==='intraday'){try{hub.offer(code,{price:e.price,rate:Number.isFinite(e.rate)?e.rate:null,observedAt:e.observedAt,receivedAt:e.receivedMs,source:'S'})}catch{}}
    const n=Object.keys(next).length;
    if(n){try{if(typeof renderExternalAssets==='function')renderExternalAssets()}catch{}
     root.dispatchEvent?.(new CustomEvent('myinvest:holding-quotes',{detail:{count:n}}))}

@@ -78,7 +78,15 @@ function cachedAccountDomesticQuote(code,lane,fresh){
  const cached=EXT_QUOTE_CACHE.get(code),nh=fresh[code];
  if(cached&&extQuoteFresh(cached.receivedMs)&&(!nh||cached.receivedMs>=nh.receivedMs))return {entry:cached,kind:'cache'};
  if(nh)return {entry:{...nh,lane:lane.tag},kind:'balance'};
+ // 다른 화면(관심 종목·산업·테마·TOP20)이 30초 안에 받은 같은 종목 현재가가 있으면 다시 묻지 않고 그 값을 쓴다.
+ const hub=extHubQuote(code);if(hub&&extQuoteFresh(hub.receivedMs))return {entry:{...hub,lane:lane.tag},kind:'shared'};
  return null;
+}
+// 공용 현재가(한 종목 = 한 값). 실시간 출처(네이버·다음·NH·서버 5분 기록)만 계좌 평가에 쓴다.
+function extHubQuote(code){
+ const hub=window.MYInvestQuoteHubV1,v=hub?.read?.(code);
+ if(!v||!['N','D','H','W','S'].includes(v.source)||!Number.isFinite(v.receivedAt))return null;
+ return {price:v.price,updatedAt:null,observedAt:v.observedAt!=null?new Date(v.observedAt).toISOString():null,source:v.label,receivedMs:v.observedAt??v.receivedAt,shared:true};
 }
 // One session-scoped domestic quote lane for NH and external tabs. Only callers
 // with confirmed KRX codes may enter. Join per code, even across uneven batches.
@@ -116,6 +124,7 @@ async function readAccountDomesticQuotes(codes,lane,wanted=()=>true){
       for(const [key,value] of EXT_QUOTE_CACHE)if(!extQuoteFresh(value.receivedMs))EXT_QUOTE_CACHE.delete(key);
       if(EXT_QUOTE_CACHE.size>=512&&!EXT_QUOTE_CACHE.has(code))EXT_QUOTE_CACHE.delete(EXT_QUOTE_CACHE.keys().next().value);
       EXT_QUOTE_CACHE.set(code,entry);result={entry,kind:'request'};
+      try{window.MYInvestQuoteHubV1?.offer?.(code,{price,observedAt:quote.observedAt??null,source:'H'})}catch{}
      }
     }
     if(lane.pending.get(code)?.job===job)lane.pending.delete(code);
@@ -133,6 +142,8 @@ function extValuationPrices(){
   // read-only snapshot adapters may not supply the new metadata.
   if(!quote.lane||(quote.lane===scope.tag&&extQuoteFresh(quote.receivedMs)))result[code]=quote;
  }
+ // 같은 종목을 다른 화면이 더 새로 받았으면 그 값으로 평가한다(화면마다 현재가가 달라지지 않게).
+ for(const [code,quote] of Object.entries(result)){const hub=extHubQuote(code);if(hub&&extQuoteFresh(hub.receivedMs)&&hub.receivedMs>(Number(quote.receivedMs)||0)&&hub.price!==quote.price)result[code]={...hub,name:quote.name,lane:scope.tag}}
  // 서버 우선: NH 현재가가 없는 종목은 서버 저장본(장중 5분 기록·KRX 종가)으로, 출처·기준 시각과 함께.
  try{const server=window.MYInvestHoldingQuotesV1?.shared?.prices?.()||{};for(const [code,quote] of Object.entries(server))if(!result[code])result[code]=quote}catch{}
  return result;
@@ -156,6 +167,7 @@ function extNHPrices(){
     const receivedMs=observed??NH_ACCOUNT_FETCHED_AT,existing=prices[code];
     if(conflicts.has(code)||existing?.receivedMs>receivedMs)return;
     if(existing?.receivedMs===receivedMs&&existing.price!==price){conflicts.add(code);delete prices[code];return}
+    try{window.MYInvestQuoteHubV1?.offer?.(code,{price,observedAt:h.observedAt??null,receivedAt:NH_ACCOUNT_FETCHED_AT,source:'H'})}catch{}
     prices[code]={price,name:h.name,source:'NH 일반계좌',updatedAt:NH_ACCOUNT_UPDATED,
      observedAt:h.observedAt??null,receivedMs};
   }));

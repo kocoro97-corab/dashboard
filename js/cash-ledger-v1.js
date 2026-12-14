@@ -230,14 +230,14 @@ function mountSummary(host,{unrealized=()=>new Map(),onChange}={}){
 // 매매내역 > 입출금·배당 탭: 저장된 현금 기록 목록.
 function mountList(host,{now=Date.now}={}){
  const box=el('section',null,'cf');host.append(box);
- const state={period:'year',kind:'all',book:'all'};let shown=50,data=null,error=null,closed=false,serial=0;
+ const state={period:'year',kind:'all',book:'all'};let page=1,data=null,error=null,closed=false,serial=0;
  async function load(force){
   const t=token(),ticket=++serial;if(!t){data=null;error=null;paint();return}
   error=null;paint('불러오는 중…');
   try{const v=await events({force});if(closed||ticket!==serial||token()!==t)return;data=v.events}catch(e){if(closed||ticket!==serial)return;data=null;error=String(e?.message||e)}
   paint();
  }
- function chips(items,key){const c=el('div',null,'cf-chips');for(const [v,t] of items){const b=btn(t,()=>{state[key]=v;shown=50;paint()});b.setAttribute('aria-pressed',String(state[key]===v));c.append(b)}return c}
+ function chips(items,key){const c=el('div',null,'cf-chips');for(const [v,t] of items){const b=btn(t,()=>{state[key]=v;page=1;paint()});b.setAttribute('aria-pressed',String(state[key]===v));c.append(b)}return c}
  function paint(msg){
   if(closed)return;box.replaceChildren(style());
   const head=el('div',null,'cf-chips');head.append(btn('새로고침',()=>void load(true)));box.append(head);
@@ -253,15 +253,19 @@ function mountList(host,{now=Date.now}={}){
   const rows=data.filter(e=>inPeriod(e.at,range.from,range.to)&&(state.kind==='all'||group[state.kind].includes(e.kind))&&(state.book==='all'||(bookOf(e.id)||'unknown')===state.book)).sort((a,b)=>b.at-a.at||String(a.id).localeCompare(String(b.id)));
   const f=flows({events:rows},{}),k=f.total.KRW||blank();
   box.append(el('p',rows.length+'건 · 입금 '+won(k.deposit)+' · 출금 '+won(k.withdraw)+' · 현금 수익 '+won(k.income),'cf-msg'));
-  const list=el('div',null,'cf-list');
-  for(const e of rows.slice(0,shown)){
-   const item=el('div',null,'cf-item'),top=el('div',null,'cf-top'),amt=num(e.amountMinor),name=e.listingId?stockName(e.listingId):'';
-   top.append(el('b',(KIND_NAMES[e.kind]||'기타')+(name?' · '+name:'')),el('span',e.kind==='TRANSFER'||e.kind==='OTHER'?won(amt,e.currency):signedWon(amt,e.currency),e.kind==='TRANSFER'||e.kind==='OTHER'?'':tone(amt)));
-   item.append(top,el('span',new Date(e.at+9*3600000).toISOString().slice(0,10)+' · '+bookLabel(bookOf(e.id)||'unknown')+(e.label?' · '+e.label:''),'cf-sub'));list.append(item);
-  }
-  if(!rows.length)list.append(el('p',data.length?'조건에 맞는 기록이 없어요. 기간을 늘려 보세요.':'저장된 입출금·배당 기록이 없어요. 등록 메뉴에서 거래내역 파일을 넣으면 함께 저장돼요.','cf-msg'));
-  box.append(list);
-  if(rows.length>shown)box.append(btn('더 보기 ('+(rows.length-shown)+'건 남음)',()=>{shown+=50;paint()}));
+  // 한 줄 목록(좁으면 두 줄) + 아래 쪽 번호. 한 쪽 30건.
+  const L=root.MYInvestAccountListV1,PAGE=30;
+  if(!rows.length){box.append(el('p',data.length?'조건에 맞는 기록이 없어요. 기간을 늘려 보세요.':'저장된 입출금·배당 기록이 없어요. 등록 메뉴에서 거래내역 파일을 넣으면 함께 저장돼요.','cf-msg'));return}
+  if(!L){box.append(el('p','목록 모듈을 불러오지 못했어요. 새로고침해 주세요.','cf-msg bad'));return}
+  const cp=L.clampPage(page,rows.length,PAGE);page=cp.page;
+  const cols=[{key:'date',label:'날짜',line:1,width:'5.6em'},{key:'kind',label:'구분·종목',line:1,name:true,width:'minmax(6em,1.5fr)'},{key:'amount',label:'금액',line:1,num:true,width:'minmax(0,1.1fr)'},{key:'acct',label:'계좌',short:'',line:2,width:'minmax(0,1fr)'},{key:'memo',label:'적요',short:'',line:2,width:'minmax(0,1.2fr)'}];
+  const items=rows.slice((page-1)*PAGE,page*PAGE).map(e=>{
+   const amt=num(e.amountMinor),name=e.listingId?stockName(e.listingId):'',plain=e.kind==='TRANSFER'||e.kind==='OTHER',k=el('span',name||'');
+   const tag=el('span',KIND_NAMES[e.kind]||'기타','al-tag '+(INCOME_KEY[e.kind]?'inc':e.kind==='DEPOSIT'?'buy':e.kind==='WITHDRAW'?'sell':''));
+   if(!name){k.textContent=KIND_NAMES[e.kind]||'기타'}else k.append(tag);
+   return {cells:{date:new Date(e.at+9*3600000).toISOString().slice(2,10).replace(/-/g,'.'),kind:k,amount:plain?won(amt,e.currency):signedWon(amt,e.currency),acct:bookLabel(bookOf(e.id)||'unknown'),memo:e.label||false},tones:{amount:plain?'':tone(amt).replace('cf-','al-')}};
+  });
+  box.append(L.table(cols,items,{label:'입출금·배당'}),L.pager(page,cp.pages,p=>{page=p;paint()},{label:'입출금·배당'}));
  }
  const off=subscribe(()=>{if(!closed)void load(true)});
  void load(false);

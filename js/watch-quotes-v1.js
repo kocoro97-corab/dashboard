@@ -41,6 +41,10 @@ function start(){
   try{if(typeof THM!=='undefined'&&Array.isArray(THM))for(const t of THM)for(const x of (t.rows||t.stocks||[]))if(x?.code===c&&x.name)return String(x.name)}catch{}
   return c};
  async function read(codes){
+  // 다른 화면(산업·테마 목록, 계좌 현재가 등)이 방금(25초 안) 실시간 출처로 받은 종목은 다시 조회하지 않는다.
+  const hub=root.MYInvestQuoteHubV1,live=new Set(['N','D','H','W','Y']);
+  const shared=c=>{try{const v=hub?.read?.(c);return !!v&&live.has(v.source)&&hub.fresh(c,25000)}catch{return false}};
+  codes=codes.filter(c=>!shared(c));if(!codes.length)return 0;
   const q=quotes(),before=new Map(codes.map(c=>[c,q?.[c]])),kr=codes.filter(c=>KR.test(c)),us=codes.filter(c=>!KR.test(c));
   if(kr.length&&typeof fillNaver==='function')await fillNaver(kr,new Set(),null,{includeFlow:false});
   const changed=c=>quotes()?.[c]&&quotes()[c]!==before.get(c);
