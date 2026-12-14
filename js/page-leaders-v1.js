@@ -87,7 +87,7 @@ const CSS='.ldt{display:grid;gap:8px;min-width:0}.ldt-controls{display:flex;flex
 
 function create(){
  const {node,button}=DashboardPages;
- let view=null,ctxRef=null,off=null,prefs=loadPrefs(root.localStorage),stored=null,asked=false,key=null,moversPanel=null,krx={state:'idle',value:null,sort:null},stats={state:'idle',value:null},intra={key:null,value:null},live={state:'idle',value:null};
+ let view=null,ctxRef=null,off=null,prefs=loadPrefs(root.localStorage),stored=null,asked=false,key=null,moversPanel=null,krx={state:'idle',value:null,sort:null},stats={state:'idle',value:null},intra={key:null,value:null},live={state:'idle',value:null},periodPanel=null;
  const status=node('p',null,'ldt-status'),output=node('div'),links=node('div',null,'ldt-links');status.setAttribute('role','status');
  // 목록이 어느 시점 자료인지 크게 보여 주는 표시(실시간 HH:MM / MM/DD 확정치).
  const basisTag=node('p',null,'ldt-basis'),head=node('div',null,'ldt-head');basisTag.hidden=true;head.append(basisTag,status);
@@ -267,6 +267,8 @@ function create(){
    ctxRef=ctx;view=node('section',null,'ldt');const style=node('style');style.textContent=CSS;
    const intro=node('p','주도주 매매 기준: 거래대금이 몰린 테마의 1등(대장주)에 집중합니다. 종목 이름을 누르면 차트 미리보기(그 안에서 종목 분석), 투자전략은 매매 계획으로 이동합니다.','ldt-status'),bar=controls();
    view.append(style,intro,bar,head,output,links);
+   // 기간별 주도주 후보(일반/ETF, 단타·5·20·60일)를 맨 위에. 아래 기존 목록은 당일 거래대금·테마 기준.
+   periodPanel=root.MYInvestTop20PeriodV1?.create(ctx)||null;periodPanel?.mount(view);
    // 장중 1분 주기는 live-refresh-v1(로그인·화면 표시 중일 때만)이 refresh()를 불러 처리한다.
    const movers=root.MYInvestMountSectorMovers;let holder=null;
    if(typeof movers==='function'){holder=node('div');view.append(holder);moversPanel=movers(holder,ctx,()=>prefs.market,()=>({mode:'day',period:'1d'}),'승인 수신 전체 시장 순위 (연결 시 표시)')}
@@ -281,11 +283,12 @@ function create(){
   },
   async refresh(ctx,force=false){
    if(wantLive())loadLive(force);
+   void periodPanel?.refresh(force);
    if(typeof THM!=='undefined'&&Array.isArray(THM)&&THM.length&&!force){draw();return}
    if(ctx.authenticated?.()===false||ctx.publicConnected?.()===false){draw(true);return}
    try{await ctx.sectors(force)}finally{draw(true)}
   },
-  unmount(){live={state:'idle',value:null};dlDetach?.();dlDetach=null;off?.();off=null;root.removeEventListener?.('myinvest:theme-preview',onTheme);moversPanel?.dispose?.();moversPanel=null;view?.remove();view=null;ctxRef=null;key=null},
+  unmount(){live={state:'idle',value:null};periodPanel?.unmount();periodPanel=null;dlDetach?.();dlDetach=null;off?.();off=null;root.removeEventListener?.('myinvest:theme-preview',onTheme);moversPanel?.dispose?.();moversPanel=null;view?.remove();view=null;ctxRef=null;key=null},
   getStatus(){return {status:view?'mounted':'unmounted',market:prefs.market}}
  };
 }

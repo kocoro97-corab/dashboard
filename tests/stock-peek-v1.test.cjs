@@ -17,3 +17,10 @@ test('차트 경로: 점 2개 미만이면 null, 20일 평균선은 20번째부�
  assert.equal(P.chartPath([1]),null);
  const c=P.chartPath(rows(30).map(r=>r[4]));assert.match(c.close,/^M/);assert.equal((c.ma.match(/M/g)||[]).length,1);assert.equal(c.lo,100);
 });
+test('캔들 도형: 상승·하락 색 구분, 시가 없는 날은 종가 가로선, 거래대금 막대 높이 비례',()=>{
+ const bars=[{o:100,h:110,l:95,c:108,v:10},{o:108,h:109,l:90,c:92,v:20},{o:null,h:null,l:null,c:95,v:null}];
+ const k=P.candleShapes(bars);assert.equal(k.candles.length,3);
+ assert.equal(k.candles[0].up,true);assert.equal(k.candles[1].up,false);assert.equal(k.candles[2].up,null);assert.equal(k.candles[2].wick,null);
+ assert.equal(k.candles[2].body[0],k.candles[2].body[1]);assert.ok(k.candles[1].vol>k.candles[0].vol);assert.equal(k.candles[2].vol,0);
+ assert.equal(P.candleShapes([{c:1}]),null);
+});

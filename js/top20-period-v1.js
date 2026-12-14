@@ -1,0 +1,150 @@
+/* MY INVEST V2 — 시장주도 TOP20 기간별 후보(일반 종목 / ETF).
+ * 단타: 오늘 5분 기록(거래대금·가격·오늘 최고가) + 20일 평균 거래대금 + 오늘 테마 대장 여부.
+ * 5일·20일·60일: 서버가 전 종목 일봉(최대 250영업일)으로 미리 계산한 지표 표에서 조건에 맞는 종목.
+ * 기준 숫자는 화면에서 바꾸며 이 브라우저에만 저장한다. 시세·계좌 자료는 저장하지 않는다.
+ */
+(function(root){
+'use strict';
+const KEY='myinvest_top20_period_v1',CODE=/^[0-9][0-9A-Z]{5}$/;
+const PERIODS=Object.freeze({day:'단타',['5d']:'5일',['20d']:'20일',['60d']:'60일'});
+// 기준 숫자(억 원 단위는 화면 표시용, 서버로는 원 단위).
+const DEFAULTS=Object.freeze({minCapEok:1000,minValueEok:50,near:3,dayMult:3,dayRate:5,hiPct:85,loPct:130,rsPct:20,minNetEok:500,maxGap:1});
+const LIMITS=Object.freeze({minCapEok:[0,1e6],minValueEok:[0,1e5],near:[0,50],dayMult:[1,20],dayRate:[0,30],hiPct:[50,100],loPct:[100,500],rsPct:[1,100],minNetEok:[0,1e6],maxGap:[0,20]});
+const LABELS=Object.freeze({minCapEok:'시총 하한(억)',minValueEok:'20일 평균 거래대금 하한(억)',near:'고점 근처 범위(%)',dayMult:'단타 거래대금 배수',dayRate:'단타 상승률 하한(%)',hiPct:'60일: 52주 고점 대비(%)',loPct:'60일: 저점 대비(%)',rsPct:'60일: 상대강도 상위(%)',minNetEok:'ETF 순자산 하한(억)',maxGap:'ETF 괴리율 한도(±%)'});
+const ETF_SORTS=Object.freeze({ret:'수익률',value:'거래대금',excess:'지수 대비',netGrowth:'순자산 증가'});
+const KIND=Object.freeze({lev:'레버리지',inv:'인버스',inv2:'인버스2X'});
+const pct=n=>Number.isFinite(n)?(n>0?'+':'')+n.toFixed(1)+'%':'—';
+const eok=n=>Number.isFinite(n)?(n>=1e12?(n/1e12).toFixed(2)+'조':Math.round(n/1e8).toLocaleString('ko-KR')+'억'):'—';
+function loadPrefs(storage){
+ try{const v=JSON.parse(storage?.getItem(KEY)||'null')||{};const c={...DEFAULTS};
+  for(const [k,[lo,hi]] of Object.entries(LIMITS))if(typeof v.criteria?.[k]==='number'&&v.criteria[k]>=lo&&v.criteria[k]<=hi)c[k]=v.criteria[k];
+  return {tab:v.tab==='etf'?'etf':'stock',period:Object.hasOwn(PERIODS,v.period)?v.period:'day',sort:Object.hasOwn(ETF_SORTS,v.sort)?v.sort:'ret',criteria:c}}catch{return {tab:'stock',period:'day',sort:'ret',criteria:{...DEFAULTS}}}
+}
+function savePrefs(storage,p){try{storage?.setItem(KEY,JSON.stringify(p))}catch{}}
+const rowsOf=d=>{const F=d?.fields;return Array.isArray(F)&&Array.isArray(d.rows)?d.rows.map(r=>Object.fromEntries(F.map((k,i)=>[k,r[i]]))):[]};
+// 기간 후보 → 화면 행 + 선정 이유(순수).
+function periodRows(data,period,c=DEFAULTS){
+ return rowsOf(data).filter(x=>CODE.test(x.code||'')).map(x=>{
+  const why=[],ret=Number(x.ret)*100,m=Number(x.mret)*100;
+  if(period==='5d'){why.push('5일 '+pct(ret));if(x.close>x.ma5)why.push('5일선 위');if(x.v5p>0)why.push('거래대금 직전 5일의 '+(x.v5/x.v5p).toFixed(1)+'배');
+   if(x.h20p>0)why.push(x.close>x.h20p?'20일 고점 돌파':'20일 고점 '+pct((x.close/x.h20p-1)*100))}
+  if(period==='20d'){why.push('20일 '+pct(ret)+(Number.isFinite(m)?' (평균 '+pct(m)+')':''));why.push('20일선>60일선');
+   if(x.h60p>0)why.push(x.close>x.h60p?'60일 고점 돌파':'60일 고점 '+pct((x.close/x.h60p-1)*100));if(x.dnv20>0)why.push('상승일 거래대금 '+(x.upv20/x.dnv20).toFixed(1)+'배');else why.push('상승일 거래대금 우위')}
+  if(period==='60d'){why.push('60일 '+pct(ret)+' · 상위 '+Math.max(1,Math.round((1-Number(x.pr))*100+0.5))+'%');why.push('20·60·120일선 정배열');
+   if(x.h250>0)why.push('52주 고점의 '+Math.round(x.close/x.h250*100)+'%');if(x.l250>0)why.push('저점 대비 '+pct((x.close/x.l250-1)*100))}
+  return {code:x.code,name:x.name||x.code,price:x.close,rate:x.rate,value:x.value,mcap:x.mcap,ret,why};
+ });
+}
+// 단타 후보(순수): 서버 단타 재료 + 오늘 테마(대장 여부, 5분 기록 없는 종목은 테마 시세로).
+// elapsed: 장 시작 후 지난 비율(0~1). 거래대금 배수는 20일 평균을 시간으로 환산해 비교한다.
+function dayRows(data,themes=[],c=DEFAULTS,{elapsed=1,amountWon}={}){
+ const leader=new Map(),theme=new Map();
+ for(const t of Array.isArray(themes)?themes:[]){const rows=(t?.rows||[]).filter(r=>r&&CODE.test(String(r.code||'')));
+  const won=r=>amountWon?.(r)??r.val??-1,top=rows.slice().sort((a,b)=>won(b)-won(a))[0];
+  if(top)leader.set(String(top.code),String(t.name||''));for(const r of rows)if(!theme.has(String(r.code)))theme.set(String(r.code),r)}
+ const frac=Math.max(0.05,Math.min(1,elapsed)),out=[];
+ for(const x of rowsOf(data)){
+  if(!CODE.test(x.code||'')||x.code[5]!=='0'||/스팩/.test(x.name||''))continue;
+  const t=theme.get(x.code),price=x.price??(Number.isFinite(t?.price)?t.price:null),rate=x.rate??(Number.isFinite(t?.rate)?t.rate:null);
+  const value=x.value??(amountWon?.(t)??null);
+  if(!(price>0)||!Number.isFinite(rate)||!(value>0))continue;
+  if(Number.isFinite(x.mcap)&&x.mcap<c.minCapEok*1e8)continue;
+  const ratio=x.v20>0?value/(x.v20*frac):null;
+  if(ratio===null||ratio<c.dayMult||rate<c.dayRate)continue;
+  const nearHi=x.hi>0?(price/x.hi-1)*100:null;
+  if(nearHi!==null&&nearHi< -c.near)continue;
+  const why=['거래대금 20일 평균의 '+ratio.toFixed(1)+'배(시간 환산)',pct(rate)];
+  why.push(nearHi===null?'고가 확인 불가(5분 기록 없음)':nearHi>=-0.05?'당일 고가':'고가 대비 '+pct(nearHi));
+  if(leader.has(x.code))why.push('테마 대장: '+leader.get(x.code));else if(t)why.push('테마 구성종목');
+  out.push({code:x.code,name:x.name||t?.name||x.code,price,rate,value,mcap:x.mcap,ret:rate,ratio,why,leader:leader.has(x.code)});
+ }
+ return out.sort((a,b)=>(b.leader-a.leader)||(b.value-a.value)).slice(0,20);
+}
+// ETF 순위 → 화면 행(순수). 서버가 순자산·괴리율로 거른 뒤 정렬해 준다.
+function etfRows(data,period){
+ const label=period==='day'?'당일':PERIODS[period];
+ return (Array.isArray(data?.rows)?data.rows:[]).filter(x=>CODE.test(String(x?.code||''))).map(x=>{
+  const why=[];if(KIND[x.kind])why.push(KIND[x.kind]);
+  if(Number.isFinite(x.ret))why.push(label+' '+pct(x.ret));
+  if(Number.isFinite(x.excess))why.push('KODEX 200 대비 '+pct(x.excess));
+  if(Number.isFinite(x.netGrowth))why.push('순자산 '+pct(x.netGrowth));
+  why.push('순자산 '+eok(x.net),'괴리율 '+(x.gap>0?'+':'')+Number(x.gap).toFixed(2)+'%');
+  return {code:x.code,name:x.name||x.code,price:x.close,rate:x.rate,value:x.value,ret:x.ret,why,kind:x.kind||''};
+ });
+}
+function create(ctx,{post,storage=()=>{try{return root.localStorage}catch{return null}},now=()=>Date.now()}={}){
+ const send=()=>post||(typeof extPost==='function'?extPost:root.extPost);
+ let prefs=loadPrefs(storage()),host=null,body=null,foot=null,state={key:null,at:0,rows:null,msg:''},progress=null,busy=false;
+ async function call(a,b){const fn=send();if(typeof fn!=='function')throw Object.assign(Error('NO_TRANSPORT'),{code:'NO_TRANSPORT'});return fn(a,b)}
+ const themes=()=>typeof THM!=='undefined'&&Array.isArray(THM)?THM:[];
+ const elapsed=()=>{const k=new Date(now()+9*3600000),m=k.getUTCHours()*60+k.getUTCMinutes();return Math.max(0,Math.min(1,(m-540)/390))};
+ const el=(t,x,c)=>{const n=document.createElement(t);if(x!=null)n.textContent=x;if(c)n.className=c;return n};
+ async function load(force=false){
+  if(!host||busy)return;const key=prefs.tab+'|'+prefs.period+'|'+(prefs.tab==='etf'?prefs.sort:'')+'|'+JSON.stringify(prefs.criteria),ttl=prefs.period==='day'?55000:600000;
+  if(!force&&state.key===key&&now()-state.at<ttl){draw();return}
+  busy=true;state={...state,msg:'불러오는 중…'};draw();
+  const c=prefs.criteria;
+  try{
+   if(prefs.tab==='etf'){
+    const d=await call('krxEtfTop',{period:prefs.period==='day'?'1d':prefs.period,minNet:c.minNetEok*1e8,maxGap:c.maxGap,sort:prefs.sort,top:20});
+    state={key,at:now(),rows:etfRows(d,prefs.period),msg:d?.day?'KRX ETF 일별 '+d.days+'영업일 · '+d.day+' 기준'+(Number.isFinite(d.bench)?' · KODEX 200 '+pct(d.bench):'')+(d.base===null&&prefs.period!=='day'?' · 기간 자료 채우는 중':''):''};
+   }else if(prefs.period==='day'){
+    const codes=[...new Set(themes().flatMap(t=>(t?.rows||[]).map(r=>String(r?.code||''))).filter(x=>CODE.test(x)))].slice(0,100);
+    const d=await call('krxDayTop',codes.length?{codes}:{});
+    state={key,at:now(),rows:dayRows(d,themes(),c,{elapsed:elapsed(),amountWon:r=>root.MYInvestLeaderRadarV1?.amountWon?.(r)??null}),msg:d?.day?'오늘 5분 기록 '+d.day+' 기준':''};
+   }else{
+    const d=await call('krxPeriodTop',{period:prefs.period,minCap:c.minCapEok*1e8,minValue:c.minValueEok*1e8,near:c.near/100,hiPct:c.hiPct/100,loPct:c.loPct/100,rsPct:c.rsPct/100,top:20});
+    state={key,at:now(),rows:periodRows(d,prefs.period,c),msg:d?.day?'전 종목 일봉 '+d.days+'영업일 · '+d.day+' 기준':''};
+   }
+  }catch(e){const code=String(e?.code||e?.diagnostic?.code||e?.message||'');
+   state={key,at:now(),rows:[],msg:prefs.tab==='etf'&&/KRX_KEY_DENIED/.test(code)?'KRX ETF 일별매매정보 이용 승인 전입니다. 승인되면 자동으로 채워집니다.':prefs.tab==='etf'&&/KRX_EMPTY/.test(code)?'ETF 일별 자료를 아직 받지 않았습니다(장 마감 뒤 자동으로 채움).':/KRX_EMPTY/.test(code)?'아직 계산된 자료가 없습니다(과거 일봉 채우는 중).':/SCOPE_BLOCKED|BAD_REQUEST/.test(code)?'서버(중계)에 새 기능이 아직 배포되지 않았습니다.':/AUTH/.test(code)?'로그인 후 표시됩니다.':'불러오지 못했습니다 · 잠시 뒤 다시 시도합니다.'}}
+  finally{busy=false}
+  draw();
+  if(prefs.tab!=='etf'&&(!progress||now()-progress.at>600000))call('krxBackfillStatus',{}).then(p=>{progress={at:now(),v:p};drawFoot()},()=>{progress={at:now(),v:null}});
+ }
+ function drawFoot(){if(!foot)return;const p=progress?.v;
+  foot.textContent=prefs.tab==='etf'?'ETF: 순자산·괴리율 기준으로 거른 뒤 정렬 · 레버리지·인버스는 이름으로 표시':p?.success?'과거 일봉 '+p.storedDays+'/'+p.keepDays+'영업일 저장'+(p.oldest?' ('+p.oldest+' ~ '+p.latest+')':'')+(p.storedDays<p.keepDays?' · 매일 장 마감 뒤 약 17일치씩 채우는 중 · 60일 조건은 121일 이상부터':''):''}
+ function draw(){
+  if(!body)return;body.replaceChildren();drawFoot();
+  if(state.msg)body.append(el('p',state.msg,'t2p-muted'));
+  const rows=state.rows||[];
+  if(!rows.length){if(state.rows&&!state.msg.includes('승인')&&!state.msg.includes('받지'))body.append(el('p','조건에 맞는 '+(prefs.tab==='etf'?'ETF가':'종목이')+' 없습니다. 아래 기준 숫자를 조정해 보세요.','t2p-muted'));return}
+  const ol=el('ol',null,'t2p-list');
+  rows.forEach((r,i)=>{const li=el('li',null,'t2p-row'),top=el('div',null,'t2p-top'),name=el('button',(i+1)+'. '+r.name,'t2p-name');name.type='button';name.setAttribute('data-stock',r.code+'|'+r.name);
+   top.append(name,el('span',Number.isFinite(r.price)?r.price.toLocaleString('ko-KR'):'—','t2p-price'),el('span',pct(r.rate),r.rate>0?'t2p-up':r.rate<0?'t2p-down':null),el('span',eok(r.value),'t2p-val'));
+   const why=el('div',null,'t2p-why');for(const w of r.why)why.append(el('span',w));li.append(top,why);ol.append(li)});
+  body.append(ol);
+ }
+ function controls(){
+  const bar=el('div',null,'t2p-bar'),tabs=el('div',null,'t2p-seg'),per=el('div',null,'t2p-seg'),sort=el('div',null,'t2p-seg');
+  const seg=(box,items,cur,on)=>{box.replaceChildren();for(const [k,label] of items){const b=el('button',label);b.type='button';b.setAttribute('aria-pressed',String(k===cur));b.addEventListener('click',()=>on(k));box.append(b)}};
+  const redraw=()=>{seg(tabs,[['stock','일반 종목'],['etf','ETF']],prefs.tab,k=>{prefs={...prefs,tab:k};savePrefs(storage(),prefs);redraw();void load()});
+   seg(per,Object.entries(PERIODS).map(([k,v])=>[k,prefs.tab==='etf'&&k==='day'?'당일':v]),prefs.period,k=>{prefs={...prefs,period:k};savePrefs(storage(),prefs);redraw();void load()});
+   if(prefs.tab==='etf')seg(sort,Object.entries(ETF_SORTS),prefs.sort,k=>{prefs={...prefs,sort:k};savePrefs(storage(),prefs);redraw();void load()});else sort.replaceChildren();
+   sort.hidden=prefs.tab!=='etf'};
+  redraw();bar.append(tabs,per,sort);
+  const det=el('details',null,'t2p-crit'),form=el('div',null,'t2p-form');det.append(el('summary','기준 숫자'),form);
+  for(const [k,label] of Object.entries(LABELS)){const w=el('label',label+' '),i=el('input');i.type='number';i.dataset.key=k;i.value=String(prefs.criteria[k]);i.min=String(LIMITS[k][0]);i.max=String(LIMITS[k][1]);
+   i.addEventListener('change',()=>{const v=Number(i.value),[lo,hi]=LIMITS[k];if(!(v>=lo&&v<=hi)){i.value=String(prefs.criteria[k]);return}prefs={...prefs,criteria:{...prefs.criteria,[k]:v}};savePrefs(storage(),prefs);void load(true)});w.append(i);form.append(w)}
+  const reset=el('button','기본값');reset.type='button';reset.addEventListener('click',()=>{prefs={...prefs,criteria:{...DEFAULTS}};savePrefs(storage(),prefs);for(const i of form.querySelectorAll('input'))i.value=String(DEFAULTS[i.dataset.key]);void load(true)});form.append(reset);
+  form.append(el('p','공통: 보통주만(우선주 제외)·스팩 제외·거래 없는 종목 제외. 관리종목 표시는 지금 받는 KRX 일별 자료에 없어 거르지 못합니다.','t2p-muted'));
+  return {bar,det};
+ }
+ const CSS='.t2p{margin:0 0 10px;padding:8px 10px;border:1px solid var(--line,#2a3550);border-radius:12px}.t2p h3{margin:0 0 6px;font-size:15px}.t2p-bar{display:flex;flex-wrap:wrap;gap:6px 10px;margin-bottom:6px}.t2p-seg{display:flex;gap:4px}.t2p-seg button[aria-pressed=true]{background:var(--accent,#2563eb);color:#fff}'+
+  '.t2p-muted{color:var(--muted,#8a94a6);font-size:12px;margin:4px 0}.t2p-list{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:6px}.t2p-row{padding:6px 8px;border:1px solid var(--line,#2a3550);border-radius:9px}'+
+  '.t2p-top{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}.t2p-name{font-weight:600;background:none;border:0;color:inherit;padding:0;cursor:pointer;text-align:left}.t2p-price{margin-left:auto}.t2p-up{color:#ef4444}.t2p-down{color:#3b82f6}.t2p-val{color:var(--muted,#8a94a6);font-size:12px}'+
+  '.t2p-why{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}.t2p-why span{font-size:11px;padding:1px 6px;border-radius:8px;background:rgba(148,163,184,.12)}.t2p-form{display:flex;flex-wrap:wrap;gap:6px 12px;font-size:12px;margin:6px 0}.t2p-form input{width:80px}';
+ function mount(container){
+  host=el('section',null,'t2p');host.dataset.module='top20-period';
+  if(!document.getElementById('t2p-style')){const st=el('style');st.id='t2p-style';st.textContent=CSS;document.head.append(st)}
+  const {bar,det}=controls();body=el('div');foot=el('p','','t2p-muted');
+  host.append(el('h3','주도주 후보 · 기간별'),bar,body,det,foot);container.prepend(host);void load();
+  return host;
+ }
+ function unmount(){host?.remove();host=body=foot=null}
+ return {mount,unmount,refresh:(force)=>load(!!force)};
+}
+const api=Object.freeze({PERIODS,DEFAULTS,LIMITS,loadPrefs,periodRows,dayRows,etfRows,create});
+if(typeof module==='object'&&module.exports)module.exports=api;
+else root.MYInvestTop20PeriodV1=api;
+})(globalThis);

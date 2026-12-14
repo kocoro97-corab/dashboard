@@ -1,0 +1,75 @@
+/* MY INVEST V2 — 텔레그램 알림 설정(화면 쪽).
+ * 규칙(종목 코드·이름·목표가·손절가·급등락/거래대금 알림 여부)과 기준 숫자만 서버(개발 중계 D1)에 저장한다.
+ * 판단·발송은 서버 장중 예약 실행(5분 기록 기준)이 한다. 봇 토큰·대화 번호는 서버 비밀값이며 화면은 설정 여부만 안다.
+ * 보유 종목은 사용자가 켰을 때 코드·이름만 보낸다(수량·금액·계좌 정보는 보내지 않음).
+ */
+(function(root){
+'use strict';
+const CODE=/^[0-9][0-9A-Z]{5}$/,WATCH_KEY='myinvest_sector_watch_v2',OPT_KEY='myinvest_alert_opts_v1',MAX=60;
+const DEFAULT_CFG=Object.freeze({movePct:5,surgeMult:3,repeatMin:60});
+const intOrNull=v=>{const n=Number(String(v??'').replace(/[,\s원]/g,''));return String(v??'').trim()===''?null:Number.isSafeInteger(n)&&n>0&&n<=1e9?n:NaN};
+// 화면 규칙 정리(순수): 직접 정한 규칙 + 관심·보유 종목 자동 규칙(급등락·거래대금만). 같은 코드는 직접 정한 것을 우선.
+function mergeRules(manual,{watch=[],hold=[]}={}){
+ const out=new Map();
+ for(const r of manual||[])if(r&&CODE.test(r.code||''))out.set(r.code,{code:r.code,name:String(r.name||'').slice(0,30),target:r.target??null,stop:r.stop??null,move:r.move!==false,surge:r.surge!==false,hold:hold.some(h=>h.code===r.code)||r.hold===true});
+ for(const h of hold)if(CODE.test(h.code||'')&&!out.has(h.code))out.set(h.code,{code:h.code,name:String(h.name||'').slice(0,30),target:null,stop:null,move:true,surge:true,hold:true});
+ for(const c of watch)if(CODE.test(c)&&!out.has(c))out.set(c,{code:c,name:'',target:null,stop:null,move:true,surge:true,hold:false});
+ return [...out.values()].slice(0,MAX);
+}
+function create({post,storage=()=>{try{return root.localStorage}catch{return null}}}={}){
+ const send=()=>post||(typeof extPost==='function'?extPost:root.extPost);
+ let cache=null;
+ async function call(action,body={}){const fn=send();if(typeof fn!=='function')throw Object.assign(Error('NO_TRANSPORT'),{code:'NO_TRANSPORT'});return fn(action,body)}
+ const opts=()=>{try{const v=JSON.parse(storage()?.getItem(OPT_KEY)||'null');return {watch:v?.watch===true,hold:v?.hold===true,manual:Array.isArray(v?.manual)?v.manual:[]}}catch{return {watch:false,hold:false,manual:[]}}};
+ const setOpts=o=>{try{storage()?.setItem(OPT_KEY,JSON.stringify(o))}catch{}};
+ const watchCodes=()=>{try{const a=JSON.parse(storage()?.getItem(WATCH_KEY)||'[]');return Array.isArray(a)?a.filter(c=>CODE.test(c)):[]}catch{return []}};
+ const holdings=()=>{try{const out=[];for(const a of (typeof NH_ACCOUNTS!=='undefined'&&Array.isArray(NH_ACCOUNTS)?NH_ACCOUNTS:[]))for(const h of a?.domestic?.holdings||[])if(CODE.test(String(h?.code||'')))out.push({code:String(h.code),name:String(h.name||'')});return out}catch{return []}};
+ async function load(){const r=await call('alertRules',{});cache={rules:Array.isArray(r?.rules)?r.rules:[],cfg:{...DEFAULT_CFG,...(r?.cfg||{})},telegram:r?.telegram===true};return cache}
+ async function push(cfg){const o=opts(),rules=mergeRules(o.manual,{watch:o.watch?watchCodes():[],hold:o.hold?holdings():[]});
+  const r=await call('alertRules',{rules,cfg:cfg||cache?.cfg||{...DEFAULT_CFG}});cache={rules:r?.rules||rules,cfg:r?.cfg||cfg,telegram:r?.telegram===true};return cache}
+ // 종목 하나의 목표가·손절가(미리보기 창에서). 둘 다 비우면 직접 규칙에서 뺀다.
+ async function setLevels(code,name,{target=null,stop=null}={}){
+  if(!CODE.test(code))return {ok:false,message:'국내 종목만 알림을 설정할 수 있습니다.'};
+  const o=opts(),manual=o.manual.filter(r=>r.code!==code);
+  if(target!==null||stop!==null)manual.unshift({code,name,target,stop,move:true,surge:true});
+  setOpts({...o,manual:manual.slice(0,MAX)});
+  try{await push();return {ok:true}}catch(e){return {ok:false,message:e?.code==='AUTH_REQUIRED'?'로그인 후 저장됩니다.':'서버 저장 실패 · 다시 시도해 주세요.'}}
+ }
+ function levels(code){return opts().manual.find(r=>r.code===code)||null}
+ function el(tag,text,cls){const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n}
+ function mount(host){
+  if(!host)return;host.replaceChildren();
+  const box=el('details',null,'alr-box');box.open=false;const sum=el('summary','텔레그램 알림 (목표가·손절가·급등락·거래대금 급증)');box.append(sum);
+  const status=el('p','서버 설정 확인 중…','alr-muted'),form=el('div',null,'alr-form'),list=el('div'),guide=el('ol',null,'alr-guide');
+  for(const t of ['텔레그램에서 @BotFather 에게 /newbot 을 보내 봇을 만들고 토큰을 받습니다.','만든 봇과의 대화를 열고 아무 메시지나 한 번 보냅니다.','브라우저 주소창에 api.telegram.org/bot<토큰>/getUpdates 를 열어 "chat":{"id": 뒤 숫자(대화 번호)를 확인합니다.','Cloudflare 대시보드 → 개발 중계 Worker → 설정 → 변수 및 비밀값에 TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID 를 비밀값으로 추가합니다(이 화면·대화에는 입력하지 않습니다).','아래 \'연결 확인\'을 누르면 봇이 확인 메시지를 보냅니다.'])guide.append(el('li',t));
+  const num=(label,key,step,min,max)=>{const w=el('label',label+' ','alr-num'),i=el('input');i.type='number';i.step=String(step);i.min=String(min);i.max=String(max);i.dataset.key=key;w.append(i);return [w,i]};
+  const [w1,i1]=num('급등락 %','movePct',0.5,1,30),[w2,i2]=num('거래대금 배수','surgeMult',0.5,1,20),[w3,i3]=num('재알림 간격(분)','repeatMin',5,5,1440);
+  const o=opts(),cw=el('label',null,'alr-chk'),cwi=el('input'),ch=el('label',null,'alr-chk'),chi=el('input');cwi.type=chi.type='checkbox';cwi.checked=o.watch;chi.checked=o.hold;
+  cw.append(cwi,document.createTextNode(' 관심 종목 전체(급등락·거래대금)'));ch.append(chi,document.createTextNode(' 보유 종목(코드만 서버로)'));
+  const save=el('button','저장'),test=el('button','연결 확인');save.type=test.type='button';
+  form.append(w1,w2,w3,cw,ch,save,test);
+  function draw(){
+   if(!cache)return;i1.value=cache.cfg.movePct;i2.value=cache.cfg.surgeMult;i3.value=cache.cfg.repeatMin;
+   status.textContent=(cache.telegram?'텔레그램 비밀값 설정됨':'텔레그램 비밀값 미설정 · 아래 순서대로 등록하면 알림이 갑니다')+' · 알림 종목 '+cache.rules.length+'개 · 장중(09:00~15:35) 5분 기록 기준';
+   guide.hidden=cache.telegram;list.replaceChildren();
+   const manual=cache.rules.filter(r=>r.target||r.stop);
+   if(manual.length){const t=el('table',null,'alr-table'),h=el('tr');for(const x of ['종목','목표가','손절가',''])h.append(el('th',x));t.append(h);
+    for(const r of manual){const tr=el('tr'),del=el('button','삭제');del.type='button';del.addEventListener('click',async()=>{await setLevels(r.code,r.name,{});draw()});
+     tr.append(el('td',(r.name||r.code)+' ('+r.code+')'),el('td',r.target?r.target.toLocaleString('ko-KR'):'—'),el('td',r.stop?r.stop.toLocaleString('ko-KR'):'—'),el('td'));tr.lastChild.append(del);t.append(tr)}
+    list.append(t)}else list.append(el('p','목표가·손절가는 종목을 눌러 뜨는 미리보기 창에서 정합니다.','alr-muted'));
+  }
+  save.addEventListener('click',async()=>{const cfg={movePct:Number(i1.value),surgeMult:Number(i2.value),repeatMin:Math.round(Number(i3.value))};
+   setOpts({...opts(),watch:cwi.checked,hold:chi.checked});status.textContent='저장 중…';
+   try{await push(cfg);draw();status.textContent+=' · 저장됨'}catch(e){status.textContent=e?.code==='RELAY_BAD_REQUEST'?'기준 숫자 범위를 확인하세요(급등락 1~30%, 배수 1~20, 간격 5~1440분).':'저장 실패 · 로그인과 연결을 확인하세요.'}});
+  test.addEventListener('click',async()=>{status.textContent='확인 메시지 보내는 중…';
+   try{const r=await call('alertTest',{});status.textContent=r?.success?'확인 메시지를 보냈습니다. 텔레그램을 확인하세요.':'보내지 못했습니다 · '+(r?.telegram?'잠시 뒤 다시 시도':'비밀값 미설정')}catch(e){status.textContent=/UNSET/.test(String(e?.code||e?.message||''))?'텔레그램 비밀값이 아직 없습니다.':/BUSY/.test(String(e?.code||e?.message||''))?'1분에 한 번만 보낼 수 있습니다.':'보내지 못했습니다 · 연결을 확인하세요.'}});
+  box.append(status,form,list,guide);host.append(box);
+  if(!document.getElementById('alr-style')){const st=el('style');st.id='alr-style';st.textContent='.alr-box{margin:8px 0;padding:6px 10px;border:1px solid var(--line,#2a3550);border-radius:10px}.alr-box summary{cursor:pointer;font-weight:600}.alr-muted{color:var(--muted,#8a94a6);font-size:12px}.alr-form{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;margin:6px 0}.alr-num input{width:72px}.alr-table{width:100%;font-size:12px;border-collapse:collapse}.alr-table td,.alr-table th{padding:3px 4px;text-align:left}.alr-guide{font-size:12px;padding-left:18px;color:var(--muted,#8a94a6)}';document.head.append(st)}
+  box.addEventListener('toggle',()=>{if(box.open&&!cache)load().then(draw,()=>{status.textContent='알림 설정을 읽지 못했습니다 · 로그인·중계 배포를 확인하세요.'})});
+ }
+ return {load,push,setLevels,levels,mount,mergeRules};
+}
+const api=Object.freeze({mergeRules,create,DEFAULT_CFG});
+if(typeof module==='object'&&module.exports)module.exports=api;
+else root.MYInvestAlertSettingsV1=Object.freeze({...api,shared:create()});
+})(globalThis);
