@@ -8,8 +8,8 @@ const doc=root.document,PAGE=50,DAY=86400000;
 const CSS=`.tv{display:grid;gap:10px;min-width:0}.tv h2{margin:0}.tv-chips{display:flex;flex-wrap:wrap;gap:6px}.tv-chips button{border-radius:999px;padding:5px 11px;min-height:34px}.tv-chips button[aria-pressed=true]{background:#203e5e;border-color:var(--blue,#4aa3ff);font-weight:700}
 .tv-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.tv-row input{flex:1 1 160px;min-width:0;min-height:36px}.tv-msg{margin:0;font-size:12px;overflow-wrap:anywhere}.tv-msg.bad{color:#ff9a9a}
 .tv-sum{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px}.tv-list{display:grid;gap:6px}.tv-item{border:1px solid #2c3a52;border-radius:8px;padding:7px 9px;display:grid;gap:2px;min-width:0}
-.tv-item .tv-top{display:flex;justify-content:space-between;gap:8px;align-items:baseline}.tv-item b{overflow-wrap:anywhere}.tv-item .tv-sub{font-size:12px;color:var(--muted,#9fb0c8);overflow-wrap:anywhere}
-.tv-side{font-size:11px;border-radius:6px;padding:0 6px;margin-left:6px;border:1px solid}.tv-side.buy{color:#ff8a8a;border-color:#a94a4a}.tv-side.sell{color:#7fb6ff;border-color:#3d6aa8}`;
+.tv-item .tv-top{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 8px;align-items:baseline;min-width:0}.tv-item .tv-top>*{min-width:0}.tv-item b{overflow-wrap:anywhere}.tv-item .tv-sub{font-size:12px;color:var(--muted,#9fb0c8);overflow-wrap:anywhere}
+.tv-side{font-size:11px;border-radius:6px;padding:0 6px;margin-left:6px;border:1px solid}.tv-side.buy{color:#ff8a8a;border-color:#a94a4a}.tv-side.sell{color:#7fb6ff;border-color:#3d6aa8}.tv-ranges{display:grid;gap:2px}.tv-ranges:empty{display:none}`;
 const el=(tag,text,cls)=>{const n=doc.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n};
 const btn=(text,fn)=>{const b=el('button',text);b.type='button';b.addEventListener('click',fn);return b};
 const kstDay=ms=>new Date(ms+9*3600000).toISOString().slice(0,10);
@@ -25,7 +25,7 @@ function stockName(listing){
  if(m==='KR'){const x=(typeof EXT_MASTER!=='undefined'?EXT_MASTER:null)?.byCode?.get?.(code);return x?x.name:code}
  return code||String(listing||'');
 }
-function accountName(id){return root.MYInvestBrokerTradeFileV1?.accountOf?.(id)||'일반종합'}
+function accountName(id){return root.MYInvestBrokerTradeFileV1?.accountOf?.(id)||'기타 계좌'}
 const PERIODS=[['1w','1주'],['1m','1개월'],['3m','3개월'],['ytd','올해'],['all','전체']];
 function since(period,now){
  if(period==='1w')return now-7*DAY;if(period==='1m')return now-31*DAY;if(period==='3m')return now-92*DAY;
@@ -46,7 +46,18 @@ function create({host,context,ledger=root.MYInvestTradeLedgerV1,now=Date.now}){
  const searchRow=el('div',null,'tv-row');searchRow.append(search);
  const sum=el('div',null,'tv-sum'),list=el('div',null,'tv-list'),more=btn('더 보기',()=>{shown+=PAGE;paint()});
  const coach=el('p',null,'tv-msg'),coachLink=el('a','매매 패턴·실현손익 보러 가기');coachLink.href='#/coach/holding';coach.append(coachLink);
- box.append(style,el('h2','매매내역'),head,status,periodChips,accountChips,sideChips,searchRow,sum,list,more,coach);host.replaceChildren(box);
+ // 탭: 매매 | 입출금·배당(현금 장부). 입출금 탭은 처음 열 때만 붙인다.
+ const tabs=el('div',null,'tv-chips'),tradePart=el('div',null,'tv'),cashPart=el('div');let tab='trades',cashView=null;
+ // 등록 화면의 '입출금·배당 보기'에서 왔으면 그 탭으로 연다(한 번만).
+ try{if(root.sessionStorage?.getItem('myinvest_trades_tab_once')==='cash'){tab='cash';root.sessionStorage.removeItem('myinvest_trades_tab_once')}}catch{}
+ tabs.setAttribute('role','tablist');
+ function paintTabs(){tabs.replaceChildren();for(const [k,t] of [['trades','매매'],['cash','입출금·배당']]){const b=btn(t,()=>{tab=k;paintTabs()});b.setAttribute('role','tab');b.setAttribute('aria-selected',String(tab===k));b.setAttribute('aria-pressed',String(tab===k));tabs.append(b)}
+  tradePart.hidden=tab!=='trades';cashPart.hidden=tab!=='cash';
+  if(tab==='cash'&&!cashView){const CL=root.MYInvestCashLedgerV1;if(CL?.mountList)cashView=CL.mountList(cashPart,{now});else cashPart.append(el('p','입출금 화면을 불러오지 못했어요.','tv-msg bad'))}}
+ // 계좌별로 저장된 거래 날짜 범위(실제 거래가 있는 첫날~마지막날).
+ const ranges=el('div',null,'tv-sub tv-ranges');
+ tradePart.append(head,status,ranges,periodChips,accountChips,sideChips,searchRow,sum,list,more,coach);
+ box.append(style,el('h2','매매내역'),tabs,tradePart,cashPart);host.replaceChildren(box);paintTabs();
  const state={period:'3m',account:'all',side:'all',query:''};
  let data=null,shown=PAGE,serial=0,closed=false,lastUser,timer=null;
  const userKey=()=>{try{return context?.authenticated?.()?(typeof LS==='function'?LS('invest_session_token'):'session'):null}catch{return null}};
@@ -84,13 +95,15 @@ function create({host,context,ledger=root.MYInvestTradeLedgerV1,now=Date.now}){
    const v=await ledger.trades({force});if(closed||ticket!==serial||userKey()!==user)return;
    data={trades:v.trades,truncated:!!v.truncated};
    status.textContent=(data.truncated?'최근 5,000건만 보여요. ':'')+'전체 '+data.trades.length+'건 저장돼 있어요.';
+   const by=new Map();for(const t of data.trades){const k=accountName(t.id),d=kstDay(t.at),x=by.get(k)||{n:0,from:d,to:d};x.n++;if(d<x.from)x.from=d;if(d>x.to)x.to=d;by.set(k,x)}
+   ranges.replaceChildren();if(by.size){ranges.append(el('b','계좌별 저장된 기간'));for(const [k,x] of [...by].sort((a,b)=>a[0].localeCompare(b[0],'ko')))ranges.append(el('span',k+' · '+x.from+' ~ '+x.to+' · '+x.n+'건'))}
   }catch(e){if(closed||ticket!==serial)return;status.textContent='매매내역을 불러오지 못했어요. 새로고침을 눌러 다시 시도해 주세요.';status.className='tv-msg bad'}
   finally{if(ticket===serial)refresh.disabled=false;paint()}
  }
- function check(){const u=userKey();if(u!==lastUser){lastUser=u;data=null;shown=PAGE;void load(false)}}
+ function check(){const u=userKey();if(u!==lastUser){const first=lastUser===undefined;lastUser=u;data=null;shown=PAGE;void load(false);if(!first)cashView?.refresh?.()}}
  const off=typeof ledger?.source?.subscribe==='function'?ledger.source.subscribe(()=>{if(!closed)void load(true)}):null;
  check();
- return Object.freeze({check,refresh:()=>load(true),destroy(){closed=true;clearTimeout(timer);off?.();host.replaceChildren()}});
+ return Object.freeze({check,refresh:()=>load(true),destroy(){closed=true;clearTimeout(timer);off?.();cashView?.destroy?.();host.replaceChildren()}});
 }
 root.MYInvestAccountTradesViewV1=Object.freeze({create,filter,unitPrice,money,stockName,since});
 })(globalThis);

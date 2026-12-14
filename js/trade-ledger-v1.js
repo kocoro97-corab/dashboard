@@ -41,7 +41,7 @@ function savable(result){
 // 수량이 다르면 자동으로 고르지 않고 "확인 필요"로 남긴다(저장하지 않음). 표준 형식 파일(계좌 불명)은 비교하지 않는다.
 // 접두어: nh{f|i|m}:{gen|isa|irp}: = NH 장부(파일·이미지·직접 입력), x{f|i|m}:{계좌키}: = 그 밖의 계좌(연금저축·다른 증권사 등, 계좌 목록의 id).
 const KIND={f:'file',i:'image',m:'manual'};
-function bookOf(id){const s=String(id||'');let m=/^nh([fim]):(gen|isa|irp):/.exec(s);if(m)return {book:'nh-'+m[2],kind:KIND[m[1]]};m=/^x([fim]):([A-Za-z0-9-]{1,64}):/.exec(s);if(m)return {book:'x-'+m[2],kind:KIND[m[1]]};if(/^(nh|nhus):/.test(s))return {book:'nh-gen',kind:'api'};if(/^toss:/.test(s))return {book:'toss',kind:'api'};return null}
+function bookOf(id){const s=String(id||'');let m=/^nh([fim]):(gen|isa|irp):/.exec(s);if(m)return {book:'nh-'+m[2],kind:KIND[m[1]]};m=/^x([fim]):([A-Za-z0-9-]{1,64}):/.exec(s);if(m)return {book:'x-'+m[2],kind:KIND[m[1]]};if(/^(nh|nhus):/.test(s))return {book:'nh-gen',kind:'api'};if(/^toss:/.test(s))return {book:'toss',kind:'api'};m=/^toss([fim]):/.exec(s);if(m)return {book:'toss',kind:KIND[m[1]]};return null}
 const dayKst=at=>new Date(at+9*3600000).toISOString().slice(0,10);
 function crossDedupe(rows,existing){
  const groups=new Map(),key=(b,r)=>b.book+'|'+dayKst(r.at)+'|'+r.listingId+'|'+r.side;

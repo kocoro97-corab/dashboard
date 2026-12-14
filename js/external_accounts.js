@@ -246,7 +246,7 @@ async function ocrImage(file,opts={}){
   const result={data:firstPass};
   let data=result.data||{text:''};
   let parsed=ExternalCore.parse(data,inputType(),EXT_MASTER),layoutRetry='NOT_RUN',layoutRetryChecks=null,recognitionSource=file;
-  if(!parsed.layoutVerified){
+  if(!parsed.layoutVerified&&Engine.reusable()){
     // One bounded alternate segmentation on the SAME image. Never infer a
     // missing header from another file, saved holdings, names or numeric values.
     layoutRetry='FAIL';
@@ -273,7 +273,7 @@ async function ocrImage(file,opts={}){
   }
   const regions=parsed.regions||[];
   const nameChecks={candidates:regions.length,prefixAttempts:0,suffixAttempts:0,verified:0};
-  if(!regions.length||!EXT_MASTER)return {...data,layoutRetry,layoutRetryChecks,nameChecks};
+  if(!regions.length||!EXT_MASTER||!Engine.reusable())return {...data,layoutRetry,layoutRetryChecks,nameChecks};
   const bitmap=await createImageBitmap(recognitionSource);
   try{
     const crops=regions.slice(0,12).map(region=>{

@@ -40,7 +40,7 @@ async function worker(lang){
  const s=slot(lang);clearTimeout(s.timer);
  if(s.worker)return s;
  if(!s.job){
-  s.job=(async()=>{const T=await ready();const w=await T.createWorker(lang,1,{...options(),logger:m=>{if(m.status==='recognizing text'&&typeof s.progress==='function'){try{s.progress(m.progress||0)}catch{}}}});s.worker=w;return s})()
+  s.job=(async()=>{const T=await ready();const logger=m=>{if(m&&m.status==='recognizing text'&&typeof s.progress==='function'){try{s.progress(m.progress||0)}catch{}}};const w=typeof T.createWorker==='function'?await T.createWorker(lang,1,{...options(),logger}):{recognize:image=>(root.Tesseract||T).recognize(image,lang,{...options(),logger}),setParameters:async()=>{},terminate:async()=>{}};s.worker=w;return s})()
    .catch(error=>{s.job=null;throw error});
  }
  return s.job;
@@ -69,5 +69,7 @@ function recognize(image,{lang='kor+eng',progress=null,params=null}={}){
  return run(lang,async w=>(await w.recognize(image)).data||{text:''},{progress,params});
 }
 async function closeAll(){await Promise.all([...pool.keys()].map(close))}
-root.MYInvestOcrEngineV1=Object.freeze({ready,recognize,run,closeAll,options});
+// 확대 재분석·이름 다시 읽기는 작업자를 만들 수 있는 엔진에서만 한다(인식만 되는 대체 엔진에서는 건너뜀).
+function reusable(){return !!root.Tesseract&&typeof root.Tesseract.createWorker==='function'}
+root.MYInvestOcrEngineV1=Object.freeze({ready,recognize,run,closeAll,options,reusable});
 })(globalThis);
