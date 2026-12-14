@@ -3,7 +3,7 @@
 // 화면 요청은 계산된 표(krx_stat_v1)만 읽는다. 시세 외 계좌 자료는 다루지 않는다.
 const KEEP_DAYS=250,STAT_DAYS=60,SERIES_CODES_MAX=20,LIST_MAX=300;
 // 과거 채우기 하루 쓰기 한도(UTC 날짜, 행 수). D1 무료 쓰기 10만 행/일 중 장중 기록·일봉 저장 몫을 남긴다.
-const BACKFILL_ROW_CAP=20000,PERIOD_TOP_MAX=60;
+const BACKFILL_ROW_CAP=48000,PERIOD_TOP_MAX=60;
 const BAR_SOURCES=['Y','NH','N','D'],BAR_ITEMS_MAX=20,BAR_ROWS_MAX=2000,BAR_DAILY_CAP=12000,BAR_KEEP_DAYS=400,PREVIEW_MAX=9000;
 const PREVIEW_KEY=/^sector-preview:v1:\["(?:KR|US)","(?:industry|theme)","(?:1d|5d|20d|60d)"\]$/;
 const kstNow=t=>new Date(t+9*3600000),kstDay=t=>kstNow(t).toISOString().slice(0,10);
