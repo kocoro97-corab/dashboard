@@ -68,7 +68,9 @@ function label(d,lastAt){
  return last;
 }
 const CSS='.lrf-badge{font-size:11px;line-height:1.2;color:var(--muted,#8a94a6);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:46vw}'+
- '.lrf-badge .lrf-s{display:none}@media (max-width:600px){.lrf-badge{max-width:24vw}.lrf-badge .lrf-l{display:none}.lrf-badge .lrf-s{display:inline}}'+
+ '.lrf-badge .lrf-s{display:none}@media (max-width:600px){.lrf-badge{max-width:24vw;min-width:0;flex-shrink:1}.lrf-badge .lrf-l{display:none}.lrf-badge .lrf-s{display:inline}}'+
+ // 아주 좁은 화면(접힘·확대)은 머리줄을 넓히지 않도록 오른쪽 아래 작은 표시로 띄운다.
+ '@media (max-width:420px){.lrf-badge{position:fixed;right:6px;bottom:34px;z-index:50;max-width:60vw;padding:2px 6px;border-radius:9px;background:rgba(15,23,42,.85);pointer-events:none}}'+
  '.lrf-badge[data-state=open]{color:var(--accent,#3b82f6)}.lrf-badge[data-state=slow]{color:#d97706}';
 function start(){
  const doc=root.document,shell=root.DashboardShell;if(!doc||!shell||root.MYInvestLiveRefreshV1Started)return null;
