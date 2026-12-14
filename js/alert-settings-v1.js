@@ -21,6 +21,7 @@ function testText(r){
  if(r?.sent===true)return '확인 메시지를 보냈습니다. 텔레그램을 확인하세요.';
  const why={'token-missing':'TELEGRAM_BOT_TOKEN 비밀값이 개발 중계 Worker에 없습니다(이름·Worker 확인).','chat-missing':'TELEGRAM_CHAT_ID 비밀값이 개발 중계 Worker에 없습니다(이름·Worker 확인).',
   'token-format':'봇 토큰 형식이 다릅니다(앞뒤 공백·줄바꿈·따옴표 확인, 숫자:영문 형태).','chat-format':'대화 번호 형식이 다릅니다(숫자만, 그룹은 앞에 -, 공백·줄바꿈 없이).',
+  'store-limit':'서버 저장소(D1)의 오늘 사용 한도를 넘었습니다. 한국시간 오전 9시(UTC 0시)에 풀립니다.','store-schema':'서버 저장소 표를 만들지 못했습니다.','store-missing':'중계에 서버 저장소(D1)가 연결돼 있지 않습니다.','store-error':'서버 저장소(D1) 읽기·쓰기에 실패했습니다.',
   busy:'1분에 한 번만 보낼 수 있습니다. 잠시 뒤 다시 누르세요.',network:'텔레그램 서버에 연결하지 못했습니다. 잠시 뒤 다시 시도하세요.'}[r?.reason];
  if(why)return '보내지 못했습니다 · '+why;
  if(r?.reason==='telegram'){const d=String(r.tgDesc||''),h=r.tgHttp;
@@ -36,9 +37,9 @@ function create({post,storage=()=>{try{return root.localStorage}catch{return nul
  const setOpts=o=>{try{storage()?.setItem(OPT_KEY,JSON.stringify(o))}catch{}};
  const watchCodes=()=>{try{const a=JSON.parse(storage()?.getItem(WATCH_KEY)||'[]');return Array.isArray(a)?a.filter(c=>CODE.test(c)):[]}catch{return []}};
  const holdings=()=>{try{const out=[];for(const a of (typeof NH_ACCOUNTS!=='undefined'&&Array.isArray(NH_ACCOUNTS)?NH_ACCOUNTS:[]))for(const h of a?.domestic?.holdings||[])if(CODE.test(String(h?.code||'')))out.push({code:String(h.code),name:String(h.name||'')});return out}catch{return []}};
- async function load(){const r=await call('alertRules',{});cache={rules:Array.isArray(r?.rules)?r.rules:[],cfg:{...DEFAULT_CFG,...(r?.cfg||{})},telegram:r?.telegram===true};return cache}
+ async function load(){const r=await call('alertRules',{});if(r?.store===false)throw Object.assign(Error(r.reason),{code:'ALERT_STORE',alertText:testText(r).replace('보내지 못했습니다 · ','')});cache={rules:Array.isArray(r?.rules)?r.rules:[],cfg:{...DEFAULT_CFG,...(r?.cfg||{})},telegram:r?.telegram===true};return cache}
  async function push(cfg){const o=opts(),rules=mergeRules(o.manual,{watch:o.watch?watchCodes():[],hold:o.hold?holdings():[]});
-  const r=await call('alertRules',{rules,cfg:cfg||cache?.cfg||{...DEFAULT_CFG}});cache={rules:r?.rules||rules,cfg:r?.cfg||cfg,telegram:r?.telegram===true};return cache}
+  const r=await call('alertRules',{rules,cfg:cfg||cache?.cfg||{...DEFAULT_CFG}});if(r?.store===false)throw Object.assign(Error(r.reason),{code:'ALERT_STORE',alertText:testText(r).replace('보내지 못했습니다 · ','')});cache={rules:r?.rules||rules,cfg:r?.cfg||cfg,telegram:r?.telegram===true};return cache}
  // 종목 하나의 목표가·손절가(미리보기 창에서). 둘 다 비우면 직접 규칙에서 뺀다.
  async function setLevels(code,name,{target=null,stop=null}={}){
   if(!CODE.test(code))return {ok:false,message:'국내 종목만 알림을 설정할 수 있습니다.'};
@@ -78,6 +79,7 @@ function create({post,storage=()=>{try{return root.localStorage}catch{return nul
   box.append(status,form,list,guide);host.append(box);
   if(!document.getElementById('alr-style')){const st=el('style');st.id='alr-style';st.textContent='.alr-box{margin:8px 0;padding:6px 10px;border:1px solid var(--line,#2a3550);border-radius:10px}.alr-box summary{cursor:pointer;font-weight:600}.alr-muted{color:var(--muted,#8a94a6);font-size:12px}.alr-form{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;margin:6px 0}.alr-num input{width:72px}.alr-table{width:100%;font-size:12px;border-collapse:collapse}.alr-table td,.alr-table th{padding:3px 4px;text-align:left}.alr-guide{font-size:12px;padding-left:18px;color:var(--muted,#8a94a6)}';document.head.append(st)}
   function why(e){
+   if(e?.alertText)return ' · '+e.alertText;
    if(root.DashboardTransport?.isRelay?.()===false)return ' · 지금 화면이 개발 중계가 아닌 직접 연결(GAS)로 붙어 있어요. 알림은 개발 중계 연결에서만 돼요.';
    const d=e?.diagnostic||{},code=String(d.code||e?.code||'').slice(0,40),http=Number.isInteger(d.http)?d.http:null;
    return (code?' (코드 '+code+(http?' · HTTP '+http:'')+(d.layer?' · '+d.layer:'')+')':'')+(/AUTH/.test(code)?' · 다시 로그인해 주세요.':/BAD_REQUEST|SCOPE|DENIED/.test(code)?' · 중계 버전을 확인해야 해요.':' · 이 문구를 알려 주세요.');

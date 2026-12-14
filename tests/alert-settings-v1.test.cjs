@@ -11,3 +11,8 @@ test('연결 확인 결과를 원인별로 안내한다',()=>{
  assert.match(A.testText({sent:false,reason:'telegram',tgDesc:'Unauthorized',tgHttp:401}),/토큰이 틀렸/);
  assert.match(A.testText({success:false}),/아직 모르거나/);
 });
+test('저장소 문제는 원인 문구로',()=>{
+  const {testText}=require('../js/alert-settings-v1.js');
+  assert.match(testText({sent:false,reason:'store-limit'}),/한도/);
+  assert.match(testText({sent:false,reason:'store-error'}),/D1/);
+});
