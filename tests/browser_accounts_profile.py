@@ -89,7 +89,7 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
    page.locator('a[data-account-tab="register"]').click();page.get_by_role('heading',name='등록',exact=True).wait_for()
    assert page.get_by_text('증권사에서 체결내역 바로 불러오기(NH·토스)',exact=True).is_visible()
    if mode=='management':assert page.locator('#loadAccountTestData').is_hidden()
-   page.locator('a[href="#/accounts/nh"]').click()
+   page.evaluate("location.hash='#/accounts/nh'")
    token=page.evaluate("LS('invest_session_token')");page.reload(wait_until='domcontentloaded');page.wait_for_function("()=>!!document.getElementById('devBanner')&&DashboardShell.getStatus().page==='accounts'");assert page.evaluate("LS('invest_session_token')")==token
    page.wait_for_function('()=>!NH_ACCOUNT_BUSY&&!!EXT_SAVED_REV');gas.live=False
    page.evaluate('loadNHAccounts()');assert '조회 실패' in page.locator('#nhAccountStatus').text_content();assert page.evaluate('AppContext.create().snapshot().complete===false')

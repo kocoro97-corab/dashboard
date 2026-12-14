@@ -47,7 +47,7 @@ async def main(executable):
                         # 다시 들어오면 잠깐 보관한 원장을 다시 쓰고, 새로고침만 새로 조회한다.
                         await go('accounts/trades');await page.get_by_text('SYNTHA1').wait_for()
                         assert await page.evaluate('tradeReads')==1
-                        await page.evaluate('tradeDeferred=true');await page.get_by_role('button',name='새로고침',exact=True).click();await page.wait_for_function('typeof finishTrade==="function"')
+                        await page.evaluate('tradeDeferred=true');await page.get_by_role('button',name='새로고침',exact=True).click();await page.wait_for_function('()=>typeof finishTrade==="function"')
                         assert await page.evaluate('tradeReads')==2
                         # 늦게 온 응답은 떠난 화면에 그리지 않는다.
                         await go('coach/performance');await page.evaluate('finishTrade()');await page.wait_for_timeout(50)

@@ -35,6 +35,9 @@ class Gas(ns['Gas']):
    self.rows=copy.deepcopy(rows);self.revision+=1;return {'success':True,'storeVersion':2,'revision':'r'+str(self.revision),'count':len(rows)}
   if action=='nhQuotes':return {'success':True,'data':{},'errors':{}}
   if action=='protectedHoldings':return {'success':True,'holdings':[]}
+  # 새 계좌관리 화면이 읽는 장부·형식 패턴. 서버 미반영 상태처럼 답한다(가짜 값만).
+  if action=='tradeLedgerAll':return {'success':True,'trades':[]}
+  if action in ('cashLedgerAll','cashLedgerState','importPatternsRead'):return {'success':False,'code':'UNKNOWN_ACTION'}
   raise AssertionError('UNEXPECTED_ACTION')
  def public(self,url,token):
   u=urlsplit(url)
