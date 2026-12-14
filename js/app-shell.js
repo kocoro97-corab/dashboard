@@ -239,7 +239,8 @@
       if(!degraded&&!unavailable)root.DevelopmentDiagnostics?.pageResult(name,'ready');
       // The foreground hold is still active. Reuse the same cycle so a manual
       // refresh or cooldown recovery cannot reset the background retry budget.
-      if(!privateReport(name)&&(!degraded||['home','market'].includes(name)))
+      // 장중 자동 갱신(quiet)은 미리 조회를 다시 걸지 않는다(중계 2칸을 화면 전환에 남겨 둠).
+      if(!quiet&&!privateReport(name)&&(!degraded||['home','market'].includes(name)))
         idlePrefetch?.schedule(name,{partial:degraded,preserve:true});
     }).catch(()=>{
       const owns=ownsStatus();

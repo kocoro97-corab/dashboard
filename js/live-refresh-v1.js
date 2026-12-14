@@ -15,7 +15,9 @@ const PLAN=Object.freeze({
  market:Object.freeze({day:MIN,swing:MIN,force:true}),
  home:Object.freeze({day:MIN,swing:MIN,force:true})
 });
-const MAX_BACKOFF=10*MIN,AFTER_CLOSE=60*MIN,TICK=5*SEC;
+const MAX_BACKOFF=10*MIN,AFTER_CLOSE=60*MIN,TICK=5*SEC,QUIET_AFTER_INPUT=10*SEC;
+// 중계 읽기 칸이 비어 있을 때만 자동 갱신을 시작한다(화면 전환 읽기가 줄을 서지 않게).
+function transportIdle(state){if(!state)return true;return (state.active|0)===0&&(state.queued|0)===0&&(state.backpressureMs|0)===0}
 function parts(now,zone){
  const f=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',
   weekday:'short',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).formatToParts(new Date(now)).map(p=>[p.type,p.value]));
@@ -98,18 +100,24 @@ function start(){
   const d=decide({page,status:st,now:Date.now(),loggedIn:loggedIn(),visible:!doc.hidden,lastAt,fails,finalDone});
   paint(d);
   if(!d.run||busy||!page)return;
+  // 사용자가 방금 누르거나 움직였으면, 또는 읽기가 진행 중이면 다음 틱으로 미룬다.
+  if(Date.now()-inputAt<QUIET_AFTER_INPUT)return;
+  let state=null;try{state=root.DashboardTransport?.readState?.()}catch{}
+  if(!transportIdle(state))return;
   busy=true;if(d.final)finalDone[d.finalKey]=true;
   Promise.resolve(shell.refresh(d.force,{quiet:true})).catch(()=>{}).finally(()=>{busy=false});
  }
  function onRefreshed(e){const x=e?.detail||{};lastAt=x.at||Date.now();// 일부 미수신(부분 성공)은 2배까지만, 갱신 자체가 실패하면 최대 16배(10분 상한)까지 늘린다.
   if(x.page===lastPage)fails=x.ok?0:x.failed?Math.min(fails+1,4):Math.min(fails+1,1);tick()}
  function schedule(){clearInterval(timer);timer=null;if(!doc.hidden)timer=setInterval(tick,TICK);tick()}
+ let inputAt=0;const onInput=()=>{inputAt=Date.now()};
+ for(const t of ['pointerdown','keydown','wheel','touchstart'])doc.addEventListener(t,onInput,{capture:true,passive:true});
  root.addEventListener?.('myinvest:page-refreshed',onRefreshed);
  doc.addEventListener('visibilitychange',schedule);
  schedule();
  return {stop(){clearInterval(timer);timer=null;root.removeEventListener?.('myinvest:page-refreshed',onRefreshed);doc.removeEventListener('visibilitychange',schedule);badge?.remove();root.MYInvestLiveRefreshV1Started=false}};
 }
-const api=Object.freeze({PLAN,session,marketsFor,decide,label,start});
+const api=Object.freeze({PLAN,session,marketsFor,decide,label,start,transportIdle});
 if(typeof module==='object'&&module.exports)module.exports=api;
 else{root.MYInvestLiveRefreshV1=api;
  const boot=()=>{let tries=0;const go=()=>{if(root.DashboardShell?.getStatus?.().page)root.MYInvestLiveRefreshV1Handle=start();else if(++tries<120)setTimeout(go,500)};go()};
