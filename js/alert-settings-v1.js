@@ -16,6 +16,18 @@ function mergeRules(manual,{watch=[],hold=[]}={}){
  for(const c of watch)if(CODE.test(c)&&!out.has(c))out.set(c,{code:c,name:'',target:null,stop:null,move:true,surge:true,hold:false});
  return [...out.values()].slice(0,MAX);
 }
+// 연결 확인 결과 → 원인별 안내(토큰·대화 번호 값은 다루지 않는다).
+function testText(r){
+ if(r?.sent===true)return '확인 메시지를 보냈습니다. 텔레그램을 확인하세요.';
+ const why={'token-missing':'TELEGRAM_BOT_TOKEN 비밀값이 개발 중계 Worker에 없습니다(이름·Worker 확인).','chat-missing':'TELEGRAM_CHAT_ID 비밀값이 개발 중계 Worker에 없습니다(이름·Worker 확인).',
+  'token-format':'봇 토큰 형식이 다릅니다(앞뒤 공백·줄바꿈·따옴표 확인, 숫자:영문 형태).','chat-format':'대화 번호 형식이 다릅니다(숫자만, 그룹은 앞에 -, 공백·줄바꿈 없이).',
+  busy:'1분에 한 번만 보낼 수 있습니다. 잠시 뒤 다시 누르세요.',network:'텔레그램 서버에 연결하지 못했습니다. 잠시 뒤 다시 시도하세요.'}[r?.reason];
+ if(why)return '보내지 못했습니다 · '+why;
+ if(r?.reason==='telegram'){const d=String(r.tgDesc||''),h=r.tgHttp;
+  const hint=/chat not found/i.test(d)?'대화 번호가 틀렸거나 봇에게 먼저 메시지를 보내지 않았습니다.':/unauthorized|not found/i.test(d)||h===401||h===404?'봇 토큰이 틀렸습니다.':/blocked/i.test(d)?'봇이 차단돼 있습니다. 텔레그램에서 차단을 풀어 주세요.':'텔레그램이 거절했습니다.';
+  return '보내지 못했습니다 · '+hint+(d?' (텔레그램: '+d+(h?' · HTTP '+h:'')+')':'')}
+ return '보내지 못했습니다 · 중계가 이 기능을 아직 모르거나 응답이 비었습니다.';
+}
 function create({post,storage=()=>{try{return root.localStorage}catch{return null}}}={}){
  const send=()=>post||(typeof extPost==='function'?extPost:root.extPost);
  let cache=null;
@@ -62,14 +74,14 @@ function create({post,storage=()=>{try{return root.localStorage}catch{return nul
    setOpts({...opts(),watch:cwi.checked,hold:chi.checked});status.textContent='저장 중…';
    try{await push(cfg);draw();status.textContent+=' · 저장됨'}catch(e){status.textContent=e?.code==='RELAY_BAD_REQUEST'?'기준 숫자 범위를 확인하세요(급등락 1~30%, 배수 1~20, 간격 5~1440분).':'저장 실패 · 로그인과 연결을 확인하세요.'}});
   test.addEventListener('click',async()=>{status.textContent='확인 메시지 보내는 중…';
-   try{const r=await call('alertTest',{});status.textContent=r?.success?'확인 메시지를 보냈습니다. 텔레그램을 확인하세요.':'보내지 못했습니다 · '+(r?.telegram?'잠시 뒤 다시 시도':'비밀값 미설정')}catch(e){status.textContent=/UNSET/.test(String(e?.code||e?.message||''))?'텔레그램 비밀값이 아직 없습니다.':/BUSY/.test(String(e?.code||e?.message||''))?'1분에 한 번만 보낼 수 있습니다.':'보내지 못했습니다 · 연결을 확인하세요.'}});
+   try{const r=await call('alertTest',{});status.textContent=testText(r)}catch(e){status.textContent='보내지 못했습니다 · 로그인과 중계 연결을 확인하세요.'}});
   box.append(status,form,list,guide);host.append(box);
   if(!document.getElementById('alr-style')){const st=el('style');st.id='alr-style';st.textContent='.alr-box{margin:8px 0;padding:6px 10px;border:1px solid var(--line,#2a3550);border-radius:10px}.alr-box summary{cursor:pointer;font-weight:600}.alr-muted{color:var(--muted,#8a94a6);font-size:12px}.alr-form{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;margin:6px 0}.alr-num input{width:72px}.alr-table{width:100%;font-size:12px;border-collapse:collapse}.alr-table td,.alr-table th{padding:3px 4px;text-align:left}.alr-guide{font-size:12px;padding-left:18px;color:var(--muted,#8a94a6)}';document.head.append(st)}
   box.addEventListener('toggle',()=>{if(box.open&&!cache)load().then(draw,()=>{status.textContent='알림 설정을 읽지 못했습니다 · 로그인·중계 배포를 확인하세요.'})});
  }
  return {load,push,setLevels,levels,mount,mergeRules};
 }
-const api=Object.freeze({mergeRules,create,DEFAULT_CFG});
+const api=Object.freeze({mergeRules,testText,create,DEFAULT_CFG});
 if(typeof module==='object'&&module.exports)module.exports=api;
 else root.MYInvestAlertSettingsV1=Object.freeze({...api,shared:create()});
 })(globalThis);
