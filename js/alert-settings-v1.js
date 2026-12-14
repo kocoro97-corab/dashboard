@@ -74,10 +74,15 @@ function create({post,storage=()=>{try{return root.localStorage}catch{return nul
    setOpts({...opts(),watch:cwi.checked,hold:chi.checked});status.textContent='저장 중…';
    try{await push(cfg);draw();status.textContent+=' · 저장됨'}catch(e){status.textContent=e?.code==='RELAY_BAD_REQUEST'?'기준 숫자 범위를 확인하세요(급등락 1~30%, 배수 1~20, 간격 5~1440분).':'저장 실패 · 로그인과 연결을 확인하세요.'}});
   test.addEventListener('click',async()=>{status.textContent='확인 메시지 보내는 중…';
-   try{const r=await call('alertTest',{});status.textContent=testText(r)}catch(e){const d=e?.diagnostic||{},code=String(d.code||e?.code||'').slice(0,40),http=Number.isInteger(d.http)?d.http:null;status.textContent='보내지 못했습니다 · 요청이 중계에서 막혔어요'+(code?' (코드 '+code+(http?' · HTTP '+http:'')+(d.layer?' · '+d.layer:'')+')':'')+(/AUTH/.test(code)?' · 다시 로그인해 주세요.':/BAD_REQUEST|SCOPE|DENIED/.test(code)?' · 중계 버전을 확인해야 해요.':' · 이 문구를 알려 주세요.')}});
+   try{const r=await call('alertTest',{});status.textContent=testText(r)}catch(e){status.textContent='보내지 못했습니다'+why(e)}});
   box.append(status,form,list,guide);host.append(box);
   if(!document.getElementById('alr-style')){const st=el('style');st.id='alr-style';st.textContent='.alr-box{margin:8px 0;padding:6px 10px;border:1px solid var(--line,#2a3550);border-radius:10px}.alr-box summary{cursor:pointer;font-weight:600}.alr-muted{color:var(--muted,#8a94a6);font-size:12px}.alr-form{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;margin:6px 0}.alr-num input{width:72px}.alr-table{width:100%;font-size:12px;border-collapse:collapse}.alr-table td,.alr-table th{padding:3px 4px;text-align:left}.alr-guide{font-size:12px;padding-left:18px;color:var(--muted,#8a94a6)}';document.head.append(st)}
-  box.addEventListener('toggle',()=>{if(box.open&&!cache)load().then(draw,()=>{status.textContent='알림 설정을 읽지 못했습니다 · 로그인·중계 배포를 확인하세요.'})});
+  function why(e){
+   if(root.DashboardTransport?.isRelay?.()===false)return ' · 지금 화면이 개발 중계가 아닌 직접 연결(GAS)로 붙어 있어요. 알림은 개발 중계 연결에서만 돼요.';
+   const d=e?.diagnostic||{},code=String(d.code||e?.code||'').slice(0,40),http=Number.isInteger(d.http)?d.http:null;
+   return (code?' (코드 '+code+(http?' · HTTP '+http:'')+(d.layer?' · '+d.layer:'')+')':'')+(/AUTH/.test(code)?' · 다시 로그인해 주세요.':/BAD_REQUEST|SCOPE|DENIED/.test(code)?' · 중계 버전을 확인해야 해요.':' · 이 문구를 알려 주세요.');
+  }
+  box.addEventListener('toggle',()=>{if(box.open&&!cache)load().then(draw,e=>{status.textContent='알림 설정을 읽지 못했습니다'+why(e)})});
  }
  return {load,push,setLevels,levels,mount,mergeRules};
 }
