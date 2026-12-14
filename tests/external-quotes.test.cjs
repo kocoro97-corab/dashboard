@@ -240,7 +240,8 @@ test('deduplicate domestic external quote pulls across accounts and local 30-sec
  now+=29999;await f.run('refreshExternalPrices(true)');
  assert.deepEqual(requests,[['nhExternalQuotes',['035720']]]);
  assert.equal(f.run("extValuationPrices()['035720'].price"),100);
- now++;assert.equal(f.run('Object.keys(extValuationPrices()).length'),0);
+ // 30초가 지나도 같은 세션에서는 받은 값을 계속 보여 준다(메뉴 이동 때 재조회 없음). 강제 새로고침은 다시 묻는다.
+ now++;assert.equal(f.run("extValuationPrices()['035720'].price"),100);
  await f.run('refreshExternalPrices(true)');
  assert.equal(requests.length,2);
  f.storage.invest_session_token='new-fixture-user';
@@ -389,4 +390,12 @@ test('NH 현재가: 전일대비 부호·등락률·거래대금을 함께 돌�
   assert.equal(down.prices['035720'].diff,-500);assert.equal(down.prices['035720'].rate,-1.2);
   const none=backend({rsp_cd:'00000',Output_0:{iem_cd:'035720',stck_prpr:'41000'}}).quote(['035720']);
   assert.equal(none.prices['035720'].price,41000);assert.equal('diff' in none.prices['035720'],false);
+});
+test('받은 외부계좌 시세는 장 밖에서 12시간, 장중엔 5분 동안 재진입 때 다시 묻지 않는다',async()=>{
+ const f=frontend(),requests=[];let now=Date.parse('2026-12-13T03:00:00Z');class Clock extends Date{static now(){return now}}f.ctx.Date=Clock;
+ f.ctx.fetch=async(_,opt)=>{requests.push(JSON.parse(opt.body).action);return {text:async()=>JSON.stringify({success:true,prices:{'035720':{price:100}}})}};
+ f.run("EXT_ASSETS=[{name:'카카오',code:'035720',quantity:2,avgPrice:80,accountType:'ISA'}]");
+ await f.run('refreshExternalPrices(true)');assert.equal(requests.length,1);
+ now+=3600000;assert.equal(f.run("extValuationPrices()['035720'].price"),100);
+ now+=12*3600000;assert.equal(f.run('Object.keys(extValuationPrices()).length'),0);
 });
