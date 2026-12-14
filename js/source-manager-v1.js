@@ -16,7 +16,7 @@ const KINDS=Object.freeze({
  krDaily:{label:'국내 종목 일별',providers:['KRX','Y','NH','N','D']}
 });
 const NAMES=Object.freeze({N:'네이버',Y:'Yahoo',D:'다음',NH:'NH',KRX:'KRX'});
-const REASONS=Object.freeze({timeout:'시간 초과',format:'형식 오류',invalid:'값 검증 실패',empty:'값 없음',network:'통신 실패',busy:'중계 대기'});
+const REASONS=Object.freeze({timeout:'시간 초과',format:'형식 오류',invalid:'값 검증 실패',empty:'값 없음',network:'통신 실패',busy:'중계 대기',unavailable:'호출 조건 미충족'});
 function storage(){try{return root.localStorage||null}catch{return null}}
 function load(key){try{const t=storage()?.getItem(key);const v=t?JSON.parse(t):null;return v&&typeof v==='object'&&!Array.isArray(v)?v:null}catch{return null}}
 function save(key,value){try{storage()?.setItem(key,JSON.stringify(value))}catch{}}

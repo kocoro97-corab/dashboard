@@ -455,12 +455,91 @@ async function readKrDailyFrom(provider,ctx,symbol,info,signal,force){
  }
  throw Error('UNKNOWN_PROVIDER');
 }
+// 기간 분석 미리보기 서버 사본: 다른 기기·저장소를 비운 브라우저에서도 같은 날 결과를 바로 그린다.
+// 형식·서명 검사는 브라우저 저장본과 같은 decode를 거친다.
+async function serverPreviewRead(criteria){
+ try{const P=root.MYInvestSectorPublicPreviewV1,fn=relayPost(),key=P?.key?.(criteria);if(!fn||!key)return null;
+  const r=await fn('sectorPreviewRead',{key});return typeof r?.wire==='string'?await P.decode(r.wire,criteria,Date.now()):null}catch{return null}
+}
+async function serverPreviewSave(value,criteria){
+ try{const P=root.MYInvestSectorPublicPreviewV1,fn=relayPost();if(!fn||!P?.encode)return;
+  const e=await P.encode(value,criteria);if(e?.key&&e.wire)await fn('sectorPreviewSave',{key:e.key,wire:e.wire,received:Math.round(e.received)})}catch{}
+}
+// 서버 저장 일봉(KRX 우선 + 조회처 일봉). 여러 종목 요청을 잠깐 모아 20종목씩 한 번에 읽는다.
+// 최근 확정 영업일까지 있으면 외부 조회 없이 쓰고, 없으면 외부에서 받아 빠진 날만 서버로 보낸다.
+const STORED_NEED_BARS=61,STORED_BATCH_MS=25,STORED_SAVE_MS=3000,STORED_CHECK_KEY='myinvest_kr_daily_checked_v1';
+const storedQueue=new Map(),saveQueue=new Map();let storedTimer=0,saveTimer=0,storedOff=false;
+function relayPost(){const fn=typeof extPost==='function'?extPost:root.extPost;const c=root.MYINVEST_TRANSPORT_CONFIG;
+ return typeof fn==='function'&&c?.devSession===true&&c?.persistentRelay===true&&c?.publicMarket===true?fn:null}
+function kstParts(t=Date.now()){const k=new Date(t+9*3600000);return {day:k.toISOString().slice(0,10),min:k.getUTCHours()*60+k.getUTCMinutes()}}
+// 확정 종가가 있어야 할 마지막 평일(16시 이후면 오늘). 휴장일은 알 수 없으므로 아래 확인 기록으로 보완한다.
+function expectedKrDay(t=Date.now()){const {day,min}=kstParts(t);let d=day;const w=x=>new Date(x+'T00:00:00Z').getUTCDay();
+ if(min<16*60||w(d)===0||w(d)===6){do{d=new Date(Date.parse(d+'T00:00:00Z')-86400000).toISOString().slice(0,10)}while(w(d)===0||w(d)===6)}
+ return d}
+function checkedMemo(){try{const m=JSON.parse(root.localStorage?.getItem(STORED_CHECK_KEY)||'null');return m&&m.day===expectedKrDay()&&m.codes&&typeof m.codes==='object'?m:{day:expectedKrDay(),codes:{}}}catch{return {day:expectedKrDay(),codes:{}}}}
+function rememberChecked(code,lastDay){try{const m=checkedMemo();m.codes[code]=lastDay;const keys=Object.keys(m.codes);if(keys.length>600)delete m.codes[keys[0]];root.localStorage?.setItem(STORED_CHECK_KEY,JSON.stringify(m))}catch{}}
+function storedDaily(code){
+ if(storedOff||!relayPost())return Promise.resolve(null);
+ let hit=storedQueue.get(code);if(hit)return hit.promise;
+ let resolve;const promise=new Promise(r=>{resolve=r});storedQueue.set(code,{promise,resolve});
+ if(!storedTimer)storedTimer=setTimeout(flushStored,STORED_BATCH_MS);
+ return promise;
+}
+async function flushStored(){
+ storedTimer=0;const batch=[...storedQueue.entries()];storedQueue.clear();const fn=relayPost();
+ for(let i=0;i<batch.length;i+=20){const part=batch.slice(i,i+20);
+  void (async()=>{let d=null;
+   try{d=fn?await fn('krxStockSeries',{codes:part.map(([c])=>c),days:130}):null}catch(e){if(/SCOPE_BLOCKED|BAD_REQUEST|AUTH/.test(String(e?.diagnostic?.code||e?.code||e?.message||'')))storedOff=true}
+   for(const [code,{resolve}] of part){const list=d?.success===true&&Array.isArray(d.series?.[code])?d.series[code]:null;resolve(list&&list.length?list:null)}
+  })();
+ }
+}
+function storedFresh(code,list){
+ if(!Array.isArray(list)||list.length<STORED_NEED_BARS)return false;
+ const last=String(list.at(-1)?.[0]||''),want=expectedKrDay();
+ if(last>=want)return true;
+ // 휴장일 등으로 외부에서도 더 새 봉이 없었던 것이 오늘 확인됐으면 저장본을 그대로 쓴다.
+ const seen=checkedMemo().codes[code];return typeof seen==='string'&&seen<=last;
+}
+function queueDailySave(code,provider,value,storedDays){
+ const src={Y:'Y',NH:'NH',N:'N',D:'D'}[provider];if(!src||!relayPost())return;
+ const dates=value?.sessionDates,bars=value?.bars;if(!Array.isArray(dates)||!Array.isArray(bars)||dates.length!==bars.length)return;
+ const {day:today,min}=kstParts(),have=new Set(storedDays||[]),out=[];
+ for(let i=0;i<dates.length;i++){const d=dates[i],c=Math.round(Number(bars[i]));
+  if(typeof d!=='string'||have.has(d)||!(c>0)||d>today||d===today&&min<16*60)continue;out.push([d,null,null,null,c,null])}
+ if(!out.length)return;
+ saveQueue.set(code,{src,bars:out.slice(-260)});
+ if(saveTimer)clearTimeout(saveTimer);saveTimer=setTimeout(flushSaves,STORED_SAVE_MS);
+}
+async function flushSaves(){
+ saveTimer=0;const fn=relayPost();const items=[...saveQueue.entries()].map(([code,x])=>({code,src:x.src,bars:x.bars}));saveQueue.clear();if(!fn)return;
+ let part=[],rows=0;const send=async list=>{try{const r=await fn('dailyBarSave',{items:list});if(r?.code==='DAILY_BAR_BUDGET')return false}catch{}return true};
+ for(const item of items){
+  if(part.length>=20||rows+item.bars.length>2000){if(!await send(part))return;part=[];rows=0}
+  part.push(item);rows+=item.bars.length;
+ }
+ if(part.length)await send(part);
+}
 async function readSeriesElastic(ctx,symbol,signal,force=false){
  const info=krDailyCode(symbol),manager=root.MYInvestSourceManagerV1?.shared;
  if(!info||!manager)return readSeries(ctx,symbol,signal,force);
+ // 시험용 고정: 고정한 조회처만 부르고 다른 곳으로 넘기지 않는다(실패 이유가 그대로 보이게). 저장본도 건너뛴다.
+ const pin=(()=>{try{return manager.snapshot().find(x=>x.kind==='krDaily')?.pin||null}catch{return null}})();
+ // 1) 서버 저장 일봉: 최근 확정 영업일까지 있으면 그대로 쓴다(외부 조회 없음).
+ let stored=null;
+ if(!info.index&&!pin){
+  stored=await storedDaily(info.code).catch(()=>null);if(signal.aborted)throw readCancelled();
+  if(stored&&storedFresh(info.code,stored)){
+   try{const value=krDailyValue(symbol,stored.filter(Array.isArray).map(b=>({day:String(b[0]),c:Number(b[4]),v:null})),info);SERIES_PROVIDER.set(value,'S');return {value,meta:null,sourceAt:Date.now(),reused:false,accept:null}}catch{}
+  }
+ }
+ const storedDays=stored?stored.map(b=>String(b?.[0]||'')):[];
  // 서버 KRX 일봉은 최근 KRX 일별 조회 성공(하루 이내)이 있어야 시도한다(승인 전·저장 전에는 헛호출하지 않음).
  const krxStored=!info.index&&(()=>{try{const k=manager.snapshot().find(x=>x.kind==='krDaily')?.providers.find(x=>x.provider==='KRX');return Number.isFinite(k?.lastOk)&&Date.now()-k.lastOk<86400000}catch{return false}})();
- const order=manager.order('krDaily').filter(p=>(p!=='KRX'||krxStored)&&(p!=='NH'||!info.index&&nhDailyReady())&&(p!=='D'||!info.index&&!daumDailyOff&&root.MYINVEST_TRANSPORT_CONFIG?.publicMarket===true));
+ const why=p=>p==='KRX'&&!krxStored?'KRX 저장 일봉 없음(승인·저장 전)':p==='NH'&&info.index?'NH 일봉은 지수 미지원':p==='NH'&&!nhDailyReady()?(nhDailyOff?'NH 일봉 서버 허용 안 됨':'NH 일봉은 소유자 계좌 읽기 세션에서만'):
+  p==='D'&&info.index?'다음 일봉은 지수 미지원':p==='D'&&(daumDailyOff||root.MYINVEST_TRANSPORT_CONFIG?.publicMarket!==true)?'다음 일봉 중계 허용 안 됨':'';
+ if(pin){const reason=why(pin);if(reason){try{manager.record('krDaily',pin,{ok:false,ms:0,reason:'unavailable'})}catch{}throw Error('고정 조회처 '+pin+' · '+reason)}}
+ const order=pin?[pin]:manager.order('krDaily').filter(p=>!why(p));
  let lastError=null;
  for(const provider of order){
   if(signal.aborted)throw readCancelled();
@@ -470,6 +549,8 @@ async function readSeriesElastic(ctx,symbol,signal,force=false){
    const out=await Promise.race([readKrDailyFrom(provider,ctx,symbol,info,child.signal,force),new Promise((_,reject)=>child.signal.addEventListener('abort',()=>reject(Error('KR_DAILY_TIMEOUT')),{once:true}))]);
    try{manager.record('krDaily',provider,{ok:true,ms:Date.now()-t0})}catch{}
    if(out.value)SERIES_PROVIDER.set(out.value,provider);
+   // 2) 외부에서 받은 확정 일봉 중 서버에 없는 날만 보낸다(종목별로 모아 몇 초 뒤 한 번에).
+   if(!info.index&&out.value&&provider!=='KRX'){queueDailySave(info.code,provider,out.value,storedDays);const last=out.value.sessionDates?.at?.(-1);if(typeof last==='string')rememberChecked(info.code,last)}
    return out;
   }catch(error){
    if(signal.aborted)throw error;
@@ -787,7 +868,7 @@ function create(){
   // In MIX, a proven US close changes only the US lane. Korean data still
   // has to follow its own ordinary path, regardless of the US calendar.
   const closed=!force&&previewStore&&market==='US'?closedPolicy?.session(market):null;
-  if(viewKey===key&&!closed&&!force&&!hasRows(existing)&&previewStore)void previewStore.readPreview(previewCriteria).then(record=>{
+  if(viewKey===key&&!closed&&!force&&!hasRows(existing)&&previewStore)void previewStore.readPreview(previewCriteria).then(record=>record||serverPreviewRead(previewCriteria)).then(record=>{
    if(record&&visible()&&!priorPreview?.deferred&&!hasRows(analytics.get(key))){
     priorPreview={key,record};draw();
    }
@@ -1049,9 +1130,9 @@ function create(){
     const observation=market==='US'&&closeDay&&inputs.size>1&&restoredCount===0&&[...inputs.values()]
      .every(x=>x.sessionProof?.sourceCloseDay===closeDay&&x.sessionProof?.sourceCloseClock===clock&&x.sessionDates?.at(-1)===closeDay)?
       {day:closeDay,clock}:null;
-    const remember=(criteria,projected)=>previewStore.rememberPreview({
+    const remember=(criteria,projected)=>{const value={
      kind:'prior-public-only',...criteria,rows:projected,observed,received:result.received,observation
-    },criteria).catch(()=>{});
+    };void serverPreviewSave(value,criteria);return previewStore.rememberPreview(value,criteria).catch(()=>{})};
     void remember(previewCriteria,publicRows);
     // A proven common US close lets us keep the other already-computed
     // horizons as dated display-only snapshots. Never infer a missing window
@@ -1388,7 +1469,7 @@ function create(){
  // never schedule analytics, read a provider, or publish a new strategy rank.
  let mapPeriod=null,mapMetric='change',mapSelection=null,mapLayout='equal',mapShowAll=false;
  // 지도 기간 버튼을 눌렀는데 그 기간 자료가 없으면 해당 기간 분석을 한 번 자동 실행한다(시장·범위·기간·지표별 1회, 재사용은 분석 TTL).
- let mapAsked=false;const mapAutoRuns=new Set();
+ let mapAsked=false,mapOpening=false;const mapAutoRuns=new Set(),mapAutoWanted=new Set();
  const mapLabels={change:'등락률',relative:'상대강도',turnover:'거래대금'};
  const mapScale=(key,v,peak)=>v===null?'unknown':key==='turnover'?(peak>0&&v/peak>=0.5?'amount-strong':'amount'):
   v===0?'flat':(v>0?'up':'down')+(Math.abs(v)>=2?'-strong':'');
@@ -1641,7 +1722,8 @@ function create(){
   mapButtons('지도 지표',Object.entries(mapLabels),()=>mapMetric,v=>{mapMetric=v});
   mapButtons('지도 면적',[['equal','동일 크기'],['turnover','거래대금 비례']],()=>mapLayout,v=>{mapLayout=v});
   function drawMap(focusGroup=false){
-   const asked=mapAsked;mapAsked=false;
+   // 화면을 연 뒤 첫 지도 그리기에서만 '처음 열림'으로 본다(이후 모드·시장 전환은 자동 실행 대상 아님).
+   const asked=mapAsked,opening=mapOpening;mapAsked=mapOpening=false;
    const snapshot=mapSnapshots();
    for(const [b,id,get] of filters)b.setAttribute('aria-pressed',String(id===get()));
    content.replaceChildren();
@@ -1684,9 +1766,13 @@ function create(){
      action.disabled=analysisBusy||loading||industryBusy;
      const autoKey=market+':'+category+':'+mapPeriod+':'+mapMetric,failed=marketErrors.get(market)||(analysisKey===keyFor()?analysisError:'');
      // 거래대금 비례 면적은 당일 자료 전용이라, 그 보기에서는 자동 실행하지 않고 버튼으로만 실행한다.
-     const auto=asked&&mapLayout!=='turnover'&&!mapAutoRuns.has(autoKey);
+     // 기간을 눌렀을 때뿐 아니라 저장된 기간으로 화면을 처음 열었을 때도 한 번 실행한다.
+     // 처음 열 때만 잠금이 풀리길 기다린다. 기간을 누른 경우는 그 순간 실행할 수 있을 때만 실행해 진행 중인 분석 기간을 바꾸지 않는다.
+     if(mapLayout!=='turnover'&&!mapAutoRuns.has(autoKey)&&opening)mapAutoWanted.add(autoKey);
+     // 스윙에서 사용자가 고른 분석 기간은 지도 기간 클릭으로 바꾸지 않는다(버튼으로만 실행).
+     const auto=mapLayout!=='turnover'&&!mapAutoRuns.has(autoKey)&&(asked&&mode==='day'||mapAutoWanted.has(autoKey));
      missing.append(make('p',analysisBusy||loading||industryBusy?day+'일 분석 자료를 받는 중입니다…':failed&&mapAutoRuns.has(autoKey)?'자동 분석 실패 · '+failed+' · 아래 버튼으로 다시 시도하세요.':market==='KR'&&day===1&&mapMetric==='relative'?'국내 당일 수신값에 기준 대비가 없습니다. 스윙 분석이 확보한 공통 일봉으로 확인합니다.':(mapLayout==='turnover'?'거래대금 비례 보기에서는 자동 조회하지 않습니다. 아래 버튼으로 이 기간 분석을 실행하세요.':'이 기간 자료가 아직 없습니다. 기간 버튼을 누르면 해당 기간 분석을 한 번 자동 실행합니다.'),'stv2-muted'),action);
-     if(auto&&!action.disabled){mapAutoRuns.add(autoKey);setTimeout(()=>{if(active&&action.isConnected)action.click()},0)}
+     if(auto&&!action.disabled){mapAutoRuns.add(autoKey);mapAutoWanted.delete(autoKey);setTimeout(()=>{if(active&&action.isConnected)action.click()},0)}
     }
     content.append(missing);
    }
@@ -1895,7 +1981,7 @@ function create(){
  // Strength, breadth and my-stock links moved into the map selection panel.
  const mark=make('div',undefined,'stv2-ranks');mark.append(make('p','지도에서 테마를 누르면 강도·상승비율·내 종목 연계와 구성종목을 볼 수 있습니다. 순위는 기존 수신 후보 내 상대점수이며 전체 시장의 확정 순위가 아닙니다. 순매수액·기관/외국인 수급·뉴스는 미반영입니다.','stv2-muted'));list.append(mark)}
  let moversPanel=null;
- function mount(container,ctx){active=true;ctxRef=ctx;headerView=overviewView=lastNoticeError=null;detailSelection=null;manualMarket=false;market=defaultMarketAt();period='1d';mode='day';category='theme';restoreDisplay();mapPeriod=period;mapMetric='change';mapSelection=null;mapLayout='equal';mapShowAll=false;mapIndustryProof.clear();unsubscribe=ctx.subscribe?.(()=>{if(active)draw()});root.addEventListener?.('myinvest:theme-preview',previewReady);root.addEventListener?.('pageshow',resumeKrDay);document.addEventListener?.('visibilitychange',resumeKrDay);view=make('section',undefined,'stv2');const style=make('style');style.textContent=css+moversCss;view.append(style);summary=make('div');list=make('div');notice=make('p',undefined,'stv2-muted');watchArea=make('div');view.append(summary,notice);
+ function mount(container,ctx){active=true;ctxRef=ctx;headerView=overviewView=lastNoticeError=null;detailSelection=null;manualMarket=false;market=defaultMarketAt();period='1d';mode='day';category='theme';restoreDisplay();mapPeriod=period;mapOpening=true;mapAutoWanted.clear();mapMetric='change';mapSelection=null;mapLayout='equal';mapShowAll=false;mapIndustryProof.clear();unsubscribe=ctx.subscribe?.(()=>{if(active)draw()});root.addEventListener?.('myinvest:theme-preview',previewReady);root.addEventListener?.('pageshow',resumeKrDay);document.addEventListener?.('visibilitychange',resumeKrDay);view=make('section',undefined,'stv2');const style=make('style');style.textContent=css+moversCss;view.append(style);summary=make('div');list=make('div');notice=make('p',undefined,'stv2-muted');watchArea=make('div');view.append(summary,notice);
  view.append(list);
  const evidenceDetails=make('details');evidenceDetails.className='stv2-event-evidence';evidenceDetails.style.margin='12px 0';
  evidenceDetails.append(make('summary','시장·산업 분석에 활용할 주요 공식 발표일 근거 펼치기'));
