@@ -72,7 +72,8 @@ function sourceLine(m,{short=false}={}){
  if(m.kind==='nh-prev')return m.source;
  const day=kstDay(m.observedAt),today=kstDay(Date.now());
  const when=m.observedAt!=null?(day!==today?day.slice(5)+' ':'')+hm(m.observedAt):m.receivedAt!=null?'수신 '+hm(m.receivedAt):'';
- return m.source+(when?' · '+when:'')+(m.stale||m.expired?' · 실시간 아님':'');
+ // 다시 받기에 실패해 이전 값을 그대로 보여 줄 때는 '이전 자료'로 분명히 적는다.
+ return m.source+(when?' · '+when:'')+(m.stale?' · 이전 자료':m.expired?' · 실시간 아님':'');
 }
 root.MYInvestMarketQuoteViewV1=Object.freeze({observe,usable,sourceLine});
 })(typeof window!=='undefined'?window:globalThis);
