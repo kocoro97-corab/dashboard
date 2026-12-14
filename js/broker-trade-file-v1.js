@@ -85,7 +85,8 @@ function dateOf(v){
  return null;
 }
 function codeOf(v){const s=String(v??'').trim().toUpperCase();let m=/^A?([0-9][0-9A-Z]{5})$/.exec(s);if(m)return m[1];m=/^KR7([0-9][0-9A-Z]{5})[0-9A-Z]{3}$/.exec(s);return m?m[1]:null}
-function sideOf(v){const s=String(v??'').replace(/\s+/g,'');if(/취소|정정|정산|대체/.test(s))return 'CANCEL';if(/입고|출고|배당|이자|입금|출금|환전|이체/.test(s))return null;
+// 진짜 취소는 '취소·정정' 표기뿐이다. 대체입금·대체출금·정산 같은 줄은 돈이 오간 기록이라 매매가 아닌 줄(입출금 등)로 넘긴다.
+function sideOf(v){const s=String(v??'').replace(/\s+/g,'');if(/취소|정정/.test(s))return 'CANCEL';if(/입고|출고|배당|이자|입금|출금|환전|이체|대체|정산/.test(s))return null;
  const buy=/매수/.test(s),sell=/매도/.test(s);return buy&&!sell?'BUY':sell&&!buy?'SELL':null}
 function fnv(s){let h=0x811c9dc5;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,0x01000193)>>>0}return h.toString(16).padStart(8,'0')}
 // 저장된 형식 패턴(js/import-patterns-v1.js): 열 이름 → 표준 항목, 적요 → 분류. 실제 값은 없다.

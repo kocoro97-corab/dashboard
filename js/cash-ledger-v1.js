@@ -24,6 +24,11 @@ function fnv(s){let h=0x811c9dc5;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);
 
 // 파일에서 읽은 현금 줄 → 저장 행. prefix는 매매와 같은 계좌 접두어(예: 'xf:ext-…', 'nhf:isa').
 // 같은 파일을 다시 넣어도 같은 id가 나와 서버가 건너뛴다. 같은 날 같은 금액이 두 번이면 순번으로 나눈다.
+// 적요. 종목코드가 없는 배당·분배금 줄은 목록에서 어느 종목인지 알 수 있게 종목명을 붙인다(서버는 이름 칸이 따로 없다).
+function labelOf(e,code,kind){
+ const clean=v=>String(v||'').replace(/[\u0000-\u001f]/g,'').trim(),label=clean(e.label),name=clean(e.name);
+ return ((!code&&name&&INCOME.includes(kind)&&!label.includes(name))?label+' · '+name:label).slice(0,30);
+}
 function toRows(events,prefix){
  const rows=[],skipped=[],seen=new Map();
  if(typeof prefix!=='string'||!/^[A-Za-z0-9._:-]{2,90}$/.test(prefix))throw Error('계좌를 먼저 고르세요.');
@@ -35,7 +40,7 @@ function toRows(events,prefix){
   const code=/^[0-9A-Z]{6}$/.test(String(e.code||''))?String(e.code):'';
   const sig=[day,kind,code,amount,String(e.label||'')].join('|'),n=(seen.get(sig)||0)+1;seen.set(sig,n);
   rows.push({id:prefix+':c:'+day.replace(/-/g,'')+':'+fnv(sig)+':'+n,at:Date.parse(day+'T00:00:00+09:00'),kind,listingId:code?'KR:'+code:null,currency:'KRW',
-   amountMinor:kind==='WITHDRAW'?(amount?'-'+amount:'0'):String(amount),label:String(e.label||'').replace(/[\u0000-\u001f]/g,'').trim().slice(0,30),name:String(e.name||'').slice(0,60)});
+   amountMinor:kind==='WITHDRAW'?(amount?'-'+amount:'0'):String(amount),label:labelOf(e,code,kind),name:String(e.name||'').slice(0,60)});
  }
  return {rows,skipped};
 }
@@ -74,9 +79,13 @@ const num=v=>{const n=Number(v);return Number.isFinite(n)?n:0};
 function blank(){return {deposit:0,withdraw:0,invested:0,dividend:0,distribution:0,interest:0,lending:0,income:0,other:0,otherCount:0,realized:0,fee:0,tax:0,buy:0,sell:0,unknownSells:0,trades:0,events:0}}
 const INCOME_KEY={DIVIDEND:'dividend',DISTRIBUTION:'distribution',INTEREST:'interest',LENDING:'lending'};
 // 이동평균 원가로 매도 손익을 낸다. 매수 기록이 모자란 매도는 모르는 원가라 손익에 넣지 않고 따로 센다.
+// 같은 날 거래: 체결 시각이 있으면 시각 순, 없으면 매수를 먼저 계산한다(같은 날 사고판 단타의 손익이 0이 되거나 판 주식이 남지 않게).
+// 같은 쪽끼리는 받은 순서(원본 순서)를 지킨다(정렬은 안정 정렬).
+const sideRank=t=>t.side==='BUY'?0:1,timeOf=t=>Number.isSafeInteger(t.time)?t.time:null;
+function tradeOrder(a,b){if(a.at!==b.at)return a.at-b.at;const x=timeOf(a),y=timeOf(b);if(x!==null&&y!==null&&x!==y)return x-y;return sideRank(a)-sideRank(b)}
 function realize(trades){
  const pos=new Map(),out=[];
- const list=(Array.isArray(trades)?trades:[]).filter(t=>t&&Number.isSafeInteger(t.at)&&t.quantity>0).slice().sort((a,b)=>a.at-b.at||String(a.id).localeCompare(String(b.id)));
+ const list=(Array.isArray(trades)?trades:[]).filter(t=>t&&Number.isSafeInteger(t.at)&&t.quantity>0).slice().sort(tradeOrder);
  for(const t of list){
   const book=bookOf(t.id)||'unknown',key=book+'|'+t.listingId+'|'+t.currency,p=pos.get(key)||{qty:0,cost:0};
   const gross=num(t.grossMinor),fee=num(t.feeMinor),tax=num(t.taxMinor);
@@ -140,17 +149,21 @@ function bookLabel(book){
  const id=String(book||'').replace(/^x-/,''),a=root.ExternalAccountUI?.list?.()?.find?.(x=>x.id===id);
  return a?(a.broker?a.broker+' · ':'')+a.accountName:'기타 계좌';
 }
-// 화면 공용: 매매·현금 장부를 한 번 받아 계산해 둔다(메모리만, 1분). 준비되면 onReady를 부른다.
+// 화면 공용: 매매·현금 장부를 한 번 받아 계산해 둔다(메모리만). 준비되면 onReady를 부른다.
+// 장부는 저장·되돌리기 때만 바뀌므로 그때(알림) 버리고, 그 밖에는 10분까지 다시 쓴다(시세 갱신마다 전체를 다시 받지 않게).
+// 화면이 가려져 있으면(다른 앱·탭) 오래된 값이라도 그대로 두고 받지 않는다.
+const VIEW_TTL=10*60000;let tradeHook=false;
 function stamp(){return stampN+':'+(computed?computed.token===token()?'ready':'old':'none')}
 function ensure(onReady){
  const t=token();if(!t){computed=null;return null}
- if(computed&&computed.token===t&&computed.until>Date.now())return computed;
+ if(!tradeHook){const sub=root.MYInvestTradeLedgerV1?.source?.subscribe;if(typeof sub==='function'){tradeHook=true;sub(()=>{computed=null;stampN++})}}
+ if(computed&&computed.token===t&&(computed.until>Date.now()||root.document?.hidden===true))return computed;
  if(!pending){
   const ledger=root.MYInvestTradeLedgerV1;
   pending=Promise.all([ledger?.trades?ledger.trades({}).catch(()=>null):null,events({}).catch(e=>({error:String(e?.message||e)}))]).then(([tr,ev])=>{
    if(token()!==t)return;
    const data={trades:tr?.trades||[],events:Array.isArray(ev?.events)?ev.events:[]};
-   computed={token:t,until:Date.now()+ALL_TTL,data,returns:stockReturns(data),tradesReady:!!tr,cashReady:Array.isArray(ev?.events),cashError:ev?.error||null,truncated:!!(tr?.truncated||ev?.truncated)};stampN++;
+   computed={token:t,until:Date.now()+VIEW_TTL,data,returns:stockReturns(data),tradesReady:!!tr,cashReady:Array.isArray(ev?.events),cashError:ev?.error||null,truncated:!!(tr?.truncated||ev?.truncated)};stampN++;
   }).finally(()=>{pending=null;try{onReady?.()}catch{}});
  }else if(onReady)pending.then(()=>{try{onReady()}catch{}});
  return computed&&computed.token===t?computed:null;
@@ -243,7 +256,7 @@ function mountList(host,{now=Date.now}={}){
   const list=el('div',null,'cf-list');
   for(const e of rows.slice(0,shown)){
    const item=el('div',null,'cf-item'),top=el('div',null,'cf-top'),amt=num(e.amountMinor),name=e.listingId?stockName(e.listingId):'';
-   top.append(el('b',KIND_NAMES[e.kind]||'기타'+(name?' · '+name:'')),el('span',e.kind==='TRANSFER'||e.kind==='OTHER'?won(amt,e.currency):signedWon(amt,e.currency),e.kind==='TRANSFER'||e.kind==='OTHER'?'':tone(amt)));
+   top.append(el('b',(KIND_NAMES[e.kind]||'기타')+(name?' · '+name:'')),el('span',e.kind==='TRANSFER'||e.kind==='OTHER'?won(amt,e.currency):signedWon(amt,e.currency),e.kind==='TRANSFER'||e.kind==='OTHER'?'':tone(amt)));
    item.append(top,el('span',new Date(e.at+9*3600000).toISOString().slice(0,10)+' · '+bookLabel(bookOf(e.id)||'unknown')+(e.label?' · '+e.label:''),'cf-sub'));list.append(item);
   }
   if(!rows.length)list.append(el('p',data.length?'조건에 맞는 기록이 없어요. 기간을 늘려 보세요.':'저장된 입출금·배당 기록이 없어요. 등록 메뉴에서 거래내역 파일을 넣으면 함께 저장돼요.','cf-msg'));

@@ -199,3 +199,23 @@ test('등록 화면: 합성 거래내역 파일 → 위쪽 알림에 조회된 �
  assert.ok(cashSaved.every(x=>!('name' in x)),'이름 값은 서버로 보내지 않음');
  ui.destroy();
 });
+
+test('폰 입력: 칸에 커서가 있는 동안은 다시 그리지 않아 다음 칸이 사라지지 않고, 칸 밖으로 나가면 한 번 다시 그린다',async()=>{
+ class El extends FakeEl{contains(x){return this.all().includes(x)}matches(){return this.tagName==='INPUT'&&this.type!=='file'&&this.type!=='checkbox'||this.tagName==='SELECT'}}
+ const doc={createElement:t=>new El(t),activeElement:null};
+ const ledger={trades:async()=>({trades:[],truncated:false}),crossDedupe:(rows)=>({rows,duplicates:0,conflicts:[],status:new Map()}),save:async()=>({added:0,skipped:0})};
+ const c=load(['js/external_core.js','js/account-register-v1.js'],{document:doc,EXT_MASTER:synthMaster,EXT_ASSETS:[],EXT_SAVED_ROWS:[],LS:()=>'synthetic-session',
+  localStorage:{getItem:()=>null,setItem(){}},location:{hash:''},MYInvestTradeLedgerV1:ledger,
+  ExternalAccountUI:{list:()=>[{id:'ext-synthacct1',broker:'합성증권',accountName:'합성 연금',accountType:'PENSION'}],setTarget(){}}});
+ const host=new El('div'),ui=c.MYInvestAccountRegisterV1.create({host,context:{authenticated:()=>true}});
+ host.find(n=>n.tagName==='BUTTON'&&n.textContent==='합성증권 · 합성 연금 · 연금저축').fire('click');
+ host.find(n=>n.tagName==='BUTTON'&&n.textContent==='+ 매매 한 줄 직접 입력').fire('click');
+ const field=label=>host.find(n=>n.tagName==='LABEL'&&n._text.startsWith(label)).children.find(x=>x.tagName==='INPUT');
+ const qty=field('수량'),gross=field('거래금액');
+ doc.activeElement=qty;qty.value='10';qty.fire('change');
+ doc.activeElement=gross;assert.equal(field('거래금액'),gross,'다음 칸이 그대로 남아 있어야 해요');
+ gross.value='100000';gross.fire('change');assert.equal(field('수량'),qty);
+ doc.activeElement=null;host.fire('focusout');await tick();
+ assert.notEqual(field('수량'),qty,'칸 밖으로 나가면 다시 그려요');assert.equal(field('수량').value,'10');
+ ui.destroy();
+});

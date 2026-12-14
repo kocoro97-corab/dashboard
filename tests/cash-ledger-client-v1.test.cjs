@@ -100,3 +100,52 @@ test('기본 패턴을 여러 계좌에서 쓰면 사본 하나에 계좌가 모
  const accounts=[{id:'ext-isa',type:'ISA',broker:'NH'},{id:'ext-irp',type:'IRP',broker:'NH'}];
  assert.equal(P.suggestAccount({fileName:'거래.csv',pattern:b,accounts}).id,null);
 });
+
+test('같은 날 사고판 거래: 시각이 없으면 매수를 먼저 계산해 손익이 0이 되거나 판 주식이 남지 않는다',()=>{
+ const {C}=load();
+ // 매도를 먼저 받아도(파일이 최신순인 경우) 같은 날 매수를 먼저 계산한다. id 순서도 매도가 앞서게 만든다.
+ const trades=[T('xf:ext-a:0sell','2026-04-01','SELL',10,'110000','100','200'),T('xf:ext-a:9buy','2026-04-01','BUY',10,'100000','100')];
+ const r=C.realize(trades);
+ eq(r.map(x=>x.t.side),['BUY','SELL']);
+ assert.equal(r[1].unknown,0);assert.equal(Math.round(r[1].realized),110000-100-200-100000-100);
+ // 다음 날 다시 사고팔아도 앞의 단타가 남긴 수량이 없어 원가가 섞이지 않는다.
+ const more=C.realize([...trades,T('xf:ext-a:5','2026-04-02','BUY',1,'10000'),T('xf:ext-a:6','2026-04-02','SELL',1,'12000')]);
+ assert.equal(Math.round(more[3].realized),2000);
+ // 체결 시각이 있으면 시각 순서를 지킨다(먼저 판 뒤 다시 산 경우).
+ const timed=C.realize([T('xf:ext-a:b0','2026-04-01','BUY',5,'50000'),Object.assign(T('xf:ext-a:b1','2026-04-03','BUY',5,'60000'),{time:2}),Object.assign(T('xf:ext-a:s1','2026-04-03','SELL',5,'70000'),{time:1})]);
+ eq(timed.map(x=>x.t.side),['BUY','SELL','BUY']);assert.equal(Math.round(timed[1].realized),20000);
+ const f=C.flows({trades,events:[]});assert.equal(Math.round(f.total.KRW.realized),110000-100-200-100000-100);assert.equal(f.total.KRW.unknownSells,0);
+});
+
+test('대체입금·대체출금·정산 줄은 입출금으로, 취소·정정만 취소로 본다',()=>{
+ const {B}=load();
+ const rows=[['거래일자','거래종류','종목코드','종목명','거래수량','거래단가','거래금액','수수료','제세금','정산금액'],
+  ['2026.05.01','대체입금','','','','','300,000','','','300,000'],['2026.05.02','대체출금','','','','','50,000','','','50,000'],
+  ['2026.05.03','장내매수','A900001','합성종목','1','10,000','10,000','0','0','10,000'],['2026.05.04','매수취소','A900001','합성종목','1','10,000','10,000','0','0','0'],
+  ['2026.05.05','입금정정','','','','','1,000','','','1,000']];
+ const t=B.convert(rows,{account:'gen',now:Date.UTC(2027,0,1)});
+ assert.equal(t.stats.trades,1);assert.equal(t.stats.cancel,2);assert.equal(t.stats.nonTrade,2);
+ const c=B.cashEvents(rows);eq(c.events.map(e=>[e.kind,e.amount]),[['deposit',300000],['withdraw',50000]]);
+});
+
+test('같은 증권사 파일을 새 계좌에 처음 넣을 때: 형식만 같다고 다른 계좌 경고를 띄우지 않는다',()=>{
+ const {P}=load();const base=P.BUILTIN[0];
+ const used=P.remember(base,'ext-old');
+ const accounts=[{id:'ext-old',type:'PENSION',broker:'NH'},{id:'ext-new',type:'ISA',broker:'NH'}];
+ const s=P.suggestAccount({fileName:'거래내역.csv',pattern:used,accounts,current:'ext-new'});
+ assert.equal(s.against,false);
+ // 파일 이름이 다른 계좌 종류를 가리키면 그때는 알려 준다.
+ const t=P.suggestAccount({fileName:'연금저축_거래내역.csv',pattern:used,accounts,current:'ext-new'});
+ assert.equal(t.against,true);eq(t.better,['ext-old']);
+ // 지금 계좌도 같은 근거가 있으면(같은 종류) 경고하지 않는다.
+ const same=[{id:'ext-old',type:'PENSION',broker:'NH'},{id:'ext-new2',type:'PENSION',broker:'NH'}];
+ assert.equal(P.suggestAccount({fileName:'연금저축.csv',pattern:used,accounts:same,current:'ext-new2'}).against,false);
+});
+
+test('종목코드가 없는 배당 줄은 적요에 종목명을 붙이고 id는 그대로다',()=>{
+ const {C}=load();
+ const ev=[{date:'2026-06-01',kind:'dividend',label:'배당금',name:'합성배당주',amount:1200}];
+ const a=C.toRows(ev,'xf:ext-abc').rows[0],b=C.toRows([{...ev[0],name:''}],'xf:ext-abc').rows[0];
+ assert.equal(a.label,'배당금 · 합성배당주');assert.equal(a.id,b.id);
+ assert.equal(C.toRows([{...ev[0],code:'900001'}],'xf:ext-abc').rows[0].label,'배당금');
+});

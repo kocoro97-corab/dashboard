@@ -131,9 +131,11 @@ function detectImage(text){
 // 하나로 좁혀질 때만 추천하고, 여럿이거나 지금 고른 계좌와 다르면 화면이 경고한다. 계좌번호는 쓰지 않는다.
 const TYPE_WORDS=[['ISA',/ISA|중개형/i],['PENSION',/연금저축|(?<!퇴직)연금/],['IRP',/IRP|퇴직연금/i],['GENERAL',/일반|종합|위탁/]];
 const BROKER_WORDS=[['NH',/NH|나무|엔에이치|농협/i],['토스',/토스|toss/i],['키움',/키움|kiwoom/i],['미래에셋',/미래에셋|mirae/i],['삼성',/삼성증권|samsung/i],['한국투자',/한국투자|한투|kis/i],['KB',/KB|국민/i],['신한',/신한/]];
-function suggestAccount({fileName='',text='',pattern=null,holdings=[],accounts=[],savedHoldings=[]}={}){
- const hay=String(fileName)+' '+String(text),scores=new Map(),reasons=new Map();
- const add=(id,n,why)=>{scores.set(id,(scores.get(id)||0)+n);if(why)reasons.set(id,[...(reasons.get(id)||[]),why])};
+// current: 지금 고른 계좌. against는 '지금 계좌보다 다른 계좌일 근거(계좌 종류·보유종목 겹침)가 더 강할 때'만 참이다.
+// 같은 형식(증권사 공용 파일 모양)은 계좌를 가르지 못하므로 경고 근거로 쓰지 않는다(새 계좌에 같은 증권사 파일을 처음 넣을 때 오경고 방지).
+function suggestAccount({fileName='',text='',pattern=null,holdings=[],accounts=[],savedHoldings=[],current=null}={}){
+ const hay=String(fileName)+' '+String(text),scores=new Map(),reasons=new Map(),fmt=new Map();
+ const add=(id,n,why)=>{scores.set(id,(scores.get(id)||0)+n);if(why==='같은 형식')fmt.set(id,(fmt.get(id)||0)+n);if(why)reasons.set(id,[...(reasons.get(id)||[]),why])};
  const typeHit=TYPE_WORDS.filter(([,r])=>r.test(hay)).map(x=>x[0]),brokerHit=BROKER_WORDS.filter(([,r])=>r.test(hay)).map(x=>x[0]);
  for(const a of accounts){
   if(typeHit.length===1&&a.type===typeHit[0])add(a.id,2,'계좌 종류');
@@ -146,9 +148,11 @@ function suggestAccount({fileName='',text='',pattern=null,holdings=[],accounts=[
    const both=theirs.filter(k=>mine.has(k)).length,ratio=both/Math.max(mine.size,theirs.length);if(ratio>=0.5)add(a.id,3*ratio,'보유종목 겹침')}
  }
  const ranked=[...scores].filter(([,n])=>n>=2).sort((a,b)=>b[1]-a[1]);
- if(!ranked.length)return {id:null,candidates:[],reasons:[]};
+ const solid=id=>(scores.get(id)||0)-(fmt.get(id)||0);
+ const better=current?[...scores.keys()].filter(id=>id!==current&&solid(id)>=2&&solid(id)>solid(current)).sort((a,b)=>solid(b)-solid(a)):[],against=better.length>0;
+ if(!ranked.length)return {id:null,candidates:[],reasons:[],against,better};
  const top=ranked[0],tie=ranked.filter(([,n])=>n===top[1]);
- return {id:tie.length===1?top[0]:null,candidates:tie.map(x=>x[0]),reasons:reasons.get(top[0])||[]};
+ return {id:tie.length===1?top[0]:null,candidates:tie.map(x=>x[0]),reasons:reasons.get(top[0])||[],against,better};
 }
 root.MYInvestImportPatternsV1=Object.freeze({BUILTIN,TRADE_FIELDS,HOLD_FIELDS,FIELD_NAMES,REQUIRED,RULE_KINDS,IMAGE_WORDS,clean,list,upsert,remove,remember,detect,guess,imageWords,detectImage,suggestAccount,signature,sync,subscribe,serverState:()=>serverState,LOCAL_KEY});
 })(globalThis);

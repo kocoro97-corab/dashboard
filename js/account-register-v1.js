@@ -98,8 +98,17 @@ function create({host,context}){
  // 이번에 읽은 자료: 계좌별 조회된 기간과 읽은 건수. 저장 결과에 함께 보여 준다(값은 화면에만, 저장 안 함).
  let readLog=new Map();
  const dayOf=v=>{const m=/^(\d{4})[.\-/]?(\d{2})[.\-/]?(\d{2})/.exec(String(v||'').trim());return m?m[1]+'-'+m[2]+'-'+m[3]:null};
- function logRead(acct,{period=null,trades=0,cash=0,holdings=0}={}){
-  const x=readLog.get(acct.id)||{label:acct.label,from:null,to:null,src:'',trades:0,cash:0,holdings:0};
+ // 잔고 파일의 기준일: 파일 이름의 날짜 하나(YYYYMMDD), 없으면 머리말의 '기준일·조회일' 뒤 날짜. 못 찾으면 null(저장한 날로 표시).
+ function holdDayOf(name,head){
+  const valid=d=>{const t=Date.parse(d+'T00:00:00Z');return Number.isFinite(t)&&new Date(t).toISOString().slice(0,10)===d?d:null};
+  const ds=[...String(name||'').matchAll(/(?<!\d)(20\d{2})(\d{2})(\d{2})(?!\d)/g)].map(m=>valid(m[1]+'-'+m[2]+'-'+m[3])).filter(Boolean);
+  if(ds.length===1)return ds[0];
+  const m=/(기준|조회)\s*(일자|일)[^0-9]{0,6}(20\d{2})[.\-/]\s*(\d{1,2})[.\-/]\s*(\d{1,2})/.exec(String(head||''));
+  return m?valid(m[3]+'-'+m[4].padStart(2,'0')+'-'+m[5].padStart(2,'0')):null;
+ }
+ function logRead(acct,{period=null,trades=0,cash=0,holdings=0,holdDay=null}={}){
+  const x=readLog.get(acct.id)||{label:acct.label,from:null,to:null,src:'',trades:0,cash:0,holdings:0,holdDay:null};
+  if(holdDay&&(!x.holdDay||holdDay>x.holdDay))x.holdDay=holdDay;
   if(period){if(!x.from||period.from<x.from)x.from=period.from;if(!x.to||period.to>x.to)x.to=period.to;x.src=x.src&&x.src!==period.src?'파일 기간·거래 날짜':period.src}
   x.trades+=trades;x.cash+=cash;x.holdings+=holdings;readLog.set(acct.id,x);
  }
@@ -220,8 +229,8 @@ function create({host,context}){
    const k=C.key(x),tag=!saved.has(k)?['새로','new']:saved.get(k)!==C.comparable(x)?['바뀜','chg']:null,bad=x.match&&x.match.status!=='matched';
    const card=el('div',null,'reg-card'+(bad?' bad':'')),head=el('div',null,'reg-head'),grid=el('div',null,'reg-grid');
    head.append(el('b',x.name||'이름 없음'),tag?el('span',tag[0],'reg-tag '+tag[1]):el('span'));
-   grid.append(input2('종목명',x.name,{},v=>{g('editExternalText')(i,'name',v);render()}),input2('종목코드',x.code,{maxLength:20,placeholder:'코드 확인'},v=>{g('editExternalText')(i,'code',v);render()}),
-    input2('수량',x.quantity,{type:'number',min:'0',step:'any',inputMode:'decimal'},v=>{g('editExternal')(i,'quantity',v);render()}),input2('평균매입가',x.avgPrice,{type:'number',min:'0',step:'any',inputMode:'decimal'},v=>{g('editExternal')(i,'avgPrice',v);render()}));
+   grid.append(input2('종목명',x.name,{},v=>{g('editExternalText')(i,'name',v);edited()}),input2('종목코드',x.code,{maxLength:20,placeholder:'코드 확인'},v=>{g('editExternalText')(i,'code',v);edited()}),
+    input2('수량',x.quantity,{type:'number',min:'0',step:'any',inputMode:'decimal'},v=>{g('editExternal')(i,'quantity',v);edited()}),input2('평균매입가',x.avgPrice,{type:'number',min:'0',step:'any',inputMode:'decimal'},v=>{g('editExternal')(i,'avgPrice',v);edited()}));
    card.append(head,grid);if(bad&&x.match?.reason)card.append(el('p',x.match.reason,'reg-msg bad'));
    card.append(btn('빼기',()=>{g('removeExternal')(i);render()}));cards.append(card);
   }
@@ -254,8 +263,8 @@ function create({host,context}){
    const tag=errs.length?['고칠 칸: '+errs.join('·'),'bad']:s?.kind==='same'?['이미 저장됨','chg']:s?.kind==='dup'?['이미 있는 거래','chg']:s?.kind==='conflict'?['기존 '+s.existingQty+'주와 수량 다름','chg']:['새로','new'];
    head.append(el('b',(r.stock||'종목 입력')+' · '+(r.side==='SELL'?'매도':'매수')),el('span',tag[0],'reg-tag '+tag[1]));
    const side=el('select');for(const [v,t] of [['BUY','매수'],['SELL','매도']]){const o=el('option',t);o.value=v;side.append(o)}side.value=r.side;side.addEventListener('change',()=>{r.side=side.value;render()});const sl=el('label','매수·매도');sl.append(side);
-   grid.append(input2('날짜',r.date,{type:'date',max:kstToday()},v=>{r.date=v;render()}),input2('종목(이름·코드·티커)',r.stock,{},v=>{const x=resolveStock(v);r.stock=v;if(x){r.listing=x.listing;r.currency=x.currency;r.stock=stockName(x.listing)}else r.listing='';render()}),sl,
-    input2('수량',r.qty,{inputMode:'numeric'},v=>{r.qty=v.trim();render()}),input2('거래금액'+(r.currency==='USD'?'(달러)':'(원)'),r.gross,{inputMode:'decimal'},v=>{r.gross=v.trim();render()}),input2('수수료(선택)',r.fee,{inputMode:'decimal'},v=>{r.fee=v.trim();render()}));
+   grid.append(input2('날짜',r.date,{type:'date',max:kstToday()},v=>{r.date=v;edited()}),input2('종목(이름·코드·티커)',r.stock,{},v=>{const x=resolveStock(v);r.stock=v;if(x){r.listing=x.listing;r.currency=x.currency;r.stock=stockName(x.listing)}else r.listing='';edited()}),sl,
+    input2('수량',r.qty,{inputMode:'numeric'},v=>{r.qty=v.trim();edited()}),input2('거래금액'+(r.currency==='USD'?'(달러)':'(원)'),r.gross,{inputMode:'decimal'},v=>{r.gross=v.trim();edited()}),input2('수수료(선택)',r.fee,{inputMode:'decimal'},v=>{r.fee=v.trim();edited()}));
    card.append(head,grid);
    const q=Number(String(r.qty).replace(/,/g,'')),gr=Number(String(r.gross).replace(/,/g,''));if(q>0&&gr>0)card.append(el('p','단가(금액÷수량) 약 '+(gr/q).toLocaleString('ko-KR',{maximumFractionDigits:2})+(r.currency==='USD'?'달러':'원'),'reg-msg'));
    const row=el('div',null,'reg-row');
@@ -317,10 +326,10 @@ function create({host,context}){
   const sheets=await sheetsOf(file);
   for(const r of sheets){
    const res=await convertSheet(r.rows,want,acct);if(!res)continue;
-   if(!force){const sg=suggest({fileName:file.name,pattern:res.pattern,holdings:res.holdings||[]});if(sg.id&&sg.id!==acct.id||(!sg.id&&sg.candidates.length>1&&!sg.candidates.includes(acct.id)))return {pending:{file,suggested:sg}}}
+   if(!force){const sg=suggest({fileName:file.name,pattern:res.pattern,holdings:res.holdings||[],current:acct.id});if(sg.against)return {pending:{file,suggested:sg}}}
    if(res.type==='hold'&&!acct.ext)throw Error(file.name+': 잔고(보유종목) 파일이에요. NH 일반계좌 보유종목은 자동으로 받아와서 따로 넣지 않아요. ISA·연금저축·IRP 잔고라면 위에서 그 계좌를 고르거나 "+ 계좌 추가"로 만든 뒤 다시 넣어 주세요.');
    rememberFile(res,r.rows,acct);
-   if(res.type==='hold')return {holdings:res.holdings.map(x=>({accountType:acct.type,code:x.code,name:x.name,quantity:x.quantity,avgPrice:x.avgPrice,source:'file'})),stats:res.stats};
+   if(res.type==='hold')return {holdings:res.holdings.map(x=>({accountType:acct.type,code:x.code,name:x.name,quantity:x.quantity,avgPrice:x.avgPrice,source:'file'})),stats:res.stats,holdDay:holdDayOf(file.name,r.rows.slice(0,4).map(x=>(Array.isArray(x)?x:[x]).join(' ')).join(' | '))};
    return {trades:res.trades,stats:res.stats,cash:res.cash,prefix:prefix(acct.book,'f'),headText:r.rows.slice(0,3).map(x=>(Array.isArray(x)?x:[x]).join(' ')).join(' | ')};
   }
   // 처음 보는 형식: 열 짝짓기를 연다.
@@ -332,7 +341,7 @@ function create({host,context}){
   const E=root.MYInvestOcrEngineV1;if(!E)throw Error('글자 인식 모듈이 없습니다.');
   const data=await E.recognize(file,{progress}),text=data?.text||'';
   const img=IP?IP.detectImage(text):[],imgPattern=img[0]?.score>=0.8?img[0].pattern:null;
-  if(!force){const sg=suggest({fileName:file.name,text,pattern:imgPattern});if(sg.id&&sg.id!==acct.id||(!sg.id&&sg.candidates.length>1&&!sg.candidates.includes(acct.id)))return {pending:{file,suggested:sg}}}
+  if(!force){const sg=suggest({fileName:file.name,text,pattern:imgPattern,current:acct.id});if(sg.against)return {pending:{file,suggested:sg}}}
   const holdHint=imgPattern?imgPattern.type==='hold':/평균|매입|평단/.test(text)&&/수량|잔고/.test(text);
   let tradeRows=[];
   if(want!=='hold'&&acct.book&&TI&&!(want==='auto'&&imgPattern?.type==='hold')){const m=await TI.master();const {table}=TI.parse(text,{account:convertAccount(acct.book),master:m,now:Date.now()});tradeRows=fromTable(table,acct.book,'i')}
@@ -374,7 +383,7 @@ function create({host,context}){
      const r=/^image\//.test(f.type)?await readImage(f,kind,acct,p=>say('읽는 중 '+(n+1)+'/'+all.length+' · 캡처 글자 인식 '+Math.round(p*100)+'%',false,{busy:true}),{force}):await readFile(f,kind,acct,{force});
      if(r.pending){pending=pending.filter(x=>x.file!==r.pending.file);pending.push({...r.pending,acctId:acct.id});waiting++;continue}
      if(r.mapping){mapped++;continue}
-     if(r.holdings){root.ExternalCore.validate(r.holdings);const res=g('extImportQuiet')(r.holdings);held+=res.added;changed+=res.changed;logRead(acct,{holdings:r.holdings.length});if(r.holdings.some(x=>x.source==='file'))coded+=applyNameCodes(x=>x.source==='file')}
+     if(r.holdings){root.ExternalCore.validate(r.holdings);const res=g('extImportQuiet')(r.holdings);held+=res.added;changed+=res.changed;logRead(acct,{holdings:r.holdings.length,holdDay:r.holdDay||null});if(r.holdings.some(x=>x.source==='file'))coded+=applyNameCodes(x=>x.source==='file')}
      if(r.trades?.length){trades.push(...r.trades);traded+=r.trades.length;tradeShown=TRADE_PAGE}
      if(r.trades?.length||r.cash?.events?.length){
       // 조회된 기간: 파일 이름·설명 줄에 적힌 기간이 있으면 그것, 없으면 파일 속 거래 날짜 범위.
@@ -411,8 +420,8 @@ function create({host,context}){
   pendBox.replaceChildren();if(!pending.length)return;
   const list=accounts(),name=id=>list.find(a=>a.id===id)?.label||'계좌';
   for(const p of pending){
-   const card=el('div',null,'reg-card bad'),row=el('div',null,'reg-row'),sg=p.suggested,ids=sg.id?[sg.id]:sg.candidates;
-   card.append(el('b',p.file.name),el('p',(sg.id?'이 파일은 '+name(sg.id)+' 계좌 것으로 보여요':'이 파일은 '+ids.map(name).join(' 또는 ')+' 계좌 것으로 보여요')+(sg.reasons?.length?'('+sg.reasons.join('·')+')':'')+'. 지금 고른 계좌는 '+name(p.acctId)+'예요. 어느 계좌에 넣을까요?','reg-msg'));
+   const card=el('div',null,'reg-card bad'),row=el('div',null,'reg-row'),sg=p.suggested,ids=sg.better?.length?sg.better.slice(0,3):sg.id?[sg.id]:sg.candidates;
+   card.append(el('b',p.file.name),el('p','이 파일은 '+ids.map(name).join(' 또는 ')+' 계좌 것으로 보여요'+(sg.reasons?.length&&ids.length===1&&ids[0]===sg.id?'('+sg.reasons.join('·')+')':'')+'. 지금 고른 계좌는 '+name(p.acctId)+'예요. 어느 계좌에 넣을까요?','reg-msg'));
    for(const id of ids)row.append(btn(name(id)+'에 넣기',()=>{pending=pending.filter(x=>x!==p);void handle([p.file],{force:true,acctId:id})},'primary'));
    row.append(btn(name(p.acctId)+'에 그대로 넣기',()=>{pending=pending.filter(x=>x!==p);void handle([p.file],{force:true,acctId:p.acctId})}),btn('빼기',()=>{pending=pending.filter(x=>x!==p);render()}));
    card.append(row);pendBox.append(card);
@@ -478,7 +487,13 @@ function create({host,context}){
   barText.textContent=parts.length?parts.join(' · '):'저장할 변경이 없어요.';
   save.disabled=busy||p.bad>0||!(p.h.dirty||p.ready.length||p.cash);clear.hidden=!trades.length&&!cash.length;
  }
- function render(){if(closed)return;renderChips();renderPending();renderMapping();renderHoldings();renderTrades();renderCash();renderBar()}
+ // 폰 입력: 칸을 고칠 때마다 전체를 다시 그리면 다음 칸으로 옮길 때 그 칸이 사라져 키보드가 닫힌다.
+ // 입력 칸에 커서가 있는 동안은 저장 줄만 고치고, 입력 칸 밖으로 나갔을 때 한 번 다시 그린다.
+ let viewDirty=false;
+ function isField(a){return !!a&&typeof a.matches==='function'&&host.contains?.(a)&&a.matches('input:not([type=file]):not([type=checkbox]):not([type=radio]),select,textarea')}
+ function edited(){if(closed)return;renderBar();if(isField(root.document?.activeElement)){viewDirty=true;return}render()}
+ host.addEventListener?.('focusout',()=>setTimeout(()=>{if(viewDirty&&!closed&&!isField(root.document?.activeElement))render()},0));
+ function render(){if(closed)return;viewDirty=false;renderChips();renderPending();renderMapping();renderHoldings();renderTrades();renderCash();renderBar()}
  // 보유 변경이 걸린 계좌(저장 결과를 계좌별 '현황 저장 완료'로 보여 주려고).
  function holdAccounts(){
   const C=root.ExternalCore,saved=new Map((g('EXT_SAVED_ROWS')||[]).map(r=>[C.key(r),r])),now=new Set(),ids=new Map();
@@ -491,12 +506,26 @@ function create({host,context}){
   const rows=(g('EXT_SAVED_ROWS')||[]).filter(r=>a.accountId?r.accountId===a.accountId:!r.accountId&&r.accountType===a.accountType),prices=G.prices();
   let value=0,priced=0,cost=0;for(const r of rows){const q=Number(r.quantity)||0,pr=Number(prices[r.code]?.price);cost+=q*(Number(r.avgPrice)||0);if(r.code&&pr>0){value+=q*pr;priced++}}
   const today=new Date(Date.now()+9*3600000).toISOString().slice(0,10),won=v=>Math.round(v).toLocaleString('ko-KR')+'원';
+  const fileDay=(a.accountId&&readLog.get(a.accountId)?.holdDay)||null,day=fileDay?fileDay+'(파일 기준)':today+'(파일에 기준일이 없어 저장한 날)';
   const money=priced&&priced===rows.length?'평가금액 합계 '+won(value):priced?'평가금액 합계 '+won(value)+'(현재가 확인 '+priced+'/'+rows.length+'종목) · 매입금액 합계 '+won(cost):'매입금액 합계 '+won(cost)+'(평가금액은 현재가 확인 뒤 보유종목에서 보여요)';
-  return {count:rows.length,line:a.label+' 보유 현황 저장 완료 · 기준일 '+today+' · '+rows.length+'종목 · '+money};
+  return {count:rows.length,line:a.label+' 보유 현황 저장 완료 · 기준일 '+day+' · '+rows.length+'종목 · '+money};
  }
+ // 입출금·배당 되돌리기: 저장 묶음(서버 importId) 단위. 한 번 더 눌러야 지운다.
+ function askUndoCash(ids){
+  if(!CL||!ids.length)return;
+  say('입출금·배당 저장 '+ids.length+'묶음을 되돌릴까요? 그 묶음으로 넣은 줄만 지워요.',false,{actions:[['되돌리기',()=>void undoCash(ids),true],['그대로 두기',()=>say('')]]});
+ }
+ async function undoCash(ids){
+  if(busy||!CL)return;busy=true;renderBar();let removed=0;
+  try{for(let i=0;i<ids.length;i++){say('되돌리는 중 · '+(i+1)+'/'+ids.length,false,{busy:true});const r=await CL.undo(ids[i]);if(r?.success===false)throw Error(r.message||r.code||'되돌리기 실패');removed+=Number(r?.removed)||0}
+   say('되돌리기 완료 · 입출금·배당 '+removed+'건을 지웠어요',false,{ok:true,actions:[['입출금·배당 보기',goCash]]});cashHist?.();}
+  catch(e){const m=String(e?.message||'');say(/ACTION|DISABLED|NOT_READY/.test(m)?'입출금·배당 되돌리기는 서버 반영 후 쓸 수 있어요':'되돌리지 못했어요 · '+m.slice(0,120)+(removed?' (먼저 '+removed+'건은 지웠어요)':''),true,{actions:[['다시 시도',()=>void undoCash(ids),true]]})}
+  finally{busy=false;render()}
+ }
+ let cashHist=null;
  async function doSave(){
   if(busy)return;const p=plan();if(p.bad||!(p.h.dirty||p.ready.length||p.cash))return;
-  busy=true;renderBar();const lines=[],check=[],acts=[],T=tally(),notes=[];let failed=false,didTrades=false,didCash=false,didHold=false;
+  busy=true;renderBar();const lines=[],check=[],acts=[],T=tally(),notes=[],cashImports=[];let failed=false,didTrades=false,didCash=false,didHold=false;
   for(const x of readLog.values())lines.push(x.label+' 계좌'+(x.from?' · '+periodLine(x):''));
   {const st=classify(),ready=new Set(p.ready);for(const r of trades){const t=sideName(r);T.add(t,'read');if(tradeErrors(r).length)T.add(t,'err');else if(!ready.has(r))T.add(t,'skip')}}
   for(const c of cash)T.add(cashName(c.kind),'read');
@@ -534,7 +563,7 @@ function create({host,context}){
      const groups=new Map();for(const c of cash){const x=groups.get(c.prefix)||[];x.push(c);groups.set(c.prefix,x)}
      let pre=null;try{pre=new Set(((await CL.events({force:true})).events||[]).map(e=>e.id))}catch(e){if(/NOT_READY/.test(String(e?.message||'')))throw e}
      const done=new Set(),all=[];
-     for(const [pref,list] of groups){const {rows,skipped}=CL.toRows(list,pref);for(const x of skipped||[])T.add(cashName(x.event?.kind),x.reason==='금액 없음'?'skip':'err');if(rows.length){await CL.save(rows,(d,t)=>say('저장 중 · 입출금·배당 '+d+'/'+t,false,{busy:true}));all.push(...rows)}list.forEach(x=>done.add(x))}
+     for(const [pref,list] of groups){const {rows,skipped}=CL.toRows(list,pref);for(const x of skipped||[])T.add(cashName(x.event?.kind),x.reason==='금액 없음'?'skip':'err');if(rows.length){const r=await CL.save(rows,(d,t)=>say('저장 중 · 입출금·배당 '+d+'/'+t,false,{busy:true}));cashImports.push(...(r?.imports||[]));all.push(...rows)}list.forEach(x=>done.add(x))}
      cash=cash.filter(x=>!done.has(x));didCash=true;
      say('저장 확인 중 · 서버에서 입출금·배당을 다시 읽는 중',false,{busy:true});
      const nameOf=k=>CL.KIND_NAMES?.[k]||'기타';
@@ -550,6 +579,7 @@ function create({host,context}){
    if(failed)acts.push(['다시 저장',()=>void doSave(),true]);
    if(didTrades)acts.push(['매매내역 보기',()=>go('#/accounts/trades')]);
    if(didCash)acts.push(['입출금·배당 보기',goCash]);
+   if(!failed&&cashImports.length)acts.push(['방금 넣은 입출금·배당 되돌리기',()=>askUndoCash(cashImports.slice())]);
    if(didHold)acts.push(['보유종목 보기',()=>go('#/accounts/holdings')]);
    say((failed?(didTrades||didCash||didHold?'일부만 저장됐어요':'저장하지 못했어요'):'저장 완료')+'\n'+lines.join('\n')+(failed?'':'\n잘못 넣었으면 아래 등록 기록에서 되돌릴 수 있어요.'),failed,{ok:!failed,actions:acts});
   }catch(e){say('저장하지 못했어요\n'+String(e?.message||e).slice(0,160),true,{actions:[['다시 저장',()=>void doSave(),true]]})}
@@ -576,7 +606,18 @@ function create({host,context}){
     for(const item of list.slice(0,10)){const row=el('div',null,'reg-row');row.append(el('span',String(item.createdAt||'').slice(0,16).replace('T',' ')+' · '+item.holdings.length+'종목','reg-msg'),btn('이 상태로 되돌리기',()=>void g('restoreExternalSnapshot')?.(item.snapshotId).then(()=>render())));holdList.append(row)}
    }catch{holdList.replaceChildren(el('p','기록을 불러오지 못했어요.','reg-msg bad'))}
   });
-  holdHost.append(showHold,holdList);histBody.append(tradeHost,holdHost);
+  holdHost.append(showHold,holdList);
+  const cashHost=el('div'),cashList=el('div');
+  cashHist=async()=>{
+   if(!CL){cashList.replaceChildren(el('p','입출금·배당 모듈이 없어요.','reg-msg bad'));return}
+   cashList.replaceChildren(el('p','불러오는 중…','reg-msg'));
+   try{const st=await CL.state();if(!st||st.success===false||!Array.isArray(st.imports)){cashList.replaceChildren(el('p','입출금·배당 저장은 서버 반영 후 쓸 수 있어요.','reg-msg'));return}
+    cashList.replaceChildren();if(!st.imports.length)cashList.append(el('p','입출금·배당 저장 기록이 없어요.','reg-msg'));
+    for(const item of st.imports){const row=el('div',null,'reg-row');row.append(el('span',String(item.importedAt||'').slice(0,16).replace('T',' ')+' · '+item.count+'건','reg-msg'),btn('되돌리기',()=>askUndoCash([item.importId])));cashList.append(row)}
+   }catch(e){cashList.replaceChildren(el('p',/로그인/.test(String(e?.message||''))?'로그인이 필요해요.':'기록을 불러오지 못했어요.','reg-msg bad'))}
+  };
+  cashHost.append(btn('입출금·배당 저장 기록 보기',()=>void cashHist()),cashList);
+  histBody.append(tradeHost,holdHost,cashHost);
  });
  function check(){
   const u=userKey();
