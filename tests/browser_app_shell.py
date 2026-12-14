@@ -159,7 +159,7 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
    for sub in ['overview','nh','special','holdings','analysis']:
     go('/accounts/'+sub);assert page.evaluate('EXT_ASSETS.length')==count
     assert 'NaN' not in page.locator('#pageViewport').inner_text()
-    if sub=='holdings':assert page.get_by_role('heading',name='동일 종목 통합 수량·평균매입가').is_visible()
+    if sub=='holdings':assert page.get_by_role('heading',name='보유종목',exact=True).is_visible()  # A안: 보유종목 화면(통합·계좌별 전환)
     if sub=='nh':assert page.locator('#nhAccountSection').is_visible()
    # 계좌 연결 진단은 검증·진단(개발) 또는 설정(운영) 화면에서만 제공한다.
    go('/accounts/ocr');assert page.locator('#accountConnectionStatus').count()==0

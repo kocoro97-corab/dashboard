@@ -20,7 +20,7 @@ async def main(executable):
                         # 매매내역 메뉴는 저장 원장(최근 5,000건)을 한 번 받아 브라우저에서 거른다. 합성 원장으로 바꿔 끼운다.
                         await page.evaluate('''()=>{
                           window.tradeReads=0;window.tradeListeners=[];window.tradeGeneration='A';window.tradeDeferred=false;window.tradeCache=null;
-                          const rows=()=>{const n=Date.now();return [{id:'xm:synthetic:'+tradeGeneration,listingId:'KR:KRX:'+(tradeGeneration==='A'?'SYNTHA1':'SYNTHB2'),currency:'KRW',side:'BUY',at:n-1000,quantity:1,grossMinor:'100',feeMinor:null,taxMinor:null}]};
+                          const rows=()=>{const n=Date.now();return [{id:'xm:synthetic:'+tradeGeneration,listingId:'KR:'+(tradeGeneration==='A'?'SYNTHA1':'SYNTHB2'),currency:'KRW',side:'BUY',at:n-1000,quantity:1,grossMinor:'100',feeMinor:null,taxMinor:null}]};
                           window.MYInvestTradeLedgerV1={source:{subscribe:fn=>{tradeListeners.push(fn);return()=>tradeListeners.splice(tradeListeners.indexOf(fn),1)}},
                             trades:async({force=false}={})=>{
                               if(!force&&tradeCache)return tradeCache;

@@ -82,11 +82,11 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
     before=gas.calls.count('saveExternalHoldings')
     code=page.evaluate("async()=>{const r=await post({action:'saveExternalHoldings',token:LS('invest_session_token'),holdings:[],expectedRevision:EXT_SAVED_REV,confirmReplace:true,userId:'other'});return (await r.json()).code}")
     assert code=='RELAY_BAD_REQUEST' and gas.calls.count('saveExternalHoldings')==before
-   page.locator('a[href="#/accounts/trades"]').click();page.get_by_role('heading',name='매매내역',exact=True).wait_for()
+   page.locator('a[data-account-tab="trades"]').click();page.get_by_role('heading',name='매매내역',exact=True).wait_for()
    # Logged in: the ledger source is connected, so the saved trades load (no login prompt, no missing-module error).
    page.wait_for_function("()=>{const t=document.getElementById('pageViewport').innerText;return !t.includes('매매내역 불러오는 중')&&!t.includes('로그인하면 저장된 매매내역')&&!t.includes('매매내역 모듈을 불러오지')}")
    # Broker execution queries moved to the 등록 menu.
-   page.locator('a[href="#/accounts/register"]').click();page.get_by_role('heading',name='등록',exact=True).wait_for()
+   page.locator('a[data-account-tab="register"]').click();page.get_by_role('heading',name='등록',exact=True).wait_for()
    assert page.get_by_text('증권사에서 체결내역 바로 불러오기(NH·토스)',exact=True).is_visible()
    if mode=='management':assert page.locator('#loadAccountTestData').is_hidden()
    page.locator('a[href="#/accounts/nh"]').click()
