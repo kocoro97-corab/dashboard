@@ -83,5 +83,15 @@ function create({post,storage=()=>{try{return root.localStorage}catch{return nul
 }
 const api=Object.freeze({mergeRules,testText,create,DEFAULT_CFG});
 if(typeof module==='object'&&module.exports)module.exports=api;
-else root.MYInvestAlertSettingsV1=Object.freeze({...api,shared:create()});
+else{root.MYInvestAlertSettingsV1=Object.freeze({...api,shared:create()});
+ // 상단 '지수 설정' 버튼을 '설정'으로 바꾸고, 그 창 아래에 텔레그램 알림 칸을 함께 둔다(설정 메뉴는 상단 메뉴에서 빠져 있음).
+ const wire=()=>{try{
+  const btn=document.querySelector('header button[onclick="openModal()"]');if(btn){btn.textContent='⚙️ 설정';btn.title='설정 · 지수 표시 · 텔레그램 알림'}
+  const h=document.querySelector('#mo h3');if(h)h.textContent='⚙️ 설정 · 지수 표시';
+  // 창 높이는 그대로 두고(작은 화면 겹침 방지) 제목 줄에 알림 설정으로 가는 버튼만 더한다.
+  const close=document.querySelector('#mo button[onclick="closeModal()"]');
+  if(close&&!document.getElementById('moAlertBtn')){const b=document.createElement('button');b.id='moAlertBtn';b.type='button';b.dataset.shellControl='true';b.textContent='🔔 텔레그램 알림';b.style.marginLeft='auto';b.style.marginRight='6px';
+   b.addEventListener('click',()=>{try{closeModal()}catch{}const shell=typeof DashboardShell!=='undefined'?DashboardShell:root.DashboardShell;if(typeof shell?.navigate==='function')shell.navigate('/settings');else location.hash='#/settings';setTimeout(()=>{const d=document.querySelector('#pageViewport .alr-box');if(d){d.open=true;d.scrollIntoView({block:'start'})}},400)});close.before(b)}
+ }catch{}};
+ if(root.document){if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',wire,{once:true});else wire()}}
 })(globalThis);
