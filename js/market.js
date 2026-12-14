@@ -279,7 +279,8 @@ let INV=null;const SRC={};
 const FLOW_READ={token:undefined,receivedAt:null,attemptedAt:null,status:'not-run',pending:null};
 function clearMarketFlow(){INV=null;Object.assign(FLOW_READ,{token:undefined,receivedAt:null,attemptedAt:null,status:'not-run',pending:null})}
 function marketFlowState(){
-  const token=LS('invest_session_token');
+  // 로그아웃 뒤 상태 조회가 빈 토큰(null)을 새 세션으로 기록하지 않게 '없음'은 undefined로 맞춘다.
+  const token=LS('invest_session_token')||undefined;
   if(FLOW_READ.token!==token){INV=null;Object.assign(FLOW_READ,{token,receivedAt:null,attemptedAt:null,status:'not-run',pending:null})}
   const now=Date.now(),ttl=window.MYInvestDataFreshnessPolicyV1?.TTL_MS.indices||60000;
   const fresh=INV&&Number.isFinite(FLOW_READ.receivedAt)&&now>=FLOW_READ.receivedAt&&now-FLOW_READ.receivedAt<ttl;
