@@ -209,14 +209,14 @@
     if(snap.testRows?.length)box.append(node('p','합성 저장 검증자료 '+snap.testRows.length+'행은 합계에서 뺐어요.','hv-msg'));
     let items;
     if(state.mode==='combined'){
-      items=(snap.combined||[]).map(row=>({name:displayName(row,row.verified),sub:format(row.quantity)+'주 · 평단 '+format(row.avgPrice)+' · 현재 '+format(row.currentPrice)+(row.accountCount>1?' · '+row.accountCount+'개 계좌':''),value:row.valueKrw,profit:row.profitKrw,ret:row.returnPct,group:null,warn:!row.verified?'종목 확인 필요':row.partial?'일부 시세 미확인':'',retKey:row.code?'KR:'+row.code:null}));
+      items=(snap.combined||[]).map(row=>({name:displayName(row,row.verified),sub:format(row.quantity)+'주 · 평단 '+format(row.avgPrice)+' · 현재 '+format(row.currentPrice)+(row.accountCount>1?' · '+row.accountCount+'개 계좌':''),value:row.valueKrw,profit:row.profitKrw,ret:row.returnPct,group:null,warn:!row.verified?'종목 확인 필요':row.partial?'일부 시세 미확인':'',retKey:row.code?'KR:'+row.code:null,code:row.code}));
     }else{
       const chips=node('div',null,'hv-chips');
       for(const [key,title] of HOLD_CHIPS){const b=node('button',title);b.type='button';b.setAttribute('aria-pressed',String(state.filter===key));b.addEventListener('click',()=>onChange({filter:key}));chips.append(b)}
       box.append(chips);
       items=(snap.details||[]).map((row,i)=>({row,a:analysis[i]||{}})).filter(({row})=>state.filter==='all'||holdingKind(row)===state.filter)
         .sort((x,y)=>(x.row.broker||'').localeCompare(y.row.broker||'','ko')||(x.row.accountLabel||'').localeCompare(y.row.accountLabel||'','ko')||(Number.isFinite(y.a.valueKrw)?y.a.valueKrw:-1)-(Number.isFinite(x.a.valueKrw)?x.a.valueKrw:-1))
-        .map(({row,a})=>({name:displayName(row,!!a.identity),sub:format(row.quantity)+'주 · 평단 '+format(row.avgPrice)+' · 현재 '+format(row.currentPrice)+(row.currency&&row.currency!=='KRW'?' '+row.currency:''),value:a.valueKrw,profit:a.profitKrw,ret:a.returnPct,group:(row.broker||'증권사 미지정')+' · '+(row.accountLabel||''),warn:row.draft?'저장 전 임시 자료':!Number.isFinite(row.currentPrice)?'시세 미확인':'',retKey:row.code&&window.MYInvestCashLedgerV1?.bookOfAccountKey?(window.MYInvestCashLedgerV1.bookOfAccountKey(row.accountKey)||'unknown')+'|KR:'+row.code:null}));
+        .map(({row,a})=>({name:displayName(row,!!a.identity),sub:format(row.quantity)+'주 · 평단 '+format(row.avgPrice)+' · 현재 '+format(row.currentPrice)+(row.currency&&row.currency!=='KRW'?' '+row.currency:''),value:a.valueKrw,profit:a.profitKrw,ret:a.returnPct,group:(row.broker||'증권사 미지정')+' · '+(row.accountLabel||''),code:row.market==='domestic'?row.code:null,warn:row.draft?'저장 전 임시 자료':!row.code&&row.match?.status==='proposal'?'종목코드 없음 · 등록에서 「코드 붙이기」를 누르면 시세가 붙어요':!row.code?'종목코드 확인 필요':!Number.isFinite(row.currentPrice)?'시세 받는 중':'',retKey:row.code&&window.MYInvestCashLedgerV1?.bookOfAccountKey?(window.MYInvestCashLedgerV1.bookOfAccountKey(row.accountKey)||'unknown')+'|KR:'+row.code:null}));
     }
     // 종목별 총수익 = 평가손익 + 실현 매매손익 + 배당·분배금(저장된 기록이 있을 때만).
     const CL=window.MYInvestCashLedgerV1,returns=CL?.current?.()?.returns||null;
@@ -237,6 +237,8 @@
       if(x.name&&typeof x.name==='object'&&x.name.nodeType)title.append(x.name);else title.textContent=x.name==null?'':String(x.name);
       top.append(title,node('span',format(x.value)+'원'));
       const line=node('div',null,'hv-top');line.append(node('span',x.sub,'hv-sub'),node('span',signed(x.profit)+(Number.isFinite(x.ret)?' ('+(x.ret>0?'+':'')+Number(x.ret).toFixed(2)+'%)':''),'hv-sub '+toneOf(x.profit)));
+      // 국내 종목 카드는 눌러서 차트 미리보기(서버 저장 일봉·5분 기록)를 연다.
+      if(/^[0-9][0-9A-Z]{5}$/.test(String(x.code||''))){card.dataset.stock=x.code+'|'+(typeof x.name==='string'?x.name:x.code);card.style.cursor='pointer';card.title='눌러서 차트 보기'}
       card.append(top,line);if(x.total)card.append(node('span',x.total,'hv-sub '+(x.totalTone||'')));if(x.warn)card.append(node('span',x.warn,'hv-sub'));list.append(card);
     }
     if(!items.length)box.append(node('p',snap.status==='empty'||snap.complete?'이 조건에 맞는 보유종목이 없어요.':'아직 보유종목을 불러오지 못했어요. 새로고침을 눌러 보세요.','hv-msg'));
@@ -427,6 +429,7 @@
         }
       }
     });
-    return {...page,resume(ctx){if(tab==='ocr')renderExternalAssets();else ctx.emit();return ctx.resumeAccount()},setRoute(next){route=next},mount(container,ctx){page.mount(container,ctx);if(tab==='ocr')renderExternalAssets();applyExternalAutoRefresh()},unmount(){flowView?.destroy?.();flowView=null;const loggedOut=typeof activeContext?.authenticated==='function'&&!activeContext.authenticated();if(tradeView||registerView||loggedOut){lastReport=null;priorSpecial=null;lastPortfolioTab=null;}if(tradeView){tradeView.destroy();tradeView=null;}if(registerView){registerView.destroy();registerView=null;}try{settingsMode(false)}catch{}if(loggedOut)reportRoot?.replaceChildren();activeContext=null;stopExternalAutoRefresh();if(window.ExternalAccountUI)ExternalAccountUI.closeImport();page.unmount()}};
+    window.addEventListener?.('myinvest:holding-quotes',()=>{if(activeContext&&!['register','trades','settings','ocr','nh'].includes(tab)){lastReport=null;try{activeContext.emit?.()}catch{}}});
+    return {...page,resume(ctx){if(tab==='ocr')renderExternalAssets();else ctx.emit();return ctx.resumeAccount()},setRoute(next){route=next},mount(container,ctx){page.mount(container,ctx);try{window.MYInvestHoldingQuotesV1?.shared?.fill?.()}catch{}if(tab==='ocr')renderExternalAssets();applyExternalAutoRefresh()},unmount(){flowView?.destroy?.();flowView=null;const loggedOut=typeof activeContext?.authenticated==='function'&&!activeContext.authenticated();if(tradeView||registerView||loggedOut){lastReport=null;priorSpecial=null;lastPortfolioTab=null;}if(tradeView){tradeView.destroy();tradeView=null;}if(registerView){registerView.destroy();registerView=null;}try{settingsMode(false)}catch{}if(loggedOut)reportRoot?.replaceChildren();activeContext=null;stopExternalAutoRefresh();if(window.ExternalAccountUI)ExternalAccountUI.closeImport();page.unmount()}};
   });
 })();

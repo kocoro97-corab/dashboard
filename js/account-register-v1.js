@@ -139,7 +139,21 @@ function create({host,context}){
  // 3. 확인·고치기
  const s3=el('div',null,'reg-step'),pendBox=el('div'),mapBox=el('div'),holdBox=el('div'),tradeBox=el('div'),cashBox=el('div');s3.append(el('h3','3. 확인하고 고치기'),pendBox,mapBox,holdBox,tradeBox,cashBox);
  // 저장 막대
- const bar=el('div',null,'reg-bar'),barText=el('p'),save=btn('저장',()=>void doSave(),'primary'),clear=btn('읽은 매매·입출금 비우기',()=>{trades=[];cash=[];readLog=new Map();tradeShown=TRADE_PAGE;say('');render()});bar.append(barText,clear,save);
+ const bar=el('div',null,'reg-bar'),barText=el('p'),save=btn('저장',()=>void doSave(),'primary'),clear=btn('처음부터 다시',()=>void askReset());bar.append(barText,clear,save);
+ // 처음부터 다시: 읽은 파일·캡처, 직접 입력, 저장 안 한 보유 수정까지 모두 지우고 서버에 저장된 상태로 돌아간다(두 번 눌러 확인).
+ let resetArmed=0;
+ function clearInputs(){trades=[];cash=[];pending=[];mapping=null;readLog=new Map();holdForm=null;tradeShown=TRADE_PAGE;try{input.value=''}catch{}}
+ async function askReset(){
+  if(busy)return;
+  if(Date.now()-resetArmed>5000){resetArmed=Date.now();clear.textContent='한 번 더 누르면 저장 안 한 내용을 지워요';setTimeout(()=>{if(Date.now()-resetArmed>=5000)clear.textContent='처음부터 다시'},5100);return}
+  resetArmed=0;clear.textContent='처음부터 다시';const dirty=plan().h.dirty;clearInputs();
+  if(dirty){busy=true;say('저장된 보유 현황으로 되돌리는 중…',false,{busy:true});render();let ok=false;try{ok=(await g('loadExternalAssets')?.())!==false}catch{}busy=false;let local=false;
+   // 서버에서 다시 못 읽으면 이 화면이 마지막으로 받은 저장본으로 되돌린다(서버에는 아무것도 쓰지 않음).
+   if(!ok){try{const a=g('EXT_ASSETS'),sv=g('EXT_SAVED_ROWS');if(Array.isArray(a)&&Array.isArray(sv)){a.splice(0,a.length,...sv.map(x=>({...x})));g('extResolveCodes')?.();g('renderExternalAssets')?.();local=true}}catch{}}
+   say(ok?'저장 안 한 내용을 지웠어요. 다시 넣어 주세요.':local?'저장 안 한 내용을 지우고 마지막 저장본으로 되돌렸어요.':'읽은 내용은 지웠지만 보유 현황을 다시 읽지 못했어요. 새로고침해 주세요.',!ok&&!local)}
+  else say('읽은 내용을 모두 지웠어요. 다시 넣어 주세요.');
+  render();
+ }
  // 4. 최근 등록 기록
  const s4=el('details',null,'reg-step'),histBody=el('div');s4.append(el('summary','최근 등록 기록·되돌리기'),histBody);
  box.append(style,el('h2','등록'),status,s1,s2,s3,bar,s4);host.replaceChildren(box);
@@ -231,7 +245,12 @@ function create({host,context}){
    head.append(el('b',x.name||'이름 없음'),tag?el('span',tag[0],'reg-tag '+tag[1]):el('span'));
    grid.append(input2('종목명',x.name,{},v=>{g('editExternalText')(i,'name',v);edited()}),input2('종목코드',x.code,{maxLength:20,placeholder:'코드 확인'},v=>{g('editExternalText')(i,'code',v);edited()}),
     input2('수량',x.quantity,{type:'number',min:'0',step:'any',inputMode:'decimal'},v=>{g('editExternal')(i,'quantity',v);edited()}),input2('평균매입가',x.avgPrice,{type:'number',min:'0',step:'any',inputMode:'decimal'},v=>{g('editExternal')(i,'avgPrice',v);edited()}));
-   card.append(head,grid);if(bad&&x.match?.reason)card.append(el('p',x.match.reason,'reg-msg bad'));
+   card.append(head,grid);
+   // 저장된 시세와 연결: 코드가 확인된 종목은 지금 쓰는 현재가·출처를 함께 보여 준다.
+   if(!bad&&x.code){const q=quoteOf(x.code),qty=Number(x.quantity),avg=Number(x.avgPrice);
+    if(q){const pl=qty>0&&avg>0?(q.price-avg)*qty:null;card.append(el('p','현재가 '+fmtWon(q.price)+'원'+(pl===null?'':' · 평가손익 '+(pl>=0?'+':'')+fmtWon(pl)+'원')+' · '+(q.source||'시세')+(/T\d\d:\d\d/.test(String(q.observedAt||''))?' '+String(q.observedAt).slice(11,16):''),'reg-msg'))}
+    else card.append(el('p','시세 받는 중 — 저장 후 보유종목 화면에서 자동으로 채워져요.','reg-msg'))}
+   if(bad&&x.match?.reason)card.append(el('p',x.match.reason,'reg-msg bad'));
    card.append(btn('빼기',()=>{g('removeExternal')(i);render()}));cards.append(card);
   }
   holdBox.append(cards);
@@ -357,6 +376,8 @@ function create({host,context}){
   throw Error(file.name+': '+(acct.ext?'보유종목이나 ':'')+'매매내역을 찾지 못했어요. 날짜·종목·수량·금액이 보이게 다시 캡처해 주세요.');
  }
  // 이름만 있는 잔고 종목: 상장 종목표에서 이름이 정확히 하나만 맞는 경우(proposal)에만 그 코드를 붙인다. 추측하지 않는다.
+ function quoteOf(code){try{const q=g('extValuationPrices')?.()?.[code];return q&&Number(q.price)>0?q:null}catch{return null}}
+ function fmtWon(n){return Math.round(Number(n)).toLocaleString('ko-KR')}
  function applyNameCodes(filter=()=>true){
   g('extResolveCodes')?.();let n=0;
   for(const x of g('EXT_ASSETS')||[]){
@@ -383,7 +404,7 @@ function create({host,context}){
      const r=/^image\//.test(f.type)?await readImage(f,kind,acct,p=>say('읽는 중 '+(n+1)+'/'+all.length+' · 캡처 글자 인식 '+Math.round(p*100)+'%',false,{busy:true}),{force}):await readFile(f,kind,acct,{force});
      if(r.pending){pending=pending.filter(x=>x.file!==r.pending.file);pending.push({...r.pending,acctId:acct.id});waiting++;continue}
      if(r.mapping){mapped++;continue}
-     if(r.holdings){root.ExternalCore.validate(r.holdings);const res=g('extImportQuiet')(r.holdings);held+=res.added;changed+=res.changed;logRead(acct,{holdings:r.holdings.length,holdDay:r.holdDay||null});if(r.holdings.some(x=>x.source==='file'))coded+=applyNameCodes(x=>x.source==='file')}
+     if(r.holdings){root.ExternalCore.validate(r.holdings);const res=g('extImportQuiet')(r.holdings);held+=res.added;changed+=res.changed;logRead(acct,{holdings:r.holdings.length,holdDay:r.holdDay||null});const got=new Set(r.holdings.map(x=>String(x.name||'').trim()));coded+=applyNameCodes(x=>got.has(String(x.name||'').trim()))}
      if(r.trades?.length){trades.push(...r.trades);traded+=r.trades.length;tradeShown=TRADE_PAGE}
      if(r.trades?.length||r.cash?.events?.length){
       // 조회된 기간: 파일 이름·설명 줄에 적힌 기간이 있으면 그것, 없으면 파일 속 거래 날짜 범위.
@@ -485,7 +506,7 @@ function create({host,context}){
   if(p.skip)parts.push('이미 있는 매매 '+p.skip+'건 제외');
   if(p.bad)parts.push('고칠 칸이 있는 매매 '+p.bad+'건');
   barText.textContent=parts.length?parts.join(' · '):'저장할 변경이 없어요.';
-  save.disabled=busy||p.bad>0||!(p.h.dirty||p.ready.length||p.cash);clear.hidden=!trades.length&&!cash.length;
+  save.disabled=busy||p.bad>0||!(p.h.dirty||p.ready.length||p.cash);clear.hidden=!trades.length&&!cash.length&&!pending.length&&!readLog.size&&!p.h.dirty;
  }
  // 폰 입력: 칸을 고칠 때마다 전체를 다시 그리면 다음 칸으로 옮길 때 그 칸이 사라져 키보드가 닫힌다.
  // 입력 칸에 커서가 있는 동안은 저장 줄만 고치고, 입력 칸 밖으로 나갔을 때 한 번 다시 그린다.
@@ -575,13 +596,14 @@ function create({host,context}){
    }
    lines.splice(readLog.size,0,...tallyText(T,true));if(notes.length)lines.push(notes.join('. ')+'.');
    if(check.length)lines.push('서버에서 다시 읽어 확인: '+check.join(' · '));
-   if(!failed)readLog=new Map();
+   // 저장이 끝나면 입력 칸을 비워 다음 계좌·자료를 바로 넣을 수 있게 한다(실패하면 남겨 두고 다시 저장).
+   if(!failed)clearInputs();
    if(failed)acts.push(['다시 저장',()=>void doSave(),true]);
    if(didTrades)acts.push(['매매내역 보기',()=>go('#/accounts/trades')]);
    if(didCash)acts.push(['입출금·배당 보기',goCash]);
    if(!failed&&cashImports.length)acts.push(['방금 넣은 입출금·배당 되돌리기',()=>askUndoCash(cashImports.slice())]);
    if(didHold)acts.push(['보유종목 보기',()=>go('#/accounts/holdings')]);
-   say((failed?(didTrades||didCash||didHold?'일부만 저장됐어요':'저장하지 못했어요'):'저장 완료')+'\n'+lines.join('\n')+(failed?'':'\n잘못 넣었으면 아래 등록 기록에서 되돌릴 수 있어요.'),failed,{ok:!failed,actions:acts});
+   say((failed?(didTrades||didCash||didHold?'일부만 저장됐어요':'저장하지 못했어요'):'저장 완료')+'\n'+lines.join('\n')+(failed?'':'\n입력 목록은 비웠어요. 다음 자료를 바로 넣을 수 있어요.\n잘못 넣었으면 아래 등록 기록에서 되돌릴 수 있어요.'),failed,{ok:!failed,actions:acts});
   }catch(e){say('저장하지 못했어요\n'+String(e?.message||e).slice(0,160),true,{actions:[['다시 저장',()=>void doSave(),true]]})}
   finally{busy=false;render()}
  }
