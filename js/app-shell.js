@@ -194,6 +194,7 @@
         if(presentation!==statusVersion){root.MYInvestWebPerformance?.finish(navMeasure,'cancelled');navMeasure=null;return;}
         const degraded=result?.dataState==='degraded';
         const unavailable=privateReport(route.page)&&result?.dataState==='unavailable';
+        announce(route.page,!degraded&&!unavailable);
         root.MYInvestWebPerformance?.finish(navMeasure,unavailable?'unavailable':degraded?'partial':'ready');navMeasure=null;
         if(presentation===statusVersion){
           if(unavailable)setStatus('unavailable',reportStatus(route.page));
@@ -213,7 +214,9 @@
       try{error();}finally{releaseForeground();}
     }
   }
-  function refreshPage(force=true){
+  // Live refresh and the '마지막 갱신' badge listen to this. No data in the event.
+  function announce(page,ok,failed=false){try{root.dispatchEvent?.(new CustomEvent('myinvest:page-refreshed',{detail:{page,at:Date.now(),ok,failed}}))}catch{}}
+  function refreshPage(force=true,{quiet=false}={}){
     if(!started||!current)return Promise.resolve();
     const epoch=revision,name=current.page,page=instances.get(name);
     if(manualJob?.epoch===epoch&&manualJob.force===force)return manualJob.promise;
@@ -222,7 +225,7 @@
     const ownsStatus=()=>epoch===revision&&presentation===statusVersion;
     const release=root.MYInvestForegroundRead(),measure=root.MYInvestWebPerformance?.begin(name,'refresh');
     manualJob=job;
-    setStatus('loading','현재 페이지 갱신 중');
+    if(!quiet)setStatus('loading','현재 페이지 갱신 중');
     job.promise=Promise.resolve().then(()=>{
       if(ownsStatus()){void savedPanel?.refreshIfNeeded();return page.refresh(ctx,force); }
     }).then(result=>{
@@ -230,6 +233,7 @@
       const unavailable=privateReport(name)&&result?.dataState==='unavailable';
       root.MYInvestWebPerformance?.finish(measure,!owns?'cancelled':unavailable?'unavailable':degraded?'partial':'ready');
       if(!owns)return;
+      announce(name,!degraded&&!unavailable);
       if(unavailable)setStatus('unavailable',reportStatus(name));
       else setStatus(degraded?'degraded':'ready',degraded?'화면 표시됨 · 일부 최신 자료 미수신 · 이전 자료는 수신 시각 확인':'갱신 요청 완료 · 각 영역의 수신 상태 확인');
       if(!degraded&&!unavailable)root.DevelopmentDiagnostics?.pageResult(name,'ready');
@@ -240,7 +244,7 @@
     }).catch(()=>{
       const owns=ownsStatus();
       root.MYInvestWebPerformance?.finish(measure,owns?'failed':'cancelled');
-      if(owns)error();
+      if(owns){announce(name,false,true);error();}
     }).finally(()=>{
       if(manualJob===job)manualJob=null;
       release();
@@ -262,6 +266,6 @@
     unmount(name);instances.delete(name);
     if(active){current=null;change(route)}
   }
-  root.DashboardShell=Object.freeze({start,refresh:refreshPage,navigate:path=>router?.go(path),getStatus:()=>({page:current?.page||null,path:current?.path||null,pages:[...instances].map(([name,page])=>{try{return {name,...page.getStatus()}}catch{return {name,status:'error'}}}),...ctx.state()}),connect});
+  root.DashboardShell=Object.freeze({start,refresh:(force,options)=>refreshPage(force!==false,options),navigate:path=>router?.go(path),getStatus:()=>({page:current?.page||null,path:current?.path||null,pages:[...instances].map(([name,page])=>{try{return {name,...page.getStatus()}}catch{return {name,status:'error'}}}),...ctx.state()}),connect});
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',prepare,{once:true});else prepare();
 })(window);

@@ -139,6 +139,7 @@ async def exercise(browser, artifact, directory):
         await panel.locator('summary').click()
         await m.select_option('KR')
         await rows.first.get_by_role('button',name='AI 종목분석 · 합성 23 (0130D0)',exact=True).click()
+        await p.locator('.spk-go').click()
         await p.wait_for_function("()=>location.hash==='#/stocks'&&InvestWorkflow.current()?.symbol==='0130D0'")
         assert not h.errors, h.errors
         return {'columns':{'344':1,'690':2,'1440':3},'noFeedRows':0,'maximum':20,

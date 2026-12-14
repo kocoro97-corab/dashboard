@@ -41,6 +41,7 @@ async def main():
        await page.get_by_role('button',name='합성 산업',exact=True).click()
        await expect(page.locator('.stv2-kr-members')).to_contain_text('123,000,000')
        await page.locator('.stv2-kr-members button').first.click()
+       await page.locator('.spk-go').click()
        await page.wait_for_selector('#stockSearch')
        selection=await page.evaluate('()=>InvestWorkflow.current()')
        assert [selection.get(k) for k in ('industry','source','dataScope','benchmark')]==['합성 산업','industry','kr_industry_sample','^KS11'], 'industry selection provenance mismatch'

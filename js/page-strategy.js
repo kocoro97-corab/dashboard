@@ -234,7 +234,7 @@ function create(){
   holdingPanel.append(make('p','기존 보유 수량과 신규 매수 계획은 별개입니다. 가정 가격은 실제 현재가가 아니며 수수료·세금·환율·갭 위험은 제외됩니다.','str4-muted'));
  }
 
- function renderHeader(){head.replaceChildren();const s=readSelection();if(s){mode=s.mode==='day'?'day':'swing';head.append(make('h3','선택 종목: '+(s.name||s.symbol)+' ('+s.symbol+')'),make('p',(s.industry?'산업 '+s.industry+' → ':s.theme?'테마 '+s.theme+' → ':'')+'AI 종목분석 → 투자전략 · '+(s.mode==='day'?'단타':('스윙 '+({'5d':'5일','20d':'20일','60d':'60일'}[s.period]||'20일')+' 관찰'))+' · 조건부 전략은 별도 20봉 지표 기준','str4-muted'));const back=button('종목분석 보기',()=>root.MYInvestStockSelection?.open(s.symbol,{...s,mode,source:'strategy'}));head.append(back);
+ function renderHeader(){head.replaceChildren();const s=readSelection();if(s){mode=s.mode==='day'?'day':'swing';head.append(make('h3','선택 종목: '+(s.name||s.symbol)+' ('+s.symbol+')'),make('p',(s.industry?'산업 '+s.industry+' → ':s.theme?'테마 '+s.theme+' → ':'')+'AI 종목분석 → 투자전략 · '+(s.mode==='day'?'단타':('스윙 '+({'5d':'5일','20d':'20일','60d':'60일'}[s.period]||'20일')+' 관찰'))+' · 조건부 전략은 별도 20봉 지표 기준','str4-muted'));const back=button('종목분석 보기',()=>root.MYInvestStockSelection?.open(s.symbol,{...s,peek:false,mode,source:'strategy'}));head.append(back);
  const evidence=root.MYInvestPublicSectorEvidenceV1?.disclosure({market:/^[0-9][0-9A-Z]{5}$/.test(s.symbol)?'KR':'US',
   period:s.mode==='day'?'1d':s.period||'20d',symbol:s.symbol});
  if(evidence)head.append(evidence);

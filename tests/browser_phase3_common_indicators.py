@@ -21,7 +21,7 @@ async def exercise(browser, artifact, tmp):
     try:
         await h.page.clock.set_fixed_time(FIXED_TIME)
         await h.login('stocks')
-        await h.page.evaluate("MYInvestStockSelection.open('AAPL',{mode:'swing'})")
+        await h.page.evaluate("MYInvestStockSelection.open('AAPL',{peek:false,mode:'swing'})")
         await h.page.get_by_text('분석 완료 · 일봉',exact=False).first.wait_for()
         result['stock'] = await calls()
         assert result['stock']['calls'] == 9, result

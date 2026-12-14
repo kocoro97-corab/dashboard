@@ -1,0 +1,128 @@
+/* MY INVEST V2 — 종목 미리보기 창.
+ * 어느 화면에서든 종목 이름(코드)을 누르면 화면을 떠나지 않고 작은 차트 창을 띄운다.
+ * 차트는 서버(D1)에 저장된 일봉(krxStockSeries)과 오늘 5분 기록(krxIntraday)만 쓴다. 외부 시세 조회는 하지 않는다.
+ * '종목 분석' 버튼을 눌러야 종목 분석 화면으로 넘어간다. 계좌·주문 정보는 다루지 않는다.
+ */
+(function(root){
+'use strict';
+const KR=/^[0-9][0-9A-Z]{5}$/,US=/^[A-Z]{1,5}(?:[.-][A-Z])?$/;
+// "이름 (005930)" 꼴. 이름은 괄호·숫자로 시작하지 않는 1~30자.
+const TEXT=/([^\s()\d][^()]{0,29}?)\s*\(([0-9][0-9A-Z]{5})\)/;
+const SKIP='input,textarea,select,option,a[href],summary,label,[contenteditable=""],[contenteditable=true],.spk-root,[data-peek=off]';
+const DAYS=130,TTL=10*60000;
+// 클릭 대상에서 종목을 찾는다. 버튼·링크 같은 자체 동작이 있는 요소는 건드리지 않는다(data-stock 표시가 있으면 예외).
+function detect(target){
+ if(!target||typeof target.closest!=='function')return null;
+ const marked=target.closest('[data-stock]');
+ if(marked&&!marked.closest('.spk-root')){const [code,name]=String(marked.getAttribute('data-stock')||'').split('|');const c=String(code||'').trim().toUpperCase();
+  if(KR.test(c)||US.test(c))return {code:c,name:(name||'').trim()||c,el:marked}}
+ if(target.closest(SKIP)||target.closest('button'))return null;
+ let el=target;
+ for(let i=0;i<4&&el&&el.nodeType===1;i++,el=el.parentElement){
+  const text=String(el.textContent||'').replace(/\s+/g,' ').trim();
+  if(text.length>90)break;
+  const m=TEXT.exec(text);
+  if(m){const all=text.match(/\([0-9][0-9A-Z]{5}\)/g)||[];if(all.length!==1)return null;return {code:m[2],name:m[1].replace(/^[\d.#\s·]+/,'').trim()||m[2],el}}
+ }
+ return null;
+}
+const fmt=n=>Number.isFinite(n)?Math.round(n).toLocaleString('ko-KR'):'—';
+const pct=n=>Number.isFinite(n)?(n>0?'+':'')+n.toFixed(2)+'%':'—';
+// 종가 배열 → SVG 경로(종가선 + 20일 평균). 순수 함수.
+function chartPath(closes,w=320,h=120,pad=4){
+ const v=closes.filter(Number.isFinite);if(v.length<2)return null;
+ const ma=closes.map((_,i)=>i<19?null:closes.slice(i-19,i+1).reduce((a,b)=>a+b,0)/20);
+ const all=[...v,...ma.filter(Number.isFinite)],lo=Math.min(...all),hi=Math.max(...all),span=hi-lo||1;
+ const x=i=>pad+i*(w-2*pad)/(closes.length-1),y=n=>pad+(h-2*pad)*(1-(n-lo)/span);
+ const line=arr=>arr.map((n,i)=>Number.isFinite(n)?(i&&Number.isFinite(arr[i-1])?'L':'M')+x(i).toFixed(1)+' '+y(n).toFixed(1):'').join('');
+ return {close:line(closes),ma:line(ma),lo,hi};
+}
+// 저장 일봉 행 [day,o,h,l,c,...] → 요약.
+function summarize(rows){
+ const bars=(Array.isArray(rows)?rows:[]).filter(r=>Array.isArray(r)&&typeof r[0]==='string'&&Number.isFinite(Number(r[4]))&&Number(r[4])>0)
+  .map(r=>({day:r[0],c:Number(r[4]),h:Number.isFinite(Number(r[2]))&&r[2]!==null?Number(r[2]):null,l:Number.isFinite(Number(r[3]))&&r[3]!==null?Number(r[3]):null}))
+  .sort((a,b)=>a.day<b.day?-1:a.day>b.day?1:0);
+ if(!bars.length)return null;
+ const closes=bars.map(b=>b.c),last=bars.at(-1),prev=bars.at(-2);
+ const ret=n=>bars.length>n?(last.c/bars.at(-1-n).c-1)*100:null;
+ const hi20=Math.max(...bars.slice(-20).map(b=>b.h??b.c)),lo20=Math.min(...bars.slice(-20).map(b=>b.l??b.c));
+ const ma20=closes.length>=20?closes.slice(-20).reduce((a,b)=>a+b,0)/20:null;
+ return {bars,closes,last,rate:prev?(last.c/prev.c-1)*100:null,r5:ret(5),r20:ret(20),hi20,lo20,ma20,
+  fromHigh:(last.c/hi20-1)*100,aboveMa:ma20?last.c>=ma20:null};
+}
+const CSS=`.spk-root{position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.45)}
+.spk-card{width:min(440px,94vw);max-height:88vh;overflow:auto;background:var(--panel,#131b2b);color:var(--text,#e5e9f0);border:1px solid var(--line,#2a3550);border-radius:12px;padding:12px 14px;box-shadow:0 12px 40px rgba(0,0,0,.5)}
+.spk-head{display:flex;align-items:baseline;gap:8px}.spk-head b{font-size:16px}.spk-head small{color:var(--muted,#8a94a6)}.spk-x{margin-left:auto}
+.spk-price{display:flex;gap:10px;align-items:baseline;margin:4px 0}.spk-price strong{font-size:20px}.spk-up{color:#ef4444}.spk-down{color:#3b82f6}
+.spk-svg{width:100%;height:auto;display:block;background:rgba(255,255,255,.02);border-radius:6px}
+.spk-svg .c{fill:none;stroke:#60a5fa;stroke-width:1.6}.spk-svg .m{fill:none;stroke:#f59e0b;stroke-width:1;stroke-dasharray:3 2}.spk-svg .i{fill:none;stroke:#34d399;stroke-width:1.4}
+.spk-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:4px 8px;margin:8px 0;font-size:12px}.spk-grid span{color:var(--muted,#8a94a6)}
+.spk-note{font-size:11px;color:var(--muted,#8a94a6);margin:4px 0}.spk-actions{display:flex;gap:8px;margin-top:8px}.spk-actions button{flex:1;min-height:40px}
+.spk-go{background:var(--accent,#2563eb);color:#fff;border:0;border-radius:8px;font-weight:600}
+@media (max-width:700px){.spk-root{align-items:flex-end}.spk-card{width:100vw;max-width:100vw;border-radius:14px 14px 0 0;padding-bottom:calc(12px + env(safe-area-inset-bottom,0px))}}`;
+function create({post,now=()=>Date.now(),doc=root.document}={}){
+ const send=()=>post||(typeof extPost==='function'?extPost:root.extPost);
+ const cache=new Map();let box=null,lastFocus=null,ticket=0;
+ async function series(code){
+  const hit=cache.get(code);if(hit&&now()-hit.at<TTL)return hit.value;
+  const fn=send();if(typeof fn!=='function'||!KR.test(code))return null;
+  let value=null;try{const d=await fn('krxStockSeries',{codes:[code],days:DAYS});value=d?.success===true&&Array.isArray(d.series?.[code])?d.series[code]:null}catch{value=null}
+  cache.set(code,{at:now(),value});return value;
+ }
+ async function intraday(code){try{const v=await root.MYInvestStockStoreV1?.shared?.intraday?.([code]);return v?.ok?{day:v.day,rows:v.series?.[code]||[]}:null}catch{return null}}
+ function el(tag,text,cls){const n=doc.createElement(tag);if(text!==undefined&&text!==null)n.textContent=text;if(cls)n.className=cls;return n}
+ function svg(path,intra){
+  const ns='http://www.w3.org/2000/svg',s=doc.createElementNS(ns,'svg');s.setAttribute('viewBox','0 0 320 120');s.setAttribute('class','spk-svg');s.setAttribute('role','img');
+  const add=(d,c)=>{if(!d)return;const p=doc.createElementNS(ns,'path');p.setAttribute('d',d);p.setAttribute('class',c);s.append(p)};
+  if(path){add(path.ma,'m');add(path.close,'c')}if(intra)add(intra.close,'i');return s;
+ }
+ function close(){if(!box)return;box.remove();box=null;doc.removeEventListener('keydown',onKey,true);try{lastFocus?.focus?.({preventScroll:true})}catch{}lastFocus=null}
+ function onKey(e){if(e.key==='Escape'){e.preventDefault();close()}}
+ function analyze(stock,options){close();const opts={name:stock.name,source:'search',...(options||{})};
+  if(!root.MYInvestStockSelection?.open?.(stock.code,{...opts,peek:false}))root.location.hash='#/stocks'}
+ function open(stock,{options}={}){
+  const code=String(stock?.code||'').trim().toUpperCase();if(!(KR.test(code)||US.test(code))||!doc?.body)return false;
+  const name=String(stock.name||code).slice(0,40),my=++ticket;close();lastFocus=doc.activeElement;
+  if(!doc.getElementById('spk-style')){const st=el('style');st.id='spk-style';st.textContent=CSS;doc.head.append(st)}
+  box=el('div',null,'spk-root');box.setAttribute('role','dialog');box.setAttribute('aria-modal','true');box.setAttribute('aria-label',name+' 미리보기');
+  const card=el('div',null,'spk-card'),head=el('div',null,'spk-head'),x=el('button','닫기','spk-x');x.type='button';x.addEventListener('click',close);
+  head.append(el('b',name),el('small',code),x);
+  const price=el('div',null,'spk-price'),chart=el('div'),grid=el('div',null,'spk-grid'),note=el('p','저장된 일봉 불러오는 중…','spk-note');
+  const actions=el('div',null,'spk-actions'),go=el('button','종목 분석 →','spk-go');go.type='button';go.addEventListener('click',()=>analyze({code,name},options));
+  const cancel=el('button','닫기');cancel.type='button';cancel.addEventListener('click',close);actions.append(go,cancel);
+  card.append(head,price,chart,grid,note,actions);box.append(card);
+  box.addEventListener('click',e=>{if(e.target===box)close()});doc.addEventListener('keydown',onKey,true);
+  doc.body.append(box);go.focus?.({preventScroll:true});
+  if(!KR.test(code)){note.textContent='미국 종목은 서버 저장 일봉이 없어 차트는 종목 분석에서 봅니다.';return true}
+  Promise.all([series(code),intraday(code)]).then(([rows,intra])=>{
+   if(my!==ticket||!box)return;
+   const s=summarize(rows);
+   if(!s){note.textContent='서버에 저장된 일봉이 아직 없습니다. 종목 분석에서 확인하세요.';return}
+   const live=intra&&intra.rows.length?intra.rows.at(-1):null,livePrice=live&&Number.isFinite(live[1])?live[1]:null,liveRate=live&&Number.isFinite(live[2])?live[2]:null;
+   const shown=livePrice??s.last.c,rate=livePrice!==null?liveRate:s.rate,cls=rate>0?'spk-up':rate<0?'spk-down':'';
+   price.append(el('strong',fmt(shown)),el('span',pct(rate),cls),el('small',livePrice!==null?'장중 '+String(live[0]).replace(/^(\d\d)(\d\d)$/,'$1:$2')+' (5분 기록)':s.last.day+' 종가'));
+   chart.append(svg(chartPath(s.closes),null));
+   if(live&&intra.rows.length>1){const ip=chartPath(intra.rows.map(r=>Number(r[1])),320,48);if(ip){const t=el('p','오늘 5분 흐름','spk-note');const sv=svg(null,ip);sv.setAttribute('viewBox','0 0 320 48');chart.append(t,sv)}}
+   for(const [k,v,c] of [['5일',pct(s.r5),s.r5],['20일',pct(s.r20),s.r20],['20일 고점 대비',pct(s.fromHigh),s.fromHigh],['20일 고가',fmt(s.hi20)],['20일 저가',fmt(s.lo20)],['20일선',s.aboveMa===null?'—':s.aboveMa?'위':'아래']]){
+    const cell=el('div');cell.append(el('span',k+' '),el('b',v,c>0?'spk-up':c<0?'spk-down':null));grid.append(cell)}
+   note.textContent='서버 저장 일봉 '+s.bars.length+'일 · 마지막 '+s.last.day+' · 파란선 종가, 점선 20일 평균';
+  });
+  return true;
+ }
+ function onClick(e){
+  if(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey)return;
+  // 종목 분석 화면 안에서는 글자 인식으로 창을 띄우지 않는다(이미 그 화면).
+  if(root.location?.hash==='#/stocks'&&!e.target?.closest?.('[data-stock]'))return;
+  const hit=detect(e.target);if(!hit)return;
+  if(hit.el.closest('[data-stock]'))e.preventDefault();
+  open(hit);
+ }
+ function start(){if(!doc?.addEventListener)return;doc.addEventListener('click',onClick);}
+ function stop(){doc?.removeEventListener?.('click',onClick);close()}
+ return {open,close,start,stop,series};
+}
+const api=Object.freeze({detect,chartPath,summarize,create});
+if(typeof module==='object'&&module.exports)module.exports=api;
+else{const shared=create();root.MYInvestStockPeekV1=Object.freeze({...api,open:(s,o)=>shared.open(s,o),close:shared.close,shared});
+ if(root.document?.readyState==='loading')root.document.addEventListener('DOMContentLoaded',shared.start);else shared.start();}
+})(globalThis);

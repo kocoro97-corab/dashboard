@@ -61,7 +61,7 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as pw:
    # Newly supplied navigation and public-data stock analyzer, preserving account data.
    before=page.evaluate('JSON.stringify(extRows(EXT_ASSETS))');go('sectors');page.wait_for_function('()=>!THM_BUSY');
    assert page.locator('.stv2 input').count()==0
-   page.evaluate("MYInvestStockSelection.open('035720',{mode:'swing',name:'카카오'})");page.wait_for_function('()=>DashboardShell.getStatus().path==="/stocks"');stock_heading(page,'035720').wait_for();page.get_by_text('계좌별 보유현황 및 매입단가 분석',exact=True).click();assert '평균매입가' in page.locator('.sva details').filter(has=page.get_by_role('heading',name='내 보유종목 · 계좌별 매입단가 분석',exact=True)).inner_text()
+   page.evaluate("MYInvestStockSelection.open('035720',{peek:false,mode:'swing',name:'카카오'})");page.wait_for_function('()=>DashboardShell.getStatus().path==="/stocks"');stock_heading(page,'035720').wait_for();page.get_by_text('계좌별 보유현황 및 매입단가 분석',exact=True).click();assert '평균매입가' in page.locator('.sva details').filter(has=page.get_by_role('heading',name='내 보유종목 · 계좌별 매입단가 분석',exact=True)).inner_text()
    page.get_by_role('button',name='이 종목 투자전략',exact=True).first.click();page.wait_for_selector('.str4');assert '035720' in page.locator('.str4-nav').inner_text()
    for label,value in [('가정 진입가','100'),('가정 손절가','90'),('가정 목표가','120')]:page.get_by_label(label,exact=True).fill(value)
    page.get_by_role('button',name='계좌 1%',exact=True).click()

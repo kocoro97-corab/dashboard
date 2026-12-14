@@ -55,7 +55,7 @@ async def run(browser,artifact,tmp,candidate):
             assert admission
             await h.go('stocks')
             before=len(h.requests)
-            await p.evaluate("()=>MYInvestStockSelection.open('AAPL',{name:'Apple'})")
+            await p.evaluate("()=>MYInvestStockSelection.open('AAPL',{peek:false,name:'Apple'})")
             await p.get_by_text('분석 완료 · 일봉',exact=False).wait_for()
             aapl_reads=chart_requests(h,before).get(aapl,0)
             assert aapl_reads>=1,aapl_reads

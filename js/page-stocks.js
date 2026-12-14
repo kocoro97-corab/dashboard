@@ -288,5 +288,6 @@ function create(){
 }
 DashboardPages.register('stocks',create);
 root.MYInvestStockTechnicalPositionV1=Object.freeze({project:technicalPosition});
-root.MYInvestStockSelection=Object.freeze({open(symbol,options={}){const value=root.InvestWorkflow.select(symbol,options);if(!value)return false;if(root.location.hash==='#/stocks')root.dispatchEvent(new Event('myinvest:stock-selection'));else root.location.hash='#/stocks';return true}});
+// 다른 화면에서 종목을 누르면 먼저 미리보기 창(서버 저장 일봉)을 띄우고, 창의 '종목 분석'이 peek:false 로 다시 부른다.
+root.MYInvestStockSelection=Object.freeze({open(symbol,options={}){if(options?.peek!==false&&root.location.hash!=='#/stocks'&&root.MYInvestStockPeekV1?.open?.({code:symbol,name:options?.name},{options}))return true;const value=root.InvestWorkflow.select(symbol,options);if(!value)return false;if(root.location.hash==='#/stocks')root.dispatchEvent(new Event('myinvest:stock-selection'));else root.location.hash='#/stocks';return true}});
 })(window);

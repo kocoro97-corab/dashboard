@@ -44,7 +44,26 @@ function create({post,now=()=>Date.now(),sources}={}){
   })().finally(()=>flights.delete(key));
   flights.set(key,job);return job;
  }
- return Object.freeze({load,clear:()=>cache.clear()});
+ // 장중 거래대금 순위(서버가 5분마다 쌓는 기록의 마지막 슬롯). 화면마다 원천을 새로 부르지 않고 서버 기록만 읽는다.
+ // 같은 슬롯은 4분 동안 다시 묻지 않는다.
+ let intra=null,intraFlight=null;
+ async function loadIntradayTop({force=false}={}){
+  if(!force&&intra&&now()-intra.at<55000)return intra.value;
+  if(intraFlight)return intraFlight;
+  const fn=send();if(typeof fn!=='function')return {ok:false,code:'NO_TRANSPORT',message:'서버 연결 모듈이 없습니다.'};
+  intraFlight=(async()=>{
+   let value;
+   try{
+    const d=await fn('krxIntradayTop',{top:100}),f=d?.fields;
+    if(!Array.isArray(f)||f.join()!=='code,price,rate,value,volume'||!Array.isArray(d.rows)||!/^\d{4}-\d\d-\d\d$/.test(d.day||'')||!/^\d{4}$/.test(d.t||''))throw Object.assign(Error('형식'),{diagnostic:{code:'KRX_FORMAT'}});
+    const rows=d.rows.filter(r=>Array.isArray(r)&&typeof r[0]==='string'&&/^[0-9][0-9A-Z]{5}$/.test(r[0])&&num(r[1])&&num(r[2])&&num(r[3])).map(r=>({code:r[0],price:r[1],rate:r[2],value:r[3],volume:num(r[4])?r[4]:null}));
+    value={ok:true,day:d.day,t:d.t,rows,receivedAt:now()};
+   }catch(error){const code=String(error?.diagnostic?.code||error?.code||'');value={ok:false,code:code||'KRX_FAILED',message:code==='KRX_EMPTY'?'오늘 장중 기록이 아직 없습니다.':code==='RELAY_SCOPE_BLOCKED'||code==='RELAY_BAD_REQUEST'?'개발 중계에 장중 순위가 아직 배포되지 않았습니다.':'장중 순위 조회 실패'+(code?' ('+code+')':'')}}
+   intra={at:now(),value};return value;
+  })().finally(()=>{intraFlight=null});
+  return intraFlight;
+ }
+ return Object.freeze({load,loadIntradayTop,clear:()=>{cache.clear();intra=null}});
 }
 const api={create,toRows,FIELDS,MESSAGES};
 if(typeof module==='object'&&module.exports)module.exports=api;

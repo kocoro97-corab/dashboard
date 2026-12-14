@@ -39,3 +39,21 @@ test('TOP20 KRX 기준: 거래대금·등락률 순서와 테마 대장주 표�
  assert.equal(L.loadPrefs({getItem:()=>JSON.stringify({basis:'krx'})}).basis,'krx');
  assert.equal(L.loadPrefs({getItem:()=>JSON.stringify({basis:'zz'})}).basis,'theme');
 });
+test('장중 거래대금 순위: 서버 기록만 읽고 55초 동안 다시 묻지 않으며, 미배포·빈 기록은 이유를 돌려준다',async()=>{
+ let t=0,calls=[];const svc=K.create({post:async(a,q)=>{calls.push([a,q]);return {success:true,day:'2026-12-14',t:'1240',fields:['code','price','rate','value','volume'],rows:[['000660',1211000,3.95,9e11,1e6],['bad',1,1,1,1]]}},now:()=>t});
+ const v=await svc.loadIntradayTop();assert.equal(v.ok,true);assert.equal(v.t,'1240');assert.deepEqual(v.rows.map(r=>r.code),['000660']);
+ t=50000;await svc.loadIntradayTop();assert.equal(calls.length,1);t=60000;await svc.loadIntradayTop();assert.equal(calls.length,2);
+ assert.deepEqual(calls[0],['krxIntradayTop',{top:100}]);
+ const err=code=>K.create({post:async()=>{throw Object.assign(Error(code),{code})}});
+ assert.match((await err('KRX_EMPTY').loadIntradayTop()).message,/장중 기록이 아직/);
+ assert.match((await err('RELAY_SCOPE_BLOCKED').loadIntradayTop()).message,/배포되지 않았습니다/);
+});
+test('장중 순위는 서버 기록 + 그 목록에 없는 오늘 테마 구성종목을 합쳐 거래대금 순으로',()=>{
+ const live=[{code:'000660',price:1211000,rate:3.95,value:9e11},{code:'005930',price:70000,rate:-1,value:5e11}];
+ const krxRows=[{code:'000660',name:'SK하이닉스',venue:'KOSPI'}];
+ const themes=[{name:'로봇',rows:[{code:'277810',name:'레인보우로보틱스',rate:12,price:1,val:1}]}];
+ const radar={amountWon:r=>r.code==='277810'?6e11:null,RULES:{turnover:1e11}};
+ const r=L.rankLive(live,krxRows,themes,{metric:'turnover',filter:'all'},radar);
+ assert.equal(r.added,1);assert.deepEqual(r.rows.map(x=>x.code),['000660','277810','005930']);
+ assert.equal(r.rows[0].name,'SK하이닉스');assert.equal(r.rows[2].name,'005930');assert.deepEqual(r.rows[1].leaderOf,['로봇']);
+});

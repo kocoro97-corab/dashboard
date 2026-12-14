@@ -80,6 +80,8 @@ async def check(browser, artifact, tmp, category):
             assert await p.locator('.stv2').get_attribute('data-analysis-run') == run_before
             assert h.requests[mark:] == [], h.requests[mark:]
             await buttons.first.click()
+            # 종목 이름은 먼저 미리보기 창을 띄우고, 창의 '종목 분석'으로 이동한다.
+            await p.locator('.spk-go').click()
             await p.wait_for_function("()=>location.hash==='#/stocks'")
             selection = await p.evaluate("()=>InvestWorkflow.current()")
             assert selection['symbol'] and selection['source'] == 'theme', selection

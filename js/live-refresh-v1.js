@@ -1,0 +1,115 @@
+/* MY INVEST V2 — 장중 자동 갱신 주기 관리.
+ * 로그인해 화면을 보고 있을 때만, 그 화면 시장의 정규장 시간에만 현재 화면을 다시 읽는다.
+ * 저장소·계좌·주문 경로는 건드리지 않는다. 실제 조회 여부는 각 화면의 기존 캐시·조회처 관리자가 정한다.
+ * 30초·1분 자료는 어디에도 저장하지 않는다(서버 D1 쓰기 없음).
+ */
+(function(root){
+'use strict';
+const SEC=1000,MIN=60*SEC;
+// page -> 장중 주기(ms). mode가 있는 화면은 단타·스윙을 따로 둔다.
+// force=true 는 화면의 짧은 캐시를 건너뛴다(가벼운 시세 묶음만 다시 읽는 화면).
+const PLAN=Object.freeze({
+ stocks:Object.freeze({day:30*SEC,swing:5*MIN,force:true}),
+ leaders:Object.freeze({day:MIN,swing:MIN,force:false}),
+ sectors:Object.freeze({day:MIN,swing:5*MIN,force:false}),
+ market:Object.freeze({day:MIN,swing:MIN,force:true}),
+ home:Object.freeze({day:MIN,swing:MIN,force:true})
+});
+const MAX_BACKOFF=10*MIN,AFTER_CLOSE=60*MIN,TICK=5*SEC;
+function parts(now,zone){
+ const f=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',
+  weekday:'short',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).formatToParts(new Date(now)).map(p=>[p.type,p.value]));
+ return {day:f.year+'-'+f.month+'-'+f.day,weekday:f.weekday,sec:(+f.hour*60+ +f.minute)*60+ +f.second};
+}
+const HOURS=Object.freeze({KR:{zone:'Asia/Seoul',open:9*3600,close:15*3600+1800},US:{zone:'America/New_York',open:9*3600+1800,close:16*3600}});
+// 'open' | 'closing'(마감 뒤 확정치 1회 대상, 1시간 이내) | 'closed'. 공휴일은 모른다(평일 기준).
+function session(market,now){
+ const h=HOURS[market];if(!h)return {state:'closed',day:null};
+ const p=parts(now,h.zone);if(p.weekday==='Sat'||p.weekday==='Sun')return {state:'closed',day:p.day};
+ if(p.sec>=h.open&&p.sec<h.close)return {state:'open',day:p.day,leftMs:(h.close-p.sec)*SEC};
+ if(p.sec>=h.close&&p.sec<h.close+AFTER_CLOSE/SEC)return {state:'closing',day:p.day};
+ return {state:'closed',day:p.day};
+}
+// 화면 상태로 어느 시장을 따를지 정한다. 글로벌·홈은 국내·미국 중 열린 쪽.
+function marketsFor(page,status={}){
+ if(page==='stocks')return status.symbol?[/^\d{6}$/.test(String(status.symbol).replace(/\.(KS|KQ)$/,''))?'KR':'US']:[];
+ if(page==='sectors')return [status.market==='US'?'US':'KR'];
+ if(page==='leaders')return [status.market==='US'?'US':'KR'];
+ if(page==='market'||page==='home')return ['KR','US'];
+ return [];
+}
+// 순수 판단 함수: 지금 이 화면을 자동으로 다시 읽어야 하는지와 주기.
+function decide({page,status={},now,loggedIn,visible,lastAt=0,fails=0,finalDone={}}){
+ const plan=PLAN[page];
+ if(!plan)return {run:false,reason:'none'};
+ if(!loggedIn)return {run:false,reason:'login'};
+ if(!visible)return {run:false,reason:'hidden'};
+ const sessions=marketsFor(page,status).map(m=>({market:m,...session(m,now)}));
+ const open=sessions.find(s=>s.state==='open');
+ if(open){
+  const base=status.mode==='swing'?plan.swing:plan.day;
+  const every=Math.min(MAX_BACKOFF,base*2**Math.min(fails,4));
+  return {run:now-lastAt>=every,every,base,force:plan.force,market:open.market,reason:'open'};
+ }
+ const closing=sessions.find(s=>s.state==='closing'&&!finalDone[page+':'+s.market+':'+s.day]);
+ if(closing)return {run:true,final:true,finalKey:page+':'+closing.market+':'+closing.day,force:true,market:closing.market,reason:'final'};
+ return {run:false,reason:'closed'};
+}
+const pad=n=>String(n).padStart(2,'0');
+// 사용자 기준 한국 시각으로 표시한다(기기 시간대와 무관).
+function clock(t){const p=parts(t,'Asia/Seoul').sec;return pad(Math.floor(p/3600))+':'+pad(Math.floor(p/60)%60)+':'+pad(p%60)}
+function every(ms){return ms<MIN?Math.round(ms/SEC)+'초':Math.round(ms/MIN)+'분'}
+function label(d,lastAt){
+ const last=lastAt?'마지막 갱신 '+clock(lastAt):'갱신 기록 없음';
+ if(d.reason==='open')return last+' · 장중 '+every(d.every)+(d.every>d.base?' (조회 지연으로 늘림)':'')+' 주기';
+ if(d.reason==='final')return last+' · 마감 확정치 확인 중';
+ if(d.reason==='closed')return last+' · 장 마감 · 자동 갱신 멈춤';
+ if(d.reason==='login')return last+' · 로그인 시 자동 갱신';
+ return last;
+}
+const CSS='.lrf-badge{font-size:11px;line-height:1.2;color:var(--muted,#8a94a6);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:46vw}'+
+ '.lrf-badge .lrf-s{display:none}@media (max-width:600px){.lrf-badge{max-width:24vw}.lrf-badge .lrf-l{display:none}.lrf-badge .lrf-s{display:inline}}'+
+ '.lrf-badge[data-state=open]{color:var(--accent,#3b82f6)}.lrf-badge[data-state=slow]{color:#d97706}';
+function start(){
+ const doc=root.document,shell=root.DashboardShell;if(!doc||!shell||root.MYInvestLiveRefreshV1Started)return null;
+ root.MYInvestLiveRefreshV1Started=true;
+ let lastAt=0,lastPage=null,fails=0,busy=false,timer=null,badge=null;const finalDone={};
+ // auth.js 의 전역 LS·sessionLeftMs(클래식 스크립트 전역 바인딩)를 그대로 쓴다.
+ const loggedIn=()=>{try{return typeof LS==='function'&&!!LS('invest_session_token')&&(typeof sessionLeftMs!=='function'||sessionLeftMs()>0)}catch{return false}};
+ const status=()=>{try{const s=shell.getStatus(),p=s.pages?.find(x=>x.name===s.page)||{};return {page:s.page,status:p}}catch{return {page:null,status:{}}}};
+ function ensureBadge(){
+  if(badge?.isConnected)return badge;
+  if(!doc.getElementById('lrf-style')){const st=doc.createElement('style');st.id='lrf-style';st.textContent=CSS;doc.head?.append(st)}
+  badge=doc.createElement('span');badge.className='lrf-badge';badge.setAttribute('role','status');badge.setAttribute('aria-live','off');
+  const host=doc.querySelector('.shell-quick')||doc.querySelector('header');
+  if(host)host.prepend(badge);else return null;
+  return badge;
+ }
+ function paint(d){const b=ensureBadge();if(!b)return;const text=label(d,lastAt);
+  if(b.title!==text){b.title=text;const l=doc.createElement('span'),sh=doc.createElement('span');l.className='lrf-l';sh.className='lrf-s';l.textContent=text;
+   sh.textContent=(lastAt?clock(lastAt):'—')+(d.reason==='open'?' · '+every(d.every):d.reason==='closed'?' · 마감':'');b.replaceChildren(l,sh)}
+  b.dataset.state=d.reason==='open'?(d.every>d.base?'slow':'open'):d.reason;}
+ function tick(){
+  const {page,status:st}=status();
+  // 화면에 들어오면 셸이 이미 한 번 읽으므로 그 시각부터 주기를 센다(중복 조회 방지).
+  if(page!==lastPage){lastPage=page;fails=0;lastAt=Date.now()}
+  const d=decide({page,status:st,now:Date.now(),loggedIn:loggedIn(),visible:!doc.hidden,lastAt,fails,finalDone});
+  paint(d);
+  if(!d.run||busy||!page)return;
+  busy=true;if(d.final)finalDone[d.finalKey]=true;
+  Promise.resolve(shell.refresh(d.force,{quiet:true})).catch(()=>{}).finally(()=>{busy=false});
+ }
+ function onRefreshed(e){const x=e?.detail||{};lastAt=x.at||Date.now();// 일부 미수신(부분 성공)은 2배까지만, 갱신 자체가 실패하면 최대 16배(10분 상한)까지 늘린다.
+  if(x.page===lastPage)fails=x.ok?0:x.failed?Math.min(fails+1,4):Math.min(fails+1,1);tick()}
+ function schedule(){clearInterval(timer);timer=null;if(!doc.hidden)timer=setInterval(tick,TICK);tick()}
+ root.addEventListener?.('myinvest:page-refreshed',onRefreshed);
+ doc.addEventListener('visibilitychange',schedule);
+ schedule();
+ return {stop(){clearInterval(timer);timer=null;root.removeEventListener?.('myinvest:page-refreshed',onRefreshed);doc.removeEventListener('visibilitychange',schedule);badge?.remove();root.MYInvestLiveRefreshV1Started=false}};
+}
+const api=Object.freeze({PLAN,session,marketsFor,decide,label,start});
+if(typeof module==='object'&&module.exports)module.exports=api;
+else{root.MYInvestLiveRefreshV1=api;
+ const boot=()=>{let tries=0;const go=()=>{if(root.DashboardShell?.getStatus?.().page)root.MYInvestLiveRefreshV1Handle=start();else if(++tries<120)setTimeout(go,500)};go()};
+ if(root.document?.readyState==='loading')root.document.addEventListener('DOMContentLoaded',boot);else boot();}
+})(globalThis);

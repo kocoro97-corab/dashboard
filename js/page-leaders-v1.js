@@ -9,7 +9,7 @@ const PREF_KEY='myinvest_leaders_top20_v1';
 const METRICS=Object.freeze({turnover:'거래대금',rate:'등락률',combined:'종합(등락률·거래대금)'});
 const FILTERS=Object.freeze({all:'전체',up:'상승 종목',leader:'테마 대장주만',big:'거래대금 1천억↑',new20:'20일 신고가',new60:'60일 신고가'});
 const LAYOUTS=Object.freeze({cards:'카드형',table:'목록형'});
-const BASES=Object.freeze({theme:'상위 테마 구성종목(당일)',krx:'KRX 전 종목(전 영업일)'});
+const BASES=Object.freeze({theme:'상위 테마 구성종목(당일)',krx:'거래대금 상위(장중 실시간·마감 후 KRX 확정치)'});
 const DEFAULTS=Object.freeze({market:'KR',metric:'turnover',filter:'all',layout:'cards',basis:'theme'});
 const finite=v=>typeof v==='number'&&Number.isFinite(v);
 
@@ -45,6 +45,16 @@ function rankKrx(rows,themes,{metric='turnover',filter='all'}={},radar=root.MYIn
   return {code:r.code,name:r.name,rate:r.rate,price:finite(r.close)?r.close:null,val:null,won:finite(r.value)?r.value:null,themes:t?t.themes:[r.venue==='KOSDAQ'?'코스닥':'코스피'],leaderOf:t?t.leaderOf:[],venue:r.venue}});
  return {total:list.length,rows:order(list,{metric,filter},radar,stats)};
 }
+// 장중 기준: 서버가 5분마다 쌓는 거래대금 상위 기록(전 영업일 상위 100 + 관심) + 오늘 상위 테마 구성종목(그 목록에 없는 오늘 급등주)
+// 이름·시장은 KRX 확정치 행 → 테마 행 순으로 찾는다.
+function rankLive(liveRows,krxRows,themes,{metric='turnover',filter='all'}={},radar=root.MYInvestLeaderRadarV1,stats){
+ const info=flatten(themes,radar),names=new Map((Array.isArray(krxRows)?krxRows:[]).map(r=>[r.code,r]));
+ const list=(Array.isArray(liveRows)?liveRows:[]).filter(r=>r&&typeof r.code==='string'&&finite(r.rate)).map(r=>{const t=info.get(r.code),k=names.get(r.code);
+  return {code:r.code,name:k?.name||t?.name||r.code,rate:r.rate,price:finite(r.price)?r.price:null,val:null,won:finite(r.value)?r.value:null,themes:t?t.themes:[k?.venue==='KOSDAQ'?'코스닥':'코스피'],leaderOf:t?t.leaderOf:[],venue:k?.venue}});
+ const seen=new Set(list.map(x=>x.code));let added=0;
+ for(const e of info.values())if(!seen.has(e.code)&&e.won!==null&&finite(e.rate)){list.push({...e,themes:[...e.themes],leaderOf:[...e.leaderOf]});added++}
+ return {total:list.length,added,rows:order(list,{metric,filter},radar,stats)};
+}
 // stats: 코드 → 전 종목 일봉 지표(20·60일 신고가 등, 전 영업일 기준). 없으면 신고가 조건은 빈 목록.
 function order(list,{metric='turnover',filter='all'}={},radar=root.MYInvestLeaderRadarV1,stats){
  if(stats instanceof Map)for(const x of list){const s=stats.get(x.code);x.new20=!!s?.new20;x.new60=!!s?.new60;x.value20=s?.value20??null}
@@ -72,12 +82,25 @@ const CSS='.ldt{display:grid;gap:8px;min-width:0}.ldt-controls{display:flex;flex
 '.ldt-badges{display:flex;flex-wrap:wrap;gap:3px}.ldt-badges span{font-size:10px;border:1px solid #2e6b4b;background:#142a20;border-radius:5px;padding:0 4px}.ldt-badges span.lead{border-color:#b88935;background:#2a2213}'+
 '.ldt-table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:12px;font-variant-numeric:tabular-nums}.ldt-table :is(th,td){border-bottom:1px solid #2c3a52;padding:4px;text-align:right;overflow-wrap:anywhere}.ldt-table :is(th,td):nth-child(2){text-align:left;width:38%}.ldt-table tr:hover td{background:#1b2944}.ldt-table td{padding:5px 4px}.ldt-view{display:flex;gap:0;align-self:end}.ldt-view button{min-height:40px;border:1px solid #465775;background:#172238;color:#e7eef9;padding:4px 12px;font-size:12px}.ldt-view button:first-child{border-radius:7px 0 0 7px}.ldt-view button:last-child{border-radius:0 7px 7px 0;border-left:0}.ldt-view button[aria-pressed="true"]{background:#264365;border-color:#72b5ff;font-weight:700}.ldt-rows{list-style:none;margin:0;padding:0;display:grid;font-size:12px;font-variant-numeric:tabular-nums}.ldt-row{display:grid;grid-template-columns:28px minmax(0,1fr) 78px 64px 96px;gap:6px;align-items:center;padding:5px 4px;border-bottom:1px solid #2c3a52}.ldt-row>span{text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ldt-row>.ldt-rank{text-align:center;color:#b6c5d9}.ldt-row>.ldt-rname{text-align:left;display:flex;gap:6px;align-items:baseline;min-width:0}.ldt-rname button{all:unset;cursor:pointer;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:1;min-width:0}.ldt-rname button:focus-visible{outline:2px solid #9bd8ff}.ldt-rname small{color:#b6c5d9;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}.ldt-view button{white-space:nowrap}#appContainer .ldt-rows button,.ldt-rows button{min-height:0;padding:0}.ldt-head{color:#b6c5d9;font-size:11px;padding-top:2px}.ldt-head>span:nth-child(2){text-align:left}.ldt-row:not(.ldt-head):hover{background:#1b2944}@media(max-width:519px){.ldt-row{grid-template-columns:22px minmax(0,1fr) 58px 78px;gap:4px}.ldt-row>.ldt-price{display:none}.ldt-rname{flex-direction:column;gap:0!important}.ldt-view button{min-height:34px;padding:3px 8px}}.ldt-table :is(th,td):first-child{width:9%;text-align:center}.ldt-table button{all:unset;cursor:pointer;font-weight:600}'+
 '.ldt-spark{height:22px;min-width:0}.ldt-spark svg{display:block;width:100%;height:22px}'+
+'.ldt-head{display:grid;gap:4px;min-width:0}.ldt-basis{margin:0;font-size:15px;font-weight:700;padding:6px 10px;border-radius:8px;border:1px solid #465775;background:#13233d;justify-self:start;max-width:100%}.ldt-basis.live{border-color:#2fbf71;color:#7be0a6}.ldt-basis.final{border-color:#b88935;color:#ffd37a}.ldt-basis[hidden]{display:none}'+
 '.ldt-links{display:flex;flex-wrap:wrap;gap:8px;font-size:12px}#appContainer .ldt-card button.ldt-plan{min-height:28px;padding:2px 10px;justify-self:start;font-size:12px}';
 
 function create(){
  const {node,button}=DashboardPages;
- let view=null,ctxRef=null,off=null,prefs=loadPrefs(root.localStorage),stored=null,asked=false,key=null,moversPanel=null,krx={state:'idle',value:null,sort:null},stats={state:'idle',value:null},intra={key:null,value:null};
+ let view=null,ctxRef=null,off=null,prefs=loadPrefs(root.localStorage),stored=null,asked=false,key=null,moversPanel=null,krx={state:'idle',value:null,sort:null},stats={state:'idle',value:null},intra={key:null,value:null},live={state:'idle',value:null};
  const status=node('p',null,'ldt-status'),output=node('div'),links=node('div',null,'ldt-links');status.setAttribute('role','status');
+ // 목록이 어느 시점 자료인지 크게 보여 주는 표시(실시간 HH:MM / MM/DD 확정치).
+ const basisTag=node('p',null,'ldt-basis'),head=node('div',null,'ldt-head');basisTag.hidden=true;head.append(basisTag,status);
+ const kstNow=()=>{const k=new Date(Date.now()+9*36e5);return {day:k.toISOString().slice(0,10),wd:k.getUTCDay(),m:k.getUTCHours()*60+k.getUTCMinutes()}};
+ const md=d=>Number(d.slice(5,7))+'/'+Number(d.slice(8,10));
+ function tag(text,kind){basisTag.textContent=text;basisTag.className='ldt-basis '+kind;basisTag.hidden=!text}
+ // 평일 09:00 이후이고 오늘 KRX 확정치가 아직 없으면 장중 기록을 쓴다(장 마감 후에도 확정치가 들어올 때까지 마지막 5분 기록).
+ function wantLive(){const k=kstNow();return prefs.market==='KR'&&prefs.basis==='krx'&&k.wd>0&&k.wd<6&&k.m>=540&&!(krx.value?.ok&&krx.value.tradingDay>=k.day)}
+ function loadLive(force){
+  const svc=root.MYInvestKrxStockDailyV1?.shared;if(!svc?.loadIntradayTop||live.state==='loading')return;
+  live={state:'loading',value:live.value};
+  svc.loadIntradayTop({force}).then(v=>{live={state:'done',value:v};if(view)draw(true)},()=>{live={state:'done',value:{ok:false,message:'장중 순위 조회 실패'}};if(view)draw(true)});
+ }
  function themes(){
   const live=typeof THM!=='undefined'&&Array.isArray(THM)&&THM.length?THM:null;
   // 일부 테마만 받은 경우(휴장일·원천 일부 실패)에는 받은 테마로 만들고 안내 줄에 표시한다.
@@ -116,10 +139,11 @@ function create(){
  }
  function draw(force){
   if(!view)return;
-  const t=themes(),next=JSON.stringify([prefs,t.at,t.rows.length,t.partial||'',typeof THM_STATUS!=='undefined'?THM_STATUS?.kind??null:null,fetching,krx.state,krx.value?.receivedAt??null,stats.state]);if(!force&&next===key)return;key=next;external();
+  const t=themes(),next=JSON.stringify([prefs,t.at,t.rows.length,t.partial||'',typeof THM_STATUS!=='undefined'?THM_STATUS?.kind??null:null,fetching,krx.state,krx.value?.receivedAt??null,stats.state,live.state,live.value?.receivedAt??null]);if(!force&&next===key)return;key=next;external();
   if(prefs.market==='KR'&&stats.state==='idle')loadStats();
   const sm=stats.value?.ok?stats.value.map:null;
   output.replaceChildren();
+  tag('','');
   if(prefs.market==='US'){status.textContent='미국 기본 목록은 아직 없습니다. 승인된 미국 시장 순위가 연결되면 아래 전체 시장 순위에 표시됩니다. 외부 랭킹 링크를 이용하세요.';return}
   let r,fallback='';
   if(prefs.basis==='krx'){
@@ -130,14 +154,24 @@ function create(){
    if(!krx.value?.ok&&!t.rows.length){status.textContent=(krx.value?.message||'KRX 일별 시세 조회 실패')+' · 목록 기준을 \'상위 테마 구성종목\'으로 바꾸면 당일 목록을 볼 수 있습니다.';output.append(retryKrx());return}
    if(!krx.value?.ok)fallback='KRX 전 종목 확정치를 받지 못해('+(krx.value?.message||'조회 실패')+') 상위 테마 구성종목 기준으로 대신 표시 · ';
   }
-  if(prefs.basis==='krx'&&!fallback){
+  const k=kstNow(),liveOn=prefs.basis==='krx'&&wantLive();
+  if(liveOn&&(live.state==='idle'||live.state==='done'&&Date.now()-(live.value?.receivedAt||0)>5*60000))loadLive(false);
+  const lv=liveOn&&live.value?.ok&&live.value.day===k.day?live.value:null;
+  if(lv){
+   r=rankLive(lv.rows,krx.value?.ok?krx.value.rows:[],t.rows,prefs,undefined,sm);
+   const hm=lv.t.slice(0,2)+':'+lv.t.slice(2),closed=k.m>935;
+   tag(closed?'오늘 장 마감 집계 '+hm+' · '+md(k.day)+' 확정치 전':'실시간 '+hm+' 기준 · 5분 간격','live');
+   status.textContent=METRICS[prefs.metric]+' 순 · '+FILTERS[prefs.filter]+' · 오늘 장중 거래대금 기록 '+lv.rows.length+'종목(전 영업일 거래대금 상위 100 + 관심)'+(r.added?' + 오늘 상위 테마 구성종목 '+r.added+'개':'')+' · 전체 시장 순위 아님 · 확정치는 KRX 공개 뒤 자동 전환';
+  }else if(prefs.basis==='krx'&&!fallback){
    const v=krx.value,total=(v.counts.KOSPI||0)+(v.counts.KOSDAQ||0);
+   tag(md(v.tradingDay)+' 확정치 (KRX 전 영업일)'+(liveOn?(live.state==='loading'?' · 장중 순위 불러오는 중':live.value&&!live.value.ok?' · 장중 순위 없음: '+(live.value.message||''):''):''),'final');
    r=rankKrx(v.rows,t.rows,prefs,undefined,sm);
    status.textContent=METRICS[prefs.metric]+' 순 · '+FILTERS[prefs.filter]+' · KRX 전 종목 '+total.toLocaleString('ko-KR')+'개(코스피 '+(v.counts.KOSPI||0)+' · 코스닥 '+(v.counts.KOSDAQ||0)+') 기준 · 기준일 '+v.tradingDay+' 확정치'+(prefs.metric==='combined'?' · 종합은 거래대금 상위 300 안에서 계산':'')+(t.rows.length?'':' · 테마 정보 수신 전');
   }else{
   if(!t.rows.length){status.textContent=fallback+(ctxRef?.authenticated?.()===false?'로그인 후 국내 상위 테마 구성종목으로 기본 TOP20을 만듭니다.':themeState());return}
   r=rank(t.rows,prefs,undefined,sm);
   const at=t.at?new Date(t.at).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit'}):'시각 미확인';
+  tag(t.rows.length?'오늘 상위 테마 구성종목 · 수신 '+at:'',t.live?'live':'final');
   status.textContent=fallback+METRICS[prefs.metric]+' 순 · '+FILTERS[prefs.filter]+' · 네이버 상위 테마 '+t.rows.length+'개의 구성종목 '+r.total+'개 중 · 수신 '+at+' KST'+(t.partial?' · 일부 테마만 수신('+t.partial+') · 순위 미확정':t.live?'':' · 저장본')+' · 전체 시장 순위 아님';
   }
   status.textContent+=statsNote();
@@ -145,12 +179,12 @@ function create(){
   if(prefs.layout==='table'){
    // 목록형: 표 대신 줄 목록(좁은 화면의 표 쌓기 변환을 피하고 한 줄에 한 종목).
    const list=node('ol',null,'ldt-rows'),head=node('li',null,'ldt-row ldt-head');head.setAttribute('aria-hidden','true');for(const [h,c] of [['#','ldt-rank'],['종목','ldt-rname'],['현재가','ldt-price'],['등락률'],['거래대금']])head.append(node('span',h,c||null));list.append(head);
-   r.rows.forEach((x,i)=>{const li=node('li',null,'ldt-row'),name=node('span',null,'ldt-rname'),b=node('button',x.name);b.type='button';b.setAttribute('aria-label','AI 종목분석 · '+x.name);b.addEventListener('click',()=>select(x,false));name.append(b,node('small',x.leaderOf.length?'대장주 · '+x.leaderOf[0]:x.themes[0]||''));
+   r.rows.forEach((x,i)=>{const li=node('li',null,'ldt-row'),name=node('span',null,'ldt-rname'),b=node('button',x.name);b.type='button';b.setAttribute('aria-label','차트 미리보기 · '+x.name);b.addEventListener('click',()=>select(x,false));name.append(b,node('small',x.leaderOf.length?'대장주 · '+x.leaderOf[0]:x.themes[0]||''));
     li.append(node('span',String(i+1),'ldt-rank'),name,node('span',Number.isFinite(x.price)?x.price.toLocaleString('ko-KR'):'—','ldt-price'),node('span',fmtPct(x.rate),x.rate>0?'ldt-up':x.rate<0?'ldt-down':null),node('span',fmtWon(x)));list.append(li)});
    output.append(list);
   }else{
    const ol=node('ol',null,'ldt-list');
-   r.rows.forEach((x,i)=>{const li=node('li',null,'ldt-card'),b=node('button',(i+1)+'. '+x.name+' ('+x.code+')','ldt-name');b.type='button';b.setAttribute('aria-label','AI 종목분석 · '+x.name);b.addEventListener('click',()=>select(x,false));
+   r.rows.forEach((x,i)=>{const li=node('li',null,'ldt-card'),b=node('button',(i+1)+'. '+x.name+' ('+x.code+')','ldt-name');b.type='button';b.setAttribute('aria-label','차트 미리보기 · '+x.name);b.addEventListener('click',()=>select(x,false));
     const line=node('div',null,'ldt-line');line.append(node('span',fmtPct(x.rate),x.rate>0?'ldt-up':x.rate<0?'ldt-down':null),node('span',fmtWon(x)));
     const plan=button('투자전략',()=>select(x,true));plan.className='ldt-plan';
     const spark=node('div',null,'ldt-spark');spark.dataset.code=x.code;
@@ -231,30 +265,32 @@ function create(){
  return {
   mount(container,ctx){
    ctxRef=ctx;view=node('section',null,'ldt');const style=node('style');style.textContent=CSS;
-   const intro=node('p','주도주 매매 기준: 거래대금이 몰린 테마의 1등(대장주)에 집중합니다. 카드 이름을 누르면 AI 종목분석, 투자전략은 매매 계획으로 이동합니다.','ldt-status'),bar=controls();
-   view.append(style,intro,bar,status,output,links);
+   const intro=node('p','주도주 매매 기준: 거래대금이 몰린 테마의 1등(대장주)에 집중합니다. 종목 이름을 누르면 차트 미리보기(그 안에서 종목 분석), 투자전략은 매매 계획으로 이동합니다.','ldt-status'),bar=controls();
+   view.append(style,intro,bar,head,output,links);
+   // 장중 1분 주기는 live-refresh-v1(로그인·화면 표시 중일 때만)이 refresh()를 불러 처리한다.
    const movers=root.MYInvestMountSectorMovers;let holder=null;
    if(typeof movers==='function'){holder=node('div');view.append(holder);moversPanel=movers(holder,ctx,()=>prefs.market,()=>({mode:'day',period:'1d'}),'승인 수신 전체 시장 순위 (연결 시 표시)')}
    container.replaceChildren(view);key=null;draw(true);
    // 기기별 배치: 카드 열 수(--ldt-cols)와 블록 위치를 화면 종류마다 따로 둔다.
    const dl=root.MYInvestDeviceLayoutV1?.attach('leaders',{container:view,title:'시장주도 TOP20',anchor:bar,css:LEADER_LAYOUT_CSS,blocks:[
-    {id:'intro',label:'매매 기준 안내',get:()=>intro},{id:'status',label:'수신 상태',get:()=>status},{id:'output',label:'TOP20 목록',get:()=>output},
+    {id:'intro',label:'매매 기준 안내',get:()=>intro},{id:'status',label:'수신 상태',get:()=>head},{id:'output',label:'TOP20 목록',get:()=>output},
     {id:'links',label:'바로가기',get:()=>links},{id:'movers',label:'전체 시장 순위',get:()=>holder}],defaults:LEADER_LAYOUTS});
    const dlBtn=dl?.button?.('배치');if(dlBtn)bar.append(dlBtn);dlDetach=dl?.detach||null;
    off=ctx.subscribe?.(()=>draw());root.addEventListener?.('myinvest:theme-preview',onTheme);
    if(!themes().rows.length)readStored(ctx);
   },
   async refresh(ctx,force=false){
+   if(wantLive())loadLive(force);
    if(typeof THM!=='undefined'&&Array.isArray(THM)&&THM.length&&!force){draw();return}
    if(ctx.authenticated?.()===false||ctx.publicConnected?.()===false){draw(true);return}
    try{await ctx.sectors(force)}finally{draw(true)}
   },
-  unmount(){dlDetach?.();dlDetach=null;off?.();off=null;root.removeEventListener?.('myinvest:theme-preview',onTheme);moversPanel?.dispose?.();moversPanel=null;view?.remove();view=null;ctxRef=null;key=null},
-  getStatus(){return {status:view?'mounted':'unmounted'}}
+  unmount(){live={state:'idle',value:null};dlDetach?.();dlDetach=null;off?.();off=null;root.removeEventListener?.('myinvest:theme-preview',onTheme);moversPanel?.dispose?.();moversPanel=null;view?.remove();view=null;ctxRef=null;key=null},
+  getStatus(){return {status:view?'mounted':'unmounted',market:prefs.market}}
  };
 }
 
-const api=Object.freeze({rank,rankKrx,loadPrefs,savePrefs,PREF_KEY,DEFAULTS,METRICS,FILTERS,BASES});
+const api=Object.freeze({rank,rankKrx,rankLive,loadPrefs,savePrefs,PREF_KEY,DEFAULTS,METRICS,FILTERS,BASES});
 if(typeof module==='object'&&module.exports)module.exports=api;
 else{root.MYInvestLeadersTop20V1=api;if(root.DashboardPages&&root.AppRouter?.routes?.includes('leaders'))root.DashboardPages.register('leaders',create)}
 })(globalThis);

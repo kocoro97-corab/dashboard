@@ -23,7 +23,7 @@ async def inspect(browser,artifact,tmp):
     try:
         await h.page.clock.set_fixed_time(FIXED_TIME)
         await h.login('stocks')
-        await h.page.evaluate("MYInvestStockSelection.open('AAPL',{mode:'swing'})")
+        await h.page.evaluate("MYInvestStockSelection.open('AAPL',{peek:false,mode:'swing'})")
         await h.page.get_by_text('분석 완료 · 일봉',exact=False).first.wait_for()
         await h.page.wait_for_function("async ()=> (await MYInvestFinalPublicSeriesIdbV1.readStockTechnical('AAPL','AAPL'))?.fresh===true")
         before=await h.page.evaluate(metric)
@@ -75,7 +75,7 @@ async def sectors(browser,artifact,tmp):
         url=history_url('SPY')
         assert await h.page.evaluate('u=>!!MYInvestPublicOhlcvReceiptsV1.read(u)',url)
         mark=len(h.requests)
-        await h.page.evaluate("MYInvestStockSelection.open('SPY',{mode:'swing'})")
+        await h.page.evaluate("MYInvestStockSelection.open('SPY',{peek:false,mode:'swing'})")
         await h.page.wait_for_function('''()=>DashboardShell.getStatus().page==='stocks'&&
           [...document.querySelectorAll('.sva p')].some(x=>x.textContent.includes('분석 완료 · 일봉'))''')
         stages=await h.page.evaluate("MYInvestPublicTechnicalIndicatorsV1.instrumentation()")
