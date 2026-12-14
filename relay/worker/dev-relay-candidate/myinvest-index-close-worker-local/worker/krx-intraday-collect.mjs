@@ -36,6 +36,8 @@ export function createIntradayCollector({db,fetchImpl=globalThis.fetch,now=Date.
  async function candidates(day){
   await ensure();const out=new Set();
   try{const r=await db.prepare('SELECT code FROM krx_stat_v1 ORDER BY value DESC LIMIT ?').bind(TOP).all();for(const x of r?.results||[])if(CODE.test(x.code))out.add(x.code)}catch{}
+  // 알림 규칙 종목(관심·보유 중 사용자가 기준을 정한 것)도 수집한다.
+  try{const r=await db.prepare("SELECT value FROM alert_cfg_v1 WHERE key='rules'").first();for(const x of JSON.parse(r?.value||'[]'))if(CODE.test(x?.code||''))out.add(x.code)}catch{}
   for(const q of ['SELECT code FROM krx_watch_v1','SELECT code FROM krx_pin_v1 WHERE day=?']){const st=db.prepare(q);const r=await (q.includes('?')?st.bind(day):st).all();for(const x of r?.results||[])if(CODE.test(x.code))out.add(x.code)}
   return [...out];
  }
@@ -106,5 +108,22 @@ export function createIntradayCollector({db,fetchImpl=globalThis.fetch,now=Date.
   const rows=(r?.results||[]).filter(x=>CODE.test(x.code)).map(x=>[x.code,x.price,x.rate,x.value,x.volume]);
   return rows.length?{status:'ok',day:d,t,fields:['code','price','rate','value','volume'],rows}:{status:'empty'};
  }
- return Object.freeze({collect,prune,watch,pin,series,candidates,top});
+ // 단타 후보 재료: 오늘 마지막 슬롯의 가격·거래대금 + 오늘 최고가(5분 기록 중 최대) + 20일 평균 거래대금 등 일봉 지표(krx_stat2_v1).
+ // extra: 화면이 가진 오늘 테마 구성종목 코드(최대 100) — 5분 기록이 없어도 일봉 지표만 돌려준다. 판정은 화면이 한다.
+ async function dayTop(extra=[]){
+  if(!Array.isArray(extra)||extra.length>100||(extra.length&&!okCodes(extra,100)))return {status:'invalid'};
+  await ensure();
+  const d=(await db.prepare('SELECT day FROM krx_tick_day_v1 ORDER BY day DESC LIMIT 1').first())?.day;
+  let ticks=[];
+  if(d){const r=await db.prepare(`SELECT k.code,k.price,k.rate,k.value,h.hi,h.t FROM krx_tick_v1 k JOIN (SELECT code,MAX(price) AS hi,MAX(t) AS t FROM krx_tick_v1 WHERE day=?1 GROUP BY code) h ON h.code=k.code AND h.t=k.t WHERE k.day=?1`).bind(d).all();ticks=r?.results||[]}
+  const codes=[...new Set([...ticks.map(x=>x.code),...extra])].filter(c=>CODE.test(c));
+  const stat=new Map();
+  for(let i=0;i<codes.length;i+=90){const part=codes.slice(i,i+90);
+   try{const r=await db.prepare(`SELECT code,name,venue,mcap,v20,h20p,close,ma5,ma20 FROM krx_stat2_v1 WHERE code IN (${part.map(()=>'?').join(',')})`).bind(...part).all();for(const x of r?.results||[])stat.set(x.code,x)}catch{}}
+  const F=['code','name','venue','price','rate','value','hi','t','v20','h20p','mcap','prevClose','ma5','ma20'];
+  const byTick=new Map(ticks.map(x=>[x.code,x]));
+  const rows=codes.map(c=>{const k=byTick.get(c),s=stat.get(c);return [c,s?.name??null,s?.venue??null,k?.price??null,k?.rate??null,k?.value??null,k?.hi??null,k?.t??null,s?.v20??null,s?.h20p??null,s?.mcap??null,s?.close??null,s?.ma5??null,s?.ma20??null]});
+  return {status:rows.length?'ok':'empty',day:d||null,fields:F,rows};
+ }
+ return Object.freeze({collect,prune,watch,pin,series,candidates,top,dayTop});
 }

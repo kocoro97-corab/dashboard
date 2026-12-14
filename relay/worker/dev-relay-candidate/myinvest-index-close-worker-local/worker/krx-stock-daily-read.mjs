@@ -5,7 +5,7 @@
 const ORIGIN='https://data-dbg.krx.co.kr';
 export const KRX_STOCK_SERIES=Object.freeze({KOSPI:'stk_bydd_trd',KOSDAQ:'ksq_bydd_trd'});
 const VENUES=Object.keys(KRX_STOCK_SERIES);
-const MAX_BODY=4*1024*1024,MAX_ROWS=6000,MIN_ROWS=300,DAILY_CALL_CAP=44,LOOKBACK=6,TOP_MAX=300,CODES_MAX=100;
+const MAX_BODY=4*1024*1024,MAX_ROWS=6000,MIN_ROWS=300,DAILY_CALL_CAP=72,LOOKBACK=6,TOP_MAX=300,CODES_MAX=100;
 const KST=9*3600000,DAY=86400000;
 const isDay=s=>typeof s==='string'&&/^\d{4}-\d\d-\d\d$/.test(s)&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s;
 const kstDay=t=>new Date(t+KST).toISOString().slice(0,10);

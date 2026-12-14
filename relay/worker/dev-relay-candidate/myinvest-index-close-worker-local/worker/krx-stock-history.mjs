@@ -2,6 +2,8 @@
 // 무료 Worker는 요청당 처리 시간이 짧으므로 하루치가 들어올 때 지표를 한 번 계산해 두고,
 // 화면 요청은 계산된 표(krx_stat_v1)만 읽는다. 시세 외 계좌 자료는 다루지 않는다.
 const KEEP_DAYS=250,STAT_DAYS=60,SERIES_CODES_MAX=20,LIST_MAX=300;
+// 과거 채우기 하루 쓰기 한도(UTC 날짜, 행 수). D1 무료 쓰기 10만 행/일 중 장중 기록·일봉 저장 몫을 남긴다.
+const BACKFILL_ROW_CAP=48000,PERIOD_TOP_MAX=60;
 const BAR_SOURCES=['Y','NH','N','D'],BAR_ITEMS_MAX=20,BAR_ROWS_MAX=2000,BAR_DAILY_CAP=12000,BAR_KEEP_DAYS=400,PREVIEW_MAX=9000;
 const PREVIEW_KEY=/^sector-preview:v1:\["(?:KR|US)","(?:industry|theme)","(?:1d|5d|20d|60d)"\]$/;
 const kstNow=t=>new Date(t+9*3600000),kstDay=t=>kstNow(t).toISOString().slice(0,10);
@@ -23,6 +25,8 @@ const SCHEMA=[
  'CREATE TABLE IF NOT EXISTS daily_bar_meter_v1 (day TEXT PRIMARY KEY, n INTEGER NOT NULL)',
  // 산업·테마 기간 분석 미리보기(화면이 만든 8KiB 이하 서명 묶음). 더 최근 것만 덮어쓴다.
  'CREATE TABLE IF NOT EXISTS sector_preview_v1 (key TEXT PRIMARY KEY, wire TEXT NOT NULL, received INTEGER NOT NULL, saved_at INTEGER NOT NULL)',
+ 'CREATE TABLE IF NOT EXISTS krx_stat2_v1 (code TEXT PRIMARY KEY, day TEXT NOT NULL, name TEXT, venue TEXT, close INTEGER NOT NULL, rate REAL, value INTEGER, high INTEGER, mcap INTEGER, ma5 REAL, ma20 REAL, ma60 REAL, ma120 REAL, c5 INTEGER, c20 INTEGER, c60 INTEGER, h20p INTEGER, h60p INTEGER, h250 INTEGER, l250 INTEGER, v20 REAL, v5 REAL, v5p REAL, upv20 INTEGER, dnv20 INTEGER, n INTEGER NOT NULL)',
+ 'CREATE TABLE IF NOT EXISTS krx_stat_meta_v1 (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
  'CREATE TABLE IF NOT EXISTS krx_stat_v1 (code TEXT PRIMARY KEY, day TEXT NOT NULL, close INTEGER NOT NULL, rate REAL NOT NULL, value INTEGER NOT NULL, high20 INTEGER, high60 INTEGER, value20 INTEGER, days INTEGER NOT NULL, new20 INTEGER NOT NULL, new60 INTEGER NOT NULL, big INTEGER NOT NULL)'];
 
 export function createKrxStockHistory({db,now=Date.now}={}){
@@ -40,7 +44,56 @@ export function createKrxStockHistory({db,now=Date.now}={}){
     SELECT t.code,t.day,t.close,t.rate,t.value,a.h20,a.h60,a.v20,a.n,CASE WHEN a.n>=20 AND t.high>=a.h20 THEN 1 ELSE 0 END,CASE WHEN a.n>=60 AND t.high>=a.h60 THEN 1 ELSE 0 END,CASE WHEN t.rate>=10 THEN 1 ELSE 0 END
     FROM krx_bar_v1 t JOIN (SELECT code,MAX(CASE WHEN day>=?1 THEN high END) AS h20,MAX(high) AS h60,CAST(AVG(CASE WHEN day>=?1 THEN value END) AS INTEGER) AS v20,COUNT(*) AS n
      FROM krx_bar_v1 WHERE day>=?2 AND day<=?3 GROUP BY code) a ON a.code=t.code WHERE t.day=?3`).bind(d20,d60,latest)]);
+  await recompute2();
   return {status:'ok',day:latest};
+ }
+ // 기간별 주도주 지표(최근 250영업일): 이동평균·기간 수익률·이전 고점·52주 고저·거래대금 흐름·시가총액.
+ // D1 안에서 한 번에 계산한다(하루 1~2회, 읽기 약 66만 행). 화면 요청은 이 표만 읽는다.
+ async function recompute2(){
+  const list=await days(KEEP_DAYS);if(!list.length)return {status:'empty'};
+  const latest=list[0],from=list[list.length-1];
+  await db.batch([db.prepare('DELETE FROM krx_stat2_v1'),
+   db.prepare(`INSERT INTO krx_stat2_v1 (code,day,name,venue,close,rate,value,high,mcap,ma5,ma20,ma60,ma120,c5,c20,c60,h20p,h60p,h250,l250,v20,v5,v5p,upv20,dnv20,n)
+    SELECT a.code,?2,nm.name,nm.venue,a.close,a.rate,a.value,a.high,m.mcap,a.ma5,a.ma20,a.ma60,a.ma120,a.c5,a.c20,a.c60,a.h20p,a.h60p,a.h250,a.l250,a.v20,a.v5,a.v5p,a.upv20,a.dnv20,a.n FROM (
+     SELECT code,MAX(CASE WHEN rn=1 THEN day END) AS d1,MAX(CASE WHEN rn=1 THEN close END) AS close,MAX(CASE WHEN rn=1 THEN rate END) AS rate,MAX(CASE WHEN rn=1 THEN value END) AS value,MAX(CASE WHEN rn=1 THEN high END) AS high,
+      AVG(CASE WHEN rn<=5 THEN close END) AS ma5,AVG(CASE WHEN rn<=20 THEN close END) AS ma20,AVG(CASE WHEN rn<=60 THEN close END) AS ma60,AVG(CASE WHEN rn<=120 THEN close END) AS ma120,
+      MAX(CASE WHEN rn=6 THEN close END) AS c5,MAX(CASE WHEN rn=21 THEN close END) AS c20,MAX(CASE WHEN rn=61 THEN close END) AS c60,
+      MAX(CASE WHEN rn BETWEEN 2 AND 21 THEN high END) AS h20p,MAX(CASE WHEN rn BETWEEN 2 AND 61 THEN high END) AS h60p,MAX(high) AS h250,MIN(CASE WHEN low>0 THEN low END) AS l250,
+      AVG(CASE WHEN rn BETWEEN 2 AND 21 THEN value END) AS v20,AVG(CASE WHEN rn<=5 THEN value END) AS v5,AVG(CASE WHEN rn BETWEEN 6 AND 10 THEN value END) AS v5p,
+      SUM(CASE WHEN rn<=20 AND rate>0 THEN value ELSE 0 END) AS upv20,SUM(CASE WHEN rn<=20 AND rate<0 THEN value ELSE 0 END) AS dnv20,COUNT(*) AS n
+     FROM (SELECT code,day,high,low,close,rate,value,ROW_NUMBER() OVER (PARTITION BY code ORDER BY day DESC) AS rn FROM krx_bar_v1 WHERE day>=?1 AND day<=?2) GROUP BY code) a
+    LEFT JOIN krx_name_v1 nm ON nm.code=a.code
+    LEFT JOIN (SELECT json_extract(j.value,'$[0]') AS code,json_extract(j.value,'$[11]') AS mcap FROM krx_stock_daily_v1 d, json_each(d.rows) j WHERE d.day=?2 AND d.venue IN ('KOSPI','KOSDAQ')) m ON m.code=a.code
+    WHERE a.d1=?2`).bind(from,latest),
+   db.prepare("INSERT INTO krx_stat_meta_v1 (key,value) VALUES ('stat2',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(JSON.stringify({day:latest,days:list.length}))]);
+  return {status:'ok',day:latest,days:list.length};
+ }
+ async function stat2Meta(){await ensure();try{const r=await db.prepare("SELECT value FROM krx_stat_meta_v1 WHERE key='stat2'").first();return r?.value?JSON.parse(r.value):null}catch{return null}}
+ // 과거 채우기 진행 상황(화면 표시용).
+ async function backfillStatus(){
+  await ensure();const all=await days(KEEP_DAYS);
+  const m=await db.prepare('SELECT n FROM krx_hist_meter_v1 WHERE day=?').bind(new Date(now()).toISOString().slice(0,10)).first();
+  return {status:'ok',storedDays:all.length,keepDays:KEEP_DAYS,latest:all[0]||null,oldest:all.at(-1)||null,todayRows:Number(m?.n)||0,rowCap:BACKFILL_ROW_CAP,stat:await stat2Meta()};
+ }
+ // 기간별 후보(5d·20d·60d). 기준 숫자는 화면에서 바꾸되 범위를 검사하고 SQL에는 값만 묶는다.
+ // 공통: 보통주만(코드 끝자리 0), 스팩 제외, 거래 없는 종목(거래정지) 제외, 시총·20일 평균 거래대금 하한.
+ async function period(o={}){
+  const P=o.period,num=(v,lo,hi,d)=>v===undefined?d:(typeof v==='number'&&Number.isFinite(v)&&v>=lo&&v<=hi?v:NaN);
+  const minCap=num(o.minCap,0,1e15,1e11),minValue=num(o.minValue,0,1e14,5e9),near=num(o.near,0,0.5,0.03),hiPct=num(o.hiPct,0.5,1,0.85),loPct=num(o.loPct,1,5,1.3),rsPct=num(o.rsPct,0.01,1,0.2),top=num(o.top,1,PERIOD_TOP_MAX,30);
+  if(!['5d','20d','60d'].includes(P)||[minCap,minValue,near,hiPct,loPct,rsPct,top].some(Number.isNaN)||!Number.isInteger(top))return {status:'invalid'};
+  await ensure();
+  const base=`FROM krx_stat2_v1 WHERE substr(code,6,1)='0' AND COALESCE(name,'') NOT LIKE '%스팩%' AND value>0 AND COALESCE(mcap,0)>=?1 AND COALESCE(v20,0)>=?2`;
+  const cond={'5d':'n>=10 AND c5>0 AND close>ma5 AND v5>v5p AND close>=h20p*(1-?3)',
+   '20d':'n>=61 AND c20>0 AND ma20>ma60 AND close>=h60p*(1-?3) AND upv20>dnv20',
+   '60d':'n>=121 AND c60>0 AND ma20>ma60 AND ma60>ma120 AND close>=h250*?4 AND close>=l250*?5'}[P];
+  const ret={'5d':'close*1.0/c5-1','20d':'close*1.0/c20-1','60d':'close*1.0/c60-1'}[P];
+  // 상대강도: 같은 조건(보통주·시총·거래대금)의 전체 종목 안에서 기간 수익률 백분위와 평균(mret)을 함께 낸다.
+  const past={'5d':'c5','20d':'c20','60d':'c60'}[P];
+  const r=await db.prepare(`SELECT * FROM (SELECT *,${ret} AS ret,CUME_DIST() OVER (ORDER BY ${ret}) AS pr,AVG(${ret}) OVER () AS mret ${base} AND ${past}>0) WHERE ${cond} AND (?7<>'60d' OR pr>1-?6-1e-9) ORDER BY ret DESC LIMIT ?8`)
+   .bind(minCap,minValue,near,hiPct,loPct,rsPct,P,top).all();
+  const rows=r?.results||[];const meta=await stat2Meta();
+  const F=['code','name','venue','close','rate','value','mcap','ret','mret','pr','ma5','ma20','ma60','ma120','h20p','h60p','h250','l250','v20','v5','v5p','upv20','dnv20','n'];
+  return {status:rows.length||meta?'ok':'empty',day:meta?.day||null,days:meta?.days||0,fields:F,rows:rows.map(x=>F.map(k=>x[k]??null))};
  }
  // 하루치 막대 저장: krxStockDaily가 이미 저장한 압축 행(krx_stock_daily_v1.rows, 검증 완료)을
  // D1 안에서 json_each로 풀어 넣는다. Worker는 행을 읽거나 만들지 않아 처리 시간이 거의 들지 않는다.
@@ -65,7 +118,9 @@ export function createKrxStockHistory({db,now=Date.now}={}){
  }
  async function hasDay(day){return isDay(day)&&has(day)}
  // 과거 채우기 하루 한도(UTC 날짜 기준, D1 쓰기 한도 10만 행 보호): 하루치 약 5,400행 × 10일.
- async function takeBackfill(cap=10){await ensure();const r=await db.prepare('INSERT INTO krx_hist_meter_v1 (day,n) VALUES (?,1) ON CONFLICT(day) DO UPDATE SET n=n+1 RETURNING n').bind(new Date(now()).toISOString().slice(0,10)).first();return Number.isSafeInteger(r?.n)&&r.n<=cap}
+ // 행 수 기준: 오늘(UTC) 채운 행이 한도 미만이면 하루치를 더 받는다. 받은 뒤 chargeBackfill로 실제 행 수를 더한다.
+ async function takeBackfill(cap=BACKFILL_ROW_CAP){await ensure();const r=await db.prepare('SELECT n FROM krx_hist_meter_v1 WHERE day=?').bind(new Date(now()).toISOString().slice(0,10)).first();return (Number(r?.n)||0)<cap}
+ async function chargeBackfill(rows){if(!Number.isSafeInteger(rows)||rows<0)return;await db.prepare('INSERT INTO krx_hist_meter_v1 (day,n) VALUES (?,?) ON CONFLICT(day) DO UPDATE SET n=n+excluded.n').bind(new Date(now()).toISOString().slice(0,10),rows).run()}
  // 주도주 후보 목록: 거래대금·신고가·장대양봉 조건으로 계산된 표만 읽는다.
  async function leaders({minValue=100000000000,filter='all',top=100}={}){
   if(!Number.isSafeInteger(minValue)||minValue<0||!['all','new20','new60','big'].includes(filter)||!Number.isSafeInteger(top)||top<1||top>LIST_MAX)return {status:'invalid'};
@@ -169,5 +224,5 @@ export function createKrxStockHistory({db,now=Date.now}={}){
   return {status:'ok',days:list.reverse(),fields:['day','no','name','rate','value','leader','leaderName','leaderValue','members'],
    rows:(r?.results||[]).map(x=>[x.day,x.no,x.name,x.rate,x.value,x.leader,x.leader_name,x.leader_value,x.members])};
  }
- return Object.freeze({ingest,recompute,leaders,series,missing,days,hasDay,takeBackfill,saveThemes,themes,saveBars,savePreview,readPreview});
+ return Object.freeze({ingest,recompute,recompute2,stat2Meta,backfillStatus,period,leaders,series,missing,days,hasDay,takeBackfill,chargeBackfill,saveThemes,themes,saveBars,savePreview,readPreview});
 }

@@ -2,6 +2,8 @@ import {createKrxSavedCloseRead} from "./myinvest-index-close-worker-local/worke
 import {createKrxStockDailyRead, krxLatestCandidate} from "./myinvest-index-close-worker-local/worker/krx-stock-daily-read.mjs";
 import {createKrxStockHistory} from "./myinvest-index-close-worker-local/worker/krx-stock-history.mjs";
 import {createIntradayCollector} from "./myinvest-index-close-worker-local/worker/krx-intraday-collect.mjs";
+import {createAlerts} from "./myinvest-index-close-worker-local/worker/krx-alerts.mjs";
+import {createKrxEtfDaily} from "./myinvest-index-close-worker-local/worker/krx-etf-daily.mjs";
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -1065,6 +1067,11 @@ function validatePayload(body) {
   }
   if (action === "sectorPreviewRead") keys.push("key");
   if (action === "krxThemes") for (const k of ["days", "no", "top"]) if (k in body) keys.push(k);
+  // 기간별 후보(5d·20d·60d)·단타 재료·과거 채우기 진행률·텔레그램 알림 규칙. 값 검사는 각 모듈이 한다.
+  if (action === "krxPeriodTop") for (const k of ["period", "minCap", "minValue", "near", "hiPct", "loPct", "rsPct", "top"]) if (k in body) keys.push(k);
+  if (action === "krxDayTop" && "codes" in body) keys.push("codes");
+  if (action === "krxEtfTop") for (const k of ["period", "minNet", "maxGap", "top", "sort"]) if (k in body) keys.push(k);
+  if (action === "alertRules") { for (const k of ["rules", "cfg"]) if (k in body) keys.push(k); if (JSON.stringify(body.rules ?? null).length > 16e3) throw failure("RELAY_BAD_REQUEST", 400); }
   if (action === "nhQuotes") {
     keys.push("items");
     if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 2 || new Set(body.items.map((x) => x?.k)).size !== body.items.length || body.items.some((x) => !x || !equalKeys(x, ["k", "t", "c"]) || x.t !== "fut" || !{ k3: "A01", k4: "A06" }[x.k] || x.c !== { k3: "A01", k4: "A06" }[x.k])) throw failure("RELAY_BAD_REQUEST", 403);
@@ -1191,7 +1198,7 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
         throw failure("RELAY_BAD_REQUEST", 400);
       }
       if (!body || Array.isArray(body) || typeof body !== "object" || ["token", "backendUrl", "gasUrl", "targetUrl", "stagingBinding"].some((k) => k in body)) throw failure("RELAY_BAD_REQUEST", 400);
-      const action = body.action, allowed = auth.has(action) || config.market && (action === "publicFetch" || action === "publicFetchBatch" || env.MYINVEST_KRX_DISPLAY_ENABLED === "true" && (action === "krxSavedClose" || action === "krxStockDaily" || action === "krxLeaders" || action === "krxStockSeries" || action === "krxIntraday" || action === "krxIntradayTop" || action === "krxWatch" || action === "krxIntradayPin" || action === "krxThemeSave" || action === "krxThemes" || action === "dailyBarSave" || action === "sectorPreviewSave" || action === "sectorPreviewRead")) || config.futures && action === "nhQuotes" || config.accounts && reads.has(action) || config.store && writes.has(action);
+      const action = body.action, allowed = auth.has(action) || config.market && (action === "publicFetch" || action === "publicFetchBatch" || env.MYINVEST_KRX_DISPLAY_ENABLED === "true" && (action === "krxSavedClose" || action === "krxStockDaily" || action === "krxLeaders" || action === "krxStockSeries" || action === "krxIntraday" || action === "krxIntradayTop" || action === "krxWatch" || action === "krxIntradayPin" || action === "krxThemeSave" || action === "krxThemes" || action === "dailyBarSave" || action === "sectorPreviewSave" || action === "sectorPreviewRead" || action === "krxPeriodTop" || action === "krxDayTop" || action === "krxBackfillStatus" || action === "alertRules" || action === "alertTest" || action === "krxEtfTop")) || config.futures && action === "nhQuotes" || config.accounts && reads.has(action) || config.store && writes.has(action);
       if (!allowed) throw failure("RELAY_SCOPE_BLOCKED", 403);
       const bearer = request.headers.get("Authorization");
       if (["appVersion", "login"].includes(action)) {
@@ -1214,7 +1221,7 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
       }
       lease = (await quota.json()).lease;
       if (typeof lease !== "string") throw failure("RELAY_CONFIG_INVALID", 503);
-      const readSignal = (action === "publicFetch" || action === "publicFetchBatch" || action === "krxSavedClose" || action === "krxStockDaily" || action === "krxLeaders" || action === "krxStockSeries" || action === "krxIntraday" || action === "krxIntradayTop" || action === "krxWatch" || action === "krxIntradayPin" || action === "krxThemeSave" || action === "krxThemes" || action === "dailyBarSave" || action === "sectorPreviewSave" || action === "sectorPreviewRead") ? readDeadline() : null, gateway = gatewayFactory(config, fetcher, proof, readSignal, marks, gate), v0 = Date.now(), metadata = await readWithin(() => gateway.verify(), readSignal);
+      const readSignal = (action === "publicFetch" || action === "publicFetchBatch" || action === "krxSavedClose" || action === "krxStockDaily" || action === "krxLeaders" || action === "krxStockSeries" || action === "krxIntraday" || action === "krxIntradayTop" || action === "krxWatch" || action === "krxIntradayPin" || action === "krxThemeSave" || action === "krxThemes" || action === "dailyBarSave" || action === "sectorPreviewSave" || action === "sectorPreviewRead" || action === "krxPeriodTop" || action === "krxDayTop" || action === "krxBackfillStatus" || action === "alertRules" || action === "alertTest" || action === "krxEtfTop") ? readDeadline() : null, gateway = gatewayFactory(config, fetcher, proof, readSignal, marks, gate), v0 = Date.now(), metadata = await readWithin(() => gateway.verify(), readSignal);
       marks.push("verify;dur=" + (Date.now() - v0));
       let result;
       if (action === "appVersion") result = { ...metadata, relayProfile: "persistent", developmentUserLayout: !!(config.accounts && config.store), developmentPublicMarket: config.market, developmentPublicFutures: config.futures, developmentIndustryMarket: config.market, developmentFuturesReadVersion: 2, developmentReadResilienceVersion: 1, developmentFiveMinuteReferenceVersion: config.market ? 1 : 0, developmentPublicBatchVersion: config.market ? 1 : 0, developmentPublicBatchMax: config.market ? PUBLIC_BATCH_MAX : 0, developmentAccountReads: config.accounts, developmentExternalStore: config.store, developmentExternalTestStore: false };
@@ -1271,6 +1278,43 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
         const value = await readWithin(() => action === "krxThemeSave" ? history.saveThemes(body.day, body.themes) : history.themes({ ...("days" in body ? { days: body.days } : {}), ...("no" in body ? { no: body.no } : {}), ...("top" in body ? { top: body.top } : {}) }), readSignal);
         if (value.status === "invalid") throw failure("RELAY_BAD_REQUEST", 400);
         result = action === "krxThemeSave" ? { success: true, saved: value.saved } : { success: true, days: value.days, fields: value.fields, rows: value.rows };
+      }
+      else if (action === "krxPeriodTop" || action === "krxBackfillStatus") {
+        if (await readWithin(() => publicSessionOk(body.token, gateway.post, marks, gate), readSignal) !== true) throw failure("AUTH_REQUIRED", 401);
+        const history = createKrxStockHistory({db:env.MARKET_D1});
+        const opts = {}; for (const k of ["period", "minCap", "minValue", "near", "hiPct", "loPct", "rsPct", "top"]) if (k in body) opts[k] = body[k];
+        const value = await readWithin(() => action === "krxPeriodTop" ? history.period(opts) : history.backfillStatus(), readSignal);
+        if (value.status === "invalid") throw failure("RELAY_BAD_REQUEST", 400);
+        if (value.status === "empty") result = { success: false, code: "KRX_EMPTY", layer: "krx" };
+        else result = action === "krxPeriodTop" ? { success: true, day: value.day, days: value.days, fields: value.fields, rows: value.rows }
+          : { success: true, storedDays: value.storedDays, keepDays: value.keepDays, latest: value.latest, oldest: value.oldest, todayRows: value.todayRows, rowCap: value.rowCap, stat: value.stat };
+      }
+      else if (action === "krxEtfTop") {
+        // ETF 기간 순위는 저장된 KRX ETF 일별만 읽는다(외부 호출 없음). 키 미승인이면 KRX_KEY_DENIED.
+        if (await readWithin(() => publicSessionOk(body.token, gateway.post, marks, gate), readSignal) !== true) throw failure("AUTH_REQUIRED", 401);
+        const opts = {}; for (const k of ["period", "minNet", "maxGap", "top", "sort"]) if (k in body) opts[k] = body[k];
+        const value = await readWithin(() => createKrxEtfDaily({db:env.MARKET_D1}).top(opts), readSignal);
+        if (value.status === "invalid") throw failure("RELAY_BAD_REQUEST", 400);
+        result = value.status === "empty" ? { success: false, code: value.key === "denied" ? "KRX_KEY_DENIED" : "KRX_EMPTY", layer: "krx" }
+          : { success: true, day: value.day, base: value.base, days: value.days, bench: value.bench, rows: value.rows };
+      }
+      else if (action === "krxDayTop") {
+        if (await readWithin(() => publicSessionOk(body.token, gateway.post, marks, gate), readSignal) !== true) throw failure("AUTH_REQUIRED", 401);
+        const value = await readWithin(() => createIntradayCollector({db:env.MARKET_D1}).dayTop("codes" in body ? body.codes : []), readSignal);
+        if (value.status === "invalid") throw failure("RELAY_BAD_REQUEST", 400);
+        result = value.status === "empty" ? { success: false, code: "KRX_EMPTY", layer: "krx" } : { success: true, day: value.day, fields: value.fields, rows: value.rows };
+      }
+      else if (action === "alertRules" || action === "alertTest") {
+        // 알림 규칙은 로그인 세션만 읽고 바꾼다. 비밀값(토큰·대화 번호)은 응답에 넣지 않고 설정 여부만 알린다.
+        if (await readWithin(() => publicSessionOk(body.token, gateway.post, marks, gate), readSignal) !== true) throw failure("AUTH_REQUIRED", 401);
+        const alerts = createAlerts({db:env.MARKET_D1});
+        const ready = typeof env.TELEGRAM_BOT_TOKEN === "string" && typeof env.TELEGRAM_CHAT_ID === "string";
+        if (action === "alertTest") { const v = await readWithin(() => alerts.test(env), readSignal); result = { success: v.status === "ok", code: v.status === "ok" ? undefined : "ALERT_" + v.status.toUpperCase(), telegram: ready }; }
+        else {
+          const v = await readWithin(() => "rules" in body ? alerts.save(body.rules, body.cfg) : alerts.readAll(), readSignal);
+          if (v.status === "invalid") throw failure("RELAY_BAD_REQUEST", 400);
+          result = { success: true, rules: v.rules, cfg: v.cfg, telegram: ready };
+        }
       }
       else if (action === "krxIntradayTop") {
         if (await readWithin(() => publicSessionOk(body.token, gateway.post, marks, gate), readSignal) !== true) throw failure("AUTH_REQUIRED", 401);
