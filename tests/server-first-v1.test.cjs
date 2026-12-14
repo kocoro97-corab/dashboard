@@ -1,7 +1,7 @@
 'use strict';
 // 서버 우선 구조: 공개 시세 저장본 미리 채우기, 보유 종목 서버 현재가(장중 5분·KRX 종가) 합치기.
 const test=require('node:test'),assert=require('node:assert/strict');
-globalThis.__MYINVEST_TEST_NO_AUTOSTART=true;
+globalThis.__MYINVEST_TEST_NO_AUTOSTART=true;globalThis.DashboardTransport={isRelay:()=>true};
 const S=require('../js/market-snapshot-v1.js'),H=require('../js/holding-quotes-v1.js');
 test('저장본 묶음: 기본 목록 주소, 정규장 판단, 한 번 읽어 전송 계층에 채우고 간격 안엔 다시 안 읽음',async()=>{
  assert.equal(S.quoteUrl('^DJI'),'https://query1.finance.yahoo.com/v8/finance/chart/%5EDJI?interval=1d&range=1d');

@@ -42,7 +42,8 @@ function create({post,now=()=>Date.now(),daily=()=>root.MYInvestKrxStockDailyV1?
  // 빠진 종목만 서버에서 채운다. force가 아니면 장중 5분, 장 밖엔 종목 구성이 바뀔 때만.
  async function fill({force=false,missing}={}){
   const fn=send(),list=(missing||codes()).filter(c=>CODE.test(c)).slice(0,MAX);
-  if(busy||!list.length||typeof fn!=='function')return {status:'skipped'};
+  // 서버 저장본은 개발 중계에만 있다. 중계가 아닌 연결(GAS 직접)에는 묻지 않는다.
+  if(busy||!list.length||typeof fn!=='function'||root.DashboardTransport?.isRelay?.()!==true)return {status:'skipped'};
   const t=now(),sig=list.join(','),open=krOpen(t);
   if(!force&&sig===lastSig&&t-lastAt<(open?REFRESH_OPEN:CLOSE_TTL))return {status:'fresh'};
   busy=true;lastAt=t;lastSig=sig;
