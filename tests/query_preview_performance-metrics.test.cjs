@@ -24,7 +24,7 @@ test('account page continues to query whether optional timing is present or abse
   vm.runInNewContext(src,realm);
   await adapter.refresh({accountReads:()=>true,accounts:async(force,done)=>{assert.equal(force,true);events.push('read');done()}},true);
   assert.deepEqual(events,enabled?['accounts:ANY:general','read','first','ready']:['read']);
-  assert.match(status.textContent,/조회 요청 완료/);
+  assert.match(status.textContent,/계좌를 불러왔어요/);
  }
 });
 

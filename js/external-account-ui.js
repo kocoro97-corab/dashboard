@@ -42,6 +42,8 @@
     select.value=values.some(x=>x.id===selected)?selected:'';if(!select.value)selected='';
     for(const id of ['externalUploadBtn','externalManualAddBtn'])if($(id))$(id).disabled=false;
   }
+  // 통합 등록 화면: 창을 열지 않고 입력 대상 계좌만 정한다.
+  function setTarget(id){ensure();const account=list().find(x=>x.id===id);if(!account)return null;selected=account.id;const type=$('externalAccountType');if(type)type.value=account.accountType==='GENERAL'?'BROKER':account.accountType;if($('externalBrokerNameInput'))$('externalBrokerNameInput').value=account.broker||'';selectorChanged();return account}
   function choose(account){selected=account.id;$('externalAccountType').value=account.accountType==='GENERAL'?'BROKER':account.accountType;if($('externalBrokerNameInput'))$('externalBrokerNameInput').value=account.broker;selectorChanged();openImport()}
   function table(headers){const wrap=node('div'),el=node('table'),thead=node('thead'),head=node('tr'),body=node('tbody');wrap.className='tw';for(const label of headers)head.append(node('th',label));thead.append(head);el.append(thead,body);wrap.append(el);return {wrap,body}}
   function control(text,action){const el=node('button',text);el.type='button';el.dataset.shellControl='true';el.onclick=action;return el}
@@ -80,5 +82,5 @@
   }
   async function saveCatalogBrokerRename(old,name){if(!capable()){const next=choices().map(x=>x===old?name:x);localStorage.setItem(choiceKey,JSON.stringify(next));render();return true}const saved=await save(list().map(x=>x.broker===old?{...x,broker:name}:x),[...new Set([...brokers.filter(x=>x!==old),name])],'증권사 '+old+' → '+name+' 수정');if(saved){try{localStorage.setItem(choiceKey,JSON.stringify([...new Set(choices().map(x=>x===old?name:x))]))}catch{}}return saved}
   function clear(){lastRender=null;accounts=[];brokers=[];revision=null;capability=false;scope=null;selected='';editing=null;editingBroker=null;pending=null;loadJob=null;storeUpdatedAt=null;epoch++;for(const id of ['externalAccountBroker','externalAccountAlias','externalBrokerEdit','externalBrokerNameInput','externalManualName','externalManualCode','externalManualQty','externalManualAvg','externalImageFiles'])if($(id))$(id).value='';for(const id of ['externalAccountCatalogRows','externalBrokerCatalogRows','externalTargetAccount','externalAccountBrokerNames','externalBrokerNames'])$(id)?.replaceChildren();if($('externalImportDialog'))$('externalImportDialog').hidden=true;if($('externalAccountForm'))$('externalAccountForm').hidden=true}
-  root.ExternalAccountUI=Object.freeze({mount,render,observe,load,capable,list,label,choices,addBroker,removeBroker,selectorChanged,selection,inputType,attach,openImport,closeImport,moveHolding,accountControl,clear,updatedAt:()=>storeUpdatedAt});
+  root.ExternalAccountUI=Object.freeze({mount,setTarget,openForm:account=>openForm(account),render,observe,load,capable,list,label,choices,addBroker,removeBroker,selectorChanged,selection,inputType,attach,openImport,closeImport,moveHolding,accountControl,clear,updatedAt:()=>storeUpdatedAt});
 })(window);

@@ -162,7 +162,7 @@ function loadUsMap({fetchImpl=root.fetch,url='data/nh-us-isin-ticker-v1.txt'}={}
  return usJob;
 }
 const hasForeignCode=rows=>rows.some(r=>Array.isArray(r)&&r.some(x=>/^(?!KR)[A-Z]{2}[0-9A-Z]{9}[0-9]$/.test(String(x??'').trim().toUpperCase())));
-const accountOf=id=>{const m=/^nh[fi]:(gen|isa|irp):/.exec(id||'');return m?ACCOUNTS.find(a=>a[0]===m[1])[1]:/^(nh|nhus|toss):/.test(id||'')?'일반종합':null};
+const accountOf=id=>{const m=/^nh[fim]:(gen|isa|irp):/.exec(id||'');if(m)return ACCOUNTS.find(a=>a[0]===m[1])[1];const x=/^x[fim]:([A-Za-z0-9-]{1,64}):/.exec(id||'');if(x){const a=root.ExternalAccountUI?.list?.().find(a=>a.id===x[1]);return a?(a.broker||'증권사 미지정')+' · '+a.accountName:'기타 계좌'}return /^(nh|nhus|toss):/.test(id||'')?'일반종합':null};
 const MESSAGES=Object.freeze({XLS_BINARY:'엑셀 97-2003(.xls) 형식은 읽지 못합니다. 엑셀에서 "다른 이름으로 저장 → Excel 통합 문서(.xlsx)" 또는 CSV로 저장해 올려 주세요.',
  HEADER_NOT_FOUND:'열 이름 줄(거래일자·종목·수량·금액 등)을 찾지 못했습니다. 위쪽 30줄 안에 열 이름이 있는 거래내역 파일인지 확인하세요.',
  ENCODING:'파일 글자 인코딩을 읽지 못했습니다.',FILE_LIMIT:'파일이 8MB보다 큽니다. 기간을 나눠 내려받으세요.',ROW_LIMIT:'행이 너무 많습니다. 기간을 나눠 내려받으세요.',ACCOUNT_REQUIRED:'계좌 구분을 고르세요.'});
