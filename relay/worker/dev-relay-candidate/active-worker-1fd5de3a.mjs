@@ -1331,7 +1331,8 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
         if (await readWithin(() => publicSessionOk(body.token, gateway.post, marks, gate), readSignal) !== true) throw failure("AUTH_REQUIRED", 401);
         const alerts = createAlerts({db:env.MARKET_D1});
         const ready = typeof env.TELEGRAM_BOT_TOKEN === "string" && typeof env.TELEGRAM_CHAT_ID === "string";
-        if (action === "alertTest") { const v = await readWithin(() => alerts.test(env), readSignal); result = { success: v.status === "ok", code: v.status === "ok" ? undefined : "ALERT_" + v.status.toUpperCase(), telegram: ready }; }
+        // 결과는 항상 success:true로 돌려주고 sent·reason으로 구분한다(화면 오류 정리 단계가 낯선 코드를 지우지 않도록).
+        if (action === "alertTest") { const v = await readWithin(() => alerts.test(env), readSignal); result = { success: true, sent: v.status === "ok", reason: v.reason, telegram: ready, ...(v.status === "failed" ? { tgHttp: v.http, tgDesc: v.desc } : {}) }; }
         else {
           const v = await readWithin(() => "rules" in body ? alerts.save(body.rules, body.cfg) : alerts.readAll(), readSignal);
           if (v.status === "invalid") throw failure("RELAY_BAD_REQUEST", 400);

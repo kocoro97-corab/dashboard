@@ -71,4 +71,5 @@ test('알림 발송: 조건 맞는 종목만 한 메시지로, 재알림 간격 
  t+=61*60000;db.raw.exec("INSERT INTO krx_tick_v1 VALUES ('2026-12-14','000030','1141',1490,6.5,1e9,1)");
  assert.equal((await a.evaluate(env,{day:'2026-12-14',t:'1141'})).status,'sent');
  assert.equal((await a.test(env)).status,'ok');assert.equal((await a.test(env)).status,'busy');
+ assert.equal((await a.test({})).reason,'token-missing');assert.equal((await a.test({...env,TELEGRAM_CHAT_ID:env.TELEGRAM_CHAT_ID+'\n'})).reason,'chat-format');
 });

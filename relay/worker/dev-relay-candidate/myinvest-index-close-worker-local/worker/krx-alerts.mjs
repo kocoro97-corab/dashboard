@@ -10,6 +10,13 @@ const SCHEMA=[
  'CREATE TABLE IF NOT EXISTS alert_sent_v1 (day TEXT NOT NULL, code TEXT NOT NULL, kind TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(day, code, kind)) WITHOUT ROWID',
  'CREATE TABLE IF NOT EXISTS alert_day_v1 (day TEXT PRIMARY KEY, n INTEGER NOT NULL)'];
 const price=v=>v===null||v===undefined||Number.isSafeInteger(v)&&v>0&&v<=1e9;
+// 연결 확인용 원인 구분: missing(이름으로 등록 안 됨) · format(형식 다름, 공백·줄바꿈 포함 등). 값은 돌려주지 않는다.
+export function telegramProblem(env){
+ const t=env?.TELEGRAM_BOT_TOKEN,c=env?.TELEGRAM_CHAT_ID;
+ if(typeof t!=='string'||!t)return 'token-missing';if(typeof c!=='string'||!c)return 'chat-missing';
+ if(!/^\d{5,12}:[A-Za-z0-9_-]{30,60}$/.test(t))return 'token-format';if(!/^-?\d{1,20}$/.test(c))return 'chat-format';
+ return null;
+}
 export function validTelegram(env){
  return typeof env?.TELEGRAM_BOT_TOKEN==='string'&&/^\d{5,12}:[A-Za-z0-9_-]{30,60}$/.test(env.TELEGRAM_BOT_TOKEN)&&
   typeof env?.TELEGRAM_CHAT_ID==='string'&&/^-?\d{1,20}$/.test(env.TELEGRAM_CHAT_ID);
@@ -63,15 +70,18 @@ export function createAlerts({db,fetchImpl=globalThis.fetch,now=Date.now}={}){
  async function send(env,text){
   const r=await fetchImpl('https://api.telegram.org/bot'+env.TELEGRAM_BOT_TOKEN+'/sendMessage',{method:'POST',redirect:'manual',signal:AbortSignal.timeout(6000),
    headers:{'Content-Type':'application/json'},body:JSON.stringify({chat_id:env.TELEGRAM_CHAT_ID,text,disable_web_page_preview:true})});
+  let desc='';if(r.status!==200)try{const j=JSON.parse((await r.text()).slice(0,2000));desc=String(j?.description||'').replace(/[^\x20-\x7e]/g,'').replace(/\d{6,}/g,'#').slice(0,100)}catch{}
+  lastSend={http:r.status,desc};
   return r.status===200;
  }
+ let lastSend=null;
  // 연결 확인 메시지(1분에 한 번).
  async function test(env){
-  if(!validTelegram(env))return {status:'unset'};
-  const s=await readAll(),t=now();if(t-s.testAt<TEST_GAP_MS)return {status:'busy'};
+  const problem=telegramProblem(env);if(problem)return {status:'unset',reason:problem};
+  const s=await readAll(),t=now();if(t-s.testAt<TEST_GAP_MS)return {status:'busy',reason:'busy'};
   await db.prepare("INSERT INTO alert_cfg_v1 (key,value,updated_at) VALUES ('test',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at").bind(String(t),t).run();
-  let ok=false;try{ok=await send(env,'MY INVEST 알림 연결 확인 · 장중 조건이 맞으면 이 대화로 알려 드립니다.')}catch{}
-  return {status:ok?'ok':'failed'};
+  let ok=false,net=false;lastSend=null;try{ok=await send(env,'MY INVEST 알림 연결 확인 · 장중 조건이 맞으면 이 대화로 알려 드립니다.')}catch{net=true}
+  return ok?{status:'ok',reason:'sent'}:{status:'failed',reason:net?'network':'telegram',http:lastSend?.http??null,desc:lastSend?.desc||''};
  }
  // 장중 예약 실행 한 번(수집 직후). slot: {day,t:'HHMM'}
  async function evaluate(env,slot){
