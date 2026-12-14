@@ -8,6 +8,7 @@ import {createKrxStockHistory} from './krx-stock-history.mjs';
 import {createKrxStockDailyRead,krxLatestCandidate} from './krx-stock-daily-read.mjs';
 import {createAlerts} from './krx-alerts.mjs';
 import {createKrxEtfDaily} from './krx-etf-daily.mjs';
+import {createPublicSnap} from './public-snap.mjs';
 
 export function readDeploymentInputs(env) {
  try {
@@ -63,10 +64,16 @@ export async function runStockStore(event,env,{now=Date.now,fetchImpl=globalThis
  return {...r,status:r.status==='ok'?'backfill':'backfill-'+r.status,day};
 }
 
+// 서버 우선 공개 시세: 5분마다 기본 지수·환율·선물 저장본을 갱신한다(외부 조회 최대 18건, 본문은 풀지 않음).
+export async function runPublicWarm(event,env,{now=Date.now,fetchImpl=globalThis.fetch}={}){
+ if(env?.MYINVEST_KRX_DISPLAY_ENABLED!=='true'||event?.cron!=='*/5 * * * *'||!Number.isSafeInteger(event?.scheduledTime)||typeof env.MARKET_D1?.prepare!=='function')return {status:'held'};
+ return createPublicSnap({db:env.MARKET_D1,now}).warm(fetchImpl,event.scheduledTime);
+}
+
 export default Object.freeze(Object.create(Object.getPrototypeOf(closeRelay),{
  ...Object.getOwnPropertyDescriptors(closeRelay),
  scheduled:{enumerable:true,value:async(event,env,ctx)=>{
-  const [close,store]=await Promise.allSettled([closeRelay.scheduled(event,env,ctx),runStockStore(event,env)]);
-  return {...(close.status==='fulfilled'&&close.value&&typeof close.value==='object'?close.value:{status:'failed'}),stockStore:store.status==='fulfilled'?store.value?.status:'failed'};
+  const [close,store,warm]=await Promise.allSettled([closeRelay.scheduled(event,env,ctx),runStockStore(event,env),runPublicWarm(event,env)]);
+  return {...(close.status==='fulfilled'&&close.value&&typeof close.value==='object'?close.value:{status:'failed'}),stockStore:store.status==='fulfilled'?store.value?.status:'failed',publicWarm:warm.status==='fulfilled'?warm.value?.status:'failed'};
  }},
 }));
