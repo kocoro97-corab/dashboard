@@ -24,9 +24,12 @@ function observe(id,opts={}){
  const ttl=root.MYInvestDataFreshnessPolicyV1?.marketQuoteTtl?.(id);
  const expired=fresh.valid&&num(ttl)?root.MYInvestDataFreshnessPolicyV1.ageExpired(fresh.receivedAt,ttl,now)===true:false;
  if(fresh.valid&&!fresh.stale)return {...fresh,prev:prevOf(quotes?.[id]),expired,kind:'live'};
+ // 국내 야간선물(k3·k4)은 받은 값이 없으면 계약이 확인된 NH 마지막 정상값을 먼저 쓴다(예전 홈과 같은 순서).
+ const nhPrev=!fresh.valid&&(id==='k3'||id==='k4')&&typeof root.previousNhFutureForDisplay==='function'?root.previousNhFutureForDisplay(id,now):null;
+ if(nhPrev)return nhPrevView(id,nhPrev);
  // 참고값 후보: 원천 시각(at)이 가장 새로운 것을 고른다. 시각이 같으면 rank가 작은 것.
  const cands=[];
- if(fresh.valid)cands.push({at:fresh.observedAt??fresh.receivedAt,rank:1,day:kstDay(fresh.observedAt),prev:prevOf(quotes?.[id]),m:{...fresh,prev:prevOf(quotes?.[id]),expired,kind:'live'}});
+ if(fresh.valid)cands.push({at:fresh.observedAt??null,rank:1,day:kstDay(fresh.observedAt),prev:prevOf(quotes?.[id]),m:{...fresh,prev:prevOf(quotes?.[id]),expired,kind:'live'}});
  if(id==='^KS11'||id==='^KQ11'){
   const K=root.MyInvestKrxSavedClosePanel,close=(K?.latestDatedCloseForDisplay??K?.latestCloseForDisplay)?.(id);
   if(close&&num(close.price)&&close.price>0)cands.push({at:ms(close.closeAt),rank:0,day:close.tradingDay||kstDay(ms(close.closeAt)),krx:true,
@@ -47,9 +50,12 @@ function observe(id,opts={}){
   return {...m,durableShown:!!pick.disk};
  }
  const p=(id==='k3'||id==='k4')&&typeof root.previousNhFutureForDisplay==='function'?root.previousNhFutureForDisplay(id,now):null;
- if(p)return {id,valid:true,price:p.price,delta:null,stale:true,observedAt:p.observedAt??null,receivedAt:p.receivedAt??null,kind:'nh-prev',contractReference:p.referenceOnly===true,
-  source:p.referenceOnly?p.source+' · '+p.contractCode+' · 만기 '+p.expiry+' · 이전 자료(실시간 아님)':'NH · 마지막 정상값'};
+ if(p)return nhPrevView(id,p);
  return fresh;
+}
+function nhPrevView(id,p){
+ return {id,valid:true,price:p.price,delta:null,stale:true,observedAt:p.observedAt??null,receivedAt:p.receivedAt??null,kind:'nh-prev',contractReference:p.referenceOnly===true,
+  source:p.referenceOnly?p.source+' · '+p.contractCode+' · 만기 '+p.expiry+' · 이전 자료(실시간 아님)':'NH · 마지막 정상값'};
 }
 // 시장 방향·심리 판정에 쓸 수 있는 값인가(두 화면 같은 기준): 등락률이 있고, 최근 받았거나 원천 관측이 4일 이내.
 function usable(m,now=Date.now()){

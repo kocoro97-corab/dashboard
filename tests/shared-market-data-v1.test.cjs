@@ -112,3 +112,21 @@ test('목록·쪽 번호: 범위 맞추기와 쪽 번호 목록',()=>{
  const pages=[...L.pageList(5,20)];
  assert.ok(pages.includes(1)&&pages.includes(20)&&pages.includes(5)&&pages.includes('…'));
 });
+
+test('공용 현재가: 등락률을 모르는 공용 값으로 목록 행의 가격만 바꾸지 않는다',()=>{
+ const c=hubContext(),h=c.MYInvestQuoteHubV1;
+ h.offer('000004',{price:700,observedAt:'2026-12-14T11:00:00',source:'H'});
+ const rows=[{code:'000004',price:690,rate:1.5}];h.align(rows,'N');
+ assert.equal(rows[0].price,690);assert.equal(rows[0].rate,1.5);
+ // 오래된 관측이 거절돼도 같은 날 전일 종가는 채운다
+ h.offer('000004',{price:680,prev:670,observedAt:'2026-12-14T10:50:00',source:'N'});
+ assert.equal(c.Q['000004'].p,700);assert.equal(c.Q['000004'].prev,670);
+});
+
+test('공용 현재가: 기존 수집기가 덮어쓴 값은 상한을 넘어도 지우지 않는다',()=>{
+ const c=hubContext(),h=c.MYInvestQuoteHubV1;
+ h.offer('400000',{price:100,prev:99,source:'S'});
+ c.Q['400000']={p:101,prev:99};
+ for(let i=1;i<=1500;i++)h.offer(String(400000+i),{price:100,prev:99,source:'S'});
+ assert.equal(c.Q['400000'].p,101);
+});

@@ -11,6 +11,7 @@
 const CODE=/^[0-9][0-9A-Z]{5}$/,KST=9*3600000;
 const NAMES={N:'네이버',Y:'Yahoo',D:'다음',H:'NH 현재가',W:'NH PLUG 실시간',F:'NH선물',K:'한국투자증권',C:'코스콤',I:'IBKR',X:'dxFeed',M:'수동',S:'서버 5분 기록',R:'KRX 종가'};
 const num=v=>typeof v==='number'&&Number.isFinite(v);
+const kday=t=>t===null||t===undefined?null:new Date(t+KST).toISOString().slice(0,10);
 function store(){
  return {q:typeof Q!=='undefined'&&Q&&typeof Q==='object'?Q:null,src:typeof SRC!=='undefined'&&SRC&&typeof SRC==='object'?SRC:null,qt:typeof QT!=='undefined'&&QT&&typeof QT==='object'?QT:null};
 }
@@ -35,18 +36,24 @@ function offer(key,o){
  const old=q[key],oldObs=toMs(old?.observedAt),oldRx=qt?.[key]??null;
  if(old&&num(old.p)){
   // 원천 시각이 둘 다 있으면 그것으로, 아니면 받은 시각으로 비교한다. 같은 원천 시각이면 바꾸지 않는다(깜빡임 방지).
-  if(observedAt!==null&&oldObs!==null){if(observedAt<oldObs||observedAt===oldObs&&old.p===price)return false}
-  else if(observedAt===null&&oldObs!==null){if(receivedAt-oldObs<60000)return false}
-  else if(num(oldRx)&&receivedAt<=oldRx)return false;
+  let older=false;
+  if(observedAt!==null&&oldObs!==null)older=observedAt<oldObs||observedAt===oldObs&&old.p===price;
+  else if(observedAt===null&&oldObs!==null)older=receivedAt-oldObs<60000;
+  else if(num(oldRx)&&receivedAt<=oldRx)older=true;
+  if(older){
+   // 값은 그대로 두되, 같은 거래일의 전일 종가가 비어 있으면 채워 등락률이 보이게 한다.
+   if(prev!==null&&!(num(old.prev)&&old.prev>0)&&kday(observedAt??receivedAt)===kday(oldObs??oldRx??null)){q[key]={...old,prev};notify()}
+   return false;
+  }
  }
  // 등락률을 모르는 새 값이면, 같은 거래일의 기존 전일 종가를 이어 쓴다(등락률이 사라지지 않게).
- if(prev===null&&old&&num(old.prev)&&old.prev>0){const day=t=>t===null?null:new Date(t+KST).toISOString().slice(0,10);
-  if(day(observedAt??receivedAt)===day(oldObs??oldRx??null))prev=old.prev}
+ if(prev===null&&old&&num(old.prev)&&old.prev>0&&kday(observedAt??receivedAt)===kday(oldObs??oldRx??null))prev=old.prev;
  const value={p:price,prev,observedAt};
  if(old&&typeof old==='object')for(const k of ['contractCode','expiry','contractVerified','delayed'])if(k in old&&key.startsWith('k'))value[k]=old[k];
  // 공용 보관소에 새로 넣은 종목은 1,500개까지만 두고, 넘으면 가장 오래 안 쓰인 것부터 뺀다(기존 수집기가 넣은 값은 건드리지 않음).
- if(!old){added.set(key,receivedAt);if(added.size>MAX_ADDED){const [k]=added.keys();added.delete(k);if(k!==key){delete q[k];if(src)delete src[k];if(qt)delete qt[k]}}}
- else if(added.has(key)){added.delete(key);added.set(key,receivedAt)}
+ // 지우기 전에 그 자리에 아직 공용 보관소가 넣은 그 값이 있는지 확인한다(기존 수집기가 덮어쓴 값은 지우지 않음).
+ if(!old||added.has(key)){added.delete(key);added.set(key,value);
+  while(added.size>MAX_ADDED){const [k,v]=added.entries().next().value;added.delete(k);if(k!==key&&q[k]===v){delete q[k];if(src)delete src[k];if(qt)delete qt[k]}}}
  q[key]=value;if(src&&o.source)src[key]=o.source;if(qt)qt[key]=receivedAt;
  notify();return true;
 }
@@ -58,7 +65,7 @@ function align(rows,source,{receivedAt=Date.now()}={}){
   if(!r||!CODE.test(String(r.code||'')))continue;
   // 원천 시각이 없는 행은 공용 값이 아직 없을 때만 내놓는다(시각을 모르는 값으로 더 새 값을 덮지 않게).
   if(num(r.price)&&r.price>0&&(r.observedAt!=null||!read(r.code)))offer(r.code,{price:r.price,rate:num(r.rate)?r.rate:null,observedAt:r.observedAt??null,receivedAt,source});
-  const v=read(r.code);if(!v)continue;
+  const v=read(r.code);if(!v||v.rate===null)continue;
   if(v.price!==r.price||v.rate!==r.rate){r.price=v.price;if(v.rate!==null)r.rate=v.rate;r.quoteSource=v.label}
  }
  return rows;

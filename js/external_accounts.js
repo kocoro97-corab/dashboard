@@ -85,8 +85,9 @@ function cachedAccountDomesticQuote(code,lane,fresh){
 // 공용 현재가(한 종목 = 한 값). 실시간 출처(네이버·다음·NH·서버 5분 기록)만 계좌 평가에 쓴다.
 function extHubQuote(code){
  const hub=window.MYInvestQuoteHubV1,v=hub?.read?.(code);
- if(!v||!['N','D','H','W','S'].includes(v.source)||!Number.isFinite(v.receivedAt))return null;
- return {price:v.price,updatedAt:null,observedAt:v.observedAt!=null?new Date(v.observedAt).toISOString():null,source:v.label,receivedMs:v.observedAt??v.receivedAt,shared:true};
+ // 원천 관측 시각이 있는 값만 쓴다(시각 없는 목록 값이 '방금 받은 값'으로 계좌 평가에 들어가지 않게). 신선도는 관측 시각 기준.
+ if(!v||!['N','D','H','W','S'].includes(v.source)||!Number.isFinite(v.observedAt))return null;
+ return {price:v.price,updatedAt:null,observedAt:new Date(v.observedAt).toISOString(),source:v.label,receivedMs:v.observedAt,shared:true};
 }
 // One session-scoped domestic quote lane for NH and external tabs. Only callers
 // with confirmed KRX codes may enter. Join per code, even across uneven batches.
@@ -167,10 +168,11 @@ function extNHPrices(){
     const receivedMs=observed??NH_ACCOUNT_FETCHED_AT,existing=prices[code];
     if(conflicts.has(code)||existing?.receivedMs>receivedMs)return;
     if(existing?.receivedMs===receivedMs&&existing.price!==price){conflicts.add(code);delete prices[code];return}
-    try{window.MYInvestQuoteHubV1?.offer?.(code,{price,observedAt:h.observedAt??null,receivedAt:NH_ACCOUNT_FETCHED_AT,source:'H'})}catch{}
     prices[code]={price,name:h.name,source:'NH 일반계좌',updatedAt:NH_ACCOUNT_UPDATED,
      observedAt:h.observedAt??null,receivedMs};
   }));
+  // 계좌 간 값이 어긋난 종목은 빼고, 확인된 값만 공용 현재가에 내놓는다.
+  for(const [code,p] of Object.entries(prices)){if(conflicts.has(code)||p.source!=='NH 일반계좌')continue;try{window.MYInvestQuoteHubV1?.offer?.(code,{price:p.price,observedAt:p.observedAt,receivedAt:NH_ACCOUNT_FETCHED_AT,source:'H'})}catch{}}
   return prices;
 }
 const EXT_TYPES={ISA:'ISA',PENSION:'연금저축',IRP:'IRP',GENERAL:'일반(외부 입력)'};

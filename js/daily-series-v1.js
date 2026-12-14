@@ -17,7 +17,7 @@ function create({post,now=()=>Date.now(),wait=(fn,ms)=>setTimeout(fn,ms)}={}){
    const part=batch.slice(i,i+BATCH),days=Math.min(MAX_DAYS,Math.max(...part.map(([,x])=>x.days)));
    void (async()=>{let d=null;
     try{if(typeof fn==='function'&&!off){stats.requests++;stats.codes+=part.length;d=await fn('krxStockSeries',{codes:part.map(([c])=>c),days})}}
-    catch(e){if(/SCOPE_BLOCKED|BAD_REQUEST|AUTH|UNKNOWN_ACTION/.test(String(e?.diagnostic?.code||e?.code||e?.message||'')))off=true}
+    catch(e){if(/SCOPE_BLOCKED|BAD_REQUEST|UNKNOWN_ACTION/.test(String(e?.diagnostic?.code||e?.code||e?.message||'')))off=true}
     for(const [code,x] of part){
      const list=d?.success===true&&Array.isArray(d.series?.[code])&&d.series[code].length?d.series[code]:null;
      // 실패(응답 없음)는 보관하지 않아 다음에 다시 묻는다. 빈 결과는 짧게 보관한다.

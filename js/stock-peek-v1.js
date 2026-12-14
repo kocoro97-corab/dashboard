@@ -58,8 +58,10 @@ function summarize(rows){
  const closes=bars.map(b=>b.c),last=bars.at(-1),prev=bars.at(-2);
  const ret=n=>bars.length>n?(last.c/bars.at(-1-n).c-1)*100:null;
  const hi20=Math.max(...bars.slice(-20).map(b=>b.h??b.c)),lo20=Math.min(...bars.slice(-20).map(b=>b.l??b.c));
- const ma20=closes.length>=20?closes.slice(-20).reduce((a,b)=>a+b,0)/20:null;
- return {bars,closes,last,rate:prev?(last.c/prev.c-1)*100:null,r5:ret(5),r20:ret(20),hi20,lo20,ma20,
+ // 5·20일 등락률과 20일 평균은 다른 화면과 같은 기간 지표 계산(공용 일봉의 periods)을 쓴다.
+ const P=root.MYInvestDailySeriesV1?.periods?.(bars.map(b=>[b.day,b.o,b.h,b.l,b.c]));
+ const ma20=P?P.avg20:closes.length>=20?closes.slice(-20).reduce((a,b)=>a+b,0)/20:null;
+ return {bars,closes,last,rate:prev?(last.c/prev.c-1)*100:null,r5:P?P.chg5:ret(5),r20:P?P.chg20:ret(20),hi20,lo20,ma20,
   fromHigh:(last.c/hi20-1)*100,aboveMa:ma20?last.c>=ma20:null};
 }
 const CSS=`.spk-root{position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.45)}
