@@ -42,7 +42,9 @@ function create({post,now=()=>Date.now(),storage=()=>{try{return root.localStora
  }
  async function syncWatch(){
   const s=storage();let list=[];
-  try{const a=JSON.parse(s?.getItem(WATCH_KEY)||'[]');if(Array.isArray(a))list=[...new Set(a.filter(x=>typeof x==='string'&&CODE.test(x)))].sort().slice(0,50)}catch{}
+  try{const a=JSON.parse(s?.getItem(WATCH_KEY)||'[]');if(Array.isArray(a))list=a.filter(x=>typeof x==='string'&&CODE.test(x))}catch{}
+  // 보유 종목 코드도 서버 5분 수집 대상에 올린다(코드만, 보유 종목 우선).
+  try{const held=root.MYInvestHoldingQuotesV1?.codes?.()||[];list=[...new Set([...held.filter(x=>CODE.test(x)),...list])].slice(0,50).sort()}catch{list=[...new Set(list)].sort().slice(0,50)}
   const sig=list.join(',');try{if(s?.getItem(SYNC_KEY)===sig)return {ok:true,skipped:true}}catch{}
   try{const d=await call('krxWatch',{codes:list});if(d?.success===true){try{s?.setItem(SYNC_KEY,sig)}catch{}return {ok:true,count:list.length}}}catch{}
   return {ok:false};

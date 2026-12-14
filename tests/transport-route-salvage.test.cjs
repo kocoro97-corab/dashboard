@@ -91,3 +91,12 @@ test('general news failure shows the relay code and records it for diagnostics',
  assert.match(nodes.nst_mk.textContent,/RELAY_PUBLIC_FAILED · HTTP 502/);
  assert.deepEqual(notes.map(n=>[n.code,n.http,n.layer]),[['RELAY_PUBLIC_FAILED',502,'relay'],['RELAY_PUBLIC_FAILED',502,'relay']]);
 });
+test('서버 저장본 미리 채우기: 같은 로그인 안에서 유효시간 동안 외부 읽기 없이 쓰고, 로그인이 바뀌면 버린다',async()=>{
+ const f=fixture(),now=Date.now();
+ assert.equal(f.api.seedPublic(quoteUrl,'{"seed":1}',now-1000,60000),true);
+ assert.equal(f.api.seedPublic(quoteUrl,'{"old":1}',now-120000,60000),false,'유효시간 지난 값은 안 받음');
+ const r=await f.api.publicRead(quoteUrl,{});assert.equal(await r.text(),'{"seed":1}');assert.equal(f.calls.length,0);
+ assert.equal(f.api.seedState().hits,1);
+ f.setToken('b'.repeat(64));const p=f.api.publicRead(quoteUrl,{});await f.tick();assert.equal(f.calls.length,1,'다른 로그인은 저장본을 쓰지 않음');
+ f.releases.shift()();await p;
+});

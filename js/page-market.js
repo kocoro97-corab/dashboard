@@ -39,15 +39,19 @@ function quote(id){
   delta:Number.isFinite(prev)&&prev!==0?(p-prev)/prev*100:null,source:typeof SRC!=='undefined'?({N:'Naver',Y:'Yahoo',D:'Daum',H:'NH',W:'NH PLUG 실시간',F:'NH선물',K:'KIS',C:'코스콤',I:'IBKR',X:'dxFeed',M:'수동'}[SRC[id]]||'출처 미확인'):'출처 미확인',
   observed:timeLabel(q.observedAt,'관측시각 미확인'),received:typeof QT!=='undefined'?timeLabel(QT[id],'수신시각 미확인'):'수신시각 미확인'};
 }
+// 받은 값이 오래돼(유효시간 지남) 표시가 '실시간 아님'이어도, 저장 종가보다 관측이 새롭거나 같으면 받은 값을 우선한다(홈과 같은 값·등락률).
+function observedMs(v){const n=typeof v==='number'?v:Date.parse(v||'');return Number.isFinite(n)?n:null}
 function cardQuote(id,now,durableRef){
- const latest=quote(id);
- const close=(!latest||latest.stale)&&(root.MyInvestKrxSavedClosePanel?.latestDatedCloseForDisplay??root.MyInvestKrxSavedClosePanel?.latestCloseForDisplay)?.(id);
+ const latest=quote(id),latestAt=observedMs(typeof Q!=='undefined'?Q[id]?.observedAt:null);
+ const newer=ref=>latest&&latestAt!==null&&(observedMs(ref)===null||latestAt>=observedMs(ref));
+ const close0=(!latest||latest.stale)&&(root.MyInvestKrxSavedClosePanel?.latestDatedCloseForDisplay??root.MyInvestKrxSavedClosePanel?.latestCloseForDisplay)?.(id);
+ const close=close0&&!newer(close0.closeAt)?close0:null;
  if(close)return {p:close.price,delta:null,stale:true,staleReason:'실시간 아님',source:'KRX 공식 마감',
   observed:timeLabel(close.closeAt,'관측시각 미확인'),received:'수신시각 미제공',closeReference:close,origin:root.InvestWorkflow?.marketOrigin?.(id)};
  const archived=(!latest||latest.stale)?(root.MYInvestMarketSavedPanelV1?.savedQuoteForDisplay??root.MYInvestMarketSavedPanelV1?.priorIndexForDisplay)?.(id):null;
  const disk=(!latest||latest.stale)&&!archived?durableRef?.get(id):null,saved=archived??disk;
  const observed=typeof Q!=='undefined'?Q[id]?.observedAt:null;
- if(saved&&(!latest||!observed||saved.observedAt>=observed))return {p:saved.price,durableShown:saved===disk,delta:null,stale:true,staleReason:'실시간 아님',source:saved.source,tradingDay:saved.tradingDay,
+ if(saved&&(!latest||!observed||observedMs(saved.observedAt)>observedMs(observed)))return {p:saved.price,durableShown:saved===disk,delta:null,stale:true,staleReason:'실시간 아님',source:saved.source,tradingDay:saved.tradingDay,
   observed:(saved.barTimeOnly?'원본 봉 시각 ':'')+timeLabel(saved.observedAt,'관측시각 미확인'),received:timeLabel(saved.receivedAt,'수신시각 미확인')};
  if(latest||(id!=='k3'&&id!=='k4')||typeof previousNhFutureForDisplay!=='function')return latest;
  const p=previousNhFutureForDisplay(id,now);

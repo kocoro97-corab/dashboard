@@ -125,6 +125,8 @@ function extValuationPrices(){
   // read-only snapshot adapters may not supply the new metadata.
   if(!quote.lane||(quote.lane===scope.tag&&extQuoteFresh(quote.receivedMs)))result[code]=quote;
  }
+ // 서버 우선: NH 현재가가 없는 종목은 서버 저장본(장중 5분 기록·KRX 종가)으로, 출처·기준 시각과 함께.
+ try{const server=window.MYInvestHoldingQuotesV1?.shared?.prices?.()||{};for(const [code,quote] of Object.entries(server))if(!result[code])result[code]=quote}catch{}
  return result;
 }
 function extPositivePrice(v){
@@ -524,6 +526,7 @@ async function refreshExternalPrices(silent,{automatic=null}={}){
   finally{
     if(run!==EXT_RUN_ID)return;
     EXT_PRICE_BUSY=false;if(EXT_AUTO_RUN===run)EXT_AUTO_RUN=null;
+    try{window.MYInvestHoldingQuotesV1?.shared?.fill?.()}catch{}
     if(EXT_PRICE_PENDING){EXT_PRICE_PENDING=false;refreshExternalPrices(true)}
   }
 }

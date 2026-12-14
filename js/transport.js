@@ -95,6 +95,22 @@
     salvaged.delete(url);salvaged.set(url,{text,status,c,token,scope,at:readClock(),receivedAt:Date.now()});salvageStores++;
     while(salvaged.size>SALVAGE_MAX)salvaged.delete(salvaged.keys().next().value);
   }
+  // 서버 저장본(publicSnapshot)으로 미리 채운 공개 시세. 같은 로그인·범위 안에서만, 관측 뒤 ttl 안에서만 쓴다.
+  const seeded=new Map();let seedHits=0;
+  function seedPublic(url,text,at,ttl=60000){
+    const token=typeof LS==='function'?LS('invest_session_token'):null;
+    if(typeof url!=='string'||!/^https:\/\//.test(url)||typeof text!=='string'||!text||text.length>65536||!Number.isSafeInteger(at)||at>Date.now()+60000||!token)return false;
+    const life=Math.max(1000,Math.min(600000,Number(ttl)||60000));if(Date.now()-at>=life)return false;
+    const old=seeded.get(url);if(old&&old.at>at&&old.token===token)return false;
+    seeded.delete(url);seeded.set(url,{text,at,token,scope:scopeEpoch,until:at+life});while(seeded.size>64)seeded.delete(seeded.keys().next().value);
+    return true;
+  }
+  function takeSeed(url,token){
+    const e=seeded.get(url);if(!e)return null;
+    if(e.token!==token||e.scope!==scopeEpoch||Date.now()>=e.until){seeded.delete(url);return null}
+    seedHits++;const text=e.text;
+    return {ok:true,status:200,seeded:true,receivedAt:e.at,text:async()=>text};
+  }
   function takeSalvage(url,c,token){
     const e=salvaged.get(url);if(!e)return null;
     if(e.scope!==scopeEpoch||e.c!==c||c!==root.MYINVEST_TRANSPORT_CONFIG||e.token!==token||token!==(typeof LS==='function'?LS('invest_session_token'):null)||
@@ -120,7 +136,7 @@
     const needed=j=>keepShared&&j.sharedPublic&&(destination===undefined||
       sharedDestination(j.sharedTag,destination));
     epoch++;if(!keepShared)sharedEpoch++;if(!keepAccount)accountEpoch++;
-    if(destination===undefined){scopeEpoch++;clearSalvage();}
+    if(destination===undefined){scopeEpoch++;clearSalvage();seeded.clear();}
     for(const job of [...waiting,...running])
       if(!needed(job)&&!(keepAccount&&job.accountRead))job.cancel(failure('SESSION_CHANGED'),destination===undefined?'scope_invalidated':'route_change');
     if(destination!==undefined&&(!keepShared||!['home','market'].includes(destination)))pendingSaved.clear();
@@ -488,7 +504,7 @@
       (mode!=='relay'||started===root.MYINVEST_TRANSPORT_CONFIG)&&mode===config().mode&&access===config().devAccessCode&&endpoint===config().endpoint&&(consumerShared||!options.signal?.aborted)&&token===(typeof LS==='function'?LS('invest_session_token'):null);
     const waitForCooldown=options.waitForCooldown!==false;
     if(options.signal?.aborted)throw abortError();
-    if(mode==='relay'&&options.dailyForce!==true&&options.force!==true){const reused=takeSalvage(url,started,token);if(reused)return reused;}
+    if(mode==='relay'&&options.dailyForce!==true&&options.force!==true){const reused=takeSalvage(url,started,token)||takeSeed(url,token);if(reused)return reused;}
     if(mode==='relay'&&!waitForCooldown&&readClock()<pauseUntil){
       const error=cooldownError();
       if(started.devSession===true&&current()){
@@ -542,6 +558,6 @@
       return publicRead(url,options);
     return publicRead(url,{...options,sharedPublic:true,sharedTag:marketTag});
   }
-  root.DashboardTransport=Object.freeze({post,publicRead,marketPublicRead,savedIndicesRead,krxCloseRead,isRelay,managesDailyPublicRead:url=>managesDailyPublicRead(url),cancelReads,readState,deferReads,promoteShared});
+  root.DashboardTransport=Object.freeze({post,seedPublic,seedState:()=>({size:seeded.size,hits:seedHits}),publicRead,marketPublicRead,savedIndicesRead,krxCloseRead,isRelay,managesDailyPublicRead:url=>managesDailyPublicRead(url),cancelReads,readState,deferReads,promoteShared});
   if(typeof module==='object'&&module.exports)module.exports=root.DashboardTransport;
 })(typeof globalThis!=='undefined'?globalThis:this);
