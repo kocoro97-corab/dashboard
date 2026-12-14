@@ -29,7 +29,7 @@ function observe(id,opts={}){
  if(nhPrev)return nhPrevView(id,nhPrev);
  // 참고값 후보: 원천 시각(at)이 가장 새로운 것을 고른다. 시각이 같으면 rank가 작은 것.
  const cands=[];
- if(fresh.valid)cands.push({at:fresh.observedAt??null,rank:1,day:kstDay(fresh.observedAt),prev:prevOf(quotes?.[id]),m:{...fresh,prev:prevOf(quotes?.[id]),expired,kind:'live'}});
+ if(fresh.valid)cands.push({at:fresh.observedAt??fresh.receivedAt,rank:1,day:kstDay(fresh.observedAt??fresh.receivedAt),prev:prevOf(quotes?.[id]),m:{...fresh,prev:prevOf(quotes?.[id]),expired,kind:'live'}});
  if(id==='^KS11'||id==='^KQ11'){
   const K=root.MyInvestKrxSavedClosePanel,close=(K?.latestDatedCloseForDisplay??K?.latestCloseForDisplay)?.(id);
   if(close&&num(close.price)&&close.price>0)cands.push({at:ms(close.closeAt),rank:0,day:close.tradingDay||kstDay(ms(close.closeAt)),krx:true,
