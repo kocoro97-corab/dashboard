@@ -39,31 +39,35 @@ function savable(result){
 // 체결 id 접두어로 증권사·계좌(장부)와 경로를 가르고, 장부가 같고 경로가 다른 기존 행과
 // (KST 날짜, 종목, 매수/매도) 묶음 단위로 비교한다. 수량 합이 같고 금액 차이가 1% 이내면 이미 있는 거래로 보고 건너뛰고,
 // 수량이 다르면 자동으로 고르지 않고 "확인 필요"로 남긴다(저장하지 않음). 표준 형식 파일(계좌 불명)은 비교하지 않는다.
-function bookOf(id){const s=String(id||'');let m=/^nh([fi]):(gen|isa|irp):/.exec(s);if(m)return {book:'nh-'+m[2],kind:m[1]==='f'?'file':'image'};if(/^(nh|nhus):/.test(s))return {book:'nh-gen',kind:'api'};if(/^toss:/.test(s))return {book:'toss',kind:'api'};return null}
+// 접두어: nh{f|i|m}:{gen|isa|irp}: = NH 장부(파일·이미지·직접 입력), x{f|i|m}:{계좌키}: = 그 밖의 계좌(연금저축·다른 증권사 등, 계좌 목록의 id).
+const KIND={f:'file',i:'image',m:'manual'};
+function bookOf(id){const s=String(id||'');let m=/^nh([fim]):(gen|isa|irp):/.exec(s);if(m)return {book:'nh-'+m[2],kind:KIND[m[1]]};m=/^x([fim]):([A-Za-z0-9-]{1,64}):/.exec(s);if(m)return {book:'x-'+m[2],kind:KIND[m[1]]};if(/^(nh|nhus):/.test(s))return {book:'nh-gen',kind:'api'};if(/^toss:/.test(s))return {book:'toss',kind:'api'};m=/^toss([fim]):/.exec(s);if(m)return {book:'toss',kind:KIND[m[1]]};return null}
 const dayKst=at=>new Date(at+9*3600000).toISOString().slice(0,10);
 function crossDedupe(rows,existing){
  const groups=new Map(),key=(b,r)=>b.book+'|'+dayKst(r.at)+'|'+r.listingId+'|'+r.side;
  const add=(map,r,tag)=>{const b=bookOf(r?.id);if(!b||!Number.isSafeInteger(r.at))return null;const k=key(b,r)+'|'+tag+b.kind;const g=map.get(k)||{qty:0,gross:0n,rows:[]};g.qty+=Number(r.quantity)||0;try{g.gross+=BigInt(r.grossMinor||0)}catch{}g.rows.push(r);map.set(k,g);return k};
  for(const r of Array.isArray(existing)?existing:[])add(groups,r,'old:');
- const incoming=new Map(),keep=[],dup=[],conflicts=[];
+ const incoming=new Map(),keep=[],dup=[],conflicts=[],status=new Map();
  for(const r of rows){const k=add(incoming,r,'new:');if(!k)keep.push(r)}
  for(const [k,g] of incoming){
-  const [book,day,listing,side,tagKind]=k.split('|'),kind=tagKind.slice(4),other=['api','file','image'].filter(x=>x!==kind).map(x=>groups.get([book,day,listing,side].join('|')+'|old:'+x)).find(Boolean);
+  const [book,day,listing,side,tagKind]=k.split('|'),kind=tagKind.slice(4),other=['api','file','image','manual'].filter(x=>x!==kind).map(x=>groups.get([book,day,listing,side].join('|')+'|old:'+x)).find(Boolean);
   if(!other){keep.push(...g.rows);continue}
   const diff=g.gross>other.gross?g.gross-other.gross:other.gross-g.gross,tol=other.gross/100n>1n?other.gross/100n:1n;
-  if(g.qty===other.qty&&diff<=tol)dup.push(...g.rows);
-  else conflicts.push({book,day,listingId:listing,side,qty:g.qty,existingQty:other.qty,rows:g.rows.length});
+  if(g.qty===other.qty&&diff<=tol){dup.push(...g.rows);for(const r of g.rows)status.set(r,{kind:'dup'})}
+  else{conflicts.push({book,day,listingId:listing,side,qty:g.qty,existingQty:other.qty,rows:g.rows.length});for(const r of g.rows)status.set(r,{kind:'conflict',qty:g.qty,existingQty:other.qty})}
  }
  const order=new Map(rows.map((r,i)=>[r,i]));keep.sort((a,b)=>order.get(a)-order.get(b));
- return {rows:keep,duplicates:dup.length,conflicts};
+ return {rows:keep,duplicates:dup.length,conflicts,status};
 }
 async function state(){return call('tradeLedgerState')}
-async function save(rows,progress){
+// options.force: 사용자가 "그래도 저장"을 고른 체결 id. 다른 경로 중복 비교를 건너뛴다(같은 체결번호는 서버가 여전히 건너뜀).
+async function save(rows,progress,options={}){
  if(!Array.isArray(rows)||!rows.length)throw Error('저장할 행이 없습니다.');
+ const force=new Set(options.force||[]),forced=rows.filter(r=>force.has(r.id));rows=rows.filter(r=>!force.has(r.id));
  // 다른 경로로 이미 저장된 같은 거래는 건너뛴다(원장 최근 5,000건 기준).
  let cross={rows,duplicates:0,conflicts:[]};
  if(rows.some(r=>bookOf(r.id))){const all=await trades();cross=crossDedupe(rows,all.trades)}
- rows=cross.rows;
+ rows=[...cross.rows,...forced];
  const result={added:0,skipped:0,imports:[],crossSkipped:cross.duplicates,conflicts:cross.conflicts};
  if(!rows.length)return result;
  let rev=(await state()).revision;
@@ -83,8 +87,8 @@ async function undo(importId){
  try{return await call('tradeLedgerUndo',{importId,expectedRevision:rev,confirmReplace:true})}finally{notify()}
 }
 // Whole ledger (recent 5,000) for in-browser analysis; memory only, short TTL.
-async function trades(){
- const t=token();if(cache&&cache.token===t&&cache.until>Date.now())return cache.value;
+async function trades({force=false}={}){
+ const t=token();if(!force&&cache&&cache.token===t&&cache.until>Date.now())return cache.value;
  const v=await call('tradeLedgerAll');if(!Array.isArray(v?.trades))throw Error('원장 형식 오류');
  if(token()!==t)throw Error('세션이 변경됐습니다.');
  cache={token:t,until:Date.now()+ALL_TTL,value:v};return v;

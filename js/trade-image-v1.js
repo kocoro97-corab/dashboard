@@ -57,21 +57,14 @@ function parse(text,{account='gen',master=null,now=Date.now()}={}){
  }
  return {table:{headers:FIELDS.slice(),rows},stats:{lines:lines.length,trades:rows.length,skipped}};
 }
-// Tesseract: 외부계좌 이미지 인식과 같은 로더(window.__myInvestOcrLoader)를 함께 쓴다.
+// 글자 인식: js/ocr-engine-v1.js(같은 출처 vendor/ocr, 작업자 재사용)를 함께 쓴다. 외부 CDN은 쓰지 않는다.
 async function engine(){
- if(!root.Tesseract&&root.DevelopmentOCR)await root.DevelopmentOCR.ready();
- if(!root.Tesseract){
-  if(!root.__myInvestOcrLoader){root.__myInvestOcrLoader=new Promise((resolve,reject)=>{const s=root.document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';s.async=true;
-   const t=setTimeout(()=>done(Error('OCR_LOAD_TIMEOUT')),15000);function done(e){clearTimeout(t);s.onload=s.onerror=null;if(e){s.remove();reject(e)}else resolve()}
-   s.onload=()=>done(root.Tesseract?null:Error('OCR_ENGINE_UNAVAILABLE'));s.onerror=()=>done(Error('OCR_LOAD_FAILED'));root.document.head.appendChild(s)}).catch(e=>{root.__myInvestOcrLoader=null;throw e})}
-  try{await root.__myInvestOcrLoader}catch{}
- }
- if(!root.Tesseract)throw Error('OCR 엔진을 불러오지 못했습니다. 인터넷 연결 또는 보안 정책을 확인하세요.');
- return root.Tesseract;
+ const E=root.MYInvestOcrEngineV1;if(!E)throw Error('글자 인식 모듈을 불러오지 못했습니다.');
+ await E.ready();return E;
 }
 async function recognize(files,{progress}={}){
- const T=await engine(),opts=root.DevelopmentOCR?root.DevelopmentOCR.options:{},texts=[];
- for(let i=0;i<files.length;i++){const r=await T.recognize(files[i],'kor+eng',{...opts,logger:m=>{if(m.status==='recognizing text'&&progress)progress(i,files.length,m.progress||0)}});texts.push(r?.data?.text||'')}
+ const E=await engine(),texts=[];
+ for(let i=0;i<files.length;i++){const data=await E.recognize(files[i],{progress:p=>{if(progress)progress(i,files.length,p)}});texts.push(data?.text||'')}
  return texts.join('\n');
 }
 async function master(){

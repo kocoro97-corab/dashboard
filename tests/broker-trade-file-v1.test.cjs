@@ -27,7 +27,7 @@ test('제목 줄을 건너뛰고 NH 열을 찾아 표준 표로 바꾼다',()=>{
 test('같은 파일을 다시 올려도 체결 id가 같다(중복 저장 방지), 계좌가 다르면 id가 다르다',()=>{
  const a=B.convert(SAMPLE,{account:'gen'}).table.rows.map(r=>r[0]),b=B.convert(SAMPLE,{account:'gen'}).table.rows.map(r=>r[0]),c=B.convert(SAMPLE,{account:'irp'}).table.rows.map(r=>r[0]);
  assert.deepEqual(a,b);assert.ok(a.every((x,i)=>x!==c[i]));
- assert.equal(B.accountOf(a[0]),'일반종합');assert.equal(B.accountOf(c[0]),'IRP');assert.equal(B.accountOf('nh:x'),'일반종합');assert.equal(B.accountOf('file-1'),null);
+ assert.equal(B.accountOf(a[0]),'NH 일반');assert.equal(B.accountOf(c[0]),'NH IRP');assert.equal(B.accountOf('nh:x'),'NH 일반');assert.equal(B.accountOf('toss:x'),'토스 일반');assert.equal(B.accountOf('tossf:20261201:ab:1'),'토스 일반');assert.equal(B.accountOf('file-1'),null);
 });
 test('필수 열이 없으면 무엇이 없는지 알려 준다',()=>{
  const {table,stats}=B.convert([['거래일자','종목명','거래수량','거래금액','매매구분']],{account:'gen'});

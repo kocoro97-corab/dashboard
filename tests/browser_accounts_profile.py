@@ -61,16 +61,16 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
     assert not any(action=='saveExternalHoldings' for action in gas.calls)
     page.locator('#externalSaveBtn').click();page.wait_for_function("()=>EXT_SAVED_REV==='r2'")
     assert gas.rows==json.loads(FIXTURE.read_text())
-    page.locator('a[href="#/accounts/holdings"]').click();assert '합성 저장 검증자료 3행은 실제 자산 합계' in page.locator('#pageViewport').inner_text()
+    page.locator('a[href="#/accounts/holdings"]').click();page.wait_for_function("()=>document.getElementById('pageViewport').innerText.includes('합성 저장 검증자료 3행은 합계에서')")
     assert page.evaluate('AppContext.create().snapshot().details.length')==2
-    page.locator('a[href="#/accounts/ocr"]').click();page.locator('button[onclick="showExternalHistory()"]').click();page.locator('#externalHistory').evaluate('e=>e.parentElement.open=true');page.locator('#externalHistory button').first.click();page.wait_for_function("()=>EXT_SAVED_REV==='r3'");assert gas.rows==[]
+    page.evaluate("()=>DashboardShell.navigate('/accounts/ocr')");page.wait_for_function("()=>DashboardShell.getStatus().path==='/accounts/ocr'");page.locator('button[onclick="showExternalHistory()"]').click();page.locator('#externalHistory').evaluate('e=>e.parentElement.open=true');page.locator('#externalHistory button').first.click();page.wait_for_function("()=>EXT_SAVED_REV==='r3'");assert gas.rows==[]
     # Unsafe existing data remains untouched even if a caller directly invokes save.
     gas.rows=[{'accountType':'ISA','code':'035720','name':'UNAPPROVED SYNTHETIC CANARY','quantity':999,'avgPrice':999,'source':'ocr'}]
     before=gas.calls.count('saveExternalHoldings')
     result=page.evaluate("async rows=>{const r=await post({action:'saveExternalHoldings',token:LS('invest_session_token'),holdings:rows,expectedRevision:'r3',confirmReplace:true});return (await r.json()).code}",json.loads(FIXTURE.read_text()))
     assert result=='TEST_STORE_EXISTING_DATA_PROTECTED' and gas.calls.count('saveExternalHoldings')==before
    else:
-    page.locator('a[href="#/accounts/ocr"]').click()
+    page.evaluate("()=>DashboardShell.navigate('/accounts/ocr')");page.wait_for_function("()=>DashboardShell.getStatus().path==='/accounts/ocr'")
     assert page.locator('#externalImageFiles').is_enabled() and page.locator('#externalAutoRefresh').is_enabled()
     assert page.locator('#externalDriveFolder').is_disabled() and page.locator('#loadAccountTestData').is_hidden()
     quantity=page.locator('#externalAssetRows tr').first.locator('input[type="number"]').first;quantity.fill('778');quantity.press('Tab')
@@ -82,12 +82,14 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
     before=gas.calls.count('saveExternalHoldings')
     code=page.evaluate("async()=>{const r=await post({action:'saveExternalHoldings',token:LS('invest_session_token'),holdings:[],expectedRevision:EXT_SAVED_REV,confirmReplace:true,userId:'other'});return (await r.json()).code}")
     assert code=='RELAY_BAD_REQUEST' and gas.calls.count('saveExternalHoldings')==before
-   page.locator('a[href="#/accounts/trades"]').click();page.get_by_role('heading',name='거래내역',exact=True).wait_for()
-   # Logged in: the ledger source is connected, so the saved-history query is available (it used to stay disabled because LS was unreadable).
-   assert page.get_by_role('button',name='저장 거래내역 조회',exact=True).is_enabled()
-   assert page.get_by_role('button',name='증권사 체결내역 조회',exact=True).is_visible()
+   page.locator('a[data-account-tab="trades"]').click();page.get_by_role('heading',name='매매내역',exact=True).wait_for()
+   # Logged in: the ledger source is connected, so the saved trades load (no login prompt, no missing-module error).
+   page.wait_for_function("()=>{const t=document.getElementById('pageViewport').innerText;return !t.includes('매매내역 불러오는 중')&&!t.includes('로그인하면 저장된 매매내역')&&!t.includes('매매내역 모듈을 불러오지')}")
+   # Broker execution queries moved to the 등록 menu.
+   page.locator('a[data-account-tab="register"]').click();page.get_by_role('heading',name='등록',exact=True).wait_for()
+   assert page.get_by_text('증권사에서 체결내역 바로 불러오기(NH·토스)',exact=True).is_visible()
    if mode=='management':assert page.locator('#loadAccountTestData').is_hidden()
-   page.locator('a[href="#/accounts/nh"]').click()
+   page.evaluate("location.hash='#/accounts/nh'")
    token=page.evaluate("LS('invest_session_token')");page.reload(wait_until='domcontentloaded');page.wait_for_function("()=>!!document.getElementById('devBanner')&&DashboardShell.getStatus().page==='accounts'");assert page.evaluate("LS('invest_session_token')")==token
    page.wait_for_function('()=>!NH_ACCOUNT_BUSY&&!!EXT_SAVED_REV');gas.live=False
    page.evaluate('loadNHAccounts()');assert '조회 실패' in page.locator('#nhAccountStatus').text_content();assert page.evaluate('AppContext.create().snapshot().complete===false')

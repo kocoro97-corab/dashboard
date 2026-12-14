@@ -20,19 +20,25 @@ test('all first-party classic scripts are deferred and retain dependency order',
  assert.ok(positions.every((v,i)=>v>=0&&(i===0||v>positions[i-1])),
   'ordered dependencies must remain unchanged');
 });
-test('OCR engine is lazy and only requested from user-gated OCR function',()=>{
+test('OCR engine is lazy, same-origin only and shared by every OCR caller',()=>{
+ const engine=fs.readFileSync('js/ocr-engine-v1.js','utf8');
+ const tradeImage=fs.readFileSync('js/trade-image-v1.js','utf8');
  assert.doesNotMatch(html,/<script\b[^>]*src="https:\/\/cdn\.jsdelivr\.net\/npm\/tesseract\.js/);
- assert.match(external,/async function ocrImage\(file\)/);
- const start=external.indexOf('async function ocrImage(file)');
- const end=external.indexOf('const localOptions=',start);
- assert.ok(start>=0&&end>start);
- const loader=external.slice(start,end);
- assert.match(loader,/if\(!window\.Tesseract\)/);
- assert.match(loader,/window\.__myInvestOcrLoader/);
- assert.match(loader,/document\.createElement\('script'\)/);
- assert.match(loader,/script\.src='https:\/\/cdn\.jsdelivr\.net\/npm\/tesseract\.js@5\.1\.1\/dist\/tesseract\.min\.js'/);
- assert.match(loader,/script\.onerror=/);
- assert.match(loader,/setTimeout\(\(\)=>finish\(new Error\('OCR_LOAD_TIMEOUT'\)\),15000\)/);
+ // 외부 CDN 로더는 모두 지웠다(CSP script-src 'self'에서는 동작하지 않던 코드).
+ for(const src of [external,engine,tradeImage])assert.doesNotMatch(src,/cdn\.jsdelivr\.net|unpkg\.com/);
+ assert.match(external,/async function ocrImage\(file,opts=\{\}\)/);
+ const start=external.indexOf('async function ocrImage(file,opts={})');
+ const loader=external.slice(start,start+2500);
+ assert.match(loader,/MYInvestOcrEngineV1/);
+ // 엔진: 같은 출처 vendor/ocr만, 시간 제한, 실패 시 재시도 가능, 개발 화면 동의 경로 유지.
+ assert.match(engine,/vendor\/ocr\//);
+ assert.match(engine,/script\.onerror=/);
+ assert.match(engine,/OCR_LOAD_TIMEOUT/);
+ assert.match(engine,/root\.__myInvestOcrLoader=null/);
+ assert.match(engine,/DevelopmentOCR\.ready\(\)/);
+ assert.match(tradeImage,/MYInvestOcrEngineV1/);
+ const at=name=>html.indexOf('src="js/'+name+'?');
+ assert.ok(at('ocr-engine-v1.js')>=0&&at('ocr-engine-v1.js')<at('external_accounts.js'));
  assert.match(external,/async function processExternalUploads\(\)/);
  assert.doesNotMatch(external,/\bsubmitOrder\b|\bplaceOrder\b/);
 });

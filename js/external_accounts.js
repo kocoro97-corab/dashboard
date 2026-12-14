@@ -47,6 +47,14 @@ function extImport(rows){
   if(!window.confirm('임시 목록 반영: 추가 '+plan.changes.filter(x=>x.kind==='add').length+'개, 기존 값 변경 '+plan.conflicts.length+'개, 동일 중복 제외 '+plan.duplicates.length+'개\n'+changes+'\n기존 값 변경을 확인했습니까? 실제 저장은 별도 확인합니다.'))return false;
   extCheckpoint();EXT_ASSETS=plan.rows;return true;
 }
+// 통합 등록 화면용: 확인 창 없이 임시 목록에 합치고 결과(추가·변경·같은 값)를 돌려준다. 저장은 화면의 저장 버튼이 한다.
+function extImportQuiet(rows){
+  if(window.ExternalAccountUI)rows=ExternalAccountUI.attach(rows);
+  const plan=ExternalCore.merge(extRows(EXT_ASSETS),extRows(rows));
+  const result={added:plan.changes.filter(x=>x.kind==='add').length,changed:plan.conflicts.length,same:plan.duplicates.length,keys:plan.changes.map(x=>ExternalCore.key(x.after||x.row||x))};
+  if(!plan.changes.length)return result;
+  extCheckpoint();EXT_ASSETS=plan.rows;extResolveCodes();return result;
+}
 function applyExternalMatchedCodes(){
   extResolveCodes();const changes=EXT_ASSETS.filter(x=>x.match&&['proposal','conflict'].includes(x.match.status));
   if(!changes.length)return;
@@ -226,38 +234,23 @@ function applyExternalAutoRefresh(){
   const allowed=()=>epoch===EXT_AUTO_EPOCH&&extQuoteScope()===lane&&!document.hidden&&(typeof sessionLeftMs!=='function'||sessionLeftMs()>0);
   EXT_AUTO_TIMER=setInterval(()=>{if(allowed())void refreshExternalPrices(true,{automatic:allowed})},Math.max(5,Number(cfg.minutes)||10)*60000);
 }
-async function ocrImage(file){
-  // Load the heavy OCR engine only when the user explicitly requests image recognition.
-  // Keep a shared promise so multiple image uploads cannot fetch the library twice.
-  if(!window.Tesseract&&window.DevelopmentOCR){
-    await window.DevelopmentOCR.ready();
-  }
-  if(!window.Tesseract&&!window.DevelopmentOCR){
-    if(!window.__myInvestOcrLoader){
-      window.__myInvestOcrLoader=new Promise((resolve,reject)=>{
-        const script=document.createElement('script');
-        script.src='https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
-        script.async=true;
-        const timer=setTimeout(()=>finish(new Error('OCR_LOAD_TIMEOUT')),15000);
-        function finish(error){clearTimeout(timer);script.onload=null;script.onerror=null;
-          if(error){script.remove();reject(error)}else resolve();}
-        script.onload=()=>finish(window.Tesseract?null:new Error('OCR_ENGINE_UNAVAILABLE'));
-        script.onerror=()=>finish(new Error('OCR_LOAD_FAILED'));
-        document.head.appendChild(script);
-      }).catch(error=>{window.__myInvestOcrLoader=null;throw error});
-    }
-    try{await window.__myInvestOcrLoader}catch{}
-  }
-  if(!window.Tesseract)throw new Error('OCR 엔진을 불러오지 못했습니다. 인터넷 연결 또는 보안 정책을 확인하세요.');
-  const localOptions=window.DevelopmentOCR?DevelopmentOCR.options:{};
-  const result=await Tesseract.recognize(file,'kor+eng',{...localOptions,logger:m=>{if(m.status==='recognizing text')$('externalOcrProgress').textContent='이미지 인식 중 '+Math.round((m.progress||0)*100)+'%'}});
+async function ocrImage(file,opts={}){
+  // 글자 인식 엔진은 사용자가 인식을 시작할 때만, 같은 출처(vendor/ocr)에서 불러온다(외부 CDN 없음).
+  // 작업자는 js/ocr-engine-v1.js가 한 번 만들어 다시 쓴다.
+  const Engine=window.MYInvestOcrEngineV1;
+  if(!Engine)throw new Error('글자 인식 모듈을 불러오지 못했습니다.');
+  await Engine.ready();
+  const say=text=>{const el=$('externalOcrProgress');if(el)el.textContent=text;if(typeof opts.progress==='function')opts.progress(text)};
+  const inputType=()=>opts.type||(window.ExternalAccountUI?ExternalAccountUI.inputType():$('externalAccountType').value==='BROKER'?'GENERAL':$('externalAccountType').value);
+  const firstPass=opts.firstPass||await Engine.recognize(file,{progress:p=>say('이미지 인식 중 '+Math.round(p*100)+'%')});
+  const result={data:firstPass};
   let data=result.data||{text:''};
-  let parsed=ExternalCore.parse(data,window.ExternalAccountUI?ExternalAccountUI.inputType():$('externalAccountType').value==='BROKER'?'GENERAL':$('externalAccountType').value,EXT_MASTER),layoutRetry='NOT_RUN',layoutRetryChecks=null,recognitionSource=file;
-  if(!parsed.layoutVerified&&typeof Tesseract.createWorker==='function'){
+  let parsed=ExternalCore.parse(data,inputType(),EXT_MASTER),layoutRetry='NOT_RUN',layoutRetryChecks=null,recognitionSource=file;
+  if(!parsed.layoutVerified&&Engine.reusable()){
     // One bounded alternate segmentation on the SAME image. Never infer a
     // missing header from another file, saved holdings, names or numeric values.
-    let worker;layoutRetry='FAIL';
-    $('externalOcrProgress').textContent='머리글 재확인 · 같은 이미지를 확대 분석 중...';
+    layoutRetry='FAIL';
+    say('머리글 재확인 · 같은 이미지를 확대 분석 중...');
     try{
       const source=await createImageBitmap(file);let enlarged,region=null;
       try{
@@ -271,19 +264,16 @@ async function ocrImage(file){
         const ctx=enlarged.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,enlarged.width,enlarged.height);
         ctx.drawImage(source,region?region.x0:0,region?region.y0:0,width,height,0,0,enlarged.width,enlarged.height);
       }finally{source.close()}
-      worker=await Tesseract.createWorker('kor+eng',1,localOptions);
-      await worker.setParameters({tessedit_pageseg_mode:region?'7':'6'});
-      const alternate=await worker.recognize(enlarged);
+      const alternate={data:await Engine.recognize(enlarged,{params:{tessedit_pageseg_mode:region?'7':'6'}})};
       const candidate=region?ExternalCore.replaceHeaderRegion(data,alternate.data||{},region,enlarged.width/(region.x1-region.x0)):alternate.data||{text:''};
-      const check=ExternalCore.parse(candidate,window.ExternalAccountUI?ExternalAccountUI.inputType():$('externalAccountType').value==='BROKER'?'GENERAL':$('externalAccountType').value,EXT_MASTER);
+      const check=ExternalCore.parse(candidate,inputType(),EXT_MASTER);
       layoutRetryChecks=check.headerChecks;
       if(check.layoutVerified){data=candidate;parsed=check;layoutRetry='PASS';recognitionSource=region?file:enlarged}
     }catch(error){/* Keep original evidence and fail closed if retry is unavailable. */}
-    finally{if(worker)await worker.terminate()}
   }
   const regions=parsed.regions||[];
   const nameChecks={candidates:regions.length,prefixAttempts:0,suffixAttempts:0,verified:0};
-  if(!regions.length||!EXT_MASTER||typeof Tesseract.createWorker!=='function')return {...data,layoutRetry,layoutRetryChecks,nameChecks};
+  if(!regions.length||!EXT_MASTER||!Engine.reusable())return {...data,layoutRetry,layoutRetryChecks,nameChecks};
   const bitmap=await createImageBitmap(recognitionSource);
   try{
     const crops=regions.slice(0,12).map(region=>{
@@ -296,8 +286,7 @@ async function ocrImage(file){
     });
     const readings={prefix:[],suffix:[]};
     for(const language of ['kor','eng']){
-      const worker=await Tesseract.createWorker(language,1,localOptions);
-      try{await worker.setParameters({tessedit_pageseg_mode:'7'});readings[language]=[];
+      await Engine.run(language,async worker=>{readings[language]=[];
         for(let i=0;i<crops.length;i++){
           const canvas=crops[i],reading=await worker.recognize(canvas.toDataURL());readings[language].push(reading.data);
           if(language==='kor'&&!ExternalCore.refinedName(reading.data,undefined,EXT_MASTER)){
@@ -325,7 +314,7 @@ async function ocrImage(file){
             }
           }
         }
-      }finally{await worker.terminate()}
+      },{params:{tessedit_pageseg_mode:'7'}});
     }
     regions.slice(0,12).forEach((region,i)=>{const name=ExternalCore.refinedName(readings.kor[i],readings.eng[i],EXT_MASTER,readings.prefix[i],readings.suffix[i]);if(name){data=ExternalCore.replaceName(data,region,name);nameChecks.verified++}});
   }catch(error){
@@ -437,16 +426,19 @@ function extReviewSave(rows){
   const details=changes.map(x=>(x.before?describe(x.before)+' → ':'추가: ')+describe(x.after)).concat(remaining.map(x=>'삭제: '+describe(x))).join('\n');
   return window.confirm('저장된 자료 교체: 추가/변경 '+changes.length+'개, 삭제 '+remaining.length+'개\n'+details+'\n교체 전 자료를 복구 기록에 남기고 저장할까요?');
 }
-async function saveExternalAssets(){
+// options.reviewed: 통합 등록 화면이 바뀌는 내용을 화면에 보여 준 뒤 부르는 경우(확인 창 생략). 성공하면 true.
+async function saveExternalAssets(options){
+  const reviewed=!!options&&options.reviewed===true;
   try{
     const rows=extRows(EXT_ASSETS);ExternalCore.validate(rows);
     if(!EXT_SAVED_REV)throw Error('저장/복구용 GAS v2가 필요합니다. 승인 배포 전에는 기존 자료를 교체하지 않습니다.');
-    if(!extReviewSave(rows))return;
+    if(!reviewed&&!extReviewSave(rows))return false;
     const version=EXT_DRAFT_VERSION;
     const data=await extPost('saveExternalHoldings',{holdings:rows,expectedRevision:EXT_SAVED_REV,confirmReplace:true});
     EXT_SAVED_REV=data.revision;EXT_SAVED_ROWS=extRows(rows);if(version===EXT_DRAFT_VERSION)EXT_UNDO=[];extStoreControls();
     $('externalStatus').textContent='저장 완료 · '+data.count+'종목 · 이전 자료는 저장 복구에서 복원 가능';const button=$('externalSaveBtn');if(button)button.style.display=version===EXT_DRAFT_VERSION?'none':'inline-block';if(version!==EXT_DRAFT_VERSION)$('externalStatus').textContent+=' · 요청 중 편집한 값은 아직 미저장입니다.';
-  }catch(error){if(error.name!=='StaleSession')$('externalStatus').textContent='저장 실패 · '+SafeDiagnostics.message(error)}
+    return true;
+  }catch(error){if(error.name!=='StaleSession')$('externalStatus').textContent='저장 실패 · '+SafeDiagnostics.message(error);if(reviewed)throw error;return false}
 }
 async function showExternalHistory(){
   try{

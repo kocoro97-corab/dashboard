@@ -332,6 +332,8 @@ function securityDoPost_(e) {
     if(action==='externalAccounts')return handleExternalAccountCatalog_(body.token);
     if(action==='saveExternalAccounts')return handleSaveExternalAccountCatalog_(body.token,body.accounts,body.brokers,body.expectedRevision,body.confirmReplace);
     if(['userLayoutState','userLayoutRead','userLayoutSave'].includes(action))return typeof handleUserLayout_==='function'?handleUserLayout_(action,body):jsonResponse({success:false,code:'LAYOUT_DISABLED'});
+    if(['importPatternsRead','importPatternsSave'].includes(action))return typeof handleImportPatterns_==='function'?handleImportPatterns_(action,body):jsonResponse({success:false,code:'PATTERN_DISABLED'});
+    if(['cashLedgerState','cashLedgerAll','cashLedgerSave','cashLedgerUndo'].includes(action))return typeof handleCashLedger_==='function'?handleCashLedger_(action,body):jsonResponse({success:false,code:'CASH_DISABLED'});
     if(['tradeLedgerState','tradeLedgerRead','tradeLedgerAll','tradeLedgerSave','tradeLedgerUndo'].includes(action))return typeof handleTradeLedger_==='function'?handleTradeLedger_(action,body):jsonResponse({success:false,code:'LEDGER_DISABLED'});
     if(action==='externalHoldings')return handleExternalHoldingsV2(body.token);
     if(action==='externalHistory')return handleExternalHistory(body.token);

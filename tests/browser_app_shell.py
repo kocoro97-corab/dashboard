@@ -35,6 +35,9 @@ class Gas(ns['Gas']):
    self.rows=copy.deepcopy(rows);self.revision+=1;return {'success':True,'storeVersion':2,'revision':'r'+str(self.revision),'count':len(rows)}
   if action=='nhQuotes':return {'success':True,'data':{},'errors':{}}
   if action=='protectedHoldings':return {'success':True,'holdings':[]}
+  # 새 계좌관리 화면이 읽는 장부·형식 패턴. 서버 미반영 상태처럼 답한다(가짜 값만).
+  if action=='tradeLedgerAll':return {'success':True,'trades':[]}
+  if action in ('cashLedgerAll','cashLedgerState','importPatternsRead'):return {'success':False,'code':'UNKNOWN_ACTION'}
   raise AssertionError('UNEXPECTED_ACTION')
  def public(self,url,token):
   u=urlsplit(url)
@@ -159,7 +162,7 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
    for sub in ['overview','nh','special','holdings','analysis']:
     go('/accounts/'+sub);assert page.evaluate('EXT_ASSETS.length')==count
     assert 'NaN' not in page.locator('#pageViewport').inner_text()
-    if sub=='holdings':assert page.get_by_role('heading',name='동일 종목 통합 수량·평균매입가').is_visible()
+    if sub=='holdings':assert page.get_by_role('heading',name='보유종목',exact=True).is_visible()  # A안: 보유종목 화면(통합·계좌별 전환)
     if sub=='nh':assert page.locator('#nhAccountSection').is_visible()
    # 계좌 연결 진단은 검증·진단(개발) 또는 설정(운영) 화면에서만 제공한다.
    go('/accounts/ocr');assert page.locator('#accountConnectionStatus').count()==0

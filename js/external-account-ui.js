@@ -14,9 +14,9 @@
     loadJob=(async()=>{try{const data=await extPost('externalAccounts');if(current!==epoch||!isCurrent())return false;if(!Array.isArray(data.accounts)||!Array.isArray(data.brokers)||data.partial===true)throw Error('EXTERNAL_CATALOG_CONTRACT');accounts=data.accounts;brokers=data.brokers;revision=data.revision;render();status('계좌 목록 조회됨 · 기존 보유종목과 저장 이력 유지');return true}catch{if(current===epoch&&isCurrent())status('계좌 목록 조회 실패 · 기존 자료는 유지됩니다. 연결 상태를 확인하세요.');return false}finally{if(current===epoch)loadJob=null}})();return loadJob;
   }
   async function observe(data,isCurrent=()=>true){ensure();if(!isCurrent())return false;storeUpdatedAt=data.updatedAt||null;capability=data.externalAccountCatalogVersion===1;if(capability)return load(isCurrent);revision=null;render();status('기존 보유종목은 사용 가능합니다. 개별 외부계좌 저장에는 격리 GAS 호환 업데이트가 필요합니다.');return true}
-  async function save(next,nextBrokers,message){
+  async function save(next,nextBrokers,message,{confirmed=false}={}){
     ensure();if(!capability||!revision){status('개별 계좌 저장을 지원하는 격리 GAS 업데이트와 목록 조회가 필요합니다.');return false}
-    if(!confirm(message+'\n보유종목은 자동으로 변경하지 않습니다.'))return false;
+    if(!confirmed&&!confirm(message+'\n보유종목은 자동으로 변경하지 않습니다.'))return false;
     const current=epoch;
     try{const clean=next.map(x=>({id:x.id,broker:x.broker,accountName:x.accountName,accountType:x.accountType}));const data=await extPost('saveExternalAccounts',{accounts:clean,brokers:nextBrokers,expectedRevision:revision,confirmReplace:true});if(current!==epoch)return false;accounts=data.accounts;brokers=data.brokers;revision=data.revision;renderExternalAssets();status('계좌 목록 저장 완료');return true}catch(error){if(current===epoch)status('계좌 목록 저장 실패 · '+SafeDiagnostics.message(error));return false}
   }
@@ -26,11 +26,33 @@
   function openForm(account){editing=account?.id||null;$('externalAccountForm').hidden=false;$('externalAccountBroker').value=account?.broker||$('externalBrokerNameInput')?.value||'';$('externalAccountAlias').value=account?.accountName||'';$('externalAccountKind').value=account?.accountType||'GENERAL';$('externalAccountKind').disabled=!!account;$('externalAccountAlias').focus()}
   async function submitAccount(event){event.preventDefault();try{
     const broker=clean($('externalAccountBroker').value,30),name=clean($('externalAccountAlias').value,60),type=$('externalAccountKind').value;
+    if(!editing&&type==='GENERAL'&&isNh(broker)){status(NH_GENERAL_NOTE);return}
     const next=list();if(next.some(x=>x.id!==editing&&x.broker===broker&&x.accountName===name)){status('같은 증권사에 동일한 계좌 별칭이 있습니다.');return}
     const id=editing||'ext-'+crypto.randomUUID(),old=next.findIndex(x=>x.id===id),row={id,broker,accountName:name,accountType:type};if(old>=0)next[old]=row;else next.push(row);
     if(await save(next,[...new Set([...brokers,broker])],editing?'외부계좌 정보 수정':'외부계좌 추가')){selected=id;$('externalAccountForm').hidden=true;$('externalAccountType').value=type==='GENERAL'?'BROKER':type;if($('externalBrokerNameInput'))$('externalBrokerNameInput').value=broker;selectorChanged()}
   }catch(error){status(error.message)}}
   async function removeAccount(account){const count=EXT_ASSETS.filter(x=>(x.accountId||'legacy-'+x.accountType)===account.id).length;if(count){status('보유종목 '+count+'개가 있습니다. 종목을 먼저 이동하거나 삭제 후 검토·저장한 다음 계좌를 삭제하세요.');return}await save(list().filter(x=>x.id!==account.id),brokers,'외부계좌 '+account.accountName+' 삭제')}
+  // NH 일반계좌는 자동으로 받아오므로 외부계좌로 따로 만들지 않는다(보유종목이 두 번 잡힘). ISA·연금저축·IRP는 직접 등록한다.
+  const NH_GENERAL_NOTE='NH 일반계좌는 자동으로 받아와요. ISA·연금저축·IRP만 따로 추가하세요.';
+  const isNh=broker=>/NH|나무|엔에이치|농협/i.test(String(broker||''));
+  // 통합 등록 화면의 '계좌 추가': 증권사·종류·이름을 받아 바로 저장한다(버튼을 직접 누른 것이 확인이므로 확인창 없음).
+  // 같은 증권사는 표기가 달라도 하나로 본다(NH·NH투자증권·나무, 토스·토스증권). 계좌 이름은 띄어쓰기·대소문자를 무시한다.
+  const brokerKey=v=>isNh(v)?'NH':/토스|toss/i.test(String(v||''))?'TOSS':String(v||'').replace(/\s+/g,'').replace(/증권$/,'').toUpperCase();
+  const nameKey=v=>String(v||'').normalize('NFKC').replace(/\s+/g,'').toUpperCase();
+  async function addAccount({broker,accountName,accountType,allowSameType=false}={}){
+    ensure();
+    const b=clean(broker,30),n=clean(accountName,60);
+    if(!Object.hasOwn(types,accountType))throw Error('계좌 종류를 고르세요.');
+    if(accountType==='GENERAL'&&isNh(b))throw Error(NH_GENERAL_NOTE);
+    if(!capability||!revision)throw Error('계좌를 추가하려면 계좌 목록을 먼저 불러와야 해요. 잠시 뒤 다시 시도해 주세요.');
+    const next=list(),same=next.find(x=>brokerKey(x.broker)===brokerKey(b)&&nameKey(x.accountName)===nameKey(n));
+    if(same){if(same.accountType!==accountType)throw Error('같은 이름의 다른 종류 계좌가 있어요. 이름을 바꿔 주세요.');selected=same.id;return {...same,existed:true}}
+    const sibling=next.find(x=>x.broker&&brokerKey(x.broker)===brokerKey(b)&&x.accountType===accountType);
+    if(sibling&&!allowSameType)throw Object.assign(Error('같은 증권사에 '+(types[accountType]||accountType)+' 계좌('+sibling.accountName+')가 이미 있어요.'),{code:'SAME_TYPE_EXISTS',account:{...sibling}});
+    const row={id:'ext-'+crypto.randomUUID(),broker:b,accountName:n,accountType};next.push(row);
+    if(!await save(next,[...new Set([...brokers,b])],'외부계좌 추가',{confirmed:true}))throw Error('계좌를 저장하지 못했어요. 잠시 뒤 다시 시도해 주세요.');
+    selected=row.id;return {...row};
+  }
   function selection(){ensure();const type=$('externalAccountType')?.value==='BROKER'?'GENERAL':$('externalAccountType')?.value||'ISA';return list().find(x=>x.id===selected&&x.accountType===type)||{id:'legacy-'+type,broker:'',accountType:type,accountName:types[type]+' 미분류 계좌'}}
   function inputType(){return pending?.accountType||selection().accountType}
   function attach(rows){const target=pending||selection();if(target.accountType==='GENERAL'&&target.id==='legacy-GENERAL'&&rows.some(x=>x.source!=='synthetic-test'&&!x.accountId))throw Error('먼저 외부계좌를 추가하고 입력할 계좌를 선택하세요.');return rows.map(row=>{if(row.accountId||row.source==='synthetic-test'||!capable())return {...row};return {...row,accountType:target.accountType,accountId:target.id}})}
@@ -42,6 +64,8 @@
     select.value=values.some(x=>x.id===selected)?selected:'';if(!select.value)selected='';
     for(const id of ['externalUploadBtn','externalManualAddBtn'])if($(id))$(id).disabled=false;
   }
+  // 통합 등록 화면: 창을 열지 않고 입력 대상 계좌만 정한다.
+  function setTarget(id){ensure();const account=list().find(x=>x.id===id);if(!account)return null;selected=account.id;const type=$('externalAccountType');if(type)type.value=account.accountType==='GENERAL'?'BROKER':account.accountType;if($('externalBrokerNameInput'))$('externalBrokerNameInput').value=account.broker||'';selectorChanged();return account}
   function choose(account){selected=account.id;$('externalAccountType').value=account.accountType==='GENERAL'?'BROKER':account.accountType;if($('externalBrokerNameInput'))$('externalBrokerNameInput').value=account.broker;selectorChanged();openImport()}
   function table(headers){const wrap=node('div'),el=node('table'),thead=node('thead'),head=node('tr'),body=node('tbody');wrap.className='tw';for(const label of headers)head.append(node('th',label));thead.append(head);el.append(thead,body);wrap.append(el);return {wrap,body}}
   function control(text,action){const el=node('button',text);el.type='button';el.dataset.shellControl='true';el.onclick=action;return el}
@@ -80,5 +104,5 @@
   }
   async function saveCatalogBrokerRename(old,name){if(!capable()){const next=choices().map(x=>x===old?name:x);localStorage.setItem(choiceKey,JSON.stringify(next));render();return true}const saved=await save(list().map(x=>x.broker===old?{...x,broker:name}:x),[...new Set([...brokers.filter(x=>x!==old),name])],'증권사 '+old+' → '+name+' 수정');if(saved){try{localStorage.setItem(choiceKey,JSON.stringify([...new Set(choices().map(x=>x===old?name:x))]))}catch{}}return saved}
   function clear(){lastRender=null;accounts=[];brokers=[];revision=null;capability=false;scope=null;selected='';editing=null;editingBroker=null;pending=null;loadJob=null;storeUpdatedAt=null;epoch++;for(const id of ['externalAccountBroker','externalAccountAlias','externalBrokerEdit','externalBrokerNameInput','externalManualName','externalManualCode','externalManualQty','externalManualAvg','externalImageFiles'])if($(id))$(id).value='';for(const id of ['externalAccountCatalogRows','externalBrokerCatalogRows','externalTargetAccount','externalAccountBrokerNames','externalBrokerNames'])$(id)?.replaceChildren();if($('externalImportDialog'))$('externalImportDialog').hidden=true;if($('externalAccountForm'))$('externalAccountForm').hidden=true}
-  root.ExternalAccountUI=Object.freeze({mount,render,observe,load,capable,list,label,choices,addBroker,removeBroker,selectorChanged,selection,inputType,attach,openImport,closeImport,moveHolding,accountControl,clear,updatedAt:()=>storeUpdatedAt});
+  root.ExternalAccountUI=Object.freeze({mount,setTarget,addAccount,types:()=>({...types}),isNh,openForm:account=>openForm(account),render,observe,load,capable,list,label,choices,addBroker,removeBroker,selectorChanged,selection,inputType,attach,openImport,closeImport,moveHolding,accountControl,clear,updatedAt:()=>storeUpdatedAt});
 })(window);

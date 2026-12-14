@@ -57,7 +57,7 @@ function headersOf(row){const seen=new Map();return row.map((h,i)=>{let x=String
 const RULES={
  date:[/^(거래|체결|매매|결제)일자$/,/^(거래|체결|매매)일$/,/일자$/,/날짜|일시/],
  code:[/^종목코드$/,/종목번호|단축코드|종목코드/,/ISIN|표준코드/i],
- name:[/^종목명$/,/종목명/],
+ name:[/^종목명$/,/종목명|종목한글명/],
  side:[/^매매구분$/,/^(거래|매매)(구분|종류)(명)?$/,/^적요(명)?$/,/구분|종류|적요/],
  qty:[/^(체결|거래|매매)?수량$/,/수량/],
  price:[/^(체결|거래|매매)?단가$/,/단가|체결가|평균가/],
@@ -85,15 +85,34 @@ function dateOf(v){
  return null;
 }
 function codeOf(v){const s=String(v??'').trim().toUpperCase();let m=/^A?([0-9][0-9A-Z]{5})$/.exec(s);if(m)return m[1];m=/^KR7([0-9][0-9A-Z]{5})[0-9A-Z]{3}$/.exec(s);return m?m[1]:null}
-function sideOf(v){const s=String(v??'').replace(/\s+/g,'');if(/취소|정정|정산|대체/.test(s))return 'CANCEL';if(/입고|출고|배당|이자|입금|출금|환전|이체/.test(s))return null;
+// 진짜 취소는 '취소·정정' 표기뿐이다. 대체입금·대체출금·정산 같은 줄은 돈이 오간 기록이라 매매가 아닌 줄(입출금 등)로 넘긴다.
+function sideOf(v){const s=String(v??'').replace(/\s+/g,'');if(/취소|정정/.test(s))return 'CANCEL';if(/입고|출고|배당|이자|입금|출금|환전|이체|대체|정산/.test(s))return null;
  const buy=/매수/.test(s),sell=/매도/.test(s);return buy&&!sell?'BUY':sell&&!buy?'SELL':null}
 function fnv(s){let h=0x811c9dc5;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,0x01000193)>>>0}return h.toString(16).padStart(8,'0')}
+// 저장된 형식 패턴(js/import-patterns-v1.js): 열 이름 → 표준 항목, 적요 → 분류. 실제 값은 없다.
+// map 값은 열 이름(공백 제거) 하나 또는 배열(세금처럼 여러 열). 모든 열 이름이 있는 줄을 머리글로 본다.
+const normLabel=v=>String(v??'').replace(/\s+/g,'');
+function patternLayout(rows,pattern){
+ const map=pattern&&pattern.map&&typeof pattern.map==='object'?pattern.map:null;if(!map)return null;
+ const names=Object.values(map).flat().map(normLabel).filter(Boolean);if(!names.length)return null;
+ for(let i=0;i<Math.min(rows.length,MAX_SCAN);i++){
+  const headers=headersOf(rows[i]||[]);if(!names.every(n=>headers.includes(n)))continue;
+  const col={};for(const [k,v] of Object.entries(map)){if(Array.isArray(v))col[k]=v.map(n=>headers.indexOf(normLabel(n))).filter(x=>x>=0);else if(v)col[k]=headers.indexOf(normLabel(v))}
+  return {at:i,headers,col};
+ }
+ return null;
+}
+const RULE_SIDES=new Set(['BUY','SELL','CANCEL']);
+// 패턴 규칙이 있으면 그 분류가 먼저다. 규칙에 없는 적요는 기본 판단을 쓴다.
+function ruleOf(pattern,label){const r=pattern&&pattern.rules;if(!r||typeof r!=='object')return undefined;const k=normLabel(label);return Object.prototype.hasOwnProperty.call(r,k)?r[k]:undefined}
+function sideWith(pattern,label){const r=ruleOf(pattern,label);if(r!==undefined)return RULE_SIDES.has(r)?r:null;return sideOf(label)}
 
 // 원본 행 → 표준 표({headers:FIELDS, rows}) + 요약. account: gen|isa|irp
-function convert(rows,{account='gen',now=Date.now(),usMap=null}={}){
+function convert(rows,{account='gen',now=Date.now(),usMap=null,pattern=null}={}){
  if(!ACCOUNTS.some(a=>a[0]===account))fail('ACCOUNT_REQUIRED');
- const at=findHeader(rows);if(at<0)fail('HEADER_NOT_FOUND');
- const headers=headersOf(rows[at]),col=columns(headers),need=['date','side','qty','gross'].filter(k=>col[k]===undefined);
+ const lay=pattern?patternLayout(rows,pattern):null;if(pattern&&!lay)fail('PATTERN_MISMATCH');
+ const at=lay?lay.at:findHeader(rows);if(at<0)fail('HEADER_NOT_FOUND');
+ const headers=lay?lay.headers:headersOf(rows[at]),col=lay?lay.col:columns(headers),need=['date','side','qty','gross'].filter(k=>col[k]===undefined);
  if(col.code===undefined)need.push('code');
  const stats={headerRow:at+1,headers,matched:Object.fromEntries(Object.entries(col).map(([k,v])=>[k,Array.isArray(v)?v.map(i=>headers[i]):headers[v]])),missing:need,total:0,trades:0,nonTrade:0,cancel:0,noCode:0,foreign:0,kr:0,us:0,unmapped:0,bad:0,future:0};
  if(need.length)return {table:null,stats};
@@ -102,7 +121,7 @@ function convert(rows,{account='gen',now=Date.now(),usMap=null}={}){
   const cell=i=>String(r[i]??'').trim();if(!r.some(x=>String(x??'').trim()))continue;
   if(/합계|소계|총계/.test(r.slice(0,3).join('')))continue;
   stats.total++;
-  const side=sideOf(cell(col.side));if(side===null){stats.nonTrade++;continue}if(side==='CANCEL'){stats.cancel++;continue}
+  const side=sideWith(pattern,cell(col.side));if(side===null){stats.nonTrade++;continue}if(side==='CANCEL'){stats.cancel++;continue}
   // 시장 구분: 국내 종목코드(6자리·KR ISIN)는 원화, 미국 상장(ISIN이 미국 종목표에 있거나 US…)은 달러. 그 밖의 해외는 집계만 한다.
   // 미국 종목은 NH 체결 조회(티커 AAPL 형식)와 같은 US:티커로 저장해야 두 경로가 같은 종목으로 묶인다(usMap: ISIN→티커).
   const rawCode=cell(col.code).toUpperCase(),code=codeOf(rawCode),ticker=usMap?.get?.(rawCode)||null,us=!code&&(!!ticker||/^US[0-9A-Z]{9}[0-9]$/.test(rawCode));
@@ -129,15 +148,37 @@ function convert(rows,{account='gen',now=Date.now(),usMap=null}={}){
  }
  return {table:{headers:FIELDS.slice(),rows:out},stats};
 }
+// 매매가 아닌 줄(배당·분배금·이자·대여수수료·입출금 등)을 적요로 나눠 모은다. 화면에 보여 주기만 하고 원장에는 넣지 않는다.
+const CASH_KINDS=Object.freeze([['dividend','배당금'],['distribution','분배금'],['interest','이자'],['lending','대여수수료'],['deposit','입금'],['withdraw','출금'],['transfer','주식 입출고'],['other','기타']]);
+function cashKind(v){const s=String(v??'').replace(/\s+/g,'');
+ if(/분배/.test(s))return 'distribution';if(/배당/.test(s))return 'dividend';if(/대여|대주/.test(s))return 'lending';if(/이용료|이자/.test(s))return 'interest';
+ if(/입고|출고/.test(s))return 'transfer';if(/출금/.test(s))return 'withdraw';if(/입금/.test(s))return 'deposit';return 'other'}
+function cashEvents(rows,{pattern=null}={}){
+ const lay=pattern?patternLayout(rows,pattern):null;
+ const at=lay?lay.at:findHeader(rows);if(at<0)return null;
+ const headers=lay?lay.headers:headersOf(rows[at]),col=lay?lay.col:columns(headers);if(col.side===undefined||col.date===undefined)return null;
+ const events=[],sum=Object.fromEntries(CASH_KINDS.map(([k])=>[k,{count:0,amount:0}]));
+ for(const r of rows.slice(at+1)){
+  const cell=i=>i===undefined?'':String(r[i]??'').trim();if(!r.some(x=>String(x??'').trim()))continue;if(/합계|소계|총계/.test(r.slice(0,3).join('')))continue;
+  const label=cell(col.side),rule=ruleOf(pattern,label);if(rule==='IGNORE')continue;const side=sideWith(pattern,label);if(side==='BUY'||side==='SELL'||side==='CANCEL'||!label)continue;
+  const day=dateOf(cell(col.date));if(!day)continue;
+  // 받은·나간 돈은 정산금액을 먼저 쓰고(세금 뗀 뒤 금액), 없으면 거래금액을 쓴다. 원화 정수만 센다.
+  const pick=[col.settle,col.gross].map(i=>i===undefined?null:digits(cell(i))).find(d=>d&&d.int&&d.int!=='0'),amount=pick?Number(pick.int):0;
+  const kind=rule&&CASH_KINDS.some(([k])=>k===rule)?rule:cashKind(label),code=col.code!==undefined?codeOf(cell(col.code)):null;
+  events.push({date:day,kind,label:label.slice(0,30),code:code||'',name:col.name!==undefined?cell(col.name).slice(0,60):'',amount});sum[kind].count++;sum[kind].amount+=amount;
+ }
+ return {events,sum};
+}
 // 잔고 파일(NH 나무 등) → 외부계좌 보유종목 후보. 같은 종목의 현금·대여 등 여러 줄은 합치고
 // 평균매입가는 매입금액 합 ÷ 수량으로 다시 구한다. 국내(원화)만, 해외는 개수만 센다. 저장은 기존 외부계좌 검토 절차가 한다.
 const HOLD_RULES={name:[/^종목(명)?$/,/종목명|종목한글명/],code:[/^종목코드$/,/종목코드|단축코드/],qty:[/^(잔고|보유)수량$/,/잔고수량|보유수량|^수량$/],avg:[/^(매입|평균매입|매입평균)(가|단가)$/,/매입가|매입단가|평균단가/],cost:[/^매입금액$/,/매입금액/],
  market:[/^국가$/,/국가|시장/],currency:[/^통화$/,/통화/]};
 function holdingColumns(headers){const used=new Set(),out={};for(const [k,list] of Object.entries(HOLD_RULES))for(const r of list){const i=headers.findIndex((h,j)=>!used.has(j)&&r.test(h));if(i>=0){out[k]=i;used.add(i);break}}return out}
-function convertHoldings(rows){
- let at=-1;for(let i=0;i<Math.min(rows.length,MAX_SCAN);i++){const r=rows[i].map(x=>String(x??'').replace(/\s+/g,''));if(r.some(x=>/^종목(명)?$|종목명|종목한글명/.test(x))&&r.some(x=>/수량/.test(x))&&r.some(x=>/매입/.test(x))){at=i;break}}
+function convertHoldings(rows,{pattern=null}={}){
+ const lay=pattern?patternLayout(rows,pattern):null;if(pattern&&!lay)fail('PATTERN_MISMATCH');
+ let at=lay?lay.at:-1;if(!lay)for(let i=0;i<Math.min(rows.length,MAX_SCAN);i++){const r=rows[i].map(x=>String(x??'').replace(/\s+/g,''));if(r.some(x=>/^종목(명)?$|종목명|종목한글명/.test(x))&&r.some(x=>/수량/.test(x))&&r.some(x=>/매입/.test(x))){at=i;break}}
  if(at<0)fail('HEADER_NOT_FOUND');
- const headers=headersOf(rows[at]),col=holdingColumns(headers),missing=['name','qty'].filter(k=>col[k]===undefined);if(col.avg===undefined&&col.cost===undefined)missing.push('avg');
+ const headers=lay?lay.headers:headersOf(rows[at]),col=lay?lay.col:holdingColumns(headers),missing=['name','qty'].filter(k=>col[k]===undefined);if(col.avg===undefined&&col.cost===undefined)missing.push('avg');
  const stats={headerRow:at+1,missing,total:0,foreign:0,bad:0,merged:0,holdings:0};if(missing.length)return {holdings:[],stats};
  const map=new Map();
  for(const r of rows.slice(at+1)){
@@ -162,12 +203,14 @@ function loadUsMap({fetchImpl=root.fetch,url='data/nh-us-isin-ticker-v1.txt'}={}
  return usJob;
 }
 const hasForeignCode=rows=>rows.some(r=>Array.isArray(r)&&r.some(x=>/^(?!KR)[A-Z]{2}[0-9A-Z]{9}[0-9]$/.test(String(x??'').trim().toUpperCase())));
-const accountOf=id=>{const m=/^nh[fi]:(gen|isa|irp):/.exec(id||'');return m?ACCOUNTS.find(a=>a[0]===m[1])[1]:/^(nh|nhus|toss):/.test(id||'')?'일반종합':null};
+// 매매내역 화면의 계좌 이름. NH 자동 수신(일반)과 토스, 직접 등록한 계좌가 서로 섞이지 않게 증권사까지 붙인다.
+const NH_LABEL=Object.freeze({gen:'NH 일반',isa:'NH ISA',irp:'NH IRP'});
+const accountOf=id=>{const s=String(id||''),m=/^nh[fim]:(gen|isa|irp):/.exec(s);if(m)return NH_LABEL[m[1]];const x=/^x[fim]:([A-Za-z0-9-]{1,64}):/.exec(s);if(x){const a=root.ExternalAccountUI?.list?.().find(a=>a.id===x[1]);return a?(a.broker||'증권사 미지정')+' · '+a.accountName:'기타 계좌'}if(/^toss([fim])?:/.test(s))return '토스 일반';return /^(nh|nhus):/.test(s)?'NH 일반':null};
 const MESSAGES=Object.freeze({XLS_BINARY:'엑셀 97-2003(.xls) 형식은 읽지 못합니다. 엑셀에서 "다른 이름으로 저장 → Excel 통합 문서(.xlsx)" 또는 CSV로 저장해 올려 주세요.',
  HEADER_NOT_FOUND:'열 이름 줄(거래일자·종목·수량·금액 등)을 찾지 못했습니다. 위쪽 30줄 안에 열 이름이 있는 거래내역 파일인지 확인하세요.',
  ENCODING:'파일 글자 인코딩을 읽지 못했습니다.',FILE_LIMIT:'파일이 8MB보다 큽니다. 기간을 나눠 내려받으세요.',ROW_LIMIT:'행이 너무 많습니다. 기간을 나눠 내려받으세요.',ACCOUNT_REQUIRED:'계좌 구분을 고르세요.'});
 const FIELD_LABEL=Object.freeze({date:'거래일자',code:'종목코드',side:'매매구분',qty:'수량',gross:'거래금액'});
-const api={ACCOUNTS,readRows,convertHoldings,parseUsMap,loadUsMap,hasForeignCode,findHeader,headersOf,columns,convert,decodeText,accountOf,MESSAGES,FIELD_LABEL,dateOf,codeOf,sideOf};
+const api={CASH_KINDS,cashKind,cashEvents,patternLayout,sideWith,RULES,HOLD_RULES,holdingColumns,ACCOUNTS,readRows,convertHoldings,parseUsMap,loadUsMap,hasForeignCode,findHeader,headersOf,columns,convert,decodeText,accountOf,MESSAGES,FIELD_LABEL,dateOf,codeOf,sideOf};
 if(typeof module==='object'&&module.exports)module.exports=api;
 else root.MYInvestBrokerTradeFileV1=Object.freeze(api);
 })(globalThis);

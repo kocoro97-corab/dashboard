@@ -25,7 +25,15 @@
     note.textContent=toss&&!local?'토스증권 연결 모듈을 불러오지 못했습니다.':'';
     note.hidden=!note.textContent;
   }
-  const tabs=[['overview','전체 자산'],['holdings','통합보유종목'],['nh','일반계좌'],['special','ISA·연금·IRP'],['ocr','외부계좌'],['analysis','자산·손익 분석'],['trades','거래내역']];
+  // 내 계좌관리 메뉴 5개. 예전 주소(nh·special·ocr·analysis)도 그대로 열리고, 가장 가까운 메뉴가 선택된 것으로 표시된다.
+  const tabs=[['overview','한눈에'],['holdings','보유종목'],['trades','매매내역'],['register','등록'],['settings','⚙ 설정']];
+  const tabGroup=Object.freeze({nh:'holdings',special:'holdings',ocr:'register',analysis:'overview'});
+  const HOLD_CHIPS=Object.freeze([['all','전체'],['nh','NH 일반'],['ISA','ISA'],['PENSION','연금'],['IRP','IRP'],['other','다른 증권사']]);
+  const HOLD_CSS=`.hv{display:grid;gap:10px;min-width:0}.hv h2{margin:0}.hv-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.hv-chips{display:flex;flex-wrap:wrap;gap:6px}.hv-chips button{border-radius:999px;padding:5px 11px;min-height:34px}.hv-chips button[aria-pressed=true]{background:#203e5e;border-color:#4aa3ff;font-weight:700}
+.hv-sum{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.hv-sum div{border:1px solid #2c3a52;border-radius:8px;padding:7px 9px;min-width:0}.hv-sum small{display:block;font-size:11px;color:#9fb0c8}.hv-sum strong{display:block;font-size:15px;overflow-wrap:anywhere}
+.hv-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr));gap:8px}.hv-card{border:1px solid #2c3a52;border-radius:8px;padding:8px 10px;display:grid;gap:3px;min-width:0}.hv-top{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 8px;align-items:baseline;min-width:0}.hv-top>*{min-width:0}.hv-top b{overflow-wrap:anywhere;min-width:0}
+.hv-sub{font-size:12px;color:#9fb0c8;overflow-wrap:anywhere}.hv-up{color:#ff8a8a}.hv-down{color:#7fb6ff}.hv-msg{margin:0;font-size:12px;overflow-wrap:anywhere}.hv-group{grid-column:1/-1;font-size:13px;margin:6px 0 0;color:#cfe0f5;font-weight:700}
+@media(max-width:420px){.hv-sum{grid-template-columns:1fr 1fr}.hv-sum div:last-child{grid-column:1/-1}}`;
   const brokerStorageKey='myinvest_external_broker_choices_v1';
   function brokerChoices(){try{const values=JSON.parse(localStorage.getItem(brokerStorageKey)||'[]');return Array.isArray(values)?values.filter(v=>typeof v==='string'&&v.length<=30).slice(0,30):[]}catch{return []}}
   function refreshBrokerChoices(){
@@ -149,11 +157,20 @@
     section.append(node('p','표 아래의 원본 계좌별 자료와 평단가는 변경하지 않습니다. 그래프의 비중은 확인된 양의 원화 평가액만을 분모로 계산합니다. 환율 기준시각이 없으면 확인할 수 없습니다.','pv-muted'));
     target.append(section);
   }
+  // 한눈에 맨 위: 자산 증감 요약(원금 투입·실현 매매손익·현금 수익·지금 평가손익). 다시 그릴 때 이전 것을 정리한다.
+  let flowView=null;
+  function renderFlowSummary(target,snap){
+    flowView?.destroy?.();flowView=null;const CL=window.MYInvestCashLedgerV1;if(!CL?.mountSummary)return;
+    const host=node('div');target.append(host);
+    const accountsList=Array.isArray(snap.result?.accounts)?snap.result.accounts:[];
+    flowView=CL.mountSummary(host,{unrealized:()=>new Map(accountsList.filter(x=>x&&x.key!=null).map(x=>[x.key,x.profitKrw]))});
+  }
   function renderReport(target,snap,tab){
-    const result=snap.result;target.replaceChildren();
+    const result=snap.result;target.replaceChildren();if(tab!=='overview'&&tab!=='analysis'){flowView?.destroy?.();flowView=null}
     if(snap.testRows.length)target.append(note('합성 저장 검증자료 '+snap.testRows.length+'행은 실제 자산 합계·통합 수량·손익에서 제외했습니다.'));
     if(tab==='overview'||tab==='analysis'){
       const labels=accountLabelIndex(snap.details);
+      try{renderFlowSummary(target,snap)}catch{}
       portfolioVisuals(target,snap,labels);
       target.append(note((snap.complete?'조회된 계좌 범위의 합계':'부분 합계 · 미조회 계좌/누락 시세 제외')+(snap.draft?' · 외부계좌 임시 검토값 포함':'')));
       const breakdown=node('details',null,'card account-breakdown');
@@ -169,7 +186,7 @@
       }
       target.append(breakdown);
       target.append(note(result.risk.unknownExposure?'종목 집중 위험: 식별자 미확인 종목이 있어 확정할 수 없습니다.':result.risk.incomplete?'종목 집중 위험: 조회 범위가 불완전합니다.':result.risk.concentrated.length?'종목 집중 위험: 확인된 평가액의 25% 이상을 차지하는 종목이 있습니다.':'조회된 범위에서 25% 이상 단일 종목 집중 없음'));
-      target.append(note('실현손익·과거 자산 이력·기간 수익률: 데이터 미연결. 평가손익을 실현손익으로 대체하거나 과거 그래프를 생성하지 않습니다.'));
+      target.append(note('실현손익·현금 수익은 저장된 매매·입출금 기록으로 계산해요(이동평균 원가). 과거 평가액 이력은 없어서 기간 수익률 그래프는 만들지 않아요.'));
     }else if(tab==='holdings'){
       combinedTable(target,snap);
       window.MYInvestAvgPriceCoachV1?.render(target,snap);
@@ -178,6 +195,64 @@
       snap.details.map((row,i)=>({row,analysis:result.rows[i]})).sort((a,b)=>(a.row.broker||'').localeCompare(b.row.broker||'','ko')||(a.row.accountLabel||'').localeCompare(b.row.accountLabel||'','ko')||a.row.accountKey.localeCompare(b.row.accountKey)||(a.row.name||'').localeCompare(b.row.name||'','ko')).forEach(({row,analysis})=>{const groupKey=row.broker+'|'+row.accountKey;if(groupKey!==previousAccount){const group=node('tr'),cell=node('th',(row.broker||'증권사 미지정')+' · '+row.accountLabel);cell.colSpan=15;cell.scope='rowgroup';group.append(cell);body.append(group);previousAccount=groupKey}const tr=node('tr');for(const value of [row.broker||'증권사 미지정',row.accountLabel,({GENERAL:'일반',ISA:'ISA',PENSION:'연금저축',IRP:'IRP'})[row.accountType]||row.accountType,displayName(row,!!analysis.identity),row.code||'미확인',row.market==='domestic'?'국내':'해외',row.currency,format(row.quantity),format(row.avgPrice),format(row.currentPrice),format(analysis.valueKrw),format(analysis.profitKrw),format(analysis.returnPct),row.source+(row.draft?' · 임시':''),row.observedAt||row.receivedAt&&'수신 '+row.receivedAt||row.storedAt&&'저장 '+row.storedAt||'미확인'])tr.append(presentCell(value));body.append(tr)});
       table.append(body);wrap.append(table);target.append(wrap);if(!snap.details.length)target.append(note('미조회 · 보유종목이 없다는 뜻이 아닙니다.'));
     }
+  }
+  // 보유종목 메뉴: 모든 계좌를 한 목록(카드)으로 보고, 계좌 칩으로 거른다. 표 대신 카드라 접은 폴드 화면에서도 가로로 밀리지 않는다.
+  function holdingKind(row){if(row.source==='NH')return 'nh';if(['ISA','PENSION','IRP'].includes(row.accountType))return row.accountType;return 'other'}
+  function signed(v){return Number.isFinite(v)?(v>0?'+':'')+format(v):'—'}
+  function toneOf(v){return Number.isFinite(v)&&v!==0?(v>0?'hv-up':'hv-down'):''}
+  function renderHoldingsView(target,snap,state,{onChange,onRefresh}){
+    const result=snap.result||{},analysis=Array.isArray(result.rows)?result.rows:[];
+    target.replaceChildren();const box=node('section',null,'card hv'),style=node('style');style.textContent=HOLD_CSS;box.append(style);
+    const head=node('div',null,'hv-row'),refresh=node('button','새로고침');refresh.type='button';refresh.addEventListener('click',onRefresh);
+    const modeBtn=node('button',state.mode==='combined'?'계좌별로 보기':'같은 종목 합쳐 보기');modeBtn.type='button';modeBtn.addEventListener('click',()=>onChange({mode:state.mode==='combined'?'account':'combined'}));
+    const add=node('a','+ 등록하기');add.href='#/accounts/register';head.append(refresh,modeBtn,add);box.append(node('h2','보유종목'),head);
+    if(snap.testRows?.length)box.append(node('p','합성 저장 검증자료 '+snap.testRows.length+'행은 합계에서 뺐어요.','hv-msg'));
+    let items;
+    if(state.mode==='combined'){
+      items=(snap.combined||[]).map(row=>({name:displayName(row,row.verified),sub:format(row.quantity)+'주 · 평단 '+format(row.avgPrice)+' · 현재 '+format(row.currentPrice)+(row.accountCount>1?' · '+row.accountCount+'개 계좌':''),value:row.valueKrw,profit:row.profitKrw,ret:row.returnPct,group:null,warn:!row.verified?'종목 확인 필요':row.partial?'일부 시세 미확인':'',retKey:row.code?'KR:'+row.code:null}));
+    }else{
+      const chips=node('div',null,'hv-chips');
+      for(const [key,title] of HOLD_CHIPS){const b=node('button',title);b.type='button';b.setAttribute('aria-pressed',String(state.filter===key));b.addEventListener('click',()=>onChange({filter:key}));chips.append(b)}
+      box.append(chips);
+      items=(snap.details||[]).map((row,i)=>({row,a:analysis[i]||{}})).filter(({row})=>state.filter==='all'||holdingKind(row)===state.filter)
+        .sort((x,y)=>(x.row.broker||'').localeCompare(y.row.broker||'','ko')||(x.row.accountLabel||'').localeCompare(y.row.accountLabel||'','ko')||(Number.isFinite(y.a.valueKrw)?y.a.valueKrw:-1)-(Number.isFinite(x.a.valueKrw)?x.a.valueKrw:-1))
+        .map(({row,a})=>({name:displayName(row,!!a.identity),sub:format(row.quantity)+'주 · 평단 '+format(row.avgPrice)+' · 현재 '+format(row.currentPrice)+(row.currency&&row.currency!=='KRW'?' '+row.currency:''),value:a.valueKrw,profit:a.profitKrw,ret:a.returnPct,group:(row.broker||'증권사 미지정')+' · '+(row.accountLabel||''),warn:row.draft?'저장 전 임시 자료':!Number.isFinite(row.currentPrice)?'시세 미확인':'',retKey:row.code&&window.MYInvestCashLedgerV1?.bookOfAccountKey?(window.MYInvestCashLedgerV1.bookOfAccountKey(row.accountKey)||'unknown')+'|KR:'+row.code:null}));
+    }
+    // 종목별 총수익 = 평가손익 + 실현 매매손익 + 배당·분배금(저장된 기록이 있을 때만).
+    const CL=window.MYInvestCashLedgerV1,returns=CL?.current?.()?.returns||null;
+    if(returns)for(const x of items){
+      const r=returns.get(x.retKey);if(!r||(!Math.round(r.realized)&&!Math.round(r.income)))continue;
+      const total=(Number.isFinite(x.profit)?x.profit:0)+r.realized+r.income;
+      x.total='총수익 '+signed(total)+'원 · 실현 '+signed(r.realized)+' · 배당 '+format(r.income)+(r.unknownSells?' · 매수 기록 없는 매도 '+r.unknownSells+'건 제외':'');x.totalTone=toneOf(total);
+    }
+    const sum=(k)=>items.reduce((t,x)=>Number.isFinite(x[k])?t+x[k]:t,0),value=sum('value'),profit=sum('profit'),cost=value-profit,missing=items.filter(x=>!Number.isFinite(x.value)).length;
+    const sumBox=node('div',null,'hv-sum');
+    for(const [label,text,tone] of [['평가금액',format(value)+'원',''],['평가손익',signed(profit)+'원',toneOf(profit)],['수익률',cost>0?(profit/cost*100).toFixed(2)+'%':'—',toneOf(profit)]]){const c=node('div'),strong=node('strong',text,tone);c.append(node('small',label),strong);sumBox.append(c)}
+    box.append(sumBox,node('p',items.length+'종목'+(missing?' · 시세를 확인하지 못한 '+missing+'종목은 합계에서 빠졌어요':'')+(snap.complete===false?' · 일부 계좌를 아직 못 불러왔어요':''),'hv-msg'));
+    const list=node('div',null,'hv-list');let prior=null;
+    for(const x of items){
+      if(x.group&&x.group!==prior){list.append(node('p',x.group,'hv-group'));prior=x.group}
+      const card=node('div',null,'hv-card'),top=node('div',null,'hv-top'),title=node('b');
+      // 이름은 글자이거나(일반) 한글 이름 요소(검증된 미국 종목)다. 요소는 그대로 붙인다.
+      if(x.name&&typeof x.name==='object'&&x.name.nodeType)title.append(x.name);else title.textContent=x.name==null?'':String(x.name);
+      top.append(title,node('span',format(x.value)+'원'));
+      const line=node('div',null,'hv-top');line.append(node('span',x.sub,'hv-sub'),node('span',signed(x.profit)+(Number.isFinite(x.ret)?' ('+(x.ret>0?'+':'')+Number(x.ret).toFixed(2)+'%)':''),'hv-sub '+toneOf(x.profit)));
+      card.append(top,line);if(x.total)card.append(node('span',x.total,'hv-sub '+(x.totalTone||'')));if(x.warn)card.append(node('span',x.warn,'hv-sub'));list.append(card);
+    }
+    if(!items.length)box.append(node('p',snap.status==='empty'||snap.complete?'이 조건에 맞는 보유종목이 없어요.':'아직 보유종목을 불러오지 못했어요. 새로고침을 눌러 보세요.','hv-msg'));
+    box.append(list);
+    const more=node('p',null,'hv-msg'),nhLink=node('a','NH 일반계좌 원본 화면'),spLink=node('a','ISA·연금·IRP 원본 표');nhLink.href='#/accounts/nh';spLink.href='#/accounts/special';more.append(nhLink,node('span',' · '),spLink);box.append(more);
+    target.append(box);
+    try{window.MYInvestAvgPriceCoachV1?.render(target,snap)}catch{}
+  }
+  // 설정 메뉴: 계좌·증권사 목록, 자동 갱신, 시세 실패 진단. 기존 외부계좌 영역에서 이 세 부분만 보이게 한다(요소를 옮기지 않아 기존 기능이 그대로 동작).
+  function settingsMode(on){
+    const ext=document.getElementById('externalAssetSection');if(!ext||!ext.classList)return;
+    const keep=[document.getElementById('externalAccountManager'),document.getElementById('externalAutoRefresh')?.closest?.('.hr')?.parentElement?.closest?.('.hr')||document.getElementById('externalAutoRefresh')?.closest?.('.hr'),document.getElementById('externalQuoteDiagnostics')?.closest?.('details')].filter(Boolean);
+    const autoNote=keep[1]?.nextElementSibling;if(autoNote)keep.push(autoNote);
+    for(const el of keep)el.classList[on?'add':'remove']('acct-keep');
+    ext.classList[on?'add':'remove']('acct-settings');
+    if(on&&!document.getElementById('acctSettingsStyle')){const st=document.createElement('style');st.id='acctSettingsStyle';st.textContent='#externalAssetSection.acct-settings>*:not(.acct-keep){display:none!important}#externalAssetSection.acct-settings details.acct-keep[open]{max-height:none}';document.head?.append(st)}
   }
   const specialKinds=Object.freeze([['ISA','ISA'],['PENSION','연금저축'],['IRP','IRP']]);
   const specialColumns=Object.freeze(['증권사','계좌명','종목','수량','평단가(KRW)','현재가(KRW)','출처','시세 출처','시세 관측시각']);
@@ -248,44 +323,78 @@
   }
   window.MYInvestAccountConnectionCheckV1=Object.freeze({mount:mountAccountConnectionCheck});
   DashboardPages.register('accounts',()=>{
-    let tab='overview',route=null,priorSpecial=null,lastReport=null,lastPortfolioTab=null,tradeView=null,activeContext=null,reportRoot=null;
+    let tab='overview',route=null,priorSpecial=null,lastReport=null,lastPortfolioTab=null,tradeView=null,registerView=null,activeContext=null,reportRoot=null,coachEl=null,progressEl=null;
+    const holdState={filter:'all',mode:'account'};
     const page=DashboardPages.legacy({
       build(view,ctx,attach){
         const nav=node('nav',null,'account-nav');nav.setAttribute('aria-label','계좌관리 하위 메뉴');nav.dataset.shellControl='true';for(const [key,title] of tabs){const link=node('a',title);link.href='#/accounts/'+key;link.dataset.accountTab=key;nav.append(link)}
-        const progress=node('p','계좌 자료 연결 상태 확인 중…','mini');progress.id='accountFetchProgress';progress.setAttribute('role','status');const coachNav=node('section',null,'card');
+        const progress=node('p','계좌 불러오는 중…','mini');progress.id='accountFetchProgress';progress.setAttribute('role','status');const coachNav=node('section',null,'card');coachEl=coachNav;progressEl=progress;
         coachNav.dataset.module='account-trade-review-link';
         const coachLink=node('a','거래 패턴·실현손익·보유종목 투자코치');coachLink.href='#/coach/holding';
-        const performanceLink=node('a','실현손익·투자성과');performanceLink.href='#/coach/performance';const habitsLink=node('a','매매습관');habitsLink.href='#/coach/habits';coachNav.append(coachLink,node('span',' · '),performanceLink,node('span',' · '),habitsLink,note('체결내역 기반 투자코치와 현재 계좌 평가손익은 별개입니다. 검증된 거래원장과 기초잔고가 연결된 범위에서만 실현손익·매매 습관을 분석합니다.'));
+        const performanceLink=node('a','실현손익·투자성과');performanceLink.href='#/coach/performance';const habitsLink=node('a','매매습관');habitsLink.href='#/coach/habits';coachNav.append(coachLink,node('span',' · '),performanceLink,node('span',' · '),habitsLink,note('투자코치는 저장된 매매내역으로 분석해요. 지금 보이는 평가손익과는 따로 계산돼요.'));
         view.append(nav,progress,coachNav,node('div',null,'account-report'));attach('nhAccountSection');attach('externalAssetSection');
       },
       refresh:async(ctx,force)=>{
         const progress=document.getElementById('accountFetchProgress');
-        if(progress)progress.textContent=ctx.accountReads()?'NH·외부계좌 실제 읽기 조회 중 · 보이는 이전 자료는 최신 여부를 확인하세요.':'현재 연결은 계좌 조회가 허용되지 않았습니다.';
+        if(progress)progress.textContent=ctx.accountReads()?'계좌 불러오는 중…':'지금 연결에서는 계좌를 불러올 수 없어요.';
         if(!ctx.accountReads())return;
         const timing=globalThis.MYInvestWebPerformance?.dataStart?.('accounts','ANY','general');
         try{
           await ctx.accounts(force,()=>timing?.first());
           timing?.end('ready');
-          if(progress)progress.textContent='계좌 조회 요청 완료 · 실제 수신/누락 및 평가금액은 각 계좌의 확인 상태를 따르세요.';
+          if(progress)progress.textContent='계좌를 불러왔어요.';
         }catch(error){
           timing?.end('failed');
-          if(progress)progress.textContent='계좌 조회 실패 또는 일부 누락 · 연결 진단을 확인하세요. 이전 자료는 최신으로 간주하지 마세요.';
+          if(progress)progress.textContent='일부 계좌를 불러오지 못했어요. 보이는 값은 이전 자료일 수 있어요.';
           throw error;
         }
       },
       update(view,ctx){
-        tab=route?.tab||'overview';for(const link of view.querySelectorAll('[data-account-tab]')){if(link.dataset.accountTab===tab)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current')}
+        tab=route?.tab||'overview';const navTab=tabGroup[tab]||tab;for(const link of view.querySelectorAll('[data-account-tab]')){if(link.dataset.accountTab===navTab)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current')}
+        if(coachEl)coachEl.hidden=!(tab==='overview'||tab==='analysis');if(progressEl)progressEl.hidden=tab==='register'||tab==='settings';
         if(window.ExternalAccountUI)ExternalAccountUI.mount();
-        initBrokerSelector();const nh=document.getElementById('nhAccountSection'),ext=document.getElementById('externalAssetSection');nh.hidden=tab!=='nh';if(tab==='nh')try{accountBrokerPicker(nh)}catch{}ext.hidden=tab!=='ocr';document.getElementById('nhAccountCards').hidden=true;document.getElementById('externalSummaryCards').hidden=true;
+        initBrokerSelector();const nh=document.getElementById('nhAccountSection'),ext=document.getElementById('externalAssetSection');nh.hidden=tab!=='nh';if(tab==='nh')try{accountBrokerPicker(nh)}catch{}ext.hidden=tab!=='ocr'&&tab!=='settings';try{settingsMode(tab==='settings')}catch{}document.getElementById('nhAccountCards').hidden=true;document.getElementById('externalSummaryCards').hidden=true;
         const report=view.querySelector('.account-report'),developmentNote=getDevelopmentNote(ctx);activeContext=ctx;reportRoot=report;
         const testButton=view.querySelector('#loadAccountTestData');if(testButton){testButton.disabled=window.MYINVEST_TRANSPORT_CONFIG?.externalTestStore!==true;testButton.hidden=window.MYINVEST_TRANSPORT_CONFIG?.externalTestStore!==true}
+        if(tab!=='trades'&&tradeView){tradeView.destroy();tradeView=null;}
+        if(tab!=='register'&&registerView){registerView.destroy();registerView=null;}
         if(tab==='trades'){
           lastReport=null;priorSpecial=null;lastPortfolioTab=null;
-          if(!tradeView&&window.MYInvestAccountTradeHistoryV1)tradeView=window.MYInvestAccountTradeHistoryV1.create({host:report,context:ctx});
-          if(tradeView)tradeView.check();else report.replaceChildren(note('거래내역 화면 모듈이 연결되지 않았습니다.'));
+          const TV=window.MYInvestAccountTradesViewV1||null;
+          if(!tradeView&&TV)tradeView=TV.create({host:report,context:ctx});
+          if(tradeView)tradeView.check();else report.replaceChildren(note('매매내역 화면을 불러오지 못했어요.'));
           return;
         }
-        if(tradeView){tradeView.destroy();tradeView=null;}
+        if(tab==='register'){
+          lastReport=null;priorSpecial=null;lastPortfolioTab=null;
+          if(!registerView&&window.MYInvestAccountRegisterV1)registerView=window.MYInvestAccountRegisterV1.create({host:report,context:ctx});
+          if(registerView)registerView.check();else report.replaceChildren(note('등록 화면을 불러오지 못했어요.'));
+          return;
+        }
+        if(tab==='settings'){
+          lastReport=null;priorSpecial=null;lastPortfolioTab=null;
+          if(report.dataset?.view!=='settings'){
+            report.replaceChildren(node('h2','설정'),note('계좌·증권사 목록 관리, 현재가 자동 갱신, 시세를 못 가져온 이유 확인은 아래에서 할 수 있어요. 계좌번호는 저장하지 않아요.'));
+            if(report.dataset)report.dataset.view='settings';
+          }
+          return;
+        }
+        if(report.dataset)delete report.dataset.view;
+        if(tab==='holdings'){
+          lastPortfolioTab=null;priorSpecial=null;
+          const CL=window.MYInvestCashLedgerV1;try{CL?.ensure?.(()=>{lastReport=null;ctx.emit?.()})}catch{}
+          const snap=ctx.snapshot(),key=JSON.stringify(['holdings',holdState,NH_ACCOUNT_UPDATED,CL?.stamp?.()||'',snap]);
+          if(lastReport!==key){
+            const draw=current=>{renderHoldingsView(report,current,holdState,handlers);if(developmentNote)report.append(note(developmentNote));lastReport=JSON.stringify(['holdings',holdState,NH_ACCOUNT_UPDATED,CL?.stamp?.()||'',current])};
+            const handlers={onChange(next){Object.assign(holdState,next);draw(ctx.snapshot())},onRefresh:async()=>{
+              if(progressEl)progressEl.textContent='새로고침 중…';
+              try{await ctx.accounts(true);if(typeof refreshExternalPrices==='function')await refreshExternalPrices(true)}catch{}
+              if(progressEl)progressEl.textContent='';ctx.emit?.();
+            }};
+            draw(snap);
+          }
+          return;
+        }
         if(tab==='special'){
           lastReport=null;lastPortfolioTab=null;
           // Only keep the last mounted display projection, not source account data.
@@ -318,6 +427,6 @@
         }
       }
     });
-    return {...page,resume(ctx){if(tab==='ocr')renderExternalAssets();else ctx.emit();return ctx.resumeAccount()},setRoute(next){route=next},mount(container,ctx){page.mount(container,ctx);if(tab==='ocr')renderExternalAssets();applyExternalAutoRefresh()},unmount(){const loggedOut=typeof activeContext?.authenticated==='function'&&!activeContext.authenticated();if(tradeView||loggedOut){lastReport=null;priorSpecial=null;lastPortfolioTab=null;}if(tradeView){tradeView.destroy();tradeView=null;}if(loggedOut)reportRoot?.replaceChildren();activeContext=null;stopExternalAutoRefresh();if(window.ExternalAccountUI)ExternalAccountUI.closeImport();page.unmount()}};
+    return {...page,resume(ctx){if(tab==='ocr')renderExternalAssets();else ctx.emit();return ctx.resumeAccount()},setRoute(next){route=next},mount(container,ctx){page.mount(container,ctx);if(tab==='ocr')renderExternalAssets();applyExternalAutoRefresh()},unmount(){flowView?.destroy?.();flowView=null;const loggedOut=typeof activeContext?.authenticated==='function'&&!activeContext.authenticated();if(tradeView||registerView||loggedOut){lastReport=null;priorSpecial=null;lastPortfolioTab=null;}if(tradeView){tradeView.destroy();tradeView=null;}if(registerView){registerView.destroy();registerView=null;}try{settingsMode(false)}catch{}if(loggedOut)reportRoot?.replaceChildren();activeContext=null;stopExternalAutoRefresh();if(window.ExternalAccountUI)ExternalAccountUI.closeImport();page.unmount()}};
   });
 })();

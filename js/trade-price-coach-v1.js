@@ -17,7 +17,8 @@ const codeOf=id=>{const m=CODE.exec(id||'');return m?m[1]:null};
 // bars: {code:[[day,open,high,low,close,rate,value],...]} (날짜 오름차순)
 function analyze(trades,bars){
  const rows=(Array.isArray(trades)?trades:[]).filter(t=>t&&t.currency==='KRW'&&codeOf(t.listingId)&&['BUY','SELL'].includes(t.side)&&Number.isSafeInteger(t.quantity)&&t.quantity>0&&Number.isSafeInteger(t.at))
-  .sort((a,b)=>a.at-b.at||String(a.id).localeCompare(String(b.id)));
+  // 같은 날은 매수를 먼저 계산한다(시각이 없는 같은 날 단타에서 매도가 먼저 와 짝을 못 찾지 않게).
+  .sort((a,b)=>a.at-b.at||(a.side==='BUY'?0:1)-(b.side==='BUY'?0:1)||String(a.id).localeCompare(String(b.id)));
  const idx=new Map();
  for(const [code,list] of Object.entries(bars||{})){if(!Array.isArray(list))continue;const m=new Map();list.forEach((b,i)=>{if(Array.isArray(b)&&typeof b[0]==='string')m.set(b[0],i)});idx.set(code,{list,at:m})}
  const book=new Map(),entries=[],closed=[],after=[];
