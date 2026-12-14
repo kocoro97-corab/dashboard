@@ -1,7 +1,7 @@
 // User-scoped screen layout per device type (fold, unfold, pc, tablet). One row
 // per user, JSON stored as text. Revision-checked saves; no market or account data.
 const USER_LAYOUT_COLUMNS=['userId','revision','updatedAt','layout'];
-const USER_LAYOUT_LIMITS={bytes:16000,pages:24,blocks:40};
+const USER_LAYOUT_LIMITS={bytes:16000,pages:24,blocks:40,prefKeys:8,prefItems:80};
 const USER_LAYOUT_PROFILES=['unfold','fold','pc','tabL','tabP'];
 function createUserLayout_(io){
   const ID=/^[A-Za-z][A-Za-z0-9_-]{0,31}$/;
@@ -15,6 +15,29 @@ function createUserLayout_(io){
     for(const k of keys){const v=raw[k];if(!ID.test(k)||!(v==='top'||v==='bottom'||Number.isInteger(v)&&v>=0&&v<4))throw Error('LAYOUT_INVALID');place[k]=v}
     return {lanes:lanes.slice(),order:ids(p.order||[]),place,hidden:ids(p.hidden||[])};
   }
+  // 화면 종류별 사용자 선택값(예: 글로벌 시장 핵심 지표 목록). 값은 짧은 식별자 배열만 허용한다.
+  const PREF_ITEM=/^[A-Za-z0-9^=._-]{1,24}$/;
+  function cleanPrefs(raw){
+    if(raw===undefined)return null;
+    if(!raw||typeof raw!=='object'||Array.isArray(raw))throw Error('LAYOUT_INVALID');
+    const out={},names=Object.keys(raw);if(names.length>USER_LAYOUT_LIMITS.pages)throw Error('LAYOUT_INVALID');
+    for(const name of names){
+      const entry=raw[name];if(!ID.test(name)||!entry||typeof entry!=='object'||Array.isArray(entry))throw Error('LAYOUT_INVALID');
+      out[name]={};
+      for(const profile of Object.keys(entry)){
+        if(!USER_LAYOUT_PROFILES.includes(profile))throw Error('LAYOUT_INVALID');
+        const values=entry[profile];if(!values||typeof values!=='object'||Array.isArray(values))throw Error('LAYOUT_INVALID');
+        const keys=Object.keys(values);if(keys.length>USER_LAYOUT_LIMITS.prefKeys)throw Error('LAYOUT_INVALID');
+        out[name][profile]={};
+        for(const key of keys){
+          const list=values[key];
+          if(!ID.test(key)||!Array.isArray(list)||list.length>USER_LAYOUT_LIMITS.prefItems||!list.every(x=>typeof x==='string'&&PREF_ITEM.test(x)))throw Error('LAYOUT_INVALID');
+          out[name][profile][key]=list.slice();
+        }
+      }
+    }
+    return out;
+  }
   function validate(layout){
     if(!layout||typeof layout!=='object'||Array.isArray(layout)||layout.v!==1)throw Error('LAYOUT_INVALID');
     const src=layout.pages&&typeof layout.pages==='object'&&!Array.isArray(layout.pages)?layout.pages:null;if(!src)throw Error('LAYOUT_INVALID');
@@ -24,7 +47,8 @@ function createUserLayout_(io){
       if(!ID.test(name))throw Error('LAYOUT_INVALID');const entry=src[name];if(!entry||typeof entry!=='object'||Array.isArray(entry))throw Error('LAYOUT_INVALID');
       pages[name]={};for(const profile of Object.keys(entry)){if(!USER_LAYOUT_PROFILES.includes(profile))throw Error('LAYOUT_INVALID');pages[name][profile]=cleanProfile(entry[profile])}
     }
-    const text=JSON.stringify({v:1,pages});if(text.length>USER_LAYOUT_LIMITS.bytes)throw Error('LAYOUT_LIMIT');
+    const prefs=cleanPrefs(layout.prefs);
+    const text=JSON.stringify(prefs?{v:1,pages,prefs}:{v:1,pages});if(text.length>USER_LAYOUT_LIMITS.bytes)throw Error('LAYOUT_LIMIT');
     return text;
   }
   function find(user){

@@ -27,3 +27,15 @@ test('사용자끼리 분리되고 잘못된 형식·수식·큰 값은 거부�
  const big={v:1,pages:{}};for(let i=0;i<24;i++)big.pages['p'+i]={unfold:{lanes:[1],order:Array.from({length:40},(_,j)=>'block_name_'+j),place:{},hidden:[]}};
  assert.throws(()=>S.save('u2',big,'none'),/LAYOUT_LIMIT/);
 });
+
+test('화면 종류별 선택값(prefs)은 식별자 배열만 저장하고 형식이 틀리면 거부한다',()=>{
+ const {S}=store();
+ const ok={...L(),prefs:{market:{fold:{KR:['^KS11','KRW=X','k3'],US:['^GSPC','NQ=F']},pc:{KR:['^KQ11']}}}};
+ const r=S.save('u1',ok,'none');assert.ok(r.revision);
+ assert.deepEqual(JSON.parse(JSON.stringify(S.read('u1').layout.prefs.market.fold.KR)),['^KS11','KRW=X','k3']);
+ assert.throws(()=>S.save('u2',{...L(),prefs:{market:{watch:{KR:['^KS11']}}}},'none'),/LAYOUT_INVALID/);
+ assert.throws(()=>S.save('u2',{...L(),prefs:{market:{fold:{KR:['=HYPERLINK(1)']}}}},'none'),/LAYOUT_INVALID/);
+ assert.throws(()=>S.save('u2',{...L(),prefs:{market:{fold:{KR:'^KS11'}}}},'none'),/LAYOUT_INVALID/);
+ assert.throws(()=>S.save('u2',{...L(),prefs:{market:{fold:{KR:Array.from({length:81},(_,i)=>'x'+i)}}}},'none'),/LAYOUT_INVALID/);
+ const noPrefs=S.save('u3',L(),'none');assert.ok(noPrefs.revision);assert.equal(S.read('u3').layout.prefs,undefined);
+});
