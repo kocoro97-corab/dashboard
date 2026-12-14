@@ -105,10 +105,23 @@ function tokenNow(){try{return typeof LS==='function'?LS('invest_session_token')
 function serverReady(){return root.MYINVEST_TRANSPORT_CONFIG?.userLayout===true&&!!tokenNow()&&typeof postFn()==='function'}
 let syncedFor=null,syncing=null,lastServer=null;
 const userPages=()=>{const p=state.pages;return p&&typeof p==='object'&&!Array.isArray(p)?p:{}};
+// 화면 종류별 선택값(예: 글로벌 시장 핵심 지표 목록). 배치와 같은 서버 행에 prefs로 함께 저장한다.
+const userPrefs=()=>{const p=state.prefs;return p&&typeof p==='object'&&!Array.isArray(p)?p:{}};
+const layoutBody=()=>{const prefs=userPrefs();return Object.keys(prefs).length?{v:1,pages:userPages(),prefs}:{v:1,pages:userPages()}};
+function prefsChanged(){try{root.dispatchEvent?.(new root.CustomEvent('myinvest:device-prefs'))}catch{}}
+function pref(page,key,profile=current()){const v=userPrefs()[page]?.[profile]?.[key];return Array.isArray(v)?v.slice():null}
+function setPref(page,key,list,profile=current()){
+ if(!validProfile(profile))return false;state=load();const prefs=userPrefs();
+ const byPage=prefs[page]&&typeof prefs[page]==='object'?prefs[page]:(prefs[page]={});
+ const byProfile=byPage[profile]&&typeof byPage[profile]==='object'?byPage[profile]:(byPage[profile]={});
+ if(list==null)delete byProfile[key];else byProfile[key]=[...list].map(String);
+ if(!Object.keys(byProfile).length)delete byPage[profile];if(!Object.keys(byPage).length)delete prefs[page];
+ state.prefs=prefs;state.dirty=true;const ok=save(state);prefsChanged();pushAfterEdit();return ok;
+}
 // 같은 사용자의 여러 기기: 방금 한 편집(완료·기본값)이 가장 최신이므로, 서버 버전이 달라 거절되면
 // 서버의 현재 버전을 확인해 한 번만 다시 저장한다(서버 저장본이 편집을 덮어 되돌리지 않게).
 async function push(retry=true){
- state=load();let res=null,err=null;try{res=await postFn()('userLayoutSave',{layout:{v:1,pages:userPages()},expectedRevision:state.serverRev||'none',confirmReplace:true})}catch(e){err=e}
+ state=load();let res=null,err=null;try{res=await postFn()('userLayoutSave',{layout:layoutBody(),expectedRevision:state.serverRev||'none',confirmReplace:true})}catch(e){err=e}
  if(res?.success!==true){
   if(retry){const st=await postFn()('userLayoutState',{});if(st?.success===true&&(st.revision||'')!==(state.serverRev||'')){state=load();state.serverRev=st.revision||'';save(state);return push(false)}}
   throw err||Error('LAYOUT_WRITE_FAILED');
@@ -121,10 +134,10 @@ function sync(force){
   const st=await postFn()('userLayoutState',{});if(st?.success!==true)return null;
   state=load();const local=state.serverRev||'';
   if(st.revision===local||state.dirty&&st.revision){if(state.dirty){if(st.revision!==local){state.serverRev=st.revision;save(state)}await push(false)}}
-  else if(!st.revision){if(Object.keys(userPages()).length)await push()}
+  else if(!st.revision){if(Object.keys(userPages()).length||Object.keys(userPrefs()).length)await push()}
   else{
    const r=await postFn()('userLayoutRead',{});
-   if(r?.success===true&&r.layout?.v===1&&r.layout.pages&&typeof r.layout.pages==='object'){state=load();state.pages=r.layout.pages;state.serverRev=r.revision;state.dirty=false;save(state);for(const p of pages.keys())apply(p);lastServer={ok:true,at:r.updatedAt||null}}
+   if(r?.success===true&&r.layout?.v===1&&r.layout.pages&&typeof r.layout.pages==='object'){state=load();state.pages=r.layout.pages;state.prefs=r.layout.prefs&&typeof r.layout.prefs==='object'&&!Array.isArray(r.layout.prefs)?r.layout.prefs:{};prefsChanged();state.serverRev=r.revision;state.dirty=false;save(state);for(const p of pages.keys())apply(p);lastServer={ok:true,at:r.updatedAt||null}}
   }
   syncedFor=tk;return true;
  }catch(e){lastServer={ok:false,code:String(e?.message||'')};return false}finally{syncing=null}})();
@@ -363,7 +376,7 @@ function openEditor(page){
  draw();doc.body.append(overlay);overlay.querySelector('select')?.focus();
 }
 
-const api={PROFILES,detect,current,override,setOverride,attach,config,openEditor,startEdit,sync,setUserScope,resetScope,onChange(f){listeners.add(f);return()=>listeners.delete(f)},_reset(){state=load();pages.clear();lastProfile=null}};
+const api={PROFILES,detect,current,override,setOverride,attach,config,openEditor,startEdit,sync,setUserScope,resetScope,pref,setPref,onChange(f){listeners.add(f);return()=>listeners.delete(f)},_reset(){state=load();pages.clear();lastProfile=null}};
 if(typeof module==='object'&&module.exports)module.exports=api;
 root.MYInvestDeviceLayoutV1=Object.freeze(api);
 })(globalThis);
