@@ -16,6 +16,7 @@ const CSS=`.al{container-type:inline-size;min-width:0;display:grid;gap:4px}
 .al-num{text-align:right;font-variant-numeric:tabular-nums}.al-name{font-weight:700}
 .al-c[data-wide-label]::before{content:none}
 .al-detail{grid-column:1/-1;order:999;font-size:12px;color:var(--muted,#9fb0c8);white-space:normal;overflow-wrap:anywhere}
+.al-link{background:none;border:0;padding:0;margin:0;font:inherit;color:inherit;cursor:pointer;text-align:left;text-decoration:underline dotted 1px;text-underline-offset:3px}
 .al-tag{display:inline-block;font-size:11px;font-weight:400;border-radius:6px;padding:0 5px;margin-left:5px;border:1px solid #3a4a64;color:#cfe0f5;vertical-align:1px}
 .al-tag.buy{color:#ff8a8a;border-color:#a94a4a}.al-tag.sell{color:#7fb6ff;border-color:#3d6aa8}.al-tag.inc{color:#8fe3b0;border-color:#3f8a5c}.al-tag.warn{color:#ffd27a;border-color:#8a6a2c}
 .al-up{color:#ff8a8a}.al-down{color:#7fb6ff}

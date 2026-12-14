@@ -208,14 +208,14 @@
     if(snap.testRows?.length)box.append(node('p','합성 저장 검증자료 '+snap.testRows.length+'행은 합계에서 뺐어요.','hv-msg'));
     let items;
     if(state.mode==='combined'){
-      items=(snap.combined||[]).map(row=>({key:'c|'+(row.code||row.name||''),name:displayName(row,row.verified),qty:row.quantity,avg:row.avgPrice,price:row.currentPrice,cur:null,value:row.valueKrw,profit:row.profitKrw,ret:row.returnPct,group:'전체 계좌 합산',extra:row.accountCount>1?row.accountCount+'개 계좌에 나눠 있어요':'',warn:!row.verified?'종목 확인 필요':row.partial?'일부 시세 미확인':'',retKey:row.code?'KR:'+row.code:null}));
+      items=(snap.combined||[]).map(row=>({key:'c|'+(row.code||row.name||''),name:displayName(row,row.verified),qty:row.quantity,avg:row.avgPrice,price:row.currentPrice,cur:null,value:row.valueKrw,profit:row.profitKrw,ret:row.returnPct,group:'전체 계좌 합산',extra:row.accountCount>1?row.accountCount+'개 계좌에 나눠 있어요':'',warn:!row.verified?'종목 확인 필요':row.partial?'일부 시세 미확인':'',retKey:row.code?'KR:'+row.code:null,code:row.code}));
     }else{
       const chips=node('div',null,'hv-chips');
       for(const [key,title] of HOLD_CHIPS){const b=node('button',title);b.type='button';b.setAttribute('aria-pressed',String(state.filter===key));b.addEventListener('click',()=>onChange({filter:key}));chips.append(b)}
       box.append(chips);
       items=(snap.details||[]).map((row,i)=>({row,a:analysis[i]||{}})).filter(({row})=>state.filter==='all'||holdingKind(row)===state.filter)
         .sort((x,y)=>(x.row.broker||'').localeCompare(y.row.broker||'','ko')||(x.row.accountLabel||'').localeCompare(y.row.accountLabel||'','ko'))
-        .map(({row,a})=>({key:'a|'+(row.accountKey||'')+'|'+(row.code||row.name||''),name:displayName(row,!!a.identity),qty:row.quantity,avg:row.avgPrice,price:row.currentPrice,cur:row.currency&&row.currency!=='KRW'?row.currency:null,value:a.valueKrw,profit:a.profitKrw,ret:a.returnPct,group:(row.broker||'증권사 미지정')+' · '+(row.accountLabel||''),extra:'',warn:row.draft?'저장 전 임시 자료':!Number.isFinite(row.currentPrice)?'시세 미확인':'',retKey:row.code&&window.MYInvestCashLedgerV1?.bookOfAccountKey?(window.MYInvestCashLedgerV1.bookOfAccountKey(row.accountKey)||'unknown')+'|KR:'+row.code:null}));
+        .map(({row,a})=>({key:'a|'+(row.accountKey||'')+'|'+(row.code||row.name||''),name:displayName(row,!!a.identity),qty:row.quantity,avg:row.avgPrice,price:row.currentPrice,cur:row.currency&&row.currency!=='KRW'?row.currency:null,value:a.valueKrw,profit:a.profitKrw,ret:a.returnPct,group:(row.broker||'증권사 미지정')+' · '+(row.accountLabel||''),extra:'',code:row.market==='domestic'?row.code:null,warn:row.draft?'저장 전 임시 자료':!row.code&&row.match?.status==='proposal'?'종목코드 없음 · 등록에서 「코드 붙이기」를 누르면 시세가 붙어요':!row.code?'종목코드 확인 필요':!Number.isFinite(row.currentPrice)?'시세 받는 중':'',retKey:row.code&&window.MYInvestCashLedgerV1?.bookOfAccountKey?(window.MYInvestCashLedgerV1.bookOfAccountKey(row.accountKey)||'unknown')+'|KR:'+row.code:null}));
     }
     // 종목별 총수익 = 평가손익 + 실현 매매손익 + 배당·분배금(저장된 기록이 있을 때만). 줄을 누르면 보인다.
     const CL=window.MYInvestCashLedgerV1,returns=CL?.current?.()?.returns||null;
@@ -246,7 +246,10 @@
       if(!L){panel.append(node('p','목록 모듈을 불러오지 못했어요.','hv-msg'));wrapGroups.append(panel);continue}
       const {page,pages}=L.clampPage(state.pages?.[name]||1,list.length,PAGE);
       const rows=list.slice((page-1)*PAGE,page*PAGE).map(x=>{
-        const label=node('span');if(x.name&&typeof x.name==='object'&&x.name.nodeType)label.append(x.name);else label.textContent=x.name==null?'':String(x.name);
+        // 국내 종목은 이름을 누르면 차트 미리보기(서버 저장 일봉·5분 기록)를 연다. 줄의 나머지를 누르면 상세가 펼쳐진다.
+        const code=/^[0-9][0-9A-Z]{5}$/.test(String(x.code||''))?String(x.code):null,label=node(code?'button':'span',null,code?'al-link':null);
+        if(code){label.type='button';label.setAttribute('data-stock',code+'|'+(typeof x.name==='string'?x.name:code));label.title='눌러서 차트 보기'}
+        if(x.name&&typeof x.name==='object'&&x.name.nodeType)label.append(x.name);else label.textContent=x.name==null?'':String(x.name);
         if(x.warn)label.append(node('span',x.warn,'al-tag warn'));
         const detail=[x.total,x.extra,Number.isFinite(x.profit)?'평가손익 '+signed(x.profit)+'원':''].filter(Boolean).join(' · ');
         return {cells:{name:label,value:format(x.value),ret:pct(x.ret),qty:format(x.qty),avg:price(x.avg,x.cur),price:price(x.price,x.cur),share:Number.isFinite(x.share)?x.share.toFixed(1)+'%':'—'},
@@ -444,6 +447,7 @@
         }
       }
     });
-    return {...page,resume(ctx){if(tab==='ocr')renderExternalAssets();else ctx.emit();return ctx.resumeAccount()},setRoute(next){route=next},mount(container,ctx){page.mount(container,ctx);if(tab==='ocr')renderExternalAssets();applyExternalAutoRefresh()},unmount(){flowView?.destroy?.();flowView=null;const loggedOut=typeof activeContext?.authenticated==='function'&&!activeContext.authenticated();if(tradeView||registerView||loggedOut){lastReport=null;priorSpecial=null;lastPortfolioTab=null;}if(tradeView){tradeView.destroy();tradeView=null;}if(registerView){registerView.destroy();registerView=null;}try{settingsMode(false)}catch{}if(loggedOut)reportRoot?.replaceChildren();activeContext=null;stopExternalAutoRefresh();if(window.ExternalAccountUI)ExternalAccountUI.closeImport();page.unmount()}};
+    window.addEventListener?.('myinvest:holding-quotes',()=>{if(activeContext&&!['register','trades','settings','ocr','nh'].includes(tab)){lastReport=null;try{activeContext.emit?.()}catch{}}});
+    return {...page,resume(ctx){if(tab==='ocr')renderExternalAssets();else ctx.emit();return ctx.resumeAccount()},setRoute(next){route=next},mount(container,ctx){page.mount(container,ctx);try{window.MYInvestHoldingQuotesV1?.shared?.fill?.()}catch{}if(tab==='ocr')renderExternalAssets();applyExternalAutoRefresh()},unmount(){flowView?.destroy?.();flowView=null;const loggedOut=typeof activeContext?.authenticated==='function'&&!activeContext.authenticated();if(tradeView||registerView||loggedOut){lastReport=null;priorSpecial=null;lastPortfolioTab=null;}if(tradeView){tradeView.destroy();tradeView=null;}if(registerView){registerView.destroy();registerView=null;}try{settingsMode(false)}catch{}if(loggedOut)reportRoot?.replaceChildren();activeContext=null;stopExternalAutoRefresh();if(window.ExternalAccountUI)ExternalAccountUI.closeImport();page.unmount()}};
   });
 })();

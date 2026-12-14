@@ -16,6 +16,19 @@ function mergeRules(manual,{watch=[],hold=[]}={}){
  for(const c of watch)if(CODE.test(c)&&!out.has(c))out.set(c,{code:c,name:'',target:null,stop:null,move:true,surge:true,hold:false});
  return [...out.values()].slice(0,MAX);
 }
+// 연결 확인 결과 → 원인별 안내(토큰·대화 번호 값은 다루지 않는다).
+function testText(r){
+ if(r?.sent===true)return '확인 메시지를 보냈습니다. 텔레그램을 확인하세요.';
+ const why={'token-missing':'TELEGRAM_BOT_TOKEN 비밀값이 개발 중계 Worker에 없습니다(이름·Worker 확인).','chat-missing':'TELEGRAM_CHAT_ID 비밀값이 개발 중계 Worker에 없습니다(이름·Worker 확인).',
+  'token-format':'봇 토큰 형식이 다릅니다(앞뒤 공백·줄바꿈·따옴표 확인, 숫자:영문 형태).','chat-format':'대화 번호 형식이 다릅니다(숫자만, 그룹은 앞에 -, 공백·줄바꿈 없이).',
+  'store-limit':'서버 저장소(D1)의 오늘 사용 한도를 넘었습니다. 한국시간 오전 9시(UTC 0시)에 풀립니다.','store-schema':'서버 저장소 표를 만들지 못했습니다.','store-missing':'중계에 서버 저장소(D1)가 연결돼 있지 않습니다.','store-error':'서버 저장소(D1) 읽기·쓰기에 실패했습니다.',
+  busy:'1분에 한 번만 보낼 수 있습니다. 잠시 뒤 다시 누르세요.',network:'텔레그램 서버에 연결하지 못했습니다. 잠시 뒤 다시 시도하세요.'}[r?.reason];
+ if(why)return '보내지 못했습니다 · '+why;
+ if(r?.reason==='telegram'){const d=String(r.tgDesc||''),h=r.tgHttp;
+  const hint=/chat not found/i.test(d)?'대화 번호가 틀렸거나 봇에게 먼저 메시지를 보내지 않았습니다.':/unauthorized|not found/i.test(d)||h===401||h===404?'봇 토큰이 틀렸습니다.':/blocked/i.test(d)?'봇이 차단돼 있습니다. 텔레그램에서 차단을 풀어 주세요.':'텔레그램이 거절했습니다.';
+  return '보내지 못했습니다 · '+hint+(d?' (텔레그램: '+d+(h?' · HTTP '+h:'')+')':'')}
+ return '보내지 못했습니다 · 중계가 이 기능을 아직 모르거나 응답이 비었습니다.';
+}
 function create({post,storage=()=>{try{return root.localStorage}catch{return null}}}={}){
  const send=()=>post||(typeof extPost==='function'?extPost:root.extPost);
  let cache=null;
@@ -24,9 +37,9 @@ function create({post,storage=()=>{try{return root.localStorage}catch{return nul
  const setOpts=o=>{try{storage()?.setItem(OPT_KEY,JSON.stringify(o))}catch{}};
  const watchCodes=()=>{try{const a=JSON.parse(storage()?.getItem(WATCH_KEY)||'[]');return Array.isArray(a)?a.filter(c=>CODE.test(c)):[]}catch{return []}};
  const holdings=()=>{try{const out=[];for(const a of (typeof NH_ACCOUNTS!=='undefined'&&Array.isArray(NH_ACCOUNTS)?NH_ACCOUNTS:[]))for(const h of a?.domestic?.holdings||[])if(CODE.test(String(h?.code||'')))out.push({code:String(h.code),name:String(h.name||'')});return out}catch{return []}};
- async function load(){const r=await call('alertRules',{});cache={rules:Array.isArray(r?.rules)?r.rules:[],cfg:{...DEFAULT_CFG,...(r?.cfg||{})},telegram:r?.telegram===true};return cache}
+ async function load(){const r=await call('alertRules',{});if(r?.store===false)throw Object.assign(Error(r.reason),{code:'ALERT_STORE',alertText:testText(r).replace('보내지 못했습니다 · ','')});cache={rules:Array.isArray(r?.rules)?r.rules:[],cfg:{...DEFAULT_CFG,...(r?.cfg||{})},telegram:r?.telegram===true};return cache}
  async function push(cfg){const o=opts(),rules=mergeRules(o.manual,{watch:o.watch?watchCodes():[],hold:o.hold?holdings():[]});
-  const r=await call('alertRules',{rules,cfg:cfg||cache?.cfg||{...DEFAULT_CFG}});cache={rules:r?.rules||rules,cfg:r?.cfg||cfg,telegram:r?.telegram===true};return cache}
+  const r=await call('alertRules',{rules,cfg:cfg||cache?.cfg||{...DEFAULT_CFG}});if(r?.store===false)throw Object.assign(Error(r.reason),{code:'ALERT_STORE',alertText:testText(r).replace('보내지 못했습니다 · ','')});cache={rules:r?.rules||rules,cfg:r?.cfg||cfg,telegram:r?.telegram===true};return cache}
  // 종목 하나의 목표가·손절가(미리보기 창에서). 둘 다 비우면 직접 규칙에서 뺀다.
  async function setLevels(code,name,{target=null,stop=null}={}){
   if(!CODE.test(code))return {ok:false,message:'국내 종목만 알림을 설정할 수 있습니다.'};
@@ -62,14 +75,30 @@ function create({post,storage=()=>{try{return root.localStorage}catch{return nul
    setOpts({...opts(),watch:cwi.checked,hold:chi.checked});status.textContent='저장 중…';
    try{await push(cfg);draw();status.textContent+=' · 저장됨'}catch(e){status.textContent=e?.code==='RELAY_BAD_REQUEST'?'기준 숫자 범위를 확인하세요(급등락 1~30%, 배수 1~20, 간격 5~1440분).':'저장 실패 · 로그인과 연결을 확인하세요.'}});
   test.addEventListener('click',async()=>{status.textContent='확인 메시지 보내는 중…';
-   try{const r=await call('alertTest',{});status.textContent=r?.success?'확인 메시지를 보냈습니다. 텔레그램을 확인하세요.':'보내지 못했습니다 · '+(r?.telegram?'잠시 뒤 다시 시도':'비밀값 미설정')}catch(e){status.textContent=/UNSET/.test(String(e?.code||e?.message||''))?'텔레그램 비밀값이 아직 없습니다.':/BUSY/.test(String(e?.code||e?.message||''))?'1분에 한 번만 보낼 수 있습니다.':'보내지 못했습니다 · 연결을 확인하세요.'}});
+   try{const r=await call('alertTest',{});status.textContent=testText(r)}catch(e){status.textContent='보내지 못했습니다'+why(e)}});
   box.append(status,form,list,guide);host.append(box);
   if(!document.getElementById('alr-style')){const st=el('style');st.id='alr-style';st.textContent='.alr-box{margin:8px 0;padding:6px 10px;border:1px solid var(--line,#2a3550);border-radius:10px}.alr-box summary{cursor:pointer;font-weight:600}.alr-muted{color:var(--muted,#8a94a6);font-size:12px}.alr-form{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;margin:6px 0}.alr-num input{width:72px}.alr-table{width:100%;font-size:12px;border-collapse:collapse}.alr-table td,.alr-table th{padding:3px 4px;text-align:left}.alr-guide{font-size:12px;padding-left:18px;color:var(--muted,#8a94a6)}';document.head.append(st)}
-  box.addEventListener('toggle',()=>{if(box.open&&!cache)load().then(draw,()=>{status.textContent='알림 설정을 읽지 못했습니다 · 로그인·중계 배포를 확인하세요.'})});
+  function why(e){
+   if(e?.alertText)return ' · '+e.alertText;
+   if(root.DashboardTransport?.isRelay?.()===false)return ' · 지금 화면이 개발 중계가 아닌 직접 연결(GAS)로 붙어 있어요. 알림은 개발 중계 연결에서만 돼요.';
+   const d=e?.diagnostic||{},code=String(d.code||e?.code||'').slice(0,40),http=Number.isInteger(d.http)?d.http:null;
+   return (code?' (코드 '+code+(http?' · HTTP '+http:'')+(d.layer?' · '+d.layer:'')+')':'')+(/AUTH/.test(code)?' · 다시 로그인해 주세요.':/BAD_REQUEST|SCOPE|DENIED/.test(code)?' · 중계 버전을 확인해야 해요.':' · 이 문구를 알려 주세요.');
+  }
+  box.addEventListener('toggle',()=>{if(box.open&&!cache)load().then(draw,e=>{status.textContent='알림 설정을 읽지 못했습니다'+why(e)})});
  }
  return {load,push,setLevels,levels,mount,mergeRules};
 }
-const api=Object.freeze({mergeRules,create,DEFAULT_CFG});
+const api=Object.freeze({mergeRules,testText,create,DEFAULT_CFG});
 if(typeof module==='object'&&module.exports)module.exports=api;
-else root.MYInvestAlertSettingsV1=Object.freeze({...api,shared:create()});
+else{root.MYInvestAlertSettingsV1=Object.freeze({...api,shared:create()});
+ // 상단 '지수 설정' 버튼을 '설정'으로 바꾸고, 그 창 아래에 텔레그램 알림 칸을 함께 둔다(설정 메뉴는 상단 메뉴에서 빠져 있음).
+ const wire=()=>{try{
+  const btn=document.querySelector('header button[onclick="openModal()"]');if(btn){btn.textContent='⚙️ 설정';btn.title='설정 · 지수 표시 · 텔레그램 알림'}
+  const h=document.querySelector('#mo h3');if(h)h.textContent='⚙️ 설정 · 지수 표시';
+  // 창 높이는 그대로 두고(작은 화면 겹침 방지) 제목 줄에 알림 설정으로 가는 버튼만 더한다.
+  const close=document.querySelector('#mo button[onclick="closeModal()"]');
+  if(close&&!document.getElementById('moAlertBtn')){const b=document.createElement('button');b.id='moAlertBtn';b.type='button';b.dataset.shellControl='true';b.textContent='🔔 텔레그램 알림';b.style.marginLeft='auto';b.style.marginRight='6px';
+   b.addEventListener('click',()=>{try{closeModal()}catch{}const shell=typeof DashboardShell!=='undefined'?DashboardShell:root.DashboardShell;if(typeof shell?.navigate==='function')shell.navigate('/settings');else location.hash='#/settings';setTimeout(()=>{const d=document.querySelector('#pageViewport .alr-box');if(d){d.open=true;d.scrollIntoView({block:'start'})}},400)});close.before(b)}
+ }catch{}};
+ if(root.document){if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',wire,{once:true});else wire()}}
 })(globalThis);

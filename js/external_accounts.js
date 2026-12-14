@@ -73,6 +73,12 @@ function extQuoteScope(){
  }
  return EXT_QUOTE_SCOPE;
 }
+// 화면 표시·재진입 판단용 유지 시간: 로그인 세션 안에서 받은 값은 메뉴를 옮겨도 그대로 보여 주고,
+// 정해진 주기(국내 장중 5분, 장 밖 12시간)가 지나야 다시 묻는다. 30초 기준은 NH 잔고 재사용·묶음 합치기에만 쓴다.
+function extQuoteShown(at,now=Date.now()){
+ let open=false;try{open=window.MYInvestHoldingQuotesV1?.krOpen?.(now)===true}catch{}
+ return Number.isSafeInteger(at)&&at>0&&now>=at&&now-at<(open?300000:12*3600000);
+}
 function extQuoteFresh(at,now=Date.now()){return Number.isSafeInteger(at)&&at>0&&now>=at&&now-at<EXT_NH_QUOTE_TTL_MS}
 function cachedAccountDomesticQuote(code,lane,fresh){
  const cached=EXT_QUOTE_CACHE.get(code),nh=fresh[code];
@@ -141,7 +147,7 @@ function extValuationPrices(){
  for(const [code,quote] of Object.entries(EXT_PRICES)){
   // Managed observations always bind reception and quote scope. Legacy
   // read-only snapshot adapters may not supply the new metadata.
-  if(!quote.lane||(quote.lane===scope.tag&&extQuoteFresh(quote.receivedMs)))result[code]=quote;
+  if(!quote.lane||(quote.lane===scope.tag&&extQuoteShown(quote.receivedMs)))result[code]=quote;
  }
  // 같은 종목을 다른 화면이 더 새로 받았으면 그 값으로 평가한다(화면마다 현재가가 달라지지 않게).
  for(const [code,quote] of Object.entries(result)){const hub=extHubQuote(code);if(hub&&extQuoteFresh(hub.receivedMs)&&hub.receivedMs>(Number(quote.receivedMs)||0)&&hub.price!==quote.price)result[code]={...hub,name:quote.name,lane:scope.tag}}
