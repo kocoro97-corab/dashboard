@@ -2,7 +2,7 @@ import {createKrxSavedCloseRead} from "./myinvest-index-close-worker-local/worke
 import {createKrxStockDailyRead, krxLatestCandidate} from "./myinvest-index-close-worker-local/worker/krx-stock-daily-read.mjs";
 import {createKrxStockHistory} from "./myinvest-index-close-worker-local/worker/krx-stock-history.mjs";
 import {createIntradayCollector} from "./myinvest-index-close-worker-local/worker/krx-intraday-collect.mjs";
-import {createAlerts} from "./myinvest-index-close-worker-local/worker/krx-alerts.mjs";
+import {createAlerts, storeProblem} from "./myinvest-index-close-worker-local/worker/krx-alerts.mjs";
 import {createKrxEtfDaily} from "./myinvest-index-close-worker-local/worker/krx-etf-daily.mjs";
 import {createPublicSnap, snapKey} from "./myinvest-index-close-worker-local/worker/public-snap.mjs";
 var __create = Object.create;
@@ -1329,14 +1329,20 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
       else if (action === "alertRules" || action === "alertTest") {
         // 알림 규칙은 로그인 세션만 읽고 바꾼다. 비밀값(토큰·대화 번호)은 응답에 넣지 않고 설정 여부만 알린다.
         if (await readWithin(() => publicSessionOk(body.token, gateway.post, marks, gate), readSignal) !== true) throw failure("AUTH_REQUIRED", 401);
-        const alerts = createAlerts({db:env.MARKET_D1});
         const ready = typeof env.TELEGRAM_BOT_TOKEN === "string" && typeof env.TELEGRAM_CHAT_ID === "string";
+        // 저장소(D1) 문제는 502 대신 종류만 알려 준다(메시지·값은 돌려주지 않음).
+        try {
+        const alerts = createAlerts({db:env.MARKET_D1});
         // 결과는 항상 success:true로 돌려주고 sent·reason으로 구분한다(화면 오류 정리 단계가 낯선 코드를 지우지 않도록).
         if (action === "alertTest") { const v = await readWithin(() => alerts.test(env), readSignal); result = { success: true, sent: v.status === "ok", reason: v.reason, telegram: ready, ...(v.status === "failed" ? { tgHttp: v.http, tgDesc: v.desc } : {}) }; }
         else {
           const v = await readWithin(() => "rules" in body ? alerts.save(body.rules, body.cfg) : alerts.readAll(), readSignal);
           if (v.status === "invalid") throw failure("RELAY_BAD_REQUEST", 400);
           result = { success: true, rules: v.rules, cfg: v.cfg, telegram: ready };
+        }
+        } catch (e) {
+          if (e?.code) throw e;
+          result = { success: true, sent: false, reason: storeProblem(e), telegram: ready, store: false };
         }
       }
       else if (action === "krxIntradayTop") {

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {sqliteD1} from './helpers/sqlite-d1.mjs';
 import {createKrxStockHistory} from '../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/krx-stock-history.mjs';
 import {createIntradayCollector} from '../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/krx-intraday-collect.mjs';
-import {createAlerts,cleanRules,cleanCfg,judge,validTelegram} from '../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/krx-alerts.mjs';
+import {createAlerts,cleanRules,cleanCfg,judge,validTelegram,storeProblem} from '../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/krx-alerts.mjs';
 const weekdays=(end,n)=>{const out=[];let d=end;while(out.length<n){const w=new Date(d+'T00:00:00Z').getUTCDay();if(w>0&&w<6)out.unshift(d);d=new Date(Date.parse(d+'T00:00:00Z')-864e5).toISOString().slice(0,10)}return out};
 const DAILY='CREATE TABLE IF NOT EXISTS krx_stock_daily_v1 (day TEXT NOT NULL, venue TEXT NOT NULL, rows TEXT NOT NULL, count INTEGER NOT NULL, stored_at INTEGER NOT NULL, PRIMARY KEY(day, venue))';
 async function put(db,h,day,rows,opt){db.raw.exec(DAILY);db.raw.prepare('INSERT OR REPLACE INTO krx_stock_daily_v1 VALUES (?,?,?,?,?)').run(day,'KOSPI',JSON.stringify(rows),rows.length,1);return h.ingest(day,opt)}
@@ -72,4 +72,15 @@ test('알림 발송: 조건 맞는 종목만 한 메시지로, 재알림 간격 
  assert.equal((await a.evaluate(env,{day:'2026-12-14',t:'1141'})).status,'sent');
  assert.equal((await a.test(env)).status,'ok');assert.equal((await a.test(env)).status,'busy');
  assert.equal((await a.test({})).reason,'token-missing');assert.equal((await a.test({...env,TELEGRAM_CHAT_ID:env.TELEGRAM_CHAT_ID+'\n'})).reason,'chat-format');
+});
+test('저장소가 쓰기를 막아도 읽기·연결 확인은 되고, 원인은 종류로만',async()=>{
+ const {db}=await build(1);const env={TELEGRAM_BOT_TOKEN:'123456:'+'a'.repeat(35),TELEGRAM_CHAT_ID:'42'};let sent=0;
+ const a=createAlerts({db,fetchImpl:async()=>{sent++;return {status:200}},now:()=>Date.parse('2026-12-14T01:30:00Z')});
+ await a.save([{code:'000030',name:'예시',target:1400,stop:null}],{movePct:5,surgeMult:3,repeatMin:60});
+ // 표가 있는 상태에서 쓰기가 막힌 D1: 만들기·쓰기 문은 실패, 읽기는 성공
+ const ro={prepare:s=>{const p=db.prepare(s);return /^\s*(CREATE|INSERT|UPDATE|DELETE)/i.test(s)?{...p,bind:()=>({run:async()=>{throw Error('D1_ERROR: Exceeded maximum daily rows written')}}),run:async()=>{throw Error('D1_ERROR: Exceeded maximum daily rows written')}}:p},batch:async()=>{throw Error('D1_ERROR: Exceeded maximum daily rows written')}};
+ const b=createAlerts({db:ro,fetchImpl:async()=>{sent++;return {status:200}}});
+ assert.equal((await b.readAll()).rules[0].code,'000030');
+ assert.equal((await b.test(env)).status,'ok');assert.equal(sent,1);
+ assert.equal(storeProblem(Error('D1_ERROR: Exceeded maximum daily rows written')),'store-limit');assert.equal(storeProblem(TypeError('ALERT_CONFIG')),'store-missing');
 });

@@ -17,6 +17,10 @@ export function telegramProblem(env){
  if(!/^\d{5,12}:[A-Za-z0-9_-]{30,60}$/.test(t))return 'token-format';if(!/^-?\d{1,20}$/.test(c))return 'chat-format';
  return null;
 }
+export function storeProblem(e){
+ const m=String(e?.message||e||'');
+ return /limit|exceed|quota|too many/i.test(m)?'store-limit':/no such table|schema/i.test(m)?'store-schema':/ALERT_CONFIG/.test(m)?'store-missing':'store-error';
+}
 export function validTelegram(env){
  return typeof env?.TELEGRAM_BOT_TOKEN==='string'&&/^\d{5,12}:[A-Za-z0-9_-]{30,60}$/.test(env.TELEGRAM_BOT_TOKEN)&&
   typeof env?.TELEGRAM_CHAT_ID==='string'&&/^-?\d{1,20}$/.test(env.TELEGRAM_CHAT_ID);
@@ -55,7 +59,10 @@ export function createAlerts({db,fetchImpl=globalThis.fetch,now=Date.now}={}){
  let ready=null;
  const ensure=()=>ready??=db.batch(SCHEMA.map(s=>db.prepare(s))).catch(e=>{ready=null;throw e});
  async function readAll(){
-  await ensure();const r=await db.prepare("SELECT key,value FROM alert_cfg_v1 WHERE key IN ('rules','cfg','test')").all();const m=new Map((r?.results||[]).map(x=>[x.key,x.value]));
+  // 표가 이미 있으면 읽기만 한다(만들기 문은 쓰기로 셈 → D1 하루 쓰기 한도를 넘긴 날에도 읽기는 되게).
+  const q=()=>db.prepare("SELECT key,value FROM alert_cfg_v1 WHERE key IN ('rules','cfg','test')").all();
+  let r;try{r=await q()}catch(e){if(!/no such table/i.test(String(e?.message||e)))throw e;await ensure();r=await q()}
+  const m=new Map((r?.results||[]).map(x=>[x.key,x.value]));
   const parse=(k,d)=>{try{return m.has(k)?JSON.parse(m.get(k)):d}catch{return d}};
   return {rules:parse('rules',[]),cfg:{...DEFAULT_CFG,...parse('cfg',{})},testAt:Number(parse('test',0))||0};
  }
@@ -74,12 +81,14 @@ export function createAlerts({db,fetchImpl=globalThis.fetch,now=Date.now}={}){
   lastSend={http:r.status,desc};
   return r.status===200;
  }
- let lastSend=null;
+ let lastSend=null,lastTestAt=0;
  // 연결 확인 메시지(1분에 한 번).
  async function test(env){
   const problem=telegramProblem(env);if(problem)return {status:'unset',reason:problem};
-  const s=await readAll(),t=now();if(t-s.testAt<TEST_GAP_MS)return {status:'busy',reason:'busy'};
-  await db.prepare("INSERT INTO alert_cfg_v1 (key,value,updated_at) VALUES ('test',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at").bind(String(t),t).run();
+  let s={testAt:lastTestAt};try{s=await readAll()}catch{}
+  const t=now();if(t-Math.max(s.testAt,lastTestAt)<TEST_GAP_MS)return {status:'busy',reason:'busy'};lastTestAt=t;
+  // 1분 간격 기록은 실패해도 연결 확인은 보낸다(쓰기 한도·일시 오류로 확인 자체가 막히지 않게).
+  try{await db.prepare("INSERT INTO alert_cfg_v1 (key,value,updated_at) VALUES ('test',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at").bind(String(t),t).run()}catch{}
   let ok=false,net=false;lastSend=null;try{ok=await send(env,'MY INVEST 알림 연결 확인 · 장중 조건이 맞으면 이 대화로 알려 드립니다.')}catch{net=true}
   return ok?{status:'ok',reason:'sent'}:{status:'failed',reason:net?'network':'telegram',http:lastSend?.http??null,desc:lastSend?.desc||''};
  }
