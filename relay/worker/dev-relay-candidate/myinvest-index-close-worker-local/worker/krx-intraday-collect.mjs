@@ -95,5 +95,16 @@ export function createIntradayCollector({db,fetchImpl=globalThis.fetch,now=Date.
   const out={};for(const x of r?.results||[])(out[x.code]??=[]).push([x.t,x.price,x.rate,x.value,x.volume]);
   return {status:'ok',day:d,fields:['t','price','rate','value','volume'],series:out};
  }
- return Object.freeze({collect,prune,watch,pin,series,candidates});
+ // 장중 거래대금 순위: 가장 최근 기록일의 마지막 5분 슬롯을 거래대금 순으로(시장주도 TOP20 장중 기준).
+ // 읽기 전용. 대상은 수집 후보(전 영업일 거래대금 상위 100 + 관심 + 고정)뿐이라 전체 시장 순위는 아니다.
+ async function top(n=100){
+  const limit=Number.isInteger(n)&&n>=1&&n<=TOP+WATCH_MAX?n:null;if(limit===null)return {status:'invalid'};
+  await ensure();
+  const d=(await db.prepare('SELECT day FROM krx_tick_day_v1 ORDER BY day DESC LIMIT 1').first())?.day;if(!d)return {status:'empty'};
+  const t=(await db.prepare('SELECT MAX(t) AS t FROM krx_tick_v1 WHERE day=?').bind(d).first())?.t;if(!t)return {status:'empty'};
+  const r=await db.prepare('SELECT code,price,rate,value,volume FROM krx_tick_v1 WHERE day=? AND t=? ORDER BY value DESC LIMIT ?').bind(d,t,limit).all();
+  const rows=(r?.results||[]).filter(x=>CODE.test(x.code)).map(x=>[x.code,x.price,x.rate,x.value,x.volume]);
+  return rows.length?{status:'ok',day:d,t,fields:['code','price','rate','value','volume'],rows}:{status:'empty'};
+ }
+ return Object.freeze({collect,prune,watch,pin,series,candidates,top});
 }

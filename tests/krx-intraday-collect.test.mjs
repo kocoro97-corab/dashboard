@@ -46,3 +46,12 @@ test('20영업일 지나면 지우고, 고정한 매매일 기록은 남김',asy
  assert.equal((await c.watch(['bad'])).status,'invalid');assert.equal((await c.pin('x',['200000'])).status,'invalid');
  assert.equal((await c.watch([])).codes.length,0);
 });
+test('장중 거래대금 순위: 가장 최근 슬롯만 거래대금 순, 개수 검사',async()=>{
+ const db=sqliteD1();seed(db,30);const c=createIntradayCollector({db,fetchImpl:naver().f});
+ assert.equal((await c.top(20)).status,'empty');
+ await c.collect(at('2026-12-14T10:01:00+09:00'));await c.collect(at('2026-12-14T10:06:00+09:00'));
+ db.raw.prepare("UPDATE krx_tick_v1 SET value=? WHERE code='200007' AND t='1005'").run(9e12);
+ const r=await c.top(5);assert.equal(r.status,'ok');assert.equal(r.day,'2026-12-14');assert.equal(r.t,'1005');
+ assert.equal(r.rows.length,5);assert.equal(r.rows[0][0],'200007');assert.deepEqual(r.fields,['code','price','rate','value','volume']);
+ for(const bad of [0,151,1.5,'20'])assert.equal((await c.top(bad)).status,'invalid');
+});

@@ -44,6 +44,8 @@ test('관심 종목·매매일 고정·장중 흐름 읽기, 허용 키만',asyn
   assert.equal((await send({action:'krxIntraday',codes:['005930']})).code,'KRX_EMPTY');
   db.raw.prepare("INSERT INTO krx_tick_v1 VALUES ('2026-12-14','005930','0905',70000,1.2,1000,10)").run();db.raw.prepare("INSERT INTO krx_tick_day_v1 VALUES ('2026-12-14',1)").run();
   const s=await send({action:'krxIntraday',codes:['005930']});assert.equal(s.day,'2026-12-14');assert.deepEqual(s.series['005930'][0],['0905',70000,1.2,1000,10]);
+  const top=await send({action:'krxIntradayTop',top:20});assert.equal(top.t,'0905');assert.deepEqual(top.rows[0],['005930',70000,1.2,1000,10]);
+  for(const body of [{action:'krxIntradayTop',top:0},{action:'krxIntradayTop',top:20,codes:['005930']}]){const r=await send(body);assert.ok(r.status>=400,JSON.stringify(body))}
   for(const body of [{action:'krxWatch',codes:Array(51).fill(0).map((_,i)=>String(100000+i))},{action:'krxIntraday'},{action:'krxIntradayPin',day:'2026-12-14'},{action:'krxIntraday',codes:['005930'],extra:1}]){const r=await send(body);assert.ok(r.status>=400,JSON.stringify(body).slice(0,80))}
 });
 test('테마 요약은 오늘 것만 저장, 추이는 날짜별 상위',async()=>{
