@@ -208,7 +208,7 @@ function externalAssetsCurrent(){
   const lane=extQuoteScope(),receipt=EXT_SNAPSHOT_RECEIPT,now=Date.now();
   return !!lane&&receipt?.lane===lane.tag&&now>=receipt.at&&now-receipt.at<EXT_SNAPSHOT_TTL_MS;
 }
-async function loadExternalAssets(){
+async function loadExternalAssets({prices=true}={}){
   const st=$('externalStatus'),loadRun=++EXT_LOAD_RUN,draftVersion=EXT_DRAFT_VERSION,lane=extQuoteScope(),oldSavedRevision=EXT_SAVED_REV;
   const current=()=>!!lane&&loadRun===EXT_LOAD_RUN&&extQuoteScope()===lane;
   const canPublish=()=>current()&&EXT_SAVED_REV===oldSavedRevision;
@@ -224,8 +224,10 @@ async function loadExternalAssets(){
     if(draftVersion===EXT_DRAFT_VERSION){EXT_ASSETS=extRows(EXT_SAVED_ROWS);EXT_UNDO=[]}
     if(catalogReady===true)EXT_SNAPSHOT_RECEIPT={lane:lane.tag,at:Date.now()};
     renderExternalAssets();extStoreControls();
+    // 업로드 계좌 종목은 잔고 응답에 현재가가 없으므로, 서버 저장본(장중 5분 기록·KRX 종가, 외부 조회 없음)을 바로 채워 먼저 보여 준다.
+    if(EXT_ASSETS.length){try{window.MYInvestHoldingQuotesV1?.shared?.fill?.()}catch{}}
     const cfg=LS('invest_external_settings')||{auto:false,minutes:10};$('externalDriveFolder').value=LS('invest_external_drive_folder')||'';$('externalAutoRefresh').checked=!!cfg.auto;$('externalAutoMinutes').value=String(cfg.minutes||10);applyExternalAutoRefresh();
-    if(EXT_ASSETS.length)await refreshExternalPrices(true);else if(st)st.textContent='외부계좌 종목 없음 · 이미지 업로드 또는 직접 입력으로 등록하세요.';
+    if(EXT_ASSETS.length){if(prices)await refreshExternalPrices(true)}else if(st)st.textContent='외부계좌 종목 없음 · 이미지 업로드 또는 직접 입력으로 등록하세요.';
     if(!current())return false;
     if(draftVersion!==EXT_DRAFT_VERSION&&st)st.textContent+=' · 불러오기 중 편집한 임시 목록을 보존했습니다. 저장 전 전체 비교가 필요합니다.';
     if(!EXT_SAVED_REV&&st)st.textContent+=' · 저장/복구용 GAS v2 승인 배포가 필요합니다.';

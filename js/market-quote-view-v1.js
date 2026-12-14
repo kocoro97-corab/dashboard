@@ -23,13 +23,14 @@ function observe(id,opts={}){
  const fresh=P.quote(id,quotes,sources,received,now),prevOf=x=>num(x?.prev)&&x.prev>0?x.prev:null;
  const ttl=root.MYInvestDataFreshnessPolicyV1?.marketQuoteTtl?.(id);
  const expired=fresh.valid&&num(ttl)?root.MYInvestDataFreshnessPolicyV1.ageExpired(fresh.receivedAt,ttl,now)===true:false;
+ const failed=quotes?.[id]?.refreshFailed===true;
  if(fresh.valid&&!fresh.stale)return {...fresh,prev:prevOf(quotes?.[id]),expired,kind:'live'};
  // 국내 야간선물(k3·k4)은 받은 값이 없으면 계약이 확인된 NH 마지막 정상값을 먼저 쓴다(예전 홈과 같은 순서).
  const nhPrev=!fresh.valid&&(id==='k3'||id==='k4')&&typeof root.previousNhFutureForDisplay==='function'?root.previousNhFutureForDisplay(id,now):null;
  if(nhPrev)return nhPrevView(id,nhPrev);
  // 참고값 후보: 원천 시각(at)이 가장 새로운 것을 고른다. 시각이 같으면 rank가 작은 것.
  const cands=[];
- if(fresh.valid)cands.push({at:fresh.observedAt??fresh.receivedAt,rank:1,day:kstDay(fresh.observedAt??fresh.receivedAt),prev:prevOf(quotes?.[id]),m:{...fresh,prev:prevOf(quotes?.[id]),expired,kind:'live'}});
+ if(fresh.valid)cands.push({at:fresh.observedAt??fresh.receivedAt,rank:1,day:kstDay(fresh.observedAt??fresh.receivedAt),prev:prevOf(quotes?.[id]),m:{...fresh,prev:prevOf(quotes?.[id]),expired,refreshFailed:failed,kind:'live'}});
  if(id==='^KS11'||id==='^KQ11'){
   const K=root.MyInvestKrxSavedClosePanel,close=(K?.latestDatedCloseForDisplay??K?.latestCloseForDisplay)?.(id);
   if(close&&num(close.price)&&close.price>0)cands.push({at:ms(close.closeAt),rank:0,day:close.tradingDay||kstDay(ms(close.closeAt)),krx:true,
@@ -72,8 +73,8 @@ function sourceLine(m,{short=false}={}){
  if(m.kind==='nh-prev')return m.source;
  const day=kstDay(m.observedAt),today=kstDay(Date.now());
  const when=m.observedAt!=null?(day!==today?day.slice(5)+' ':'')+hm(m.observedAt):m.receivedAt!=null?'수신 '+hm(m.receivedAt):'';
- // 다시 받기에 실패해 이전 값을 그대로 보여 줄 때는 '이전 자료'로 분명히 적는다.
- return m.source+(when?' · '+when:'')+(m.stale?' · 이전 자료':m.expired?' · 실시간 아님':'');
+ // 다시 받기에 실패해 이전 값을 그대로 보여 줄 때는 '이전 자료', 오래된 관측은 '실시간 아님'.
+ return m.source+(when?' · '+when:'')+(m.refreshFailed?' · 이전 자료':m.stale||m.expired?' · 실시간 아님':'');
 }
 root.MYInvestMarketQuoteViewV1=Object.freeze({observe,usable,sourceLine});
 })(typeof window!=='undefined'?window:globalThis);

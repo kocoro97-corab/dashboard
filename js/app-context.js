@@ -152,12 +152,15 @@
         const master=!reusableExternal&&typeof loadExternalMaster==='function'?loadExternalMaster():Promise.resolve();
         if(!development())await once('protected-holdings',()=>loadProtectedHoldings(),force);
         if(!current())return;
+        // 업로드 계좌(ISA·연금저축 등) 보유 목록은 NH 일반계좌 조회를 기다리지 않고 함께 읽어 먼저 보여 준다.
+        // 현재가 조회만 NH 응답 뒤에 한다(일반계좌 잔고에 실린 현재가를 다시 묻지 않으려고).
+        const external=!reusableExternal?master.then(()=>current()?loadExternalAssets({prices:false}):false):null;
         const nh=await loadNHAccounts({force,sessionRead:owner});
         if(!current())return;
         if(nh===true)onNh?.();
         await master;
         if(!current())return;
-        if(!reusableExternal)await loadExternalAssets();
+        if(external){const loaded=await external;if(current()&&loaded===true&&typeof EXT_ASSETS!=='undefined'&&EXT_ASSETS.length)await refreshExternalPrices(true)}
         else if(typeof refreshExternalPricesIfNeeded==='function')await refreshExternalPricesIfNeeded(current);
         if(current()&&owner&&nh!==true)throw Error('NH_ACCOUNT_READ_INCOMPLETE');
       },force,0)},
