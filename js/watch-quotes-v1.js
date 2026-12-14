@@ -18,11 +18,14 @@ function decide({page,mode,codes,now,loggedIn,visible,lastAt=0,fails=0,readOnce=
  const open=codes.filter(c=>session(marketOf(c),now).state==='open');
  if(open.length){
   const base=page==='sectors'&&mode==='swing'?5*MIN:30*SEC,every=Math.min(MAX_BACKOFF,base*2**Math.min(fails,4));
-  return {run:now-lastAt>=every,show:true,codes:open,every,base,reason:'open'};
+  // 처음 한 번은 닫힌 시장 종목까지 함께 읽어 마지막 값을 채운다.
+  return {run:now-lastAt>=every,show:true,codes:readOnce?open:codes,every,base,reason:'open'};
  }
  // 장이 닫혀 있으면 화면에 들어올 때 한 번만 읽어 마지막 값을 보여 준다.
  return {run:!readOnce,show:true,codes,reason:'closed'};
 }
+const pad=n=>String(n).padStart(2,'0');
+function kstClock(t){const d=new Date(t+9*3600000);return pad(d.getUTCHours())+':'+pad(d.getUTCMinutes())+':'+pad(d.getUTCSeconds())}
 const pct=n=>Number.isFinite(n)?(n>0?'+':'')+n.toFixed(2)+'%':'—';
 const CSS='.wq-strip{display:flex;gap:6px;align-items:center;overflow-x:auto;scrollbar-width:thin;padding:4px 2px;margin:0 0 6px;font-size:12px}'+
  '.wq-strip>b{flex:0 0 auto;color:var(--muted,#8a94a6);font-weight:600}.wq-item{flex:0 0 auto;display:flex;gap:4px;align-items:baseline;padding:3px 8px;border:1px solid var(--line,#2a3550);border-radius:8px;cursor:pointer;white-space:nowrap}'+
@@ -33,14 +36,19 @@ function start(){
  let lastAt=0,fails=0,busy=false,timer=null,strip=null,lastPage=null,readOnce=false,okAt=0;
  const loggedIn=()=>{try{return typeof LS==='function'&&!!LS('invest_session_token')&&(typeof sessionLeftMs!=='function'||sessionLeftMs()>0)}catch{return false}};
  const quotes=()=>typeof Q!=='undefined'&&Q&&typeof Q==='object'?Q:null;
- const nameOf=c=>{try{const r=root.InstrumentNames?.lookup?.(c);return r?.nameKo||r?.nameEn||c}catch{return c}};
+ const nameOf=c=>{try{const r=root.InstrumentNames?.lookup?.(c);if(r?.nameKo||r?.nameEn)return r.nameKo||r.nameEn}catch{}
+  // 이름 사전에 없으면 받은 테마 구성종목에서 찾는다.
+  try{if(typeof THM!=='undefined'&&Array.isArray(THM))for(const t of THM)for(const x of (t.rows||t.stocks||[]))if(x?.code===c&&x.name)return String(x.name)}catch{}
+  return c};
  async function read(codes){
   const q=quotes(),before=new Map(codes.map(c=>[c,q?.[c]])),kr=codes.filter(c=>KR.test(c)),us=codes.filter(c=>!KR.test(c));
   if(kr.length&&typeof fillNaver==='function')await fillNaver(kr,new Set(),null,{includeFlow:false});
   const changed=c=>quotes()?.[c]&&quotes()[c]!==before.get(c);
   const krLeft=kr.filter(c=>!changed(c));
   if(krLeft.length&&typeof fillDaumStocks==='function'&&root.MYINVEST_TRANSPORT_CONFIG?.publicMarket===true)await fillDaumStocks(krLeft,new Set(),null,()=>true);
-  if(us.length&&typeof fillQuotes==='function')await fillQuotes(us,null);
+  // 네이버·다음이 못 받은 국내 종목과 미국 종목은 Yahoo 단계에서 함께 받는다(기존 시세 경로와 같은 순서).
+  const yLeft=[...kr.filter(c=>!changed(c)),...us];
+  if(yLeft.length&&typeof fillQuotes==='function')await fillQuotes(yLeft,null);
   return codes.filter(changed).length;
  }
  function host(){return doc.getElementById('pageViewport')}
@@ -58,7 +66,7 @@ function start(){
    const r=doc.createElement('span');r.textContent=pct(rate);if(rate>0)r.className='u';else if(rate<0)r.className='d';
    it.append(n,v,r);items.push(it)}
   const at=doc.createElement('span');at.className='wq-at';
-  at.textContent=(okAt?'관심 '+new Date(okAt).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour12:false}):'관심 시세 대기')+(d.reason==='open'?' · '+(d.every<MIN?Math.round(d.every/SEC)+'초':Math.round(d.every/MIN)+'분')+(d.every>d.base?'(지연으로 늘림)':''):d.reason==='closed'?' · 장 마감':d.reason==='login'?' · 로그인 시 갱신':'');
+  at.textContent=(okAt?'관심 '+kstClock(okAt):'관심 시세 대기')+(d.reason==='open'?' · '+(d.every<MIN?Math.round(d.every/SEC)+'초':Math.round(d.every/MIN)+'분')+(d.every>d.base?'(지연으로 늘림)':''):d.reason==='closed'?' · 장 마감':d.reason==='login'?' · 로그인 시 갱신':'');
   items.push(at);strip.replaceChildren(...items);
  }
  function tick(){
@@ -68,10 +76,16 @@ function start(){
   const d=decide({page,mode,codes,now:Date.now(),loggedIn:loggedIn(),visible:!doc.hidden,lastAt,fails,readOnce,session:live.session});
   paint(d,codes);
   if(!d.run||busy)return;
+  // 메뉴 전환 읽기를 막지 않도록: 방금 조작했거나 중계 읽기 칸이 차 있으면 다음 틱으로 미룬다.
+  if(Date.now()-inputAt<10*SEC)return;
+  let state=null;try{state=root.DashboardTransport?.readState?.()}catch{}
+  if(live.transportIdle&&!live.transportIdle(state))return;
   busy=true;readOnce=true;lastAt=Date.now();
   read(d.codes).then(n=>{fails=n>0?0:Math.min(fails+1,4);if(n>0)okAt=Date.now()}).catch(()=>{fails=Math.min(fails+1,4)}).finally(()=>{busy=false;tick()});
  }
  function schedule(){clearInterval(timer);timer=null;if(!doc.hidden)timer=setInterval(tick,TICK);tick()}
+ let inputAt=0;const onInput=()=>{inputAt=Date.now()};
+ for(const t of ['pointerdown','keydown','wheel','touchstart'])doc.addEventListener(t,onInput,{capture:true,passive:true});
  // 화면 전환 직후 새 화면이 그려진 뒤 다시 붙인다.
  const onRefreshed=()=>setTimeout(tick,0);
  root.addEventListener?.('myinvest:page-refreshed',onRefreshed);
