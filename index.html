@@ -155,16 +155,16 @@
 <script defer src="js/market.js?v=16-lane-admission"></script>
 <script defer src="js/chart.js?v=10-cancel-shared-daily"></script>
 <script defer src="js/themes.js?v=3-phase3"></script>
-<!-- Tesseract.js(로컬 vendor/ocr)는 글자 인식을 시작할 때만 불러온다(js/ocr-engine-v1.js). -->
-<script defer src="js/ocr-engine-v1.js?v=1"></script>
+<!-- Tesseract.js is requested only when image OCR starts (external_accounts.js). -->
 <script defer src="js/external_core.js?v=12-real-ocr"></script>
-<script defer src="js/external_accounts.js?v=20-account-menu"></script>
+<script defer src="js/ocr-engine-v1.js?v=1"></script>
+<script defer src="js/external_accounts.js?v=19-account-lifecycle"></script>
 <script defer src="js/dev_accounts.js?v=1"></script>
-<script defer src="js/external-account-ui.js?v=3-account-menu"></script>
+<script defer src="js/external-account-ui.js?v=2-reentry"></script>
 <script defer src="js/external-holding-file-v1.js?v=1"></script>
 <script defer src="js/work-portfolio.js?v=1"></script>
 <script defer src="js/account-overview.js?v=1"></script>
-<script defer src="js/app-router.js?v=4-account-menu"></script>
+<script defer src="js/app-router.js?v=3-coach"></script>
 <script defer src="js/app-context.js?v=10-bounded-jobs"></script>
 <script defer src="js/page-adapter.js?v=2-card-reuse"></script>
 <script defer src="js/instrument-names.js?v=1"></script>
@@ -246,10 +246,10 @@
 <script defer src="js/page-news.js?v=briefing-latency-3"></script>
 <script defer src="js/news-drivers-v1.js?v=1"></script>
 <script defer src="js/official-trade-file-v1.js?v=1"></script>
-<script defer src="js/broker-trade-file-v1.js?v=2"></script>
+<script defer src="js/broker-trade-file-v1.js?v=1"></script>
 <script defer src="js/nh-us-isin-ticker-v1.js?v=1"></script>
-<script defer src="js/trade-ledger-v1.js?v=2"></script>
-<script defer src="js/trade-image-v1.js?v=2"></script>
+<script defer src="js/trade-ledger-v1.js?v=1"></script>
+<script defer src="js/trade-image-v1.js?v=1"></script>
 <script defer src="js/nh-trade-executions-v1.js?v=1"></script>
 <script defer src="js/krx-stock-daily-v1.js?v=1"></script>
 <script defer src="js/toss-local-v1.js?v=1"></script>
@@ -257,7 +257,7 @@
 <script defer src="js/account-trade-history-v1.js?v=1"></script>
 <script defer src="js/account-trades-view-v1.js?v=1"></script>
 <script defer src="js/account-register-v1.js?v=1"></script>
-<script defer src="js/page-accounts.js?v=5-account-menu"></script>
+<script defer src="js/page-accounts.js?v=4-account-lifecycle"></script>
 <script defer src="js/coach-avg-price-v1.js?v=1"></script>
 <script defer src="js/portfolio-risk-v1.js?v=1"></script>
 <script defer src="js/page-settings.js?v=1"></script>
