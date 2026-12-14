@@ -91,7 +91,7 @@ test('unrelated notifications preserve sector controls; mode changes still paint
  assert.equal(h.app.getStatus().mode,'swing');
 });
 
-test('map switches periods and metrics without changing analysis controls or manufacturing turnover',()=>{
+test('map switches view and metrics without changing analysis controls or manufacturing turnover',()=>{
  const fixture=setup();fixture.themes[0].rows=[
   {code:'005930',name:'검증용 A',rate:2.3,val:120},
   {code:'000660',name:'검증용 B',rate:-1,val:80}
@@ -111,8 +111,12 @@ test('map switches periods and metrics without changing analysis controls or man
  assert.deepEqual(values(),[
   ['검증용 국내 테마','200','amount-strong'],['거래대금 누락 테마','미확인','unknown']
  ]);
- filter('지도 기간','60일').click();
- assert.deepEqual(values(),[]);
+ // 지도는 위 분석 기간을 따르며 자체 기간 버튼이 없다(12/14 재구성). 보기 전환은 조회하지 않는다.
+ assert.equal(group('지도 기간'),undefined);
+ filter('지도 보기','순위 목록').click();filter('지도 보기','지도').click();
+ assert.deepEqual(values(),[
+  ['검증용 국내 테마','200','amount-strong'],['거래대금 누락 테마','미확인','unknown']
+ ]);
  assert.equal(h.app.getStatus().period,'1d');
  assert.equal(h.app.getStatus().mode,'day');
  assert.equal(reads,0);

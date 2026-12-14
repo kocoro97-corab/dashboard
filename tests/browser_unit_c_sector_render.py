@@ -43,7 +43,7 @@ async def run(browser, artifact, tmp, candidate):
         mark=len(h.requests)
         out=await p.evaluate(PROBE,candidate)
         assert h.requests[mark:]==[],h.requests[mark:]
-        await p.locator('.stv2-us-themes button').first.click()
+        await p.get_by_role('group',name='지도 보기').get_by_role('button',name='순위 목록',exact=True).click();await p.locator('.stv2-us-themes button').first.click()
         detail=p.locator('.stv2-us-members')
         await detail.wait_for()
         await p.evaluate('()=>renderCards()')

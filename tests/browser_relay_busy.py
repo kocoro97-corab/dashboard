@@ -39,7 +39,7 @@ async def main():
      await h.page.clock.set_fixed_time('2026-11-17T03:00:00Z');await h.login('home')
      async def native():
       h.phase='market';await h.go('market');await h.page.wait_for_function('()=>!MK_BUSY');assert await h.page.locator('.miv-indicator').count()==9
-      h.phase='sectors';await h.go('sectors');await h.page.locator('.stv2-toolbar .stv2-tabs').first.get_by_role('button',name='미국',exact=True).click();await h.page.wait_for_selector('.stv2-us-themes .stv2-card');await h.page.get_by_role('button',name='스윙',exact=True).click();await h.page.get_by_role('button',name='20일',exact=True).click();await h.page.wait_for_function('()=>document.querySelector(".stv2")?.textContent.includes("기간 20거래일")');assert h.maxRead<=2;assert not any(r.get('http')==503 for r in h.requests)
+      h.phase='sectors';await h.go('sectors');await h.page.locator('.stv2-toolbar .stv2-tabs').first.get_by_role('button',name='미국',exact=True).click();await h.page.get_by_role('group',name='지도 보기').get_by_role('button',name='순위 목록',exact=True).click();await h.page.wait_for_selector('.stv2-us-themes .stv2-card');await h.page.get_by_role('button',name='스윙',exact=True).click();await h.page.get_by_role('button',name='20일',exact=True).click();await h.page.wait_for_function('()=>document.querySelector(".stv2")?.textContent.includes("기간 20거래일")');assert h.maxRead<=2;assert not any(r.get('http')==503 for r in h.requests)
      await check('NATIVE_HOME_MARKET_US_THEME_READ_BUDGET',native)
      async def recovery():
       h.phase='retry-recovery';h.faultUrl=history_url('SPY');h.remaining=2;before=len(h.faultTimes)

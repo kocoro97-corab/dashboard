@@ -115,24 +115,25 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as pw:
       check('EXPLICIT_REFRESH_FETCHES_ONCE',refresh)
       def modes():
        page.locator('.stv2-toolbar .stv2-tabs').first.get_by_role('button',name='미국',exact=True).click();page.wait_for_function('()=>document.querySelector(".stv2").textContent.includes("미국 11개 섹터 ETF 상대강도")');assert '개별 미국 테마' in page.locator('.stv2').text_content();assert page.locator('.stv2-overview').count()==0
-       page.locator('.stv2-toolbar .stv2-tabs').first.get_by_role('button',name='한국',exact=True).click();page.locator('.stv2-mode-line').get_by_role('button',name='스윙',exact=True).click();page.locator('.stv2-swing-periods').get_by_role('button',name='5일',exact=True).click();page.wait_for_function('()=>document.querySelector(".stv2").textContent.includes("국내 상위 테마 구성종목 표본 분석")');assert '전체 테마 수익률' in page.locator('.stv2').inner_text();assert page.locator('.stv2-overview').count()==0
+       page.locator('.stv2-toolbar .stv2-tabs').first.get_by_role('button',name='한국',exact=True).click();page.locator('.stv2-mode-line').get_by_role('button',name='스윙',exact=True).click();page.locator('.stv2-swing-periods').get_by_role('button',name='5일',exact=True).click();page.wait_for_function('()=>document.querySelector(".stv2").textContent.includes("국내 상위 테마 구성종목 표본 분석")');assert '전체 테마 수익률' in page.locator('.stv2').text_content();assert page.locator('.stv2-overview').count()==0
        page.wait_for_function('()=>document.querySelector(".stv2").textContent.includes("매수 추천이 아닙니다")');page.locator('.stv2-mode-line').get_by_role('button',name='단타',exact=True).click()
       check('US_AND_KR_HISTORY_SCOPES_AND_SWING_DISCLOSURES',modes)
-      def independent_periods():
+      def map_follows_analysis_period():
+       # 12/14 재구성: 기간 선택은 도구 줄 하나이고 지도는 그 기간을 따른다. 지도 자체 기간 버튼은 없다.
        page.locator('.stv2-mode-line').get_by_role('button',name='스윙',exact=True).click()
        periods=page.locator('.stv2-swing-periods')
-       periods.get_by_role('button',name='5일',exact=True).click()
-       page.wait_for_function('()=>document.querySelector(".stv2").textContent.includes("국내 상위 테마 구성종목 표본 분석")')
-       panel=page.get_by_role('region',name='산업·테마 시장 지도')
-       days=panel.get_by_role('group',name='지도 기간')
-       days.get_by_role('button',name='지도 60일',exact=True).click()
-       assert periods.get_by_role('button',name='5일',exact=True).get_attribute('aria-pressed')=='true'
        periods.get_by_role('button',name='20일',exact=True).click()
        page.wait_for_function('()=>document.querySelector(".stv2-swing-periods button[aria-pressed=true]")?.textContent==="20일"')
-       assert days.get_by_role('button',name='지도 60일',exact=True).get_attribute('aria-pressed')=='true'
-       page.wait_for_function('()=>document.querySelector(".stv2").textContent.includes("기간 20거래일")&&!document.querySelector(".stv2").textContent.includes("검증된 일부 표본 먼저 표시")')
-       assert days.get_by_role('button',name='지도 60일',exact=True).get_attribute('aria-pressed')=='true'
-      check('MAP_AND_ANALYSIS_PERIODS_INDEPENDENT_BOTH_DIRECTIONS',independent_periods)
+       panel=page.get_by_role('region',name='산업·테마 시장 지도')
+       assert panel.get_by_role('group',name='지도 기간').count()==0
+       page.wait_for_function('()=>document.querySelector(".stv2").textContent.includes("기간 20거래일")')
+       page.wait_for_function('()=>/20일/.test(document.querySelector(".stv2-map").textContent)')
+       views=panel.get_by_role('group',name='지도 보기')
+       views.get_by_role('button',name='순위 목록',exact=True).click()
+       assert panel.locator('.stv2-map-listslot .stv2-table').count()==1
+       views.get_by_role('button',name='지도',exact=True).click()
+       assert periods.get_by_role('button',name='20일',exact=True).get_attribute('aria-pressed')=='true'
+      check('MAP_FOLLOWS_SINGLE_ANALYSIS_PERIOD',map_follows_analysis_period)
       def selection():
        # Establish independent KR theme/day state even if the previous case fails.
        kr=page.locator('.stv2-toolbar .stv2-tabs').first.get_by_role('button',name='한국',exact=True)

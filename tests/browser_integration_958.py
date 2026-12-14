@@ -161,7 +161,7 @@ async def sectors_checks(browser,artifact,tmp,width):
        v=returns(code+suffix,days,'^KS11')
        if v is not None:values.append(v)
      assert len(values)>=2;expected=sum(values)/len(values);assert abs(float(cells[1].replace('%',''))-expected)<.011;assert abs(float(cells[2].replace('%',''))-(expected-returns('^KS11',days)))<.011
-    assert '전체 테마 수익률 또는 확정 스윙 순위가 아닙니다' in await h.page.locator('.stv2').inner_text()
+    assert '전체 테마 수익률 또는 확정 스윙 순위가 아닙니다' in await h.page.locator('.stv2').text_content()
    await h.page.screenshot(path=str(args.output/(str(width)+'-kr-swing.png')))
   await case(h,'KR_REGISTERED_EXCHANGES_SAMPLE_5_20_60_RETURNS_RS',kr)
   async def partial():

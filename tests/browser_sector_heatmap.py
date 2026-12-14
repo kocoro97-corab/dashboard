@@ -20,7 +20,9 @@ async def check(browser, artifact, tmp, category):
         await p.evaluate("()=>{window.testReleaseForeground=MYInvestForegroundRead()}")
         await p.wait_for_function("()=>DashboardTransport.readState().active===0&&DashboardTransport.readState().queued===0")
         panel = p.get_by_role('region', name='산업·테마 시장 지도')
-        days = panel.get_by_role('group', name='지도 기간')
+        # 지도는 위 도구 줄의 분석 기간을 따른다(12/14 재구성) · 자체 기간 버튼 없음.
+        assert await panel.get_by_role('group', name='지도 기간').count() == 0
+        views = panel.get_by_role('group', name='지도 보기')
         metrics = panel.get_by_role('group', name='지도 지표')
         tile = panel.locator('.stv2-map-tile')
         assert await tile.count() > 1
@@ -35,20 +37,21 @@ async def check(browser, artifact, tmp, category):
             await rotation.evaluate("el => { el.dataset.testOriginalRotation = 'yes' }")
         for width, columns in [(344, 2), (690, 5), (1440, 11)]:
             await p.set_viewport_size({'width': width, 'height': 960})
-            await days.get_by_role('button', name='지도 5일', exact=True).click()
             await metrics.get_by_role('button', name='상대강도', exact=True).click()
             assert '%p' in await tile.first.inner_text()
-            assert await days.get_by_role('button', name='지도 5일', exact=True).get_attribute('aria-pressed') == 'true'
             size = await panel.evaluate("""el=>({
                 columns:getComputedStyle(el.querySelector('.stv2-map-grid')).gridTemplateColumns.split(' ').length,
                 visible:el.scrollWidth<=el.clientWidth+1&&el.getBoundingClientRect().right<=innerWidth+1
             })""")
             assert size == {'columns': columns, 'visible': True}, (width, size)
             result[width] = columns
-        for term in ['1일', '20일', '60일']:
-            await days.get_by_role('button', name='지도 '+term, exact=True).click()
+        for view in ['순위 목록', '지도']:
+            await views.get_by_role('button', name=view, exact=True).click()
             await metrics.get_by_role('button', name='등락률', exact=True).click()
             assert await tile.count() > 1
+        await views.get_by_role('button', name='순위 목록', exact=True).click()
+        assert await panel.locator('.stv2-map-generic li, .stv2-map-listslot > *').count() > 0
+        await views.get_by_role('button', name='지도', exact=True).click()
         layouts = panel.get_by_role('group', name='지도 면적')
         await layouts.get_by_role('button', name='거래대금 비례').click()
         assert await panel.get_by_text('면적 비례 기준 미충족', exact=False).is_visible()
@@ -64,7 +67,6 @@ async def check(browser, artifact, tmp, category):
             assert '%p' in await panel.locator('.stv2-map-quadrants').inner_text()
             points = await panel.locator('.stv2-map-scatter circle').count()
             assert points > 1 and await panel.locator('.stv2-map-key li').count() == points
-        await days.get_by_role('button', name='지도 20일', exact=True).click()
         await metrics.get_by_role('button', name='등락률', exact=True).click()
         assert await p.evaluate(TRACE) == formula
         if category == 'theme':
@@ -133,22 +135,16 @@ async def horizon_specific(browser, artifact, tmp):
         await p.wait_for_function("()=>DashboardTransport.readState().active===0&&DashboardTransport.readState().queued===0")
         count = len(h.requests)
         trace = await p.evaluate(TRACE)
-        await panel.get_by_role('button', name='지도 60일').click()
-        assert '부분 분석' in await status.inner_text()
-        assert '60일 표시 10/11' in await status.inner_text(), await status.inner_text()
+        # 지도는 분석 기간만 표시한다(12/14 재구성). 지표 전환은 같은 분석을 재사용하고 조회하지 않는다.
         assert '5일·20일 동시 검증 표본 11/11' in await rotation.inner_text()
         await panel.get_by_role('button', name='거래대금', exact=True).click()
         assert '자료 미확보' in await status.inner_text()
-        await p.clock.set_fixed_time('2026-11-17T03:01:01Z')
         await panel.get_by_role('button', name='등락률', exact=True).click()
-        await panel.get_by_role('button', name='지도 1일').click()
-        assert '이전 분석 · 최신성 미확인' in await status.inner_text(), await status.inner_text()
-        await panel.get_by_role('button', name='지도 20일').click()
         assert '최신 검증자료' in await status.inner_text()
         assert len(h.requests) == count and await p.evaluate(TRACE) == trace
         assert not h.errors, h.errors
-        return {'sameAnalysis':{'20d':'complete','60d':'partial','turnover':'missing'},
-                'rotationBasisIndependent': True, 'oneDayExpiresBeforeTwentyDay': True, 'extraReadsAndReanalysis': 0}
+        return {'sameAnalysis':{'period':'complete','turnover':'missing'},
+                'rotationBasisIndependent': True, 'extraReadsAndReanalysis': 0}
     finally:
         await h.close()
 
@@ -180,7 +176,6 @@ async def weighted_domestic(browser, artifact, tmp, fallback_only=False):
         await end(h, expect='ready')
         await p.get_by_role('button', name='단타', exact=True).click()
         panel = p.get_by_role('region', name='산업·테마 시장 지도')
-        await panel.get_by_role('group', name='지도 기간').get_by_role('button', name='지도 1일', exact=True).click()
         if fallback_only:
             # Settle the existing 160 ms analysis-mode debounce before measuring map-only actions.
             await p.wait_for_timeout(220)
@@ -199,12 +194,9 @@ async def weighted_domestic(browser, artifact, tmp, fallback_only=False):
             await layout.get_by_role('button', name='동일 크기').click()
             assert await reasons.count() == 0
             await layout.get_by_role('button', name='거래대금 비례').click()
-            days = panel.get_by_role('group', name='지도 기간')
-            await days.get_by_role('button', name='지도 60일').click()
-            shown = await reasons.get_by_role('listitem').all_inner_texts()
-            assert len(shown) == 1 and '국내 산업 지도 1일 자료' in shown[0], shown
             await p.clock.set_fixed_time('2026-11-17T03:01:01Z')
-            await days.get_by_role('button', name='지도 1일').click()
+            await layout.get_by_role('button', name='동일 크기').click()
+            await layout.get_by_role('button', name='거래대금 비례').click()
             shown = await reasons.get_by_role('listitem').all_inner_texts()
             assert any('최신성 기준 미충족' in item for item in shown), shown
             assert any('검증 업종 0개' in item for item in shown), shown
@@ -230,12 +222,6 @@ async def weighted_domestic(browser, artifact, tmp, fallback_only=False):
         await panel.get_by_role('button', name='동일 크기').click()
         await panel.get_by_role('button', name='거래대금 비례').click()
         assert await plot.count() == 0
-        # 거래대금 비례 보기에서는 자동 실행 없이 버튼으로 그 기간 분석을 실행한다.
-        await panel.get_by_role('button', name='지도 60일').click()
-        assert await panel.get_by_text('60일 등락률 자료 미확보', exact=True).is_visible()
-        await panel.get_by_role('button', name='60일 분석 실행').click()
-        await end(h, expect='ready')
-        assert await p.get_by_role('group',name='지도 기간').get_by_role('button',name='지도 60일').get_attribute('aria-pressed') == 'true'
         assert await plot.count() == 0
         assert not h.errors, h.errors
         return {'weightedKrw': [72000,36000], 'areaRatio':2, 'excludedIncomplete':1, 'excludedIntraGroupSkew':1, 'excludedCrossGroupSkew':1, 'expiredFallsBack':True, 'explicitAnalysisPath':True}

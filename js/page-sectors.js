@@ -722,7 +722,7 @@ function create(){
   else void reload({resume:false});
  }
 
- const css='.stv2-map{margin:12px 0;padding:12px;border:1px solid #465775;border-radius:10px;min-width:0;background:#131d30;color:#e7eef9}.stv2-map-status,.stv2-map-missing{padding:8px 10px;border:1px solid #465775;border-radius:6px;overflow-wrap:anywhere}.stv2-map-missing{margin:6px 0}.stv2-map-missing button{padding:7px 10px}.stv2-map-plot{display:block;width:100%;max-width:640px;margin:8px 0;background:#172238;border-radius:6px}.stv2-map-plot rect,.stv2-map-plot circle{fill:#465775;stroke:#172238;stroke-width:1;vector-effect:non-scaling-stroke}.stv2-map-plot rect[data-selected=true]{stroke:#f9f4bd;stroke-width:2}.stv2-map-plot [data-tone^=up]{fill:#87343d}.stv2-map-plot [data-tone^=down]{fill:#274c83}.stv2-map-plot .stv2-map-zone{fill:#253652;stroke:#374c68}.stv2-map-plot text{fill:#fff;font-size:10px;pointer-events:none}.stv2-map-axis{stroke:#d8e6ff;stroke-width:1;fill:none}.stv2-map-key{font-size:13px;line-height:1.5;padding-inline-start:2em;columns:2}.stv2-map-key li{break-inside:avoid;overflow-wrap:anywhere}@media(max-width:420px){.stv2-map-key{columns:1}.stv2-map-controls .stv2-tabs{gap:4px}.stv2-map-controls .stv2-tabs button{padding-inline:8px}}.stv2-map h3,.stv2-map h4{margin:0 0 6px}.stv2-map-controls{display:flex;flex-wrap:wrap;gap:8px 18px}.stv2-map-controls .stv2-tabs{margin:3px 0}.stv2-map button{min-height:44px;max-width:100%}.stv2-map button:focus-visible{outline:2px solid #9bd8ff;outline-offset:2px}.stv2-map-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}.stv2-map-tile{display:grid;gap:3px;align-content:center;text-align:left;min-height:64px!important;min-width:0;padding:6px;border:1px solid #627389;border-radius:6px;color:#fff;background:#303f56;overflow-wrap:anywhere}.stv2-map-tile[aria-pressed=true]{box-shadow:inset 0 0 0 2px #f9f4bd}.stv2-map-tile[data-tone=up]{background:#63323a;border-color:var(--red,#ff4d4d)}.stv2-map-tile[data-tone=up-strong]{background:#87343d;border-color:var(--red,#ff4d4d)}.stv2-map-tile[data-tone=down]{background:#23416c;border-color:var(--blue,#4d94ff)}.stv2-map-tile[data-tone=down-strong]{background:#274c83;border-color:var(--blue,#4d94ff)}.stv2-map-tile[data-tone=amount]{background:#233d5b}.stv2-map-tile[data-tone=amount-strong]{background:#2d5780}.stv2-map-leaders,.stv2-map-rotation{margin-top:12px}.stv2-rank-fold{margin:8px 0;border:1px solid #465775;border-radius:8px;padding:4px 10px}.stv2-rank-fold>summary{cursor:pointer;padding:6px 0;font-weight:600}.stv2-map-leaders{margin:8px 0;border:1px solid #5d86c4;border-radius:8px;padding:8px 10px;background:#172238}.stv2-map-leaders h4{margin:0 0 4px}.stv2-map-leaders a{color:#9bd8ff}.stv2-map-leaders button.stv2-map-open{background:#2a4a7a;font-weight:700}.stv2-map-leaders button{background:#264365;color:#fff;border:1px solid #465775;border-radius:7px;padding:6px 9px;margin:0 5px 5px 0;overflow-wrap:anywhere}.stv2-map-quadrants{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}.stv2-map-quadrants>div{padding:7px;background:#202e47;border-radius:6px;overflow-wrap:anywhere;min-width:0}.stv2-map-quadrants p{margin:5px 0;font-size:12px}@media(max-width:720px){.stv2-map-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}@media(max-width:420px){.stv2-map{padding:8px}.stv2-map-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.stv2-map-controls{gap:5px}.stv2-map-tile{font-size:12px}}.stv2{margin-bottom:18px}.stv2-heading{display:flex;gap:8px;align-items:center;justify-content:space-between}.stv2-heading h2{margin:0;min-width:0}.stv2-heading>button{flex-shrink:0}.stv2-toolbar>.stv2-refresh{margin-left:auto;flex-shrink:0}.stv2-industry-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.stv2-industry-head h3{margin:0}.stv2-mixed{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.stv2-mixed>section{background:#172238;border:1px solid #344158;border-radius:9px;padding:11px;min-width:0}.stv2-mixed button{display:block;text-align:left;width:100%;margin:6px 0}.stv2-period-label{font-size:12px;color:#b6c5d9}.stv2-toolbar{display:flex;gap:7px;align-items:center;flex-wrap:wrap;margin:10px 0}.stv2-toolbar .stv2-tabs{margin:0}.stv2-mode-line{display:flex;align-items:center;gap:6px;flex-wrap:nowrap;max-width:100%;overflow-x:auto;overscroll-behavior-x:contain}.stv2-mode-line .stv2-tabs{display:flex;flex-wrap:nowrap;white-space:nowrap;flex-shrink:0}.stv2-swing-periods{display:inline-flex;flex:0 0 auto;align-items:center;gap:6px}.stv2-region{padding:7px 11px;border:1px solid #72b5ff;border-radius:7px;background:#264365;color:#e7eef9}.stv2-etfs{margin-top:12px}.stv2-status p{overflow-wrap:anywhere}.stv2 button{cursor:pointer}.stv2-tabs{display:flex;flex-wrap:wrap;gap:7px;margin:10px 0}.stv2-tabs button{padding:7px 11px;border:1px solid #465775;border-radius:7px;background:#172238;color:#e7eef9}.stv2-tabs button[aria-pressed="true"]{border-color:#72b5ff;background:#264365}.stv2-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.stv2-card{padding:13px;background:#172238;border:1px solid #344158;border-radius:10px;min-width:0;color:#e7eef9}.stv2-muted{color:#b6c5d9;font-size:12px}.stv2-row{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}.stv2-row input{min-width:140px;max-width:100%}.stv2-table-scroll{width:100%;max-width:100%;overflow-x:auto;overscroll-behavior-x:contain}.stv2-table{width:100%;border-collapse:collapse}.stv2-table-scroll .stv2-table{min-width:max-content}.stv2-table td,.stv2-table th{padding:7px;border-bottom:1px solid #344158;text-align:left}.stv2-table button{color:#e7eef9;background:#264365;border:0;border-radius:5px;padding:5px}.stv2-status{padding:10px;border:1px solid #465775;border-radius:8px}.stv2-card:focus-visible{outline:2px solid #72b5ff}@media(max-width:650px){.stv2-mixed{grid-template-columns:1fr}}@media(max-width:550px){.stv2-grid{grid-template-columns:1fr}.stv2-table{font-size:12px}}.stv2-map-filter{min-width:0}.stv2-map-filter>strong{display:block}.stv2-map-rotation-details>summary{cursor:pointer;padding:10px 0;min-height:24px}.stv2-map-rotation-details>summary:focus-visible{outline:2px solid #9bd8ff}@media(max-width:420px){.stv2-map-filter{width:100%}.stv2-map-filter .stv2-tabs button{flex:1 0 auto}.stv2-map-leaders button{display:block;width:100%;text-align:left}}.stv2 .stv2-map-grid{grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:4px}.stv2 .stv2-map-tile{min-height:44px!important;padding:4px 6px;font-size:12px;gap:1px}.stv2 .stv2-map-tile strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.stv2-breadth{display:grid;gap:4px;margin:6px 0}.stv2-breadth-bar{display:flex;height:22px;border-radius:5px;overflow:hidden;background:#303f56}.stv2-breadth-bar span{display:flex;align-items:center;justify-content:center;font-size:11px;color:#fff;min-width:0;overflow:hidden;white-space:nowrap}.stv2-breadth-bins{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px;align-items:end;height:46px}.stv2-breadth-bins i{display:block;border-radius:3px 3px 0 0;min-height:2px}.stv2-breadth-labels{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px;font-size:10px;color:#b6c5d9;text-align:center}@media(max-width:420px){.stv2 .stv2-map-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}';
+ const css='.stv2-map[data-view=list] .stv2-map-grid,.stv2-map[data-view=list] .stv2-map-weighted,.stv2-map[data-view=list] .stv2-map-more,.stv2-map[data-view=map] .stv2-map-generic,.stv2-map[data-view=map] .stv2-map-listslot,.stv2-map[data-view=list]:has(.stv2-map-listslot>*) .stv2-map-generic{display:none}.stv2-map-listslot{margin-top:8px}.stv2-map-listslot>h3{display:none}.stv2-map-generic{list-style:none;margin:8px 0 0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:6px;counter-reset:r}.stv2-map-generic li{counter-increment:r;min-width:0}.stv2-map-generic button{width:100%;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:2px 8px;align-items:baseline;text-align:left;padding:7px 9px}.stv2-map-generic button::before{content:counter(r);color:#8fa3bf;font-size:12px}.stv2-map-generic strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.stv2-map-generic small{grid-column:2/4;color:#9fb1c9;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.stv2-map-generic button[aria-pressed=true]{outline:2px solid #f2c94c}.stv2-notes{margin:10px 0;font-size:12px;color:#9fb1c9}.stv2-notes summary{cursor:pointer;color:#c9d6e8}.stv2-notes p{margin:4px 0}.stv2-map{margin:12px 0;padding:12px;border:1px solid #465775;border-radius:10px;min-width:0;background:#131d30;color:#e7eef9}.stv2-map-status,.stv2-map-missing{padding:8px 10px;border:1px solid #465775;border-radius:6px;overflow-wrap:anywhere}.stv2-map-missing{margin:6px 0}.stv2-map-missing button{padding:7px 10px}.stv2-map-plot{display:block;width:100%;max-width:640px;margin:8px 0;background:#172238;border-radius:6px}.stv2-map-plot rect,.stv2-map-plot circle{fill:#465775;stroke:#172238;stroke-width:1;vector-effect:non-scaling-stroke}.stv2-map-plot rect[data-selected=true]{stroke:#f9f4bd;stroke-width:2}.stv2-map-plot [data-tone^=up]{fill:#87343d}.stv2-map-plot [data-tone^=down]{fill:#274c83}.stv2-map-plot .stv2-map-zone{fill:#253652;stroke:#374c68}.stv2-map-plot text{fill:#fff;font-size:10px;pointer-events:none}.stv2-map-axis{stroke:#d8e6ff;stroke-width:1;fill:none}.stv2-map-key{font-size:13px;line-height:1.5;padding-inline-start:2em;columns:2}.stv2-map-key li{break-inside:avoid;overflow-wrap:anywhere}@media(max-width:420px){.stv2-map-key{columns:1}.stv2-map-controls .stv2-tabs{gap:4px}.stv2-map-controls .stv2-tabs button{padding-inline:8px}}.stv2-map h3,.stv2-map h4{margin:0 0 6px}.stv2-map-controls{display:flex;flex-wrap:wrap;gap:8px 18px}.stv2-map-controls .stv2-tabs{margin:3px 0}.stv2-map button{min-height:44px;max-width:100%}.stv2-map button:focus-visible{outline:2px solid #9bd8ff;outline-offset:2px}.stv2-map-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}.stv2-map-tile{display:grid;gap:3px;align-content:center;text-align:left;min-height:64px!important;min-width:0;padding:6px;border:1px solid #627389;border-radius:6px;color:#fff;background:#303f56;overflow-wrap:anywhere}.stv2-map-tile[aria-pressed=true]{box-shadow:inset 0 0 0 2px #f9f4bd}.stv2-map-tile[data-tone=up]{background:#63323a;border-color:var(--red,#ff4d4d)}.stv2-map-tile[data-tone=up-strong]{background:#87343d;border-color:var(--red,#ff4d4d)}.stv2-map-tile[data-tone=down]{background:#23416c;border-color:var(--blue,#4d94ff)}.stv2-map-tile[data-tone=down-strong]{background:#274c83;border-color:var(--blue,#4d94ff)}.stv2-map-tile[data-tone=amount]{background:#233d5b}.stv2-map-tile[data-tone=amount-strong]{background:#2d5780}.stv2-map-leaders,.stv2-map-rotation{margin-top:12px}.stv2-rank-fold{margin:8px 0;border:1px solid #465775;border-radius:8px;padding:4px 10px}.stv2-rank-fold>summary{cursor:pointer;padding:6px 0;font-weight:600}.stv2-map-leaders{margin:8px 0;border:1px solid #5d86c4;border-radius:8px;padding:8px 10px;background:#172238}.stv2-map-leaders h4{margin:0 0 4px}.stv2-map-leaders a{color:#9bd8ff}.stv2-map-leaders button.stv2-map-open{background:#2a4a7a;font-weight:700}.stv2-map-leaders button{background:#264365;color:#fff;border:1px solid #465775;border-radius:7px;padding:6px 9px;margin:0 5px 5px 0;overflow-wrap:anywhere}.stv2-map-quadrants{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}.stv2-map-quadrants>div{padding:7px;background:#202e47;border-radius:6px;overflow-wrap:anywhere;min-width:0}.stv2-map-quadrants p{margin:5px 0;font-size:12px}@media(max-width:720px){.stv2-map-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}@media(max-width:420px){.stv2-map{padding:8px}.stv2-map-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.stv2-map-controls{gap:5px}.stv2-map-tile{font-size:12px}}.stv2{margin-bottom:18px}.stv2-heading{display:flex;gap:8px;align-items:center;justify-content:space-between}.stv2-heading h2{margin:0;min-width:0}.stv2-heading>button{flex-shrink:0}.stv2-toolbar>.stv2-refresh{margin-left:auto;flex-shrink:0}.stv2-industry-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.stv2-industry-head h3{margin:0}.stv2-mixed{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.stv2-mixed>section{background:#172238;border:1px solid #344158;border-radius:9px;padding:11px;min-width:0}.stv2-mixed button{display:block;text-align:left;width:100%;margin:6px 0}.stv2-period-label{font-size:12px;color:#b6c5d9}.stv2-toolbar{display:flex;gap:7px;align-items:center;flex-wrap:wrap;margin:10px 0}.stv2-toolbar .stv2-tabs{margin:0}.stv2-mode-line{display:flex;align-items:center;gap:6px;flex-wrap:nowrap;max-width:100%;overflow-x:auto;overscroll-behavior-x:contain}.stv2-mode-line .stv2-tabs{display:flex;flex-wrap:nowrap;white-space:nowrap;flex-shrink:0}.stv2-swing-periods{display:inline-flex;flex:0 0 auto;align-items:center;gap:6px}.stv2-region{padding:7px 11px;border:1px solid #72b5ff;border-radius:7px;background:#264365;color:#e7eef9}.stv2-etfs{margin-top:12px}.stv2-status p{overflow-wrap:anywhere}.stv2 button{cursor:pointer}.stv2-tabs{display:flex;flex-wrap:wrap;gap:7px;margin:10px 0}.stv2-tabs button{padding:7px 11px;border:1px solid #465775;border-radius:7px;background:#172238;color:#e7eef9}.stv2-tabs button[aria-pressed="true"]{border-color:#72b5ff;background:#264365}.stv2-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.stv2-card{padding:13px;background:#172238;border:1px solid #344158;border-radius:10px;min-width:0;color:#e7eef9}.stv2-muted{color:#b6c5d9;font-size:12px}.stv2-row{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}.stv2-row input{min-width:140px;max-width:100%}.stv2-table-scroll{width:100%;max-width:100%;overflow-x:auto;overscroll-behavior-x:contain}.stv2-table{width:100%;border-collapse:collapse}.stv2-table-scroll .stv2-table{min-width:max-content}.stv2-table td,.stv2-table th{padding:7px;border-bottom:1px solid #344158;text-align:left}.stv2-table button{color:#e7eef9;background:#264365;border:0;border-radius:5px;padding:5px}.stv2-status{padding:10px;border:1px solid #465775;border-radius:8px}.stv2-card:focus-visible{outline:2px solid #72b5ff}@media(max-width:650px){.stv2-mixed{grid-template-columns:1fr}}@media(max-width:550px){.stv2-grid{grid-template-columns:1fr}.stv2-table{font-size:12px}}.stv2-map-filter{min-width:0}.stv2-map-filter>strong{display:block}.stv2-map-rotation-details>summary{cursor:pointer;padding:10px 0;min-height:24px}.stv2-map-rotation-details>summary:focus-visible{outline:2px solid #9bd8ff}@media(max-width:420px){.stv2-map-filter{width:100%}.stv2-map-filter .stv2-tabs button{flex:1 0 auto}.stv2-map-leaders button{display:block;width:100%;text-align:left}}.stv2 .stv2-map-grid{grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:4px}.stv2 .stv2-map-tile{min-height:44px!important;padding:4px 6px;font-size:12px;gap:1px}.stv2 .stv2-map-tile strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.stv2-breadth{display:grid;gap:4px;margin:6px 0}.stv2-breadth-bar{display:flex;height:22px;border-radius:5px;overflow:hidden;background:#303f56}.stv2-breadth-bar span{display:flex;align-items:center;justify-content:center;font-size:11px;color:#fff;min-width:0;overflow:hidden;white-space:nowrap}.stv2-breadth-bins{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px;align-items:end;height:46px}.stv2-breadth-bins i{display:block;border-radius:3px 3px 0 0;min-height:2px}.stv2-breadth-labels{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px;font-size:10px;color:#b6c5d9;text-align:center}@media(max-width:420px){.stv2 .stv2-map-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}';
  function saveDisplay(){try{localStorage.setItem(UI_KEY,JSON.stringify({market:manualMarket?market:null,mode,period,category}))}catch{}}
  function restoreDisplay(){try{const state=JSON.parse(localStorage.getItem(UI_KEY)||'null');if(!state||typeof state!=='object')return;if(['KR','US','MIX'].includes(state.market)){market=state.market;manualMarket=true}if(['day','swing'].includes(state.mode))mode=state.mode;if(['theme','industry'].includes(state.category))category=state.category;period=mode==='swing'&&['5d','20d','60d'].includes(state.period)?state.period:'1d'}catch{}}
  // An obsolete selection must not block the newest one. The shared transport
@@ -1216,7 +1216,7 @@ function create(){
   if(market==='US'&&category==='theme'){
    list.append(make('p','기간 '+PERIODS[period]+'거래일 · SPY 기준 '+pct(data.benchmark)+' · 공통 관측일 '+new Date(data.asof).toLocaleDateString('ko-KR')+' · 검증된 확정 종가 가격수익률 (분배금 제외)','stv2-muted'));
    renderUSThemes(data);
-   {const q=quadrantEntries(data,true),host=make('div');list.append(host);root.MYInvestSectorQuadrantV1?.render(host,q.list,{benchmark:'SPY',missing:q.missing,onSelect:p=>quadrantFocus(list,p.name)})}
+   if(mode==='swing'){const q=quadrantEntries(data,true),host=make('div');list.append(host);root.MYInvestSectorQuadrantV1?.render(host,q.list,{benchmark:'SPY',missing:q.missing,onSelect:p=>quadrantFocus(list,p.name)})}
    const sectorReference=make('details',undefined,'stv2-etfs');
    sectorReference.append(make('summary','참고: 미국 11개 섹터 ETF 상대강도는 산업 메뉴에서 요청 시 조회'));
    sectorReference.append(make('p','현재 테마 분석에서는 숨겨진 ETF 11개를 자동 조회하지 않습니다. 필요하면 산업 분석으로 전환해 검증된 SPY 대비 섹터 ETF 상대강도를 확인하세요.','stv2-muted'),
@@ -1229,10 +1229,11 @@ function create(){
   }
   const target=list;
   if(!(market==='KR'&&category==='industry'))target.append(make('h3',label));target.append(make('p','기간 '+n+'거래일 · 기준 '+data.benchmarkSymbol+' '+pct(data.benchmark)+' · 수신 '+new Date(data.received).toLocaleString('ko-KR')+' · 공통 관측일 '+new Date(data.asof).toLocaleDateString('ko-KR')+' · 관측 종가 가격수익률 (배당·분배금 제외, 실시간 아님)','stv2-muted'));
-  {const q=quadrantEntries(data,false),host=make('div');target.append(host);root.MYInvestSectorQuadrantV1?.render(host,q.list,{benchmark:data.benchmarkSymbol||'기준 지수',missing:q.missing,onSelect:p=>quadrantFocus(target,p.name)})}
+  if(mode==='swing'){const q=quadrantEntries(data,false),host=make('div');target.append(host);root.MYInvestSectorQuadrantV1?.render(host,q.list,{benchmark:data.benchmarkSymbol||'기준 지수',missing:q.missing,onSelect:p=>quadrantFocus(target,p.name)})}
   const table=make('table',undefined,'stv2-table'),head=make('tr');['섹터/테마','기간 수익률','기준 대비','데이터 범위','관측일'].forEach(x=>head.append(make('th',x)));table.append(head);
   for(const row of data.rows){const tr=make('tr');tr.append((()=>{const cell=make('td');if(market==='US'&&category==='industry')cell.append(button(row.name+' ('+row.symbol+') · ETF 대리지표',()=>root.MYInvestStockSelection?.open(row.symbol,{name:row.name,industry:row.name,source:'industry',mode,contextOrigin:data.contextOrigin,relativeStrength:row.relative,stockRelativeStrength:row.relative,stockReturn:row.change,themeReturn:row.change,themeReceivedAt:data.received,observedAt:row.asof,dataScope:'us_sector_etf',benchmark:'SPY',period})));else cell.textContent=row.name+' ('+row.symbol+')';return cell})(),make('td',pct(row.change)),make('td',pct(row.relative)),make('td',row.coverage),make('td',new Date(row.asof).toLocaleDateString('ko-KR')));table.append(tr)}
-  target.append(tableScroll(table));if(category==='industry')renderInsights(data,target);
+  // 기간 수익률 표가 이 화면의 순위 목록이다. 지도와 겹치지 않게 지도의 '순위 목록' 보기 안에 둔다.
+  (mapListSlot?.isConnected?mapListSlot:target).append(tableScroll(table));if(category==='industry')renderInsights(data,target);
   if(market==='US'){
    const proof=make('details',undefined,'stv2-verified-rotation');
    proof.append(make('summary','확정 일봉 기반 산업 1·5·20·60일 상대강도 근거'));
@@ -1263,10 +1264,10 @@ function create(){
 
  function openStock(stock,theme){const data=analytics.get(keyFor()),entry=data?.themes?.find(x=>x.name===theme);if(root.MYInvestStockSelection)root.MYInvestStockSelection.open(stock.symbol,{name:stock.name,theme,mode,source:'theme',contextOrigin:data?.contextOrigin,themeReturn:entry?.change??null,relativeStrength:entry?.relative??null,stockReturn:stock.change,stockRelativeStrength:stock.relative,rank:entry?data.themes.indexOf(entry)+1:null,themeReceivedAt:data?.received||null,observedAt:entry?.asof||null,benchmark:'SPY',dataScope:'us_theme_sample',coveragePct:entry?.quality?.coverage==null?null:entry.quality.coverage*100,period})}
  function renderUSThemes(data){
-  list.append(make('h3','미국 일반종목 테마 · 검증 표본'),make('p','운용사 공개 구성자료의 미국 상장 일반종목 표본 · 종가 가격수익률 동일가중 · 검증된 구성종목 60% 미만은 순위 보류 · 전체 미국 시장 순위 아님','stv2-muted'));
-  const cards=make('div',undefined,'stv2-grid stv2-us-themes');
+  (mapListSlot?.isConnected?mapListSlot:list).append(make('h3','미국 일반종목 테마 · 검증 표본'));list.append(make('p','운용사 공개 구성자료의 미국 상장 일반종목 표본 · 종가 가격수익률 동일가중 · 검증된 구성종목 60% 미만은 순위 보류 · 전체 미국 시장 순위 아님','stv2-muted'));
+  const cards=make('div',undefined,'stv2-grid stv2-us-themes'),slot=mapListSlot?.isConnected?mapListSlot:list;
   for(const [i,t] of (data.themes||[]).entries()){const card=button('',()=>usDetail(t));card.className='stv2-card';card.style.textAlign='left';const up=t.sample.filter(x=>x.change>0).length,down=t.sample.filter(x=>x.change<0).length;card.append(make('strong',(data.partial?'잠정 '+(i+1)+'번째 · ':(i+1)+'위 · ')+t.name),make('p',PERIODS[period]+'일 표본 수익률 '+pct(t.change)+' · SPY 대비 '+pct(t.relative)),make('p','상승 '+up+' / 하락 '+down+' · 상승비율 '+(t.quality?.breadth==null?'미확인':t.quality.breadth.toFixed(1)+'%')+' · 확인 '+t.sample.length+'/'+t.instruments.length+'종목','stv2-muted'),make('p',t.sample.slice().sort((a,b)=>b.change-a.change).slice(0,3).map(x=>root.InstrumentNames?.label(x.symbol,x.name)||x.name+' ('+x.symbol+')').join(' · '),'stv2-muted'),make('p','구성 기준 '+t.asOf+(Date.now()-Date.parse(t.asOf)>7*86400000?' · 구성자료 7일 초과, 최신성 확인 필요':'')+' · 관측 '+new Date(t.asof).toLocaleDateString('ko-KR'),'stv2-muted'));cards.append(card)}
-  list.append(cards);if(!data.themes?.length)list.append(make('p',data.partial?'미국 테마의 검증된 구성종목 표본 조회 중…':'검증된 미국 일반종목 테마 자료가 없습니다. 새로고침 후 연결 상태를 확인하세요.','stv2-status'));
+  slot.append(cards);if(!data.themes?.length)list.append(make('p',data.partial?'미국 테마의 검증된 구성종목 표본 조회 중…':'검증된 미국 일반종목 테마 자료가 없습니다. 새로고침 후 연결 상태를 확인하세요.','stv2-status'));
   list.append(make('p','순위는 표본 충족률 60% 이상인 테마 간 비교에 한정됩니다. 구성목록 기준일과 공식 출처를 확인하세요. 시세 새로고침과 구성자료 갱신은 별개이며 ETF 가격은 테마 수익률로 사용하지 않습니다.','stv2-muted'));
  }
  function usDetail(t){
@@ -1468,8 +1469,7 @@ function create(){
  // Visualization state is local to this page. Changing its controls must
  // never schedule analytics, read a provider, or publish a new strategy rank.
  let mapPeriod=null,mapMetric='change',mapSelection=null,mapLayout='equal',mapShowAll=false;
- // 지도 기간 버튼을 눌렀는데 그 기간 자료가 없으면 해당 기간 분석을 한 번 자동 실행한다(시장·범위·기간·지표별 1회, 재사용은 분석 TTL).
- let mapAsked=false,mapOpening=false;const mapAutoRuns=new Set(),mapAutoWanted=new Set();
+ let mapView='map',mapListSlot=null;const mapNotes=[];
  const mapLabels={change:'등락률',relative:'상대강도',turnover:'거래대금'};
  const mapScale=(key,v,peak)=>v===null?'unknown':key==='turnover'?(peak>0&&v/peak>=0.5?'amount-strong':'amount'):
   v===0?'flat':(v>0?'up':'down')+(Math.abs(v)>=2?'-strong':'');
@@ -1703,27 +1703,31 @@ function create(){
  function renderMarketMap(){
   const section=make('section',undefined,'stv2-map');
   section.setAttribute('aria-label','산업·테마 시장 지도');
-  section.append(make('h3',(category==='theme'?'테마':'산업')+' 시장 지도'),
-   make('p','기존 분석자료를 탐색합니다. 색상·면적 변경은 다시 조회하지 않고, 자료가 없는 기간을 누르면 그 기간 분석을 한 번 실행합니다.','stv2-muted'));
-  if(mapPeriod===null)mapPeriod=period;
+  // 기간은 위 도구 줄(단타 1일 · 스윙 5·20·60일) 하나로 고른다. 지도는 그 기간을 그대로 따른다.
+  // 지도와 순위 목록은 같은 자료의 두 보기라 전환 버튼으로 하나만 보여 준다(12/14 사용자 결정).
+  section.append(make('h3',(category==='theme'?'테마':'산업')+' 시장 지도'));
+  mapNotes.length=0;mapNotes.push('지도: 색상·면적·보기 전환은 다시 조회하지 않고 기존 분석자료만 사용합니다. 기간은 위 단타(1일)·스윙(5·20·60일) 선택을 따릅니다.');
+  mapPeriod=period;
   const controls=make('div',undefined,'stv2-map-controls'),content=make('div');
   const rotationHost=make('div');
-  section.append(controls,content,rotationHost);list.append(section);
+  mapListSlot=make('div',undefined,'stv2-map-listslot');
+  section.setAttribute('data-view',mapView);
+  section.append(controls,content,mapListSlot,rotationHost);list.append(section);
   let rotationKey=null,rotationView=null;
   const filters=[];
   function mapButtons(label,options,get,set){
    const row=make('div',undefined,'stv2-tabs');row.setAttribute('role','group');row.setAttribute('aria-label',label);
-   options.forEach(([id,caption])=>{const b=button(caption,()=>{set(id);drawMap()});if(label==='지도 기간')b.setAttribute('aria-label','지도 '+b.textContent);filters.push([b,id,get]);row.append(b)});
+   options.forEach(([id,caption])=>{const b=button(caption,()=>{set(id);drawMap()});filters.push([b,id,get]);row.append(b)});
    const group=make('div',undefined,'stv2-map-filter');
-   group.append(make('strong',{'지도 기간':'기간','지도 지표':'표시 지표','지도 면적':'타일 면적'}[label],'stv2-muted'),row);
+   group.append(make('strong',{'지도 보기':'보기','지도 지표':'표시 지표','지도 면적':'타일 면적'}[label],'stv2-muted'),row);
    controls.append(group);
   }
-  mapButtons('지도 기간',Object.keys(PERIODS).map(k=>[k,PERIODS[k]+'일']),()=>mapPeriod,v=>{mapPeriod=v;mapSelection=null;mapAsked=true});
+  mapButtons('지도 보기',[['map','지도'],['list','순위 목록']],()=>mapView,v=>{mapView=v;section.setAttribute('data-view',v)});
   mapButtons('지도 지표',Object.entries(mapLabels),()=>mapMetric,v=>{mapMetric=v});
   mapButtons('지도 면적',[['equal','동일 크기'],['turnover','거래대금 비례']],()=>mapLayout,v=>{mapLayout=v});
   function drawMap(focusGroup=false){
    // 화면을 연 뒤 첫 지도 그리기에서만 '처음 열림'으로 본다(이후 모드·시장 전환은 자동 실행 대상 아님).
-   const asked=mapAsked,opening=mapOpening;mapAsked=mapOpening=false;
+   mapPeriod=period;
    const snapshot=mapSnapshots();
    for(const [b,id,get] of filters)b.setAttribute('aria-pressed',String(id===get()));
    content.replaceChildren();
@@ -1764,15 +1768,9 @@ function create(){
       scheduleAnalytics();
      });
      action.disabled=analysisBusy||loading||industryBusy;
-     const autoKey=market+':'+category+':'+mapPeriod+':'+mapMetric,failed=marketErrors.get(market)||(analysisKey===keyFor()?analysisError:'');
-     // 거래대금 비례 면적은 당일 자료 전용이라, 그 보기에서는 자동 실행하지 않고 버튼으로만 실행한다.
-     // 기간을 눌렀을 때뿐 아니라 저장된 기간으로 화면을 처음 열었을 때도 한 번 실행한다.
-     // 처음 열 때만 잠금이 풀리길 기다린다. 기간을 누른 경우는 그 순간 실행할 수 있을 때만 실행해 진행 중인 분석 기간을 바꾸지 않는다.
-     if(mapLayout!=='turnover'&&!mapAutoRuns.has(autoKey)&&opening)mapAutoWanted.add(autoKey);
-     // 스윙에서 사용자가 고른 분석 기간은 지도 기간 클릭으로 바꾸지 않는다(버튼으로만 실행).
-     const auto=mapLayout!=='turnover'&&!mapAutoRuns.has(autoKey)&&(asked&&mode==='day'||mapAutoWanted.has(autoKey));
-     missing.append(make('p',analysisBusy||loading||industryBusy?day+'일 분석 자료를 받는 중입니다…':failed&&mapAutoRuns.has(autoKey)?'자동 분석 실패 · '+failed+' · 아래 버튼으로 다시 시도하세요.':market==='KR'&&day===1&&mapMetric==='relative'?'국내 당일 수신값에 기준 대비가 없습니다. 스윙 분석이 확보한 공통 일봉으로 확인합니다.':(mapLayout==='turnover'?'거래대금 비례 보기에서는 자동 조회하지 않습니다. 아래 버튼으로 이 기간 분석을 실행하세요.':'이 기간 자료가 아직 없습니다. 기간 버튼을 누르면 해당 기간 분석을 한 번 자동 실행합니다.'),'stv2-muted'),action);
-     if(auto&&!action.disabled){mapAutoRuns.add(autoKey);mapAutoWanted.delete(autoKey);setTimeout(()=>{if(active&&action.isConnected)action.click()},0)}
+     // 지도는 위에서 고른 분석 기간을 그대로 따르므로 자동 실행하지 않는다. 분석이 끝나면 다시 그린다.
+     const failed=marketErrors.get(market)||(analysisKey===keyFor()?analysisError:'');
+     missing.append(make('p',analysisBusy||loading||industryBusy?day+'일 분석 자료를 받는 중입니다…':failed?'분석 실패 · '+failed+' · 아래 버튼으로 다시 시도하세요.':market==='KR'&&day===1&&mapMetric==='relative'?'국내 당일 수신값에 기준 대비가 없습니다. 스윙 분석이 확보한 공통 일봉으로 확인합니다.':'이 기간 분석 자료가 아직 없습니다. 아래 버튼으로 실행하세요.','stv2-muted'),action);
     }
     content.append(missing);
    }
@@ -1816,6 +1814,19 @@ function create(){
     grid.append(b);
    }
    if(ordered.length)content.append(grid);
+   // 순위 목록 보기: 같은 행을 값 순서대로. 상세 순위(미국 표본 카드·기간 수익률 표)가 있으면 그것이 목록 보기다.
+   if(ordered.length){
+    const ranked=make('ol',undefined,'stv2-map-generic');ranked.setAttribute('aria-label','순위 목록');
+    for(const row of ordered){
+     const v=safeNumber(row[mapMetric]),item=make('li'),b=button('',()=>{mapSelection=row.id;drawMap(true)});
+     b.setAttribute('aria-pressed',String(selected===row));b.setAttribute('data-tone',mapScale(mapMetric,v,peak));
+     const top=(row.members||[]).filter(x=>!x.proxy&&safeNumber(x.change)!==null).sort((a,b)=>b.change-a.change).slice(0,2).map(x=>x.name||x.symbol);
+     b.append(make('strong',row.name),make('span',mapMetric==='turnover'&&row.verifiedAmount?won(v):mapValue(mapMetric,v)));
+     if(top.length)b.append(make('small',top.join(' · ')));
+     item.append(b);ranked.append(item);
+    }
+    content.append(ranked);
+   }
    if(capped){const more=button('전체 '+ordered.length+'개 테마 보기 (상위 36 · 하위 18 표시 중)',()=>{mapShowAll=true;drawMap()});more.className='stv2-map-more';content.append(more)}
    if(focusGroup)grid.querySelector('[aria-pressed="true"]')?.focus({preventScroll:true});
    if(selected){
@@ -1846,6 +1857,8 @@ function create(){
     }
     // A tile click must visibly answer: open the full member table when the
     // theme has received members, or say why a list-only theme has none.
+    const usTheme=market==='US'&&category==='theme'?analytics.get(keyFor())?.themes?.find(x=>x.name===selected.name):null;
+    if(usTheme){const open=button('구성종목 전체 보기 ('+usTheme.sample.length+'개) →',()=>{if(!active)return;usDetail(usTheme);list.scrollIntoView?.({block:'start',behavior:'smooth'})});open.className='stv2-map-open';leaders.append(open)}
     if(theme&&themeRows(theme).length){const open=button('구성종목 전체 보기 ('+themeRows(theme).length+'개) →',()=>{if(!active)return;detail(theme);list.scrollIntoView?.({block:'start',behavior:'smooth'})});open.className='stv2-map-open';leaders.append(open)}
     if(selected.listOnly){
      leaders.append(make('p','전체 테마 목록에서만 받은 테마라 구성종목을 아직 받지 않았습니다. 상위 테마만 구성종목을 수신합니다.','stv2-muted'));
@@ -1902,6 +1915,20 @@ function create(){
    if(category==='industry')renderIndustryRanks();else{renderRanks();dashboard()}
   }
   else {analyticsView();if(market==='KR'&&period==='1d'){list.append(make('p','참고: 아래는 당일 테마 목록이며 스윙 확정 순위가 아닙니다.','stv2-muted'));renderRanks()}}
+  gatherNotes();
+ }
+ // 흩어진 기준·주의 문구를 맨 아래 '자료 기준·주의' 하나로 모은다. 상태(오류·부분) 문구는 그대로 둔다.
+ function gatherNotes(){
+  const kids=[...(list.children||[])],cls=e=>' '+String(e.className||'')+' ';
+  const moved=kids.filter(e=>String(e.tagName).toUpperCase()==='P'&&cls(e).includes(' stv2-muted ')&&!cls(e).includes(' stv2-kr-day-cache '));
+  const hint=kids.find(e=>cls(e).includes(' stv2-ranks '));
+  const etfs=kids.find(e=>cls(e).includes(' stv2-etfs '));
+  if(!moved.length&&!mapNotes.length&&!hint&&!etfs)return;
+  const box=make('details',undefined,'stv2-notes');box.append(make('summary','자료 기준·주의'));
+  for(const t of mapNotes.splice(0))box.append(make('p',t));
+  if(hint){box.append(...[...(hint.childNodes||hint.children||[])]);hint.remove?.()}
+  box.append(...moved);if(etfs)box.append(etfs);
+  list.append(box);
  }
  async function loadIndustries(force=false){if(!active||industryBusy)return;if(industryRows.length&&!force&&(!dayCache()||dayFresh(industryRead)))return;const cfg=root.MYINVEST_TRANSPORT_CONFIG||{};if(ctxRef.development()&&cfg.publicIndustries!==true){industryError='국내 산업 API 중계 미반영 · 기존 테마 기능은 유지됩니다.';if(active)draw();return}const version=analysisVersion,current=()=>active&&version===analysisVersion&&market==='KR'&&category==='industry'&&mode==='day';
   const timing=current()?root.MYInvestWebPerformance?.dataStart('sectors','KR','day',{period:1,existingValid:industryRows.length>0}):null;
@@ -1981,7 +2008,7 @@ function create(){
  // Strength, breadth and my-stock links moved into the map selection panel.
  const mark=make('div',undefined,'stv2-ranks');mark.append(make('p','지도에서 테마를 누르면 강도·상승비율·내 종목 연계와 구성종목을 볼 수 있습니다. 순위는 기존 수신 후보 내 상대점수이며 전체 시장의 확정 순위가 아닙니다. 순매수액·기관/외국인 수급·뉴스는 미반영입니다.','stv2-muted'));list.append(mark)}
  let moversPanel=null;
- function mount(container,ctx){active=true;ctxRef=ctx;headerView=overviewView=lastNoticeError=null;detailSelection=null;manualMarket=false;market=defaultMarketAt();period='1d';mode='day';category='theme';restoreDisplay();mapPeriod=period;mapOpening=true;mapAutoWanted.clear();mapMetric='change';mapSelection=null;mapLayout='equal';mapShowAll=false;mapIndustryProof.clear();unsubscribe=ctx.subscribe?.(()=>{if(active)draw()});root.addEventListener?.('myinvest:theme-preview',previewReady);root.addEventListener?.('pageshow',resumeKrDay);document.addEventListener?.('visibilitychange',resumeKrDay);view=make('section',undefined,'stv2');const style=make('style');style.textContent=css+moversCss;view.append(style);summary=make('div');list=make('div');notice=make('p',undefined,'stv2-muted');watchArea=make('div');view.append(summary,notice);
+ function mount(container,ctx){active=true;ctxRef=ctx;headerView=overviewView=lastNoticeError=null;detailSelection=null;manualMarket=false;market=defaultMarketAt();period='1d';mode='day';category='theme';restoreDisplay();mapPeriod=period;mapMetric='change';mapSelection=null;mapLayout='equal';mapShowAll=false;mapIndustryProof.clear();unsubscribe=ctx.subscribe?.(()=>{if(active)draw()});root.addEventListener?.('myinvest:theme-preview',previewReady);root.addEventListener?.('pageshow',resumeKrDay);document.addEventListener?.('visibilitychange',resumeKrDay);view=make('section',undefined,'stv2');const style=make('style');style.textContent=css+moversCss;view.append(style);summary=make('div');list=make('div');notice=make('p',undefined,'stv2-muted');watchArea=make('div');view.append(summary,notice);
  view.append(list);
  const evidenceDetails=make('details');evidenceDetails.className='stv2-event-evidence';evidenceDetails.style.margin='12px 0';
  evidenceDetails.append(make('summary','시장·산업 분석에 활용할 주요 공식 발표일 근거 펼치기'));

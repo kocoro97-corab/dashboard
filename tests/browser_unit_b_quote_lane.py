@@ -30,7 +30,7 @@ async def run(browser,artifact,tmp):
         baseline=await p.evaluate("()=>JSON.stringify(MYInvestWebPerformance.dataSnapshot())")
         strategy=await p.evaluate("c=>JSON.stringify(MYInvestPublicSectorEvidenceV1.read(c))",dict(market='US',period='20d'))
         mark=len(h.requests)
-        await p.locator('.stv2-us-themes .stv2-card').filter(has_text='자율주행·로보틱스').click()
+        await p.get_by_role('group',name='지도 보기').get_by_role('button',name='순위 목록',exact=True).click();await p.locator('.stv2-us-themes .stv2-card').filter(has_text='자율주행·로보틱스').click()
         button=p.get_by_role('button',name='TSLA 시세만 조회',exact=True)
         row=p.locator('.stv2-us-members tr').filter(has=button)
         cell=row.locator('td').nth(5)

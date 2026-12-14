@@ -60,9 +60,8 @@ function render(host,list,{onSelect,benchmark='기준 지수',missing=0}={}){
   svg.append(c);
   if(labelled.has(p.id)){const right=sx(p.x)>W/2,t=sv('text',{x:(sx(p.x)+(right?-7:7)).toFixed(1),y:(sy(p.y)+4).toFixed(1),'text-anchor':right?'end':'start'});t.textContent=p.name.length>10?p.name.slice(0,10)+'…':p.name;svg.append(t)}
  }
- const listBox=el('div','sqv-list');
- for(const [k,z] of Object.entries(ZONES)){const d=el('div'),s=el('strong',null,z.label+' · '+z.note);s.style.color=z.color;d.append(s);const avg=a=>a.length?a.reduce((x,y)=>x+y,0)/a.length:null,ax2=avg(groups[k].map(p=>p.x)),ay2=avg(groups[k].map(p=>p.y));if(ax2!==null)d.append(el('em',null,'평균 20일 '+(ax2>0?'+':'')+ax2.toFixed(1)+' · 5일 '+(ay2>0?'+':'')+ay2.toFixed(1)));for(const p of groups[k].slice(0,6))d.append(el('span',null,p.name+' '+(p.x>0?'+':'')+p.x.toFixed(1)+' / '+(p.y>0?'+':'')+p.y.toFixed(1)));if(!groups[k].length)d.append(el('span',null,'없음'));listBox.append(d)}
- const side=el('div','sqv-side');side.append(listBox);
+ // 분면별 이름 목록은 위 칩·점과 겹쳐 빼고(12/14 화면 재구성), 읽는 법만 옆에 둔다.
+ const side=el('div','sqv-side');
  const guide=el('div','sqv-guide');guide.append(el('strong',null,'읽는 법 · 상대 회전'));
  for(const t of ['보통 개선 → 주도 → 약화 → 부진 순으로 시계 방향으로 돕니다.','개선: 추세는 약하지만 최근 반등 · 관찰 후보 목록에 올려 볼 구역','주도: 추세와 최근 모두 시장보다 강함 · 이미 오른 만큼 추격 위험 점검','약화: 추세는 강하지만 최근 꺾임 · 보유 중이면 비중·손절선 점검','부진: 둘 다 약함 · 반등 근거 확인 전까지 관망'])guide.append(el('span',null,t));
  side.append(guide);

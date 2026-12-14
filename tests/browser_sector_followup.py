@@ -24,6 +24,9 @@ async def region(h,target):
  label={'KR':'한국','US':'미국','MIX':'한국+미국'}[target]
  b=h.page.locator('.stv2-toolbar .stv2-tabs').first.get_by_role('button',name=label,exact=True)
  if await b.get_attribute('aria-pressed')!='true':await b.click()
+ # 순위 카드·기간 표는 지도의 '순위 목록' 보기에 있다(12/14 재구성).
+ view=h.page.get_by_role('group',name='지도 보기').get_by_role('button',name='순위 목록',exact=True)
+ if target!='MIX' and await view.count() and await view.get_attribute('aria-pressed')!='true':await view.click()
  assert await selected_market(h)==target
 async def settled(h,n=5):
  await h.page.wait_for_function('(n)=>{const el=document.querySelector(".stv2");return !!el&&el.textContent.includes("기간 "+n+"거래일")&&!el.textContent.includes("검증된 일부 표본 먼저 표시")}',arg=n)
@@ -45,11 +48,11 @@ async def features(browser,artifact,tmp,width):
     expected=(198/(198-days)-1)*100;base=(298/(298-days)-1)*100
     for row in rows[1:]:
      cells=await row.locator('td').all_text_contents();assert abs(float(cells[1].replace('%',''))-expected)<.011;assert abs(float(cells[2].replace('%',''))-(expected-base))<.011
-   assert 'DATE_MISMATCH' not in await h.page.locator('.stv2').text_content();assert '공통 관측일' in await h.page.locator('.stv2').inner_text();await h.page.screenshot(path=str(args.output/(str(width)+'-kr-shared-date.png')))
+   assert 'DATE_MISMATCH' not in await h.page.locator('.stv2').text_content();assert '공통 관측일' in await h.page.locator('.stv2').text_content();await h.page.screenshot(path=str(args.output/(str(width)+'-kr-shared-date.png')))
   await check(h,'NULL_LATEST_INDEX_CLOSE_USES_REAL_COMMON_DATES',common_dates)
   async def us_equities():
    await region(h,'US');await h.page.get_by_role('button',name='단타',exact=True).click();await settled(h,1);assert await h.page.locator('.stv2-us-themes .stv2-card').count()==THEME_COUNT;assert not await h.page.locator('.stv2-etfs').get_attribute('open')
-   assert '일반종목 표본' in await h.page.locator('.stv2').inner_text();assert '상승비율' in await h.page.locator('.stv2-us-themes').inner_text();assert '구성 기준 2026-11-17' in await h.page.locator('.stv2-us-themes').inner_text()
+   assert '일반종목 표본' in await h.page.locator('.stv2').text_content();assert '상승비율' in await h.page.locator('.stv2-us-themes').inner_text();assert '구성 기준 2026-11-17' in await h.page.locator('.stv2-us-themes').inner_text()
    await h.page.locator('.stv2-us-themes .stv2-card').first.click();assert await h.page.locator('.stv2-us-members tr').count()==MAX_MEMBERS+1;cells=await h.page.locator('.stv2-us-members tr').nth(1).locator('td').all_text_contents();assert not any('('+s+')' in cells[0] for s in ['XLK','XLV','SPY']);assert abs(float(cells[1].replace('%',''))-(199/198-1)*100)<.011;assert cells[12]=='기간 상대강세 후보';assert len(cells)==18;assert abs(float(cells[14].replace('%',''))-((199/198-1)-(299/298-1))*100)<.011;assert await h.page.evaluate('document.documentElement.scrollWidth<=innerWidth+1');assert await h.page.locator('.stv2-table-scroll').count()>=1
    matches=[code for code,member in US_STOCKS.items() if f'({code})' in cells[0] or cells[0].strip()==member['name']];assert len(matches)==1,(cells[0],matches);symbol=matches[0];await h.page.locator('.stv2-us-members').get_by_role('button',name='종목분석',exact=True).first.click();await h.page.wait_for_selector('#stockSearch');assert await h.page.locator('#stockSearch').input_value()==symbol;await h.go('sectors');await region(h,'US')
    for days in [5,20,60]:
@@ -78,7 +81,7 @@ async def features(browser,artifact,tmp,width):
      await region(isolated,'US')
      await isolated.page.wait_for_function('()=>DevelopmentDiagnostics.snapshot().issues.some(r=>r.page==="sectors"&&r.code==="SAMPLE_COVERAGE_INSUFFICIENT"&&r.active)')
      assert await isolated.page.locator('.stv2-us-themes .stv2-card').filter(has=isolated.page.locator('strong',has_text=target['name'])).count()==0
-     assert '표본 충족률 60% 이상' in await isolated.page.locator('.stv2').inner_text()
+     assert '표본 충족률 60% 이상' in await isolated.page.locator('.stv2').text_content()
      assert not isolated.errors,isolated.errors
      assert not any(row['action'] in ['nhAccounts','nhQuotes','order','saveExternalHoldings','restoreExternalHoldings'] for row in isolated.requests)
     await check(isolated,'THEME_RANK_WITHHELD_WHEN_VERIFIED_MEMBER_COVERAGE_BELOW_60_PERCENT',insufficient_coverage)
