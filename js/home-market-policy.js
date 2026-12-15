@@ -60,11 +60,13 @@ function quote(id,quotes,sources,received,now=Date.now()){
  const timely=!stale&&seen!==null&&now-seen<=30*60000&&(observed===null||now-observed<=86400000);
  return {id,valid:true,price:p,delta,source:SOURCE[sources?.[id]]||'출처 미확인',receivedAt:seen,observedAt:observed,stale,timely};
 }
-function marketRegime(region,quotes,sources,received,now=Date.now()){
+// observe가 오면(홈·글로벌 공용 값 고르기) 화면에 보이는 값과 같은 값으로 판정한다. 없으면 받은 시세만 쓴다.
+function marketRegime(region,quotes,sources,received,now=Date.now(),{observe=null,usable:shared=null}={}){
  const core=region==='KR'?[['^KS11','KOSPI'],['^KQ11','KOSDAQ']]:[['^GSPC','S&P 500'],['^IXIC','NASDAQ']];
- const values=core.map(([id,name])=>({name,...quote(id,quotes,sources,received,now)}));
+ const look=id=>typeof observe==='function'?observe(id):quote(id,quotes,sources,received,now);
+ const values=core.map(([id,name])=>({name,...look(id)}));
  const DAY=86400000;
- const usable=value=>value.valid&&value.delta!==null&&(value.timely||
+ const usable=typeof shared==='function'?value=>shared(value,now):value=>value.valid&&value.delta!==null&&(value.timely||
   (value.observedAt!==null&&value.receivedAt!==null&&now-value.observedAt<=4*DAY&&now-value.receivedAt<=4*DAY));
  const found=values.filter(usable),reason=value=>!value.valid?'시세 미수신':value.delta===null?'전일 비교값 미확인':
   value.observedAt===null?'최근 수신/원천 시각 미확인':'관측·수신 시점이 오래됨';
@@ -84,13 +86,13 @@ function marketRegime(region,quotes,sources,received,now=Date.now()){
  if(historical)notes.push('과거 원천 관측자료 기준 · 실시간 시장 상황이 아닙니다.');
  else if(unknownTime)notes.push('수신 시각만 확인 · 원천 관측시각 미제공으로 실시간 여부 미확인');
  else notes.push('최근 수신 및 원천 관측시각 확인 · 거래소 실시간 제공 여부는 별도 확인 필요');
- const v=quote('^VIX',quotes,sources,received,now);
+ const v=look('^VIX');
  if(v.valid&&(v.timely||(v.observedAt!==null&&now-v.observedAt<=4*DAY)))notes.push('VIX '+v.price.toFixed(2)+(v.price>=30?' · 높은 변동성 경계':v.price>=20?' · 변동성 확대 경계':' · 변동성 참고'));
- const sox=quote('^SOX',quotes,sources,received,now);
+ const sox=look('^SOX');
  if(sox.valid&&sox.delta!==null&&(sox.timely||(sox.observedAt!==null&&now-sox.observedAt<=4*DAY)))notes.push('SOX '+(sox.delta>0?'+':'')+sox.delta.toFixed(2)+'% · 반도체 참고');
- const fx=quote('KRW=X',quotes,sources,received,now);
+ const fx=look('KRW=X');
  if(fx.valid&&fx.delta!==null&&fx.timely)notes.push('달러/원 '+(fx.delta>0?'+':'')+fx.delta.toFixed(2)+'% · 환율 참고');
- const bond=quote('^TNX',quotes,sources,received,now);
+ const bond=look('^TNX');
  if(bond.valid&&bond.timely)notes.push('미국 10년물 '+bond.price.toFixed(2)+'% · 공급자 수익률 표기');
  return {status:historical?'last-close':'observed',title,basis:found.map(x=>x.name+' '+(x.delta>0?'+':'')+x.delta.toFixed(2)+'%').join(' · '),notes};
 }

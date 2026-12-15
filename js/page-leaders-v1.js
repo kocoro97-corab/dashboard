@@ -50,9 +50,11 @@ function rankKrx(rows,themes,{metric='turnover',filter='all'}={},radar=root.MYIn
 function rankLive(liveRows,krxRows,themes,{metric='turnover',filter='all'}={},radar=root.MYInvestLeaderRadarV1,stats){
  const info=flatten(themes,radar),names=new Map((Array.isArray(krxRows)?krxRows:[]).map(r=>[r.code,r]));
  const list=(Array.isArray(liveRows)?liveRows:[]).filter(r=>r&&typeof r.code==='string'&&finite(r.rate)).map(r=>{const t=info.get(r.code),k=names.get(r.code);
-  return {code:r.code,name:k?.name||t?.name||r.code,rate:r.rate,price:finite(r.price)?r.price:null,val:null,won:finite(r.value)?r.value:null,themes:t?t.themes:[k?.venue==='KOSDAQ'?'코스닥':'코스피'],leaderOf:t?t.leaderOf:[],venue:k?.venue}});
+  return {code:r.code,name:k?.name||t?.name||r.code,rate:r.rate,price:finite(r.price)?r.price:null,observedAt:r.observedAt??null,val:null,won:finite(r.value)?r.value:null,themes:t?t.themes:[k?.venue==='KOSDAQ'?'코스닥':'코스피'],leaderOf:t?t.leaderOf:[],venue:k?.venue}});
  const seen=new Set(list.map(x=>x.code));let added=0;
  for(const e of info.values())if(!seen.has(e.code)&&e.won!==null&&finite(e.rate)){list.push({...e,themes:[...e.themes],leaderOf:[...e.leaderOf]});added++}
+ // 같은 종목은 공용 현재가 하나로(테마 목록·서버 5분 기록·관심 종목 시세 중 가장 새로운 값). 순위는 그 값으로 매긴다.
+ try{const hub=root.MYInvestQuoteHubV1,n=list.length-added;hub?.align?.(list.slice(0,n),'S');hub?.align?.(list.slice(n),'N')}catch{}
  return {total:list.length,added,rows:order(list,{metric,filter},radar,stats)};
 }
 // stats: 코드 → 전 종목 일봉 지표(20·60일 신고가 등, 전 영업일 기준). 없으면 신고가 조건은 빈 목록.

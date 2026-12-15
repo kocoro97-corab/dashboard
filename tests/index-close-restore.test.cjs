@@ -85,7 +85,7 @@ function panel({closes,stage='VERIFIED',at=usClose+3600000}={}){
 test('home restores every saved index close as a dated non-live reference and stops at logout',async()=>{
  const f=panel({closes:{'^GSPC':rec(),'^KQ11':rec({symbol:'^KQ11',market:'KR',observedAt:krClose,receivedAt:krClose+1,storedAt:krClose+2,source:'N',price:900})}});await flush();
  const v=f.r.get('^GSPC');
- assert.equal(v.price,6000.5);assert.equal(v.delta,null);assert.equal(v.stale,true);assert.equal(v.tradingDay,'2026-12-09');assert.match(v.source,/저장 종가 2026-12-09 · 실시간 아님/);
+ assert.equal(v.price,6000.5);assert.ok(Math.abs(v.delta-(6000.5/5990-1)*100)<1e-9,'저장 종가도 전일값으로 그날 등락률을 낸다');assert.equal(v.stale,true);assert.equal(v.tradingDay,'2026-12-09');assert.match(v.source,/저장 종가 2026-12-09 · 실시간 아님/);
  assert.equal(f.r.get('^KQ11').price,900);assert.equal(f.r.get('^DJI'),null);
  assert.deepEqual({...f.root.MYInvestMarketSavedPanelV1.closeRestoreSnapshot(),at:0,readMs:0},{page:'home',requested:9,hit:2,readMs:0,at:0});
  f.logout();assert.equal(f.r.get('^GSPC'),null);

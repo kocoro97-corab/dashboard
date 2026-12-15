@@ -33,7 +33,7 @@ async def main():
     h=BusyHarness(browser,artifact,synthetic_feeds(),width);h.readActive=0;h.maxRead=0;h.phase='home';h.faultUrl='';h.remaining=0;h.faultTimes=[];await h.start_browser(tmp)
     async def check(name,fn):
      try:await fn();row={'width':width,'test':name,'status':'PASS'}
-     except Exception as e:row={'width':width,'test':name,'status':'FAIL','reason':(str(e).splitlines() or [type(e).__name__])[0][:300]};await h.page.screenshot(path=str(a.output/(str(width)+'-'+name+'-FAIL.png')))
+     except Exception as e:row={'width':width,'test':name,'status':'FAIL','reason':(str(e).splitlines() or [type(e).__name__])[0][:300],'line':(e.__traceback__.tb_next.tb_lineno if e.__traceback__ and e.__traceback__.tb_next else None)};await h.page.screenshot(path=str(a.output/(str(width)+'-'+name+'-FAIL.png')))
      rows.append(row);print(json.dumps(row),flush=True)
     try:
      await h.page.clock.set_fixed_time('2026-11-17T03:00:00Z');await h.login('home')
@@ -48,8 +48,8 @@ async def main():
      await check('BUSY_BACKOFF_AND_DUPLICATE_JOIN_RECOVER',recovery)
      async def stale():
       h.phase='retained-quote';await h.go('market');await h.page.wait_for_function('()=>!MK_BUSY&&!!Q["^KS11"]');prior=await h.page.evaluate('({price:Q["^KS11"].p,received:QT["^KS11"]})');await h.page.clock.set_fixed_time('2026-11-17T03:00:05Z');h.faultUrl=history_url('^KS11','1d','1d');h.remaining=10
-      await h.page.get_by_role('button',name='현재 페이지 갱신',exact=True).click();await h.page.wait_for_function('()=>!MK_BUSY&&Q["^KS11"]?.refreshFailed===true');assert await h.page.evaluate('Q["^KS11"].p')==prior['price'];assert await h.page.evaluate('QT["^KS11"]')==prior['received'];assert '이전 자료' in await h.page.locator('.miv-indicator').filter(has=h.page.get_by_text('KOSPI',exact=True)).inner_text();attempts=[r for r in h.requests if r.get('phase')==h.phase and r.get('url')==h.faultUrl];assert len(attempts)==3;await h.page.screenshot(path=str(a.output/(str(width)+'-retained-observation.png')))
-      h.remaining=0;await h.page.get_by_role('button',name='현재 페이지 갱신',exact=True).click();await h.page.wait_for_function('()=>!MK_BUSY&&Q["^KS11"]?.refreshFailed!==true');assert '이전 자료' not in await h.page.locator('.miv-indicator').filter(has=h.page.get_by_text('KOSPI',exact=True)).inner_text()
+      await h.page.get_by_role('button',name='현재 페이지 갱신',exact=True).click();await h.page.wait_for_function('()=>!MK_BUSY&&Q["^KS11"]?.refreshFailed===true');assert await h.page.evaluate('Q["^KS11"].p')==prior['price'],'price changed';assert await h.page.evaluate('QT["^KS11"]')==prior['received'],'received changed';card=await h.page.locator('.miv-indicator').filter(has=h.page.get_by_text('KOSPI',exact=True)).inner_text();assert '이전 자료' in card,'stale card: '+card.replace(chr(10),' | ')[:240];attempts=[r for r in h.requests if r.get('phase')==h.phase and r.get('url')==h.faultUrl];assert len(attempts)==3,'attempts '+str(len(attempts));await h.page.screenshot(path=str(a.output/(str(width)+'-retained-observation.png')))
+      h.remaining=0;await h.page.get_by_role('button',name='현재 페이지 갱신',exact=True).click();await h.page.wait_for_function('()=>!MK_BUSY&&Q["^KS11"]?.refreshFailed!==true');card=await h.page.locator('.miv-indicator').filter(has=h.page.get_by_text('KOSPI',exact=True)).inner_text();assert '이전 자료' not in card,'recovered card: '+card.replace(chr(10),' | ')[:240]
      await check('THREE_ATTEMPTS_SAFE_FAILURE_RETAINED_TIME_RECOVERY',stale)
      if width==1440:
       async def deferred_recovery():

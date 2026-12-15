@@ -27,7 +27,40 @@ function enhance(viewport,contentChanged){
  const selectors=['.sva>p.sva-muted','.str4>p.str4-muted','.nev5>p.nev5-muted','.miv-market>p.mini','.account-report>.page-note','.page-content>.page-note'];
  if(contentChanged)for(const el of viewport.querySelectorAll(selectors.join(','))){if(done.has(el)||el.closest('details')||el.id||el.querySelector('button,input,a'))continue;const text=el.textContent;if(text.length<55||/오류|실패|미조회|부분 합계|저장 전|미연결|미구현|미확인|손실|불완전|합성|차단/.test(text))continue;done.add(el);const box=document.createElement('details'),summary=document.createElement('summary');box.className='dense-details';summary.textContent='출처·분석 범위 및 참고';el.replaceWith(box);box.append(summary,el)}
 }
-function start(){const app=document.getElementById('appContainer'),header=app?.querySelector('header'),session=document.getElementById('sessionTimerBox');if(header&&session){const brand=header.firstElementChild,controls=header.querySelector('.hr');for(const button of session.querySelectorAll('button'))controls.append(button);brand.append(session);const tools=document.createElement('details'),summary=document.createElement('summary'),panel=document.createElement('div');tools.className='dense-header-tools';summary.textContent='메뉴';panel.className='dense-header-panel';tools.append(summary,panel);panel.append(controls);const status=document.getElementById('status');if(status)panel.append(status);header.append(tools);headerTools=tools;lastCompact=innerWidth<=1000;tools.open=!lastCompact}// The instrument directory is not required for the initial dashboard paint.
+// 떠 있는 창(좁은 화면의 메뉴, 설정·진단·회원승인 창) 닫기.
+// - 메뉴 안의 단추를 누르면 메뉴를 먼저 닫는다(메뉴가 새로 뜬 창을 가리지 않게).
+// - 메뉴 바깥을 누르거나 창의 어두운 바깥을 누르면 닫는다.
+// - 휴대폰 뒤로가기는 페이지를 떠나지 않고 맨 위 창 하나를 닫는다(같은 주소로 기록 한 칸만 쌓는다).
+function setupLayers(tools){
+ const compact=()=>innerWidth<=1000,menuOpen=()=>tools.open&&compact();
+ const CLOSE={mo:'closeModal',dg:'closeDg',adminMo:'closeAdminModal'};
+ const modals=()=>[...document.querySelectorAll('.mo.on')];
+ const closeModalEl=m=>{const f=root[CLOSE[m.id]];if(typeof f==='function'){try{f();return}catch{}}m.classList.remove('on')};
+ const anyOpen=()=>menuOpen()||modals().length>0;
+ let armed=false,armedHref='',skipPop=false;
+ function arm(){if(armed||!anyOpen()||!root.history?.pushState)return;try{history.pushState({...(history.state&&typeof history.state==='object'?history.state:{}),myinvestLayer:true},'',location.href);armed=true;armedHref=location.href}catch{}}
+ function settle(){
+  if(anyOpen()){arm();return}
+  if(!armed)return;armed=false;
+  // 단추로 닫았을 때 쌓아 둔 기록 한 칸을 걷는다. 그 사이 다른 화면으로 옮겼으면 건드리지 않는다.
+  if(location.href===armedHref&&history.state?.myinvestLayer){skipPop=true;history.back()}
+ }
+ root.addEventListener('popstate',()=>{
+  if(skipPop){skipPop=false;return}
+  if(!armed)return;armed=false;
+  const open=modals();
+  if(open.length)closeModalEl(open[open.length-1]);else if(menuOpen())tools.open=false;
+  setTimeout(settle,0);
+ });
+ tools.addEventListener('toggle',()=>setTimeout(settle,0));
+ tools.querySelector('.dense-header-panel')?.addEventListener('click',e=>{if(compact()&&e.target?.closest?.('button'))tools.open=false});
+ document.addEventListener('pointerdown',e=>{if(menuOpen()&&!tools.contains(e.target))tools.open=false},true);
+ for(const m of document.querySelectorAll('.mo')){
+  new MutationObserver(()=>setTimeout(settle,0)).observe(m,{attributes:true,attributeFilter:['class']});
+  if(m.id!=='dg')m.addEventListener('click',e=>{if(e.target===m)closeModalEl(m)});
+ }
+}
+function start(){const app=document.getElementById('appContainer'),header=app?.querySelector('header'),session=document.getElementById('sessionTimerBox');if(header&&session){const brand=header.firstElementChild,controls=header.querySelector('.hr');for(const button of session.querySelectorAll('button'))controls.append(button);brand.append(session);const tools=document.createElement('details'),summary=document.createElement('summary'),panel=document.createElement('div');tools.className='dense-header-tools';summary.textContent='메뉴';panel.className='dense-header-panel';tools.append(summary,panel);panel.append(controls);const status=document.getElementById('status');if(status)panel.append(status);header.append(tools);headerTools=tools;lastCompact=innerWidth<=1000;tools.open=!lastCompact;setupLayers(tools)}// The instrument directory is not required for the initial dashboard paint.
  // Schedule it as background read-only enrichment; pages that need it can still call load() immediately.
  // The 1.4 MB directory is unnecessary on the signed-out screen.
  // Queue once per signed-in state, after the UI is ready; search can load immediately on demand.

@@ -73,8 +73,8 @@ DashboardPages.register('home',()=>{
  function renderCard(card,{id,name,observation:m,expired}){
   if(id==='empty')return;
   if(m.closeReference){
-   setText(card.value,num(m.price)+unit(id));setText(card.change,'장중 시세 미수신 · 공식 마감 참고값');
-   if(card.change.className!=='homev4-percent neutral')card.change.className='homev4-percent neutral';
+   setText(card.value,num(m.price)+unit(id));setText(card.change,m.delta!=null?pct(m.delta)+' · 마감':'장중 시세 미수신 · 공식 마감 참고값');
+   const cs='homev4-percent '+(m.delta!=null?dir(m.delta):'neutral');if(card.change.className!==cs)card.change.className=cs;
    const origin=m.origin;
    const full='KRX 공식 마감 · '+m.closeReference.tradingDay+(origin?' · 리비전 '+origin.finalRevision:'')+' · 실시간 아님';setText(card.source,full);setAttr(card.source,'title',full);return;
   }
@@ -83,7 +83,9 @@ DashboardPages.register('home',()=>{
   const style='homev4-percent '+dir(m.delta??null);
   if(card.change.className!==style)card.change.className=style;
   const full=m.valid?m.source+(m.tradingDay?' · '+m.tradingDay:'')+' · '+(m.observedAt?(m.barTimeOnly?'원본 봉 시각 ':'원천 ')+time(m.observedAt):'원천 관측시각 미제공')+' · '+(m.receivedAt?'수신 '+time(m.receivedAt):'수신시각 미확인')+(!m.savedReference&&(m.stale||expired)?' · 수신 유효시간 지남 또는 미확인':''):'조회된 시세 없음'+(id==='k4'?' · NH 코스닥150 선물 계약/시세 확인 필요':id==='k3'?' · NH/Daum 선물 시세 미수신':'');
-  setText(card.source,full);setAttr(card.source,'title',full);
+  // 보이는 출처 줄은 글로벌 시장 화면과 같은 문구, 자세한 시각은 마우스를 올리면 보인다.
+  const line=m.valid&&root.MYInvestMarketQuoteViewV1?.sourceLine?root.MYInvestMarketQuoteViewV1.sourceLine(m):full;
+  setText(card.source,line);setAttr(card.source,'title',full);
  }
  function createSupport(model){
   const box=node('div'),label=node('strong',model.name),value=node('small');
@@ -91,9 +93,10 @@ DashboardPages.register('home',()=>{
  }
  function renderSupport(card,{id,observation:m,expired}){
   const reference=!!(m.closeReference||m.savedReference||m.stale||expired);
-  const note=!m.valid?'':m.closeReference?' · 공식 마감 참고값':m.savedReference?' · 저장 참고값':reference?' · 이전 자료':' · '+pct(m.delta);
+  const d=m.delta!=null?' · '+pct(m.delta):'';
+  const note=!m.valid?'':m.closeReference?(d?d+' · 마감':' · 공식 마감 참고값'):m.savedReference||m.kind==='saved'?(d?d+' · 저장 종가':' · 저장 참고값'):reference?(d?d+' · 이전 자료':' · 이전 자료'):' · '+pct(m.delta);
   setText(card.value,m.valid?num(m.price)+unit(id)+note:'미수신');setAttr(card.value,'title',card.value.textContent);
-  const style=dir(m.valid&&!reference?(m.delta??null):null);if(card.value.className!==style)card.value.className=style;
+  const style=dir(m.valid?(m.delta??null):null);if(card.value.className!==style)card.value.className=style;
  }
  // One-line market overview: both markets' direction, volatility risk and data state.
  let lastStrip=null;
@@ -101,7 +104,8 @@ DashboardPages.register('home',()=>{
  const dirTone=j=>j.status==='insufficient'?'market-flat':/상승/.test(j.title)?'market-up':/하락/.test(j.title)?'market-down':'market-flat';
  function renderStrip(view,marketPolicy,now){
   const strip=view.querySelector('.homev4-strip');if(!strip)return;
-  const kr=marketPolicy.marketRegime('KR',Q,SRC,QT,now),us=marketPolicy.marketRegime('US',Q,SRC,QT,now),v=marketPolicy.quote('^VIX',Q,SRC,QT,now);
+  const shared=root.MYInvestMarketQuoteViewV1,opts=shared?{observe:id=>shared.observe(id,{now,durableRef}),usable:shared.usable}:{};
+  const kr=marketPolicy.marketRegime('KR',Q,SRC,QT,now,opts),us=marketPolicy.marketRegime('US',Q,SRC,QT,now,opts),v=shared?shared.observe('^VIX',{now,durableRef}):marketPolicy.quote('^VIX',Q,SRC,QT,now);
   const recent=v.valid&&(v.timely||(v.observedAt!==null&&now-v.observedAt<=4*86400000));
   const risk=!recent?['미확인','']:v.price>=30?['높음','risk-high']:v.price>=20?['경계','risk-mid']:['낮음',''];
   const key=JSON.stringify([kr.title,kr.basis,us.title,us.basis,risk,recent?v.price:null]);if(key===lastStrip)return;lastStrip=key;
@@ -189,16 +193,11 @@ DashboardPages.register('home',()=>{
   setText(view.querySelector('.homev4-title'),(region==='KR'?'한국장':'미국장')+' 중심 · 핵심 지수');
   setText(view.querySelector('.homev4-sub'),scope==='AUTO'?'한국시간 07:00~20:59 한국 우선 / 21:00~06:59 미국 우선 · 자동 전환':'직접 선택 · 다른 시장은 보조 지표에서 확인');
   for(const b of view.querySelectorAll('.homev4-switch button'))if(b.dataset.region)setAttr(b,'aria-pressed',String(b.dataset.region===scope));
+  // 지수 값 고르기는 글로벌 시장 화면과 같은 공용 규칙(MYInvestMarketQuoteViewV1)을 쓴다.
+  const shared=root.MYInvestMarketQuoteViewV1;
   const model=([id,name])=>{
-   const fresh=marketPolicy.quote(id,Q,SRC,QT,now);
-   const previous=!fresh.valid&&(id==='k3'||id==='k4')&&typeof previousNhFutureForDisplay==='function'?previousNhFutureForDisplay(id,now):null;
-   const close=(!fresh.valid||fresh.stale)&&['^KS11','^KQ11'].includes(id)?(root.MyInvestKrxSavedClosePanel?.latestDatedCloseForDisplay??root.MyInvestKrxSavedClosePanel?.latestCloseForDisplay)?.(id):null;
-   const archived=(!fresh.valid||fresh.stale)?(root.MYInvestMarketSavedPanelV1?.savedQuoteForDisplay??root.MYInvestMarketSavedPanelV1?.priorIndexForDisplay)?.(id):null;
-   const disk=(!fresh.valid||fresh.stale)&&!close&&!archived?durableRef?.get(id):null;
-   const base=archived??disk;
-   const saved=base&&(!fresh.valid||!fresh.observedAt||base.observedAt>=fresh.observedAt)?base:null;
-   const observation=close?{valid:true,price:close.price,delta:null,closeReference:close,origin:root.InvestWorkflow?.marketOrigin?.(id)}:previous?{...previous,valid:true,delta:null,source:previous.referenceOnly?previous.source+' · '+previous.contractCode+' · 만기 '+previous.expiry+' · 이전 자료(실시간 아님)':'NH · 마지막 정상값',stale:true}:saved??fresh;
-   return {id,name,observation,durableShown:!!disk&&observation===disk,expired:root.MYInvestDataFreshnessPolicyV1?.ageExpired(observation.receivedAt,60000,now)};
+   const observation=shared?.observe?shared.observe(id,{now,durableRef}):marketPolicy.quote(id,Q,SRC,QT,now);
+   return {id,name,observation,durableShown:!!observation.durableShown,expired:root.MYInvestDataFreshnessPolicyV1?.ageExpired(observation.receivedAt,60000,now)};
   };
   const main=marketPolicy.display(region,preferences).map(model);
   mainCards(main.length?main:[{id:'empty'}],createCard,renderCard);
@@ -212,7 +211,7 @@ DashboardPages.register('home',()=>{
   for(const cell of rendered)if(cell.durableShown)durableRef?.shown(cell.id);
   if(rendered.some(x=>x.observation?.valid&&!x.observation.stale&&!x.observation.closeReference&&!x.expired))durableRef?.currentShown?.();
   renderStrip(view,marketPolicy,now);
-  const judgement=marketPolicy.marketRegime(region,Q,SRC,QT,now),summary=view.querySelector('.homev4-summary'),summaryKey=JSON.stringify([judgement.title,judgement.basis,judgement.notes]);
+  const judgement=marketPolicy.marketRegime(region,Q,SRC,QT,now,shared?{observe:id=>shared.observe(id,{now,durableRef}),usable:shared.usable}:{}),summary=view.querySelector('.homev4-summary'),summaryKey=JSON.stringify([judgement.title,judgement.basis,judgement.notes]);
   if(summaryKey!==lastSummary){
    lastSummary=summaryKey;
    summary.replaceChildren(node('h3','시장국면 · 관측 기준'),node('p',judgement.title,'homev4-major'),node('p',judgement.basis));

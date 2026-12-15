@@ -84,7 +84,16 @@ function cachedAccountDomesticQuote(code,lane,fresh){
  const cached=EXT_QUOTE_CACHE.get(code),nh=fresh[code];
  if(cached&&extQuoteFresh(cached.receivedMs)&&(!nh||cached.receivedMs>=nh.receivedMs))return {entry:cached,kind:'cache'};
  if(nh)return {entry:{...nh,lane:lane.tag},kind:'balance'};
+ // 다른 화면(관심 종목·산업·테마·TOP20)이 30초 안에 받은 같은 종목 현재가가 있으면 다시 묻지 않고 그 값을 쓴다.
+ const hub=extHubQuote(code);if(hub&&extQuoteFresh(hub.receivedMs))return {entry:{...hub,lane:lane.tag},kind:'shared'};
  return null;
+}
+// 공용 현재가(한 종목 = 한 값). 실시간 출처(네이버·다음·NH·서버 5분 기록)만 계좌 평가에 쓴다.
+function extHubQuote(code){
+ const hub=window.MYInvestQuoteHubV1,v=hub?.read?.(code);
+ // 원천 관측 시각이 있는 값만 쓴다(시각 없는 목록 값이 '방금 받은 값'으로 계좌 평가에 들어가지 않게). 신선도는 관측 시각 기준.
+ if(!v||!['N','D','H','W','S'].includes(v.source)||!Number.isFinite(v.observedAt))return null;
+ return {price:v.price,updatedAt:null,observedAt:new Date(v.observedAt).toISOString(),source:v.label,receivedMs:v.observedAt,shared:true};
 }
 // One session-scoped domestic quote lane for NH and external tabs. Only callers
 // with confirmed KRX codes may enter. Join per code, even across uneven batches.
@@ -122,6 +131,7 @@ async function readAccountDomesticQuotes(codes,lane,wanted=()=>true){
       for(const [key,value] of EXT_QUOTE_CACHE)if(!extQuoteFresh(value.receivedMs))EXT_QUOTE_CACHE.delete(key);
       if(EXT_QUOTE_CACHE.size>=512&&!EXT_QUOTE_CACHE.has(code))EXT_QUOTE_CACHE.delete(EXT_QUOTE_CACHE.keys().next().value);
       EXT_QUOTE_CACHE.set(code,entry);result={entry,kind:'request'};
+      try{window.MYInvestQuoteHubV1?.offer?.(code,{price,observedAt:quote.observedAt??null,source:'H'})}catch{}
      }
     }
     if(lane.pending.get(code)?.job===job)lane.pending.delete(code);
@@ -139,6 +149,8 @@ function extValuationPrices(){
   // read-only snapshot adapters may not supply the new metadata.
   if(!quote.lane||(quote.lane===scope.tag&&extQuoteShown(quote.receivedMs)))result[code]=quote;
  }
+ // 같은 종목을 다른 화면이 더 새로 받았으면 그 값으로 평가한다(화면마다 현재가가 달라지지 않게).
+ for(const [code,quote] of Object.entries(result)){const hub=extHubQuote(code);if(hub&&extQuoteFresh(hub.receivedMs)&&hub.receivedMs>(Number(quote.receivedMs)||0)&&hub.price!==quote.price)result[code]={...hub,name:quote.name,lane:scope.tag}}
  // 서버 우선: NH 현재가가 없는 종목은 서버 저장본(장중 5분 기록·KRX 종가)으로, 출처·기준 시각과 함께.
  try{const server=window.MYInvestHoldingQuotesV1?.shared?.prices?.()||{};for(const [code,quote] of Object.entries(server))if(!result[code])result[code]=quote}catch{}
  return result;
@@ -165,6 +177,8 @@ function extNHPrices(){
     prices[code]={price,name:h.name,source:'NH 일반계좌',updatedAt:NH_ACCOUNT_UPDATED,
      observedAt:h.observedAt??null,receivedMs};
   }));
+  // 계좌 간 값이 어긋난 종목은 빼고, 확인된 값만 공용 현재가에 내놓는다.
+  for(const [code,p] of Object.entries(prices)){if(conflicts.has(code)||p.source!=='NH 일반계좌')continue;try{window.MYInvestQuoteHubV1?.offer?.(code,{price:p.price,observedAt:p.observedAt,receivedAt:NH_ACCOUNT_FETCHED_AT,source:'H'})}catch{}}
   return prices;
 }
 const EXT_TYPES={ISA:'ISA',PENSION:'연금저축',IRP:'IRP',GENERAL:'일반(외부 입력)'};
@@ -200,7 +214,7 @@ function externalAssetsCurrent(){
   const lane=extQuoteScope(),receipt=EXT_SNAPSHOT_RECEIPT,now=Date.now();
   return !!lane&&receipt?.lane===lane.tag&&now>=receipt.at&&now-receipt.at<EXT_SNAPSHOT_TTL_MS;
 }
-async function loadExternalAssets(){
+async function loadExternalAssets({prices=true}={}){
   const st=$('externalStatus'),loadRun=++EXT_LOAD_RUN,draftVersion=EXT_DRAFT_VERSION,lane=extQuoteScope(),oldSavedRevision=EXT_SAVED_REV;
   const current=()=>!!lane&&loadRun===EXT_LOAD_RUN&&extQuoteScope()===lane;
   const canPublish=()=>current()&&EXT_SAVED_REV===oldSavedRevision;
@@ -216,8 +230,10 @@ async function loadExternalAssets(){
     if(draftVersion===EXT_DRAFT_VERSION){EXT_ASSETS=extRows(EXT_SAVED_ROWS);EXT_UNDO=[]}
     if(catalogReady===true)EXT_SNAPSHOT_RECEIPT={lane:lane.tag,at:Date.now()};
     renderExternalAssets();extStoreControls();
+    // 업로드 계좌 종목은 잔고 응답에 현재가가 없으므로, 서버 저장본(장중 5분 기록·KRX 종가, 외부 조회 없음)을 바로 채워 먼저 보여 준다.
+    if(EXT_ASSETS.length){try{window.MYInvestHoldingQuotesV1?.shared?.fill?.()}catch{}}
     const cfg=LS('invest_external_settings')||{auto:false,minutes:10};$('externalDriveFolder').value=LS('invest_external_drive_folder')||'';$('externalAutoRefresh').checked=!!cfg.auto;$('externalAutoMinutes').value=String(cfg.minutes||10);applyExternalAutoRefresh();
-    if(EXT_ASSETS.length)await refreshExternalPrices(true);else if(st)st.textContent='외부계좌 종목 없음 · 이미지 업로드 또는 직접 입력으로 등록하세요.';
+    if(EXT_ASSETS.length){if(prices)await refreshExternalPrices(true)}else if(st)st.textContent='외부계좌 종목 없음 · 이미지 업로드 또는 직접 입력으로 등록하세요.';
     if(!current())return false;
     if(draftVersion!==EXT_DRAFT_VERSION&&st)st.textContent+=' · 불러오기 중 편집한 임시 목록을 보존했습니다. 저장 전 전체 비교가 필요합니다.';
     if(!EXT_SAVED_REV&&st)st.textContent+=' · 저장/복구용 GAS v2 승인 배포가 필요합니다.';

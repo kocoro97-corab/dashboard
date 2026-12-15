@@ -65,7 +65,7 @@ test('메뉴: 새 하위 주소와 예전 주소가 모두 열린다',()=>{
 });
 // 작은 가짜 DOM: 브라우저 시험을 못 돌리는 환경에서 화면 생성·입력·저장 흐름이 예외 없이 도는지 확인한다.
 class FakeEl{
- constructor(tag){this.tagName=String(tag).toUpperCase();this.children=[];this.listeners={};this.attrs={};this.dataset={};this.style={};this.className='';this._text='';this.value='';this.hidden=false;this.disabled=false;this.checked=false;this.open=false}
+ constructor(tag){this.nodeType=1;this.tagName=String(tag).toUpperCase();this.children=[];this.listeners={};this.attrs={};this.dataset={};this.style={};this.className='';this._text='';this.value='';this.hidden=false;this.disabled=false;this.checked=false;this.open=false}
  set textContent(v){this._text=String(v);this.children=[]}get textContent(){return this._text+this.children.map(c=>c.textContent).join('')}
  append(...xs){for(const x of xs)this.children.push(typeof x==='string'?Object.assign(new FakeEl('#text'),{_text:x}):x)}
  prepend(...xs){this.children.unshift(...xs)}replaceChildren(...xs){this.children=[];this.append(...xs)}
@@ -102,10 +102,10 @@ test('등록 화면: 계좌 고르기 → 매매 한 줄 직접 입력 → 저�
 test('매매내역 화면: 불러온 뒤 필터를 바꿔도 다시 조회하지 않고 비우지 않는다',async()=>{
  let calls=0;const now=Date.parse('2026-12-14T12:00:00+09:00');
  const ledger={source:{subscribe:()=>()=>{}},trades:async()=>{calls++;return {trades:[{id:'nh:1',at:now-86400000,listingId:'KR:900001',currency:'KRW',side:'BUY',quantity:4,grossMinor:'40000',feeMinor:'10',taxMinor:null}],truncated:false}}};
- const c=load(['js/account-trades-view-v1.js'],{document:fakeDoc,EXT_MASTER:synthMaster,LS:()=>'synthetic-session'});
+ const c=load(['js/account-list-v1.js','js/account-trades-view-v1.js'],{document:fakeDoc,EXT_MASTER:synthMaster,LS:()=>'synthetic-session'});
  const host=new FakeEl('div'),v=c.MYInvestAccountTradesViewV1.create({host,context:{authenticated:()=>true},ledger,now:()=>now});
  await tick();await tick();
- assert.match(host.textContent,/합성전자/);assert.match(host.textContent,/4주 × 10,000원/);
+ assert.match(host.textContent,/합성전자/);assert.match(host.textContent,/4주/);assert.match(host.textContent,/10,000원/);
  host.find(n=>n.tagName==='BUTTON'&&n.textContent==='매도').fire('click');
  assert.doesNotMatch(host.textContent,/합성전자매수/);assert.equal(calls,1);
  host.find(n=>n.tagName==='BUTTON'&&n.textContent==='매수·매도').fire('click');assert.match(host.textContent,/합성전자/);

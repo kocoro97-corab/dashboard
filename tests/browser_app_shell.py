@@ -109,6 +109,23 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
     else:page.evaluate('(p)=>DashboardShell.navigate(p)',path)
     page.wait_for_function('(path)=>DashboardShell.getStatus().path===path',arg=path)
    go('/home');page.wait_for_function('()=>!MK_BUSY');home_top=page.locator('#pageViewport').evaluate('e=>{e.scrollTop=90;return e.scrollTop}')
+   if width<=1000:
+    # 좁은 화면 메뉴: 메뉴 단추를 누르면 메뉴가 닫히고 새 창이 보인다. 뒤로가기는 페이지를 떠나지 않고 맨 위 창만 닫는다.
+    tools=page.locator('header .dense-header-tools');hash0=page.evaluate('location.hash')
+    if not tools.evaluate('e=>e.open'):tools.locator('summary').click()
+    page.locator('header button[onclick="openModal()"]').click()
+    assert page.locator('#mo').evaluate("e=>e.classList.contains('on')") and not tools.evaluate('e=>e.open')
+    page.wait_for_function('()=>history.state&&history.state.myinvestLayer===true')
+    page.evaluate('history.back()');page.wait_for_function("()=>!document.getElementById('mo').classList.contains('on')")
+    assert page.evaluate('location.hash')==hash0 and page.evaluate('DashboardShell.getStatus().page')=='home'
+    tools.locator('summary').click();assert tools.evaluate('e=>e.open')
+    page.evaluate("document.body.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))");assert not tools.evaluate('e=>e.open')
+    tools.locator('summary').click();page.wait_for_function('()=>history.state&&history.state.myinvestLayer===true')
+    page.evaluate('history.back()');page.wait_for_function("()=>!document.querySelector('header .dense-header-tools').open")
+    assert page.evaluate('location.hash')==hash0
+    # 창 바깥(어두운 부분)을 누르면 닫힌다. 단추로 닫으면 쌓아 둔 기록 한 칸을 걷는다.
+    page.evaluate('openModal()');page.locator('#mo').click(position={'x':3,'y':3});page.wait_for_function("()=>!document.getElementById('mo').classList.contains('on')")
+    page.wait_for_function('()=>!(history.state&&history.state.myinvestLayer)')
    for path in ['/market','/sectors','/stocks','/strategy','/news','/settings','/accounts']:
     go(path);page.wait_for_function("()=>!DashboardShell.getStatus().pages.some(p=>p.status==='loading')",timeout=30000)
     assert page.evaluate("LS('invest_session_token')")==token

@@ -91,6 +91,8 @@ async function themeStocks(no,logIt){
       NET.log.push('테마종목 주소'+(i+1)+': 원본 '+raw.length+'행 · 사용 '+rows.length+'행');
       if(NET.log.length>30)NET.log.shift();
     }
+    // 같은 종목은 공용 현재가 하나로 맞춘다(다른 화면에서 더 새로 받은 값이 있으면 그 값).
+    try{window.MYInvestQuoteHubV1?.align?.(rows,'N')}catch(e){}
     if(rows.length){TH_URL_IDX=i;const total=data?.totalCount,id=data?.groupInfo?.no??data?.themeInfo?.no;return {rows,complete:rows.length===raw.length&&(id==null||String(id)===String(no))&&(total==null||Number(total)===raw.length)}}
   }
   return {rows:[],complete:false};

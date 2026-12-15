@@ -41,6 +41,10 @@ function start(){
   try{if(typeof THM!=='undefined'&&Array.isArray(THM))for(const t of THM)for(const x of (t.rows||t.stocks||[]))if(x?.code===c&&x.name)return String(x.name)}catch{}
   return c};
  async function read(codes){
+  // 다른 화면(산업·테마 목록, 계좌 현재가 등)이 방금(25초 안) 실시간 출처로 받은 종목은 다시 조회하지 않는다.
+  const hub=root.MYInvestQuoteHubV1,live=new Set(['N','D','H','W','Y']);
+  const shared=c=>{try{const v=hub?.read?.(c);return !!v&&live.has(v.source)&&hub.fresh(c,25000)}catch{return false}};
+  const all=codes.length;codes=codes.filter(c=>!shared(c));const skipped=all-codes.length;if(!codes.length)return skipped;
   const q=quotes(),before=new Map(codes.map(c=>[c,q?.[c]])),kr=codes.filter(c=>KR.test(c)),us=codes.filter(c=>!KR.test(c));
   if(kr.length&&typeof fillNaver==='function')await fillNaver(kr,new Set(),null,{includeFlow:false});
   const changed=c=>quotes()?.[c]&&quotes()[c]!==before.get(c);
@@ -49,7 +53,7 @@ function start(){
   // 네이버·다음이 못 받은 국내 종목과 미국 종목은 Yahoo 단계에서 함께 받는다(기존 시세 경로와 같은 순서).
   const yLeft=[...kr.filter(c=>!changed(c)),...us];
   if(yLeft.length&&typeof fillQuotes==='function')await fillQuotes(yLeft,null);
-  return codes.filter(changed).length;
+  return codes.filter(changed).length+skipped;
  }
  function host(){return doc.getElementById('pageViewport')}
  function paint(d,codes){

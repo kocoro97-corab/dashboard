@@ -431,8 +431,10 @@ async function readKrDailyFrom(provider,ctx,symbol,info,signal,force){
  }
  if(provider==='KRX'){
   const fn=typeof extPost==='function'?extPost:root.extPost;if(typeof fn!=='function')throw Error('NO_TRANSPORT');
-  const d=await fn('krxStockSeries',{codes:[info.code],days:130});if(signal.aborted)throw readCancelled();
-  const list=d?.success===true?d.series?.[info.code]:null;if(!Array.isArray(list)||!list.length)throw Error('KRX_SERIES_EMPTY');
+  const shared=root.MYInvestDailySeriesV1?.shared;let list;
+  if(shared)list=await shared.get(info.code,{days:130,force:!!force});
+  else{const d=await fn('krxStockSeries',{codes:[info.code],days:130});list=d?.success===true?d.series?.[info.code]:null}
+  if(signal.aborted)throw readCancelled();if(!Array.isArray(list)||!list.length)throw Error('KRX_SERIES_EMPTY');
   const rows=list.filter(Array.isArray).map(b=>({day:String(b[0]),c:Number(b[4]),v:null}));
   return {value:krDailyValue(symbol,rows,info),meta:null,sourceAt:Date.now(),reused:false,accept:null};
  }
@@ -480,6 +482,8 @@ function checkedMemo(){try{const m=JSON.parse(root.localStorage?.getItem(STORED_
 function rememberChecked(code,lastDay){try{const m=checkedMemo();m.codes[code]=lastDay;const keys=Object.keys(m.codes);if(keys.length>600)delete m.codes[keys[0]];root.localStorage?.setItem(STORED_CHECK_KEY,JSON.stringify(m))}catch{}}
 function storedDaily(code){
  if(storedOff||!relayPost())return Promise.resolve(null);
+ // 같은 종목 일봉은 종목 미리보기 등 다른 화면과 공용 일봉 저장소 하나로 읽는다.
+ const shared=root.MYInvestDailySeriesV1?.shared;if(shared)return shared.get(code,{days:130}).then(l=>l&&l.length?l:null,()=>null);
  let hit=storedQueue.get(code);if(hit)return hit.promise;
  let resolve;const promise=new Promise(r=>{resolve=r});storedQueue.set(code,{promise,resolve});
  if(!storedTimer)storedTimer=setTimeout(flushStored,STORED_BATCH_MS);
