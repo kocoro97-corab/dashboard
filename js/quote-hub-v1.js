@@ -22,9 +22,12 @@ function toMs(v){
  const s=/[zZ]|[+-]\d\d:?\d\d$/.test(v)?v:/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(v)?v+'+09:00':v;
  const t=Date.parse(s);return Number.isFinite(t)&&t>0?t:null;
 }
-let seq=0;const listeners=new Set(),added=new Map();let pending=false;const MAX_ADDED=1500;
-function notify(){if(pending)return;pending=true;Promise.resolve().then(()=>{pending=false;seq++;for(const f of [...listeners]){try{f(seq)}catch{}}
- try{root.dispatchEvent?.(new CustomEvent('myinvest:quote-hub',{detail:{seq}}))}catch{}})}
+let seq=0;const listeners=new Set(),added=new Map(),changed=new Set();let pending=false,overflow=false;const MAX_ADDED=1500,MAX_KEYS=500;
+// 바뀐 종목 코드를 모아 한 번에 알린다. 화면은 자기가 보여 주는 종목이 들어 있을 때만 다시 그린다.
+// 너무 많이 바뀌면 keys 대신 null(전체가 바뀐 것으로 봄)을 보낸다.
+function notify(key){if(typeof key==='string'){if(changed.size<MAX_KEYS)changed.add(key);else overflow=true}if(pending)return;pending=true;Promise.resolve().then(()=>{pending=false;seq++;const keys=overflow?null:[...changed];changed.clear();overflow=false;
+ for(const f of [...listeners]){try{f(seq,keys)}catch{}}
+ try{root.dispatchEvent?.(new CustomEvent('myinvest:quote-hub',{detail:{seq,keys}}))}catch{}})}
 // 새 관측을 내놓는다. {price, prev?, rate?, observedAt?, receivedAt?, source:'N'|'D'|'H'|'S'|'R'|…}
 function offer(key,o){
  const {q,src,qt}=store();if(!q||!key||typeof key!=='string'||!o)return false;
@@ -42,7 +45,7 @@ function offer(key,o){
   else if(num(oldRx)&&receivedAt<=oldRx)older=true;
   if(older){
    // 값은 그대로 두되, 같은 거래일의 전일 종가가 비어 있으면 채워 등락률이 보이게 한다.
-   if(prev!==null&&!(num(old.prev)&&old.prev>0)&&kday(observedAt??receivedAt)===kday(oldObs??oldRx??null)){q[key]={...old,prev};notify()}
+   if(prev!==null&&!(num(old.prev)&&old.prev>0)&&kday(observedAt??receivedAt)===kday(oldObs??oldRx??null)){q[key]={...old,prev};notify(key)}
    return false;
   }
  }
@@ -55,7 +58,7 @@ function offer(key,o){
  if(!old||added.has(key)){added.delete(key);added.set(key,value);
   while(added.size>MAX_ADDED){const [k,v]=added.entries().next().value;added.delete(k);if(k!==key&&q[k]===v){delete q[k];if(src)delete src[k];if(qt)delete qt[k]}}}
  q[key]=value;if(src&&o.source)src[key]=o.source;if(qt)qt[key]=receivedAt;
- notify();return true;
+ notify(key);return true;
 }
 // 목록 행을 공용 값과 맞춘다: 먼저 내놓고(더 새로우면 저장), 보여 줄 값은 공용 값으로 바꾼다.
 // rows: [{code, price, rate, observedAt?}] → 같은 배열(행 객체를 바꿔 쓴다). source: 목록의 출처 글자.

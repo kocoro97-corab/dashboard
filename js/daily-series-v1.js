@@ -5,10 +5,10 @@
  * 공개 종목 코드만 보낸다. 계좌 자료는 다루지 않는다. 저장하지 않는다(메모리만). */
 (function(root){
 'use strict';
-const CODE=/^[0-9][0-9A-Z]{5}$/,TTL=10*60000,BATCH_MS=25,BATCH=20,MAX_DAYS=260,MAX_CODES=400;
+const CODE=/^[0-9][0-9A-Z]{5}$/,DAY=/^\d{4}-\d{2}-\d{2}$/,TTL=10*60000,BATCH_MS=25,BATCH=20,MAX_DAYS=260,MAX_CODES=400;
 function create({post,now=()=>Date.now(),wait=(fn,ms)=>setTimeout(fn,ms)}={}){
  const send=()=>post||(typeof extPost==='function'?extPost:root.extPost);
- const cache=new Map(),queue=new Map(),stats={requests:0,codes:0,hits:0};let timer=0,off=false;
+ const cache=new Map(),queue=new Map(),stats={requests:0,codes:0,hits:0,puts:0};let timer=0,off=false;
  const valid=(e,days)=>e&&now()-e.at<TTL&&(e.list===null||e.days>=days);
  function tail(list,days){return Array.isArray(list)?(list.length>days?list.slice(-days):list):null}
  async function flush(){
@@ -38,8 +38,23 @@ function create({post,now=()=>Date.now(),wait=(fn,ms)=>setTimeout(fn,ms)}={}){
   if(!timer)timer=wait(flush,BATCH_MS)||1;
   return p;
  }
+ // 다른 경로(네이버·다음·Yahoo 등)로 받은 확정 일봉을 넣어 둔다. 이미 있는 날(서버 저장본, 시가·고가 포함)은 그대로 두고
+ // 없는 날만 더한다. 그래서 같은 종목을 다른 화면이 다시 열면 서버·외부에 다시 묻지 않는다. rows: [[day,o,h,l,c,...]]
+ function put(code,rows){
+  if(!CODE.test(String(code||''))||!Array.isArray(rows))return 0;
+  const ok=rows.filter(r=>Array.isArray(r)&&DAY.test(String(r[0]))&&Number.isFinite(Number(r[4]))&&Number(r[4])>0);if(!ok.length)return 0;
+  // 서버에 먼저 물어본 종목에만 더한다(서버의 시가·고가·저가 일봉을 종가만 있는 값으로 가로막지 않게).
+  const hit=cache.get(code);if(!hit||now()-hit.at>=TTL)return 0;
+  const have=new Map((Array.isArray(hit.list)?hit.list:[]).map(r=>[String(r[0]),r]));let added=0;
+  for(const r of ok){const d=String(r[0]);if(!have.has(d)){have.set(d,r.slice(0,8));added++}}
+  if(!added)return 0;
+  const list=[...have.values()].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0).slice(-MAX_DAYS);
+  cache.delete(code);cache.set(code,{at:now(),days:Math.max(hit.days||0,list.length),list});stats.puts++;
+  if(cache.size>MAX_CODES)cache.delete(cache.keys().next().value);
+  return added;
+ }
  function clear(){cache.clear()}
- return Object.freeze({get,clear,stats:()=>({...stats,cached:cache.size,off}),periods});
+ return Object.freeze({get,put,clear,stats:()=>({...stats,cached:cache.size,off}),periods});
 }
 // 기간 지표(순수 계산). bars: [[day,open,high,low,close,...]] 오래된 것 → 최근.
 function periods(bars){

@@ -515,6 +515,15 @@ function queueDailySave(code,provider,value,storedDays){
  saveQueue.set(code,{src,bars:out.slice(-260)});
  if(saveTimer)clearTimeout(saveTimer);saveTimer=setTimeout(flushSaves,STORED_SAVE_MS);
 }
+// 외부에서 받은 확정 일봉을 공용 일봉 저장소에도 넣어 둔다. 종목 미리보기 등 다른 화면이 같은 종목을 열면
+// 서버 저장(몇 초 뒤)을 기다리거나 외부에 다시 묻지 않고 같은 일봉으로 같은 기간 수치를 본다.
+function shareDaily(code,provider,value){
+ const shared=root.MYInvestDailySeriesV1?.shared,src={Y:'Y',NH:'NH',N:'N',D:'D'}[provider];if(!shared?.put||!src)return;
+ const dates=value?.sessionDates,bars=value?.bars;if(!Array.isArray(dates)||!Array.isArray(bars)||dates.length!==bars.length)return;
+ const {day:today,min}=kstParts(),rows=[];
+ for(let i=0;i<dates.length;i++){const d=dates[i],c=Number(bars[i]);if(typeof d!=='string'||!(c>0)||d>today||d===today&&min<16*60)continue;rows.push([d,null,null,null,c,null,null,src])}
+ try{if(rows.length)shared.put(code,rows.slice(-260))}catch{}
+}
 async function flushSaves(){
  saveTimer=0;const fn=relayPost();const items=[...saveQueue.entries()].map(([code,x])=>({code,src:x.src,bars:x.bars}));saveQueue.clear();if(!fn)return;
  let part=[],rows=0;const send=async list=>{try{const r=await fn('dailyBarSave',{items:list});if(r?.code==='DAILY_BAR_BUDGET')return false}catch{}return true};
@@ -554,7 +563,7 @@ async function readSeriesElastic(ctx,symbol,signal,force=false){
    try{manager.record('krDaily',provider,{ok:true,ms:Date.now()-t0})}catch{}
    if(out.value)SERIES_PROVIDER.set(out.value,provider);
    // 2) 외부에서 받은 확정 일봉 중 서버에 없는 날만 보낸다(종목별로 모아 몇 초 뒤 한 번에).
-   if(!info.index&&out.value&&provider!=='KRX'){queueDailySave(info.code,provider,out.value,storedDays);const last=out.value.sessionDates?.at?.(-1);if(typeof last==='string')rememberChecked(info.code,last)}
+   if(!info.index&&out.value&&provider!=='KRX'){queueDailySave(info.code,provider,out.value,storedDays);shareDaily(info.code,provider,out.value);const last=out.value.sessionDates?.at?.(-1);if(typeof last==='string')rememberChecked(info.code,last)}
    return out;
   }catch(error){
    if(signal.aborted)throw error;

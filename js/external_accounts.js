@@ -550,3 +550,18 @@ function renderExternalDiagnostics(){
   const el=$('externalQuoteDiagnostics');if(!el)return;el.replaceChildren();
   Object.entries(window.EXT_LAST_QUOTE_DIAGNOSTICS||{}).forEach(([code,value])=>{const line=document.createElement('div');line.textContent=(/^[A-Z0-9]{6}$/.test(code)?code:'INVALID_SYMBOL')+' · '+SafeDiagnostics.text(value);el.appendChild(line)});
 }
+// 다른 화면(관심 종목·산업·테마·TOP20 등)이 보유 종목의 새 현재가를 받으면 계좌 목록을 바로 다시 그린다.
+// 조회는 하지 않고(이미 받은 값만 씀), 계좌 화면이 보일 때만, 1.5초 안의 변경은 한 번에, 입력 중이면 끝난 뒤에 그린다.
+(function(){
+  if(typeof window!=='object'||!window||typeof window.addEventListener!=='function'||typeof document!=='object'||!document)return;
+  let timer=0;
+  const visible=()=>{const tb=document.getElementById('externalAssetRows');return !!tb&&!document.hidden&&tb.getClientRects().length>0};
+  const editing=()=>{const tb=document.getElementById('externalAssetRows'),a=document.activeElement;return !!tb&&!!a&&a!==document.body&&tb.contains(a)&&/^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName)};
+  function later(){if(timer)return;timer=setTimeout(()=>{timer=0;if(!visible())return;if(editing()){later();return}try{renderExternalAssets()}catch{}},1500)}
+  window.addEventListener('myinvest:quote-hub',e=>{
+    if(!EXT_ASSETS.length||!visible())return;
+    const keys=e?.detail?.keys;
+    if(Array.isArray(keys)){const held=new Set(EXT_ASSETS.map(x=>x?.code).filter(Boolean));if(!keys.some(k=>held.has(k)))return}
+    later();
+  });
+})();
