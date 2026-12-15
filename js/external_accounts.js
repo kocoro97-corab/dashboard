@@ -267,7 +267,8 @@ async function ocrImage(file,opts={}){
   const firstPass=opts.firstPass||await Engine.recognize(file,{progress:p=>say('이미지 인식 중 '+Math.round(p*100)+'%')});
   const result={data:firstPass};
   let data=result.data||{text:''};
-  let parsed=ExternalCore.parse(data,inputType(),EXT_MASTER),layoutRetry='NOT_RUN',layoutRetryChecks=null,recognitionSource=file;
+  // 카드형(NH 퇴직연금 등)은 머리글이 없으므로 카드 방식으로 먼저 본다. 카드로 읽히면 확대 재인식은 하지 않는다.
+  let parsed=ExternalCore.parseAny(data,inputType(),EXT_MASTER),layoutRetry='NOT_RUN',layoutRetryChecks=null,recognitionSource=file;
   if(!parsed.layoutVerified&&Engine.reusable()){
     // One bounded alternate segmentation on the SAME image. Never infer a
     // missing header from another file, saved holdings, names or numeric values.
@@ -288,7 +289,7 @@ async function ocrImage(file,opts={}){
       }finally{source.close()}
       const alternate={data:await Engine.recognize(enlarged,{params:{tessedit_pageseg_mode:region?'7':'6'}})};
       const candidate=region?ExternalCore.replaceHeaderRegion(data,alternate.data||{},region,enlarged.width/(region.x1-region.x0)):alternate.data||{text:''};
-      const check=ExternalCore.parse(candidate,inputType(),EXT_MASTER);
+      const check=ExternalCore.parseAny(candidate,inputType(),EXT_MASTER);
       layoutRetryChecks=check.headerChecks;
       if(check.layoutVerified){data=candidate;parsed=check;layoutRetry='PASS';recognitionSource=region?file:enlarged}
     }catch(error){/* Keep original evidence and fail closed if retry is unavailable. */}
@@ -356,7 +357,7 @@ function suggestExternalNames(query){
   const key=ExternalCore.norm(query);[...EXT_MASTER.byCode.values()].filter(x=>ExternalCore.norm(x.name).includes(key)||x.code.startsWith(key)).slice(0,20).forEach(x=>{const option=document.createElement('option');option.value=x.name;option.label=x.code+' · '+x.market+' · '+x.type;list.appendChild(option)});
 }
 function extSyncWithNH({refreshPrices=true}={}){extResolveCodes();renderExternalAssets();if(!refreshPrices)return;if(EXT_PRICE_BUSY){EXT_PRICE_PENDING=true;return}if(EXT_ASSETS.some(x=>x.match.status==='matched'))refreshExternalPrices(true)}
-function parseExternalOcr(data,accountType){const type=window.ExternalAccountUI?ExternalAccountUI.inputType():accountType==='BROKER'?'GENERAL':accountType;const result=ExternalCore.parse(data,type,EXT_MASTER);window.EXT_OCR_WARNINGS=result.warnings;return window.ExternalAccountUI?ExternalAccountUI.attach(result.holdings):result.holdings}
+function parseExternalOcr(data,accountType){const type=window.ExternalAccountUI?ExternalAccountUI.inputType():accountType==='BROKER'?'GENERAL':accountType;const result=ExternalCore.parseAny(data,type,EXT_MASTER);window.EXT_OCR_WARNINGS=result.warnings;return window.ExternalAccountUI?ExternalAccountUI.attach(result.holdings):result.holdings}
 function showOcrReview(texts,summaries=[]){
   let el=$('externalOcrReview');if(!el){el=document.createElement('div');el.id='externalOcrReview';$('externalOcrProgress').after(el)}
   el.innerHTML='<details><summary style="cursor:pointer;margin:8px 0">OCR 원문 보기</summary><div class="mini" style="margin:8px 0">종목명·수량·평균매입가를 확인하세요. 코드가 빈 종목은 직접 입력할 수 있습니다.</div><textarea id="externalOcrRaw" rows="7" style="width:100%;box-sizing:border-box" readonly></textarea></details>';
@@ -375,7 +376,7 @@ async function processExternalUploads(){
       $('externalOcrProgress').textContent=(i+1)+'/'+files.length+' 이미지 분석 중...';
       const data=await ocrImage(files[i]);if(session!==LS('invest_session_token'))return;
       texts.push(data.text||'');
-      const parsed=ExternalCore.parse(data,window.ExternalAccountUI?ExternalAccountUI.inputType():$('externalAccountType').value==='BROKER'?'GENERAL':$('externalAccountType').value,EXT_MASTER);
+      const parsed=ExternalCore.parseAny(data,window.ExternalAccountUI?ExternalAccountUI.inputType():$('externalAccountType').value==='BROKER'?'GENERAL':$('externalAccountType').value,EXT_MASTER);
       window.EXT_OCR_WARNINGS=parsed.warnings;all=all.concat(parsed.holdings);
       const checks=data.layoutRetryChecks||parsed.headerChecks;
       const labels=checks?Object.entries({name:'종목명',quantity:'수량',avgPrice:'매입가'})

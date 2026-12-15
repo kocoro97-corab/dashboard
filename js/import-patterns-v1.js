@@ -13,11 +13,14 @@ const FIELD_NAMES=Object.freeze({date:'거래일자',side:'구분(적요)',code:
 const REQUIRED=Object.freeze({trade:['date','side','qty','gross'],hold:['name','qty']});
 const RULE_KINDS=Object.freeze([['BUY','매수'],['SELL','매도'],['CANCEL','취소·정정(무시)'],['deposit','입금'],['withdraw','출금'],['dividend','배당금'],['distribution','분배금'],['interest','이자'],['lending','대여수수료'],['transfer','주식 입출고'],['other','기타'],['IGNORE','무시']]);
 // 이미지 패턴에 남길 수 있는 단어(머리글·증권사 표시). 이 밖의 글자(종목명·숫자·이름)는 저장하지 않는다.
-const IMAGE_WORDS=Object.freeze(['종목명','종목','수량','보유수량','잔고수량','평균단가','평균매입가','매입가','매입금액','평가금액','평가손익','수익률','현재가','매수','매도','체결','체결가','거래일','주문','예수금','총자산','ISA','IRP','연금','연금저축','퇴직연금','나무','NH','토스','키움','미래에셋','삼성','한국투자','KB','신한']);
+const IMAGE_WORDS=Object.freeze(['종목명','종목','수량','보유수량','잔고수량','평균단가','평균매입가','매입가','매입금액','평가금액','평가손익','수익률','현재가','매수','매도','체결','체결가','거래일','주문','예수금','총자산','ISA','IRP','연금','연금저축','퇴직연금','잔고','손익','기준가','현금성자산','위험자산','나무','NH','토스','키움','미래에셋','삼성','한국투자','KB','신한']);
 const BUILTIN=Object.freeze([
  Object.freeze({id:'b-nh-namu-trade',builtin:true,kind:'file',type:'trade',broker:'NH투자증권',title:'NH 나무 거래내역',
   headers:Object.freeze(['거래일자','종목한글명','종목코드','거래수량','거래단가','거래금액','정산금액','거래후예수금','거래후잔고수량','이자금액','거래발생수수료','세금합계','상대고객성명','적요코드한글약명','의뢰인성명','거래후외화예수금','실거래일자']),
   map:Object.freeze({date:'거래일자',side:'적요코드한글약명',code:'종목코드',name:'종목한글명',qty:'거래수량',price:'거래단가',gross:'거래금액',fee:'거래발생수수료',tax:Object.freeze(['세금합계']),settle:'정산금액',realDate:'실거래일자'}),rules:Object.freeze({}),accountIds:Object.freeze([])}),
+ // NH 퇴직연금 '잔고·매도' 캡처: 표 머리글 없이 종목마다 카드(잔고·평가금액·매입가 | 손익·수익률·현재가/기준가). 낱말만 저장.
+ Object.freeze({id:'b-nh-pension-card',builtin:true,kind:'image',type:'hold',broker:'NH투자증권',title:'NH 퇴직연금 잔고 캡처(카드형)',
+  words:Object.freeze(['퇴직연금','잔고','평가금액','매입가','손익','수익률']),accountIds:Object.freeze([])}),
  Object.freeze({id:'b-nh-namu-hold',builtin:true,kind:'file',type:'hold',broker:'NH투자증권',title:'NH 나무 잔고',
   headers:Object.freeze(['종목','구분','평가손익','수익률','잔고수량','평가금액','현재가','매입가','매입금액','매도가능수량','보유비중','미결제수량(매도/매수)','대출일','만기일','매입환율','현재환율','국가','통화']),
   map:Object.freeze({name:'종목',qty:'잔고수량',avg:'매입가',cost:'매입금액',market:'국가',currency:'통화'}),rules:Object.freeze({}),accountIds:Object.freeze([])})

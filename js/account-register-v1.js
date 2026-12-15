@@ -10,6 +10,7 @@ const CSS=`.reg{display:grid;gap:12px;min-width:0}.reg h2{margin:0}.reg h3{margi
 .reg-chips{display:flex;flex-wrap:wrap;gap:6px}.reg-chips button{border-radius:999px;padding:6px 12px;min-height:36px}.reg-chips button[aria-pressed=true]{background:#203e5e;border-color:var(--blue,#4aa3ff);color:var(--text,#fff);font-weight:700}
 .reg-drop{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;border:2px dashed #3a4d6b;border-radius:10px;padding:16px 10px;text-align:center;cursor:pointer;min-height:84px}.reg-drop input{position:absolute;opacity:0;width:1px;height:1px}.reg-drop b{font-size:15px}
 .reg-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,250px),1fr));gap:8px}.reg-card{border:1px solid #2c3a52;border-radius:10px;padding:8px;display:grid;gap:6px;min-width:0}.reg-card.bad{border-color:#d06060}.reg-card.dup{opacity:.75;border-style:dashed}
+.reg-scroll{overflow-x:auto;max-width:100%}.reg-table{border-collapse:collapse;font-size:12px;width:100%}.reg-table th,.reg-table td{border-bottom:1px solid #2c3a52;padding:3px 6px;text-align:right;white-space:nowrap}.reg-table th:first-child,.reg-table td:first-child{text-align:left;white-space:normal;min-width:110px}.reg-table td.ok{color:#7fdca6}.reg-table td.bad{color:#f08080;font-weight:700}
 .reg-card .reg-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px}.reg-card label{display:grid;gap:2px;font-size:11px;color:var(--muted,#9fb0c8);min-width:0}.reg-card input,.reg-card select{width:100%;box-sizing:border-box;min-height:36px}
 .reg-card .reg-head{display:flex;justify-content:space-between;gap:6px;align-items:center}.reg-tag{font-size:11px;border-radius:6px;padding:1px 6px;border:1px solid #3a4d6b;white-space:nowrap}.reg-tag.new{border-color:#3aa76d;color:#7fdca6}.reg-tag.chg{border-color:#c98a2b;color:#f0c070}.reg-tag.bad{border-color:#d06060;color:#ff9a9a}
 .reg-msg{font-size:12px;margin:0;overflow-wrap:anywhere}.reg-add{display:grid;gap:6px;margin-top:8px;border-top:1px dashed #3a4d6b;padding-top:8px;min-width:0}.reg-add .reg-row input{flex:1 1 150px;min-width:0;min-height:36px}.reg-add button.primary{justify-self:start;min-height:40px;font-weight:700}.reg-msg.bad{color:#ff9a9a}.reg-bar{position:sticky;bottom:0;z-index:5;display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;justify-content:space-between;background:var(--card,#101a2b);border:1px solid var(--blue,#4aa3ff);border-radius:10px;padding:8px 10px}
@@ -142,7 +143,7 @@ function create({host,context}){
  const bar=el('div',null,'reg-bar'),barText=el('p'),save=btn('저장',()=>void doSave(),'primary'),clear=btn('처음부터 다시',()=>void askReset());bar.append(barText,clear,save);
  // 처음부터 다시: 읽은 파일·캡처, 직접 입력, 저장 안 한 보유 수정까지 모두 지우고 서버에 저장된 상태로 돌아간다(두 번 눌러 확인).
  let resetArmed=0;
- function clearInputs(){trades=[];cash=[];pending=[];mapping=null;readLog=new Map();holdForm=null;tradeShown=TRADE_PAGE;try{input.value=''}catch{}}
+ function clearInputs(){trades=[];cash=[];pending=[];mapping=null;readLog=new Map();holdForm=null;ocrChecks=new Map();ocrCash=new Map();tradeShown=TRADE_PAGE;try{input.value=''}catch{}}
  async function askReset(){
   if(busy)return;
   if(Date.now()-resetArmed>5000){resetArmed=Date.now();clear.textContent='한 번 더 누르면 저장 안 한 내용을 지워요';setTimeout(()=>{if(Date.now()-resetArmed>=5000)clear.textContent='처음부터 다시'},5100);return}
@@ -211,6 +212,15 @@ function create({host,context}){
  }
  // 보유 직접 입력 카드(작은 입력 줄)
  let holdForm=null;
+ // 카드형 캡처(NH 퇴직연금 등)에서 읽은 숫자 확인 정보. 화면에만 두고 저장하지 않는다(값 저장 금지).
+ // 계좌 id → [{meta, names:Set(이름), code, accepted}] / 계좌 id → [현금성자산 금액]
+ let ocrChecks=new Map(),ocrCash=new Map();
+ const ocrList=id=>ocrChecks.get(id)||[];
+ const rowsOf=id=>(g('EXT_ASSETS')||[]).map((x,i)=>({x,i})).filter(({x})=>(x.accountId||'legacy-'+x.accountType)===id);
+ function ocrFor(x,id){const n=norm(x.name),c=String(x.code||'');return ocrList(id).find(o=>c&&o.code===c||o.names.has(n))||null}
+ // 숫자가 서로 안 맞거나 확인하지 못한 줄 중, 아직 고치거나 '맞아요'를 누르지 않은 것.
+ function ocrOpen(id){const rows=rowsOf(id);return ocrList(id).filter(o=>o.meta.status!=='ok'&&!o.accepted&&rows.some(({x})=>ocrFor(x,id)===o))}
+ function ocrOpenAll(){let n=0;for(const id of ocrChecks.keys())n+=ocrOpen(id).length;return n}
  function holdingForm(){holdForm={name:'',code:'',qty:'',avg:''};render()}
  function holdingRows(){
   const assets=g('EXT_ASSETS')||[];if(!target?.ext)return [];
@@ -235,6 +245,7 @@ function create({host,context}){
     try{const r={accountType:target.type,code:String(f.code||'').trim(),name:String(f.name||'').trim(),quantity:C.number(f.qty),avgPrice:C.number(f.avg),source:'manual'};C.validate([r]);const res=g('extImportQuiet')(r?[r]:[]);holdForm=null;say(res.added?'보유 한 줄을 넣었어요. 아래 저장을 누르면 저장돼요.':'같은 종목이 이미 있어서 값만 바꿨어요.');render()}catch(e){say(root.SafeDiagnostics?.message?.(e)||String(e?.message||e),true)}
    }),btn('취소',()=>{holdForm=null;render()}));card.append(el('b','보유 한 줄 직접 입력'),grid,row);holdBox.append(card);
   }
+  renderOcrChecks(rows);
   const props=rows.filter(({x})=>x.match?.status==='proposal'&&!x.code).length;
   if(props)holdBox.append(btn('이름이 정확히 맞는 '+props+'종목 코드 붙이기',()=>{const n=applyNameCodes();say(n?n+'종목에 종목코드를 붙였어요. 저장을 누르면 반영돼요.':'붙일 코드가 없어요.');render()}));
   if(!rows.length){holdBox.append(el('p','아직 이 계좌에 보유종목이 없어요. 잔고 파일이나 잔고 화면 캡처를 넣어 보세요.','reg-msg'));return}
@@ -243,9 +254,17 @@ function create({host,context}){
    const k=C.key(x),tag=!saved.has(k)?['새로','new']:saved.get(k)!==C.comparable(x)?['바뀜','chg']:null,bad=x.match&&x.match.status!=='matched';
    const card=el('div',null,'reg-card'+(bad?' bad':'')),head=el('div',null,'reg-head'),grid=el('div',null,'reg-grid');
    head.append(el('b',x.name||'이름 없음'),tag?el('span',tag[0],'reg-tag '+tag[1]):el('span'));
+   const o=ocrFor(x,target.id),seen=()=>{if(o)o.accepted=true};
    grid.append(input2('종목명',x.name,{},v=>{g('editExternalText')(i,'name',v);edited()}),input2('종목코드',x.code,{maxLength:20,placeholder:'코드 확인'},v=>{g('editExternalText')(i,'code',v);edited()}),
-    input2('수량',x.quantity,{type:'number',min:'0',step:'any',inputMode:'decimal'},v=>{g('editExternal')(i,'quantity',v);edited()}),input2('평균매입가',x.avgPrice,{type:'number',min:'0',step:'any',inputMode:'decimal'},v=>{g('editExternal')(i,'avgPrice',v);edited()}));
+    input2('수량',x.quantity,{type:'number',min:'0',step:'any',inputMode:'decimal'},v=>{seen();g('editExternal')(i,'quantity',v);edited()}),input2('평균매입가',x.avgPrice,{type:'number',min:'0',step:'any',inputMode:'decimal'},v=>{seen();g('editExternal')(i,'avgPrice',v);edited()}));
    card.append(head,grid);
+   // 캡처(카드형)에서 읽은 줄: 캡처 속 현재가·평가금액과 숫자 확인 결과, 화면 코드 후보.
+   if(o){const m=o.meta;
+    card.append(el('p','캡처: '+m.priceLabel+' '+(m.price==null?'못 읽음':fmtNum(m.price)+'원')+' · 평가금액 '+(m.value==null?'못 읽음':fmtNum(m.value)+'원')+(m.scale===1000?' · 1,000좌당 기준가라 1좌 값('+fmtNum(x.avgPrice)+'원)으로 넣었어요':''),'reg-msg'));
+    if(m.status!=='ok'&&!o.accepted)card.append(el('p',m.reasons.join(' · ')+' — 캡처와 비교해 수량·평균매입가를 고치거나, 맞으면 "숫자 맞아요"를 눌러 주세요.','reg-msg bad'),btn('숫자 맞아요',()=>{o.accepted=true;render()}));
+    if(m.hint&&!x.code)card.append(btn('화면 코드 '+m.hint.code+' · '+m.hint.name+'(으)로 맞추기',()=>applyHints([[o,x]])));
+    else if(!x.code&&!m.inMaster&&!/^\d{6}$/.test(m.observedCode))card.append(el('p','상장 종목표에 없는 상품(펀드 등)이라 코드 없이 저장해요. 현재가는 자동으로 붙지 않아요.','reg-msg'));
+   }
    // 저장된 시세와 연결: 코드가 확인된 종목은 지금 쓰는 현재가·출처를 함께 보여 준다.
    if(!bad&&x.code){const q=quoteOf(x.code),qty=Number(x.quantity),avg=Number(x.avgPrice);
     if(q){const pl=qty>0&&avg>0?(q.price-avg)*qty:null;card.append(el('p','현재가 '+fmtWon(q.price)+'원'+(pl===null?'':' · 평가손익 '+(pl>=0?'+':'')+fmtWon(pl)+'원')+' · '+(q.source||'시세')+(/T\d\d:\d\d/.test(String(q.observedAt||''))?' '+String(q.observedAt).slice(11,16):''),'reg-msg'))}
@@ -254,6 +273,31 @@ function create({host,context}){
    card.append(btn('빼기',()=>{g('removeExternal')(i);render()}));cards.append(card);
   }
   holdBox.append(cards);
+ }
+ function fmtNum(n){const v=Number(n);return Number.isFinite(v)?v.toLocaleString('ko-KR',{maximumFractionDigits:5}):'-'}
+ // 화면에 적힌 코드로 이름·코드 맞추기: 상장 종목표에서 그 코드의 이름으로 바꾼다. 사용자가 누를 때만.
+ function applyHints(pairs){
+  let n=0;for(const [o,x] of pairs){const h=o.meta.hint;if(!h||x.code)continue;x.code=h.code;x.name=h.name;o.code=h.code;o.names.add(norm(h.name));n++}
+  if(n){g('extResolveCodes')?.();g('showExternalSaveButton')?.();say(n+'종목을 화면에 적힌 종목코드로 맞췄어요. 저장을 누르면 반영돼요.')}
+  render();
+ }
+ function renderOcrChecks(rows){
+  const id=target.id,checks=ocrList(id).map(o=>({o,row:rows.find(({x})=>ocrFor(x,id)===o)})).filter(c=>c.row),amounts=ocrCash.get(id)||[];
+  if(!checks.length&&!amounts.length)return;
+  const open=ocrOpen(id).length,box=el('div',null,'reg-card'+(open?' bad':''));
+  box.append(el('b','캡처에서 읽은 값 확인'+(open?' · 확인 필요 '+open+'종목':' · 모두 맞음')),el('p','캡처 안의 숫자끼리(수량×현재가=평가금액, 매입가↔손익·수익률) 맞춰 봤어요. 틀린 칸은 아래 종목 카드에서 고치면 돼요.','reg-msg'));
+  const t=el('table',null,'reg-table'),hr=el('tr');for(const h of ['종목','수량','매입가','현재가','평가금액','확인'])hr.append(el('th',h));t.append(hr);
+  for(const {o,row} of checks){const m=o.meta,tr=el('tr'),good=m.status==='ok'||o.accepted;
+   tr.append(el('td',row.x.name),el('td',fmtNum(m.quantity)+(m.unit||'')),el('td',fmtNum(m.shownAvg)),el('td',m.price==null?'-':fmtNum(m.price)),el('td',m.value==null?'-':fmtNum(m.value)),el('td',m.status==='ok'?'맞음':o.accepted?'확인함':'확인 필요',good?'ok':'bad'));t.append(tr)}
+  for(const a of amounts){const tr=el('tr');tr.append(el('td','현금성자산'),el('td','-'),el('td','-'),el('td','-'),el('td',fmtNum(a)),el('td','보유종목 아님'));t.append(tr)}
+  const wrap=el('div',null,'reg-scroll');wrap.append(t);box.append(wrap);
+  const hints=checks.filter(({o,row})=>o.meta.hint&&!row.x.code);
+  if(hints.length>1)box.append(btn('화면에 적힌 코드로 '+hints.length+'종목 한 번에 맞추기',()=>applyHints(hints.map(({o,row})=>[o,row.x]))));
+  for(const a of amounts)box.append(btn('현금성자산 '+fmtNum(a)+'원을 보유 한 줄로 넣기',()=>{
+   try{const r={accountType:target.type,code:'',name:'현금성자산',quantity:1,avgPrice:a,source:'OCR'};root.ExternalCore.validate([r]);g('extImportQuiet')([r]);ocrCash.set(id,amounts.filter(x=>x!==a));g('showExternalSaveButton')?.();say('현금성자산을 수량 1, 평균매입가 '+fmtNum(a)+'원 한 줄로 넣었어요. 저장을 누르면 반영돼요.');render()}catch(e){say(String(e?.message||e),true)}
+  }));
+  if(amounts.length)box.append(el('p','현금성자산은 종목이 아니라 기본으로 저장하지 않아요. 계좌 평가금액에 넣고 싶을 때만 한 줄로 넣으세요.','reg-msg'));
+  holdBox.append(box);
  }
  async function loadExisting(force){
   if(!ledger)return null;if(!force&&existing&&Date.now()-existingAt<60000)return existing;
@@ -368,9 +412,12 @@ function create({host,context}){
   const keep=type=>{if(!IP||!/^[A-Za-z0-9-]{1,64}$/.test(acct.id))return;try{if(imgPattern&&imgPattern.type===type)IP.remember(imgPattern,acct.id);else{const words=IP.imageWords(text);if(words.length>=3)IP.upsert({kind:'image',type,words,broker:acct.broker||'',title:(acct.broker||'')+' '+(type==='hold'?'잔고':'매매')+' 캡처',accountIds:[acct.id]})}}catch{}};
   if(useHold&&acct.ext){
    const d=await g('ocrImage')(file,{type:acct.type,firstPass:data,progress:t=>say(t)});
-   const parsed=root.ExternalCore.parse(d,acct.type,master());
+   const parsed=root.ExternalCore.parseAny(d,acct.type,master());
+   // 카드형: 여러 장을 다 읽은 뒤 겹친 종목을 한 번만 남기려고 바로 넣지 않고 모아서 돌려준다.
+   if(parsed.layout==='card'&&(parsed.holdings.length||parsed.cash.length)){keep('hold');return {cards:{items:parsed.holdings.map((h,k)=>({holding:h,meta:parsed.cards[k]})),cash:parsed.cash,skipped:parsed.skipped,warnings:parsed.warnings}}}
+   if(parsed.layout==='card')throw Error(file.name+': 카드형 잔고 화면으로 보이지만 온전한 카드가 없어요. '+(parsed.warnings||[]).join(' ')+' 종목명·코드부터 매입가 줄까지 한 카드가 다 보이게 캡처해 주세요.');
    if(parsed.holdings.length){keep('hold');return {holdings:parsed.holdings,warnings:parsed.warnings}}
-   if(want==='hold')throw Error(file.name+': 보유종목을 찾지 못했어요. 종목명·수량·평균매입가 머리글이 보이게 캡처해 주세요.');
+   if(want==='hold')throw Error(file.name+': 보유종목을 찾지 못했어요. 표 화면은 종목명·수량·평균매입가 머리글이, 카드 화면(NH 퇴직연금 등)은 종목명·코드·잔고·매입가가 보이게 캡처해 주세요.');
   }
   if(tradeRows.length){keep('trade');return {trades:tradeRows}}
   throw Error(file.name+': '+(acct.ext?'보유종목이나 ':'')+'매매내역을 찾지 못했어요. 날짜·종목·수량·금액이 보이게 다시 캡처해 주세요.');
@@ -393,7 +440,7 @@ function create({host,context}){
   const images=files.filter(f=>/^image\//.test(f.type)),data=files.filter(f=>!/^image\//.test(f.type));
   if(images.length>MAX_IMAGES||images.some(f=>f.size>MAX_IMAGE_BYTES)){say('캡처는 한 번에 '+MAX_IMAGES+'장, 한 장에 10MB까지 넣을 수 있어요.',true);return}
   if(target.ext)root.ExternalAccountUI?.setTarget?.(target.id);
-  busy=true;renderBar();const user=userKey(),acct=target,errors=[];let held=0,traded=0,changed=0,coded=0,cashCount=0,waiting=0,mapped=0;
+  busy=true;renderBar();const user=userKey(),acct=target,errors=[],cardBatch=[],cardCash=[],cardNotes=[];let held=0,traded=0,changed=0,coded=0,cashCount=0,waiting=0,mapped=0,cardFiles=0;
   try{
    try{await g('loadExternalMaster')?.()}catch{}
    const all=[...data,...images];
@@ -404,6 +451,7 @@ function create({host,context}){
      const r=/^image\//.test(f.type)?await readImage(f,kind,acct,p=>say('읽는 중 '+(n+1)+'/'+all.length+' · 캡처 글자 인식 '+Math.round(p*100)+'%',false,{busy:true}),{force}):await readFile(f,kind,acct,{force});
      if(r.pending){pending=pending.filter(x=>x.file!==r.pending.file);pending.push({...r.pending,acctId:acct.id});waiting++;continue}
      if(r.mapping){mapped++;continue}
+     if(r.cards){cardFiles++;cardBatch.push(...r.cards.items);cardCash.push(...r.cards.cash);cardNotes.push(...(r.cards.warnings||[]));continue}
      if(r.holdings){root.ExternalCore.validate(r.holdings);const res=g('extImportQuiet')(r.holdings);held+=res.added;changed+=res.changed;logRead(acct,{holdings:r.holdings.length,holdDay:r.holdDay||null});const got=new Set(r.holdings.map(x=>String(x.name||'').trim()));coded+=applyNameCodes(x=>got.has(String(x.name||'').trim()))}
      if(r.trades?.length){trades.push(...r.trades);traded+=r.trades.length;tradeShown=TRADE_PAGE}
      if(r.trades?.length||r.cash?.events?.length){
@@ -417,6 +465,25 @@ function create({host,context}){
    }
    if(traded)await loadExisting(false);
    const notes=[];
+   if(cardBatch.length||cardCash.length){
+    if(closed||user!==userKey())return;
+    const C=root.ExternalCore,merged=C.mergeCards(cardBatch),ok=[];let badName=0;
+    for(const it of merged.items){try{C.validate([it.holding]);ok.push(it)}catch{badName++}}
+    if(ok.length){const res=g('extImportQuiet')(ok.map(x=>x.holding));held+=res.added;changed+=res.changed;
+     const list=ocrList(acct.id).filter(o=>!ok.some(it=>o.names.has(norm(it.holding.name))||it.holding.code&&o.code===it.holding.code));
+     for(const it of ok)list.push({meta:it.meta,names:new Set([norm(it.holding.name),norm(it.meta.ocrName)]),code:it.holding.code||'',accepted:false});
+     ocrChecks.set(acct.id,list);coded+=applyNameCodes(x=>ok.some(it=>norm(it.holding.name)===norm(x.name)))}
+    if(cardCash.length)ocrCash.set(acct.id,[...new Set(cardCash)]);
+    logRead(acct,{holdings:ok.length});
+    const open=ok.filter(x=>x.meta.status!=='ok').length,hints=ok.filter(x=>x.meta.hint&&!x.holding.code).length;
+    notes.push('캡처 '+cardFiles+'장에서 카드 '+ok.length+'종목을 읽었어요'+(merged.duplicates.same+merged.duplicates.differ?'(겹친 종목 '+(merged.duplicates.same+merged.duplicates.differ)+'개는 한 번만 넣었어요)':''));
+    if(open)notes.push('숫자가 서로 맞는지 확인하지 못한 '+open+'종목은 아래에서 고치거나 "숫자 맞아요"를 눌러야 저장돼요');
+    if(hints)notes.push('이름이 흐리게 읽힌 '+hints+'종목은 화면에 적힌 종목코드로 맞출 수 있어요(아래 버튼)');
+    if(badName)notes.push('이름을 읽지 못한 카드 '+badName+'개는 넣지 않았어요');
+    const uniq=[...new Set(cardNotes)];if(uniq.length)notes.push(...uniq.map(x=>x.replace(/[.]$/,'')));
+    const savedOnly=(g('EXT_SAVED_ROWS')||[]).filter(r=>(r.accountId||'legacy-'+r.accountType)===acct.id&&!ok.some(it=>C.key({...it.holding,accountId:acct.id})===C.key(r)||norm(it.holding.name)===norm(r.name)));
+    if(savedOnly.length&&ok.length)notes.push('이번 캡처에 없는 저장 종목 '+savedOnly.length+'개는 그대로 뒀어요. 판 종목이면 아래에서 빼기를 눌러 주세요');
+   }
    if(coded)notes.push('잔고 종목 '+coded+'개는 이름이 정확히 맞는 종목코드를 붙였어요');
    if(waiting)notes.push('파일 '+waiting+'개는 다른 계좌 것으로 보여요. 아래에서 계좌를 골라 주세요');if(mapped)notes.push('처음 보는 형식이에요. 아래에서 열을 한 번 짝지어 주세요');
    render();
@@ -427,9 +494,10 @@ function create({host,context}){
    lines.push(...tallyText(T,false));
    if(errors.length)lines.push('읽지 못한 파일 '+errors.length+'개: '+errors.join(' / '));
    if(notes.length)lines.push(notes.join('. ')+'.');
-   const canSave=!p.bad&&(p.h.dirty||p.ready.length||p.cash);
+   const canSave=!p.bad&&!p.ocr&&(p.h.dirty||p.ready.length||p.cash);
    if(canSave)acts.push(['지금 저장',()=>void doSave(),true]);
    if(p.bad)acts.push(['고칠 줄 보기',()=>{try{tradeBox.scrollIntoView?.({block:'start',behavior:'smooth'})}catch{}}]);
+   if(p.ocr)acts.push(['확인할 종목 보기',()=>{try{holdBox.scrollIntoView?.({block:'start',behavior:'smooth'})}catch{}},true]);
    if(errors.length)acts.push(['다른 파일 고르기',()=>input.click()]);
    const head=held||changed||traded||cashCount?'읽기 완료 · 아직 저장 전이에요':waiting||mapped?'확인이 필요해요':errors.length?'읽지 못했어요':'새로 넣은 내용이 없어요';
    say(head+(lines.length?'\n'+lines.join('\n'):'')+(canSave?'\n아래에서 확인하고 저장을 눌러 주세요.':''),errors.length>0&&!(held||changed||traded||cashCount),{actions:acts});
@@ -496,7 +564,7 @@ function create({host,context}){
  function plan(){
   const h=holdingChanges(),st=classify();let ready=[],skip=0,bad=0;
   for(const r of trades){if(r.kind==='m'){assignId(r)}if(tradeErrors(r).length){bad++;continue}const s=st.get(r.uid);if(s&&!r.force){skip++;continue}if(s?.kind==='same'){skip++;continue}ready.push(r)}
-  return {h,ready,skip,bad,cash:cash.length};
+  return {h,ready,skip,bad,cash:cash.length,ocr:ocrOpenAll()};
  }
  function renderBar(){
   const p=plan(),parts=[];
@@ -505,8 +573,9 @@ function create({host,context}){
   if(p.cash)parts.push('입출금·배당 '+p.cash+'줄');
   if(p.skip)parts.push('이미 있는 매매 '+p.skip+'건 제외');
   if(p.bad)parts.push('고칠 칸이 있는 매매 '+p.bad+'건');
+  if(p.ocr)parts.push('캡처 숫자 확인이 필요한 보유 '+p.ocr+'종목');
   barText.textContent=parts.length?parts.join(' · '):'저장할 변경이 없어요.';
-  save.disabled=busy||p.bad>0||!(p.h.dirty||p.ready.length||p.cash);clear.hidden=!trades.length&&!cash.length&&!pending.length&&!readLog.size&&!p.h.dirty;
+  save.disabled=busy||p.bad>0||p.ocr>0||!(p.h.dirty||p.ready.length||p.cash);clear.hidden=!trades.length&&!cash.length&&!pending.length&&!readLog.size&&!p.h.dirty;
  }
  // 폰 입력: 칸을 고칠 때마다 전체를 다시 그리면 다음 칸으로 옮길 때 그 칸이 사라져 키보드가 닫힌다.
  // 입력 칸에 커서가 있는 동안은 저장 줄만 고치고, 입력 칸 밖으로 나갔을 때 한 번 다시 그린다.
@@ -545,7 +614,7 @@ function create({host,context}){
  }
  let cashHist=null;
  async function doSave(){
-  if(busy)return;const p=plan();if(p.bad||!(p.h.dirty||p.ready.length||p.cash))return;
+  if(busy)return;const p=plan();if(p.bad||p.ocr||!(p.h.dirty||p.ready.length||p.cash))return;
   busy=true;renderBar();const lines=[],check=[],acts=[],T=tally(),notes=[],cashImports=[];let failed=false,didTrades=false,didCash=false,didHold=false;
   for(const x of readLog.values())lines.push(x.label+' 계좌'+(x.from?' · '+periodLine(x):''));
   {const st=classify(),ready=new Set(p.ready);for(const r of trades){const t=sideName(r);T.add(t,'read');if(tradeErrors(r).length)T.add(t,'err');else if(!ready.has(r))T.add(t,'skip')}}
@@ -643,7 +712,7 @@ function create({host,context}){
  });
  function check(){
   const u=userKey();
-  if(u!==lastUser){lastUser=u;readLog=new Map();trades=[];cash=[];pending=[];mapping=null;existing=null;holdForm=null;tradeShown=TRADE_PAGE;say(u?'':'로그인이 필요해요.',!u);if(u)void IP?.sync?.()}
+  if(u!==lastUser){lastUser=u;readLog=new Map();ocrChecks=new Map();ocrCash=new Map();trades=[];cash=[];pending=[];mapping=null;existing=null;holdForm=null;tradeShown=TRADE_PAGE;say(u?'':'로그인이 필요해요.',!u);if(u)void IP?.sync?.()}
   render();
  }
  check();

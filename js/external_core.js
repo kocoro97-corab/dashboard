@@ -177,6 +177,161 @@
     }
     return {holdings:plan.rows,rejected,warnings,conflicts:plan.conflicts,regions,layoutVerified:true,headerChecks};
   }
+  // ---- 카드형 잔고 화면(NH 퇴직연금 '잔고·매도' 등) --------------------------------
+  // 표 머리글이 없고 종목마다 카드 안에 '잔고/평가금액/매입가 | 손익/수익률/현재가(기준가)'가 있다.
+  // 값은 같은 줄에서 이름표 바로 오른쪽 숫자만 쓴다. 카드끼리 숫자가 맞는지(수량×현재가=평가금액,
+  // 매입가↔손익·수익률) 확인해 안 맞으면 저장 전 확인을 받는다. 종목코드는 화면에 적힌 코드가
+  // 상장 종목표에 있을 때만 후보로 보여 주고, 이름이 정확히 맞을 때만 붙인다(추측 금지).
+  const CARD_LABELS=Object.freeze({'잔고':'qty','보유수량':'qty','평가금액':'value','매입가':'avg','평균매입가':'avg','손익':'pl','평가손익':'pl','수익률':'rate','현재가':'price','기준가':'price'});
+  const CARD_BADGES=Object.freeze({'ETF':'ETF','펀드':'FUND','주식':'STOCK','ETN':'ETN','현금':'CASH'});
+  function cardValue(text){
+    const s=String(text==null?'':text).normalize('NFKC').replace(/[−–—]/g,'-').replace(/\s/g,'');
+    const m=/^([+-]?)((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(원|좌|주|%)?$/.exec(s);if(!m)return null;
+    const n=number(m[2]);if(n===null)return null;return {n:m[1]==='-'?-n:n,unit:m[3]||''};
+  }
+  function cardLines(all,height){
+    const lines=[],tol=Math.max(2,height*.5);
+    all.slice().sort((a,b)=>a.y-b.y).forEach(w=>{
+      let line=null,best=Infinity;for(const l of lines){const d=Math.abs(l.y-w.y);if(d<=tol&&d<best){best=d;line=l}}
+      if(!line){line={y:w.y,parts:[]};lines.push(line)}
+      line.parts.push(w);line.y=line.parts.reduce((s,p)=>s+p.y,0)/line.parts.length;
+    });
+    lines.sort((a,b)=>a.y-b.y);
+    for(const line of lines){
+      line.parts.sort((a,b)=>a.bbox.x0-b.bbox.x0);const segs=[];
+      for(const w of line.parts){
+        const last=segs[segs.length-1],h=Math.max(height,w.h);
+        if(last&&w.bbox.x0-last.x1<=h*1.0){last.parts.push(w);last.x1=Math.max(last.x1,w.bbox.x1);last.tight+=w.text;last.spaced+=(w.bbox.x0-last.prevX1>h*.25?' ':'')+w.text;last.prevX1=w.bbox.x1}
+        else segs.push({parts:[w],x0:w.bbox.x0,x1:w.bbox.x1,prevX1:w.bbox.x1,tight:w.text,spaced:w.text});
+      }
+      segs.forEach(s=>{s.tight=norm(s.tight);s.label=CARD_LABELS[s.tight.replace(/[.:·ㆍ;]/g,'')]||null;s.value=s.label?null:cardValue(s.tight)});
+      line.segs=segs;line.tight=norm(line.parts.map(p=>p.text).join(''));
+      line.x0=Math.min(...line.parts.map(p=>p.bbox.x0));line.h=Math.max(...line.parts.map(p=>p.h));
+    }
+    return lines;
+  }
+  // 화면에 적힌 종목코드 줄: '900010 | 위험자산' 처럼 6자리 코드 뒤에 (비)위험자산 표시가 붙는다.
+  function cardIdentity(line){
+    for(let i=0;i<line.parts.length;i++){
+      const t=norm(line.parts[i].text).replace(/[|¦]/g,'');
+      if(!/^[A-Z0-9]{6}/.test(t))continue;
+      const rest=norm(line.parts.slice(i).map(p=>p.text).join('')).replace(/[|¦]/g,'');
+      const m=/^([A-Z0-9]{6})[Il1:]?(비?위험자산)?/.exec(rest);if(!m||!/\d/.test(m[1]))continue;
+      return {code:m[1],risk:m[2]||'',x0:line.parts[i].bbox.x0};
+    }
+    return null;
+  }
+  function cardCheck(c){
+    const q=c.qty&&c.qty.n,a=c.avg&&c.avg.n,p=c.price&&c.price.n,v=c.value&&c.value.n,pl=c.pl&&c.pl.n,r=c.rate&&c.rate.n;
+    const fundLike=c.qty&&c.qty.unit==='좌'||c.priceLabel==='기준가'||c.kind==='FUND';
+    const reasons=[];let scale=null,mismatch=false;
+    if(q>0&&p>0&&Number.isFinite(v)){
+      for(const s of fundLike?[1,1000]:[1])if(Math.abs(q*p/s-v)<=Math.max(2,Math.abs(v)*.003)){scale=s;break}
+      if(scale===null){mismatch=true;reasons.push('수량×'+(c.priceLabel||'현재가')+'가 평가금액과 안 맞아요')}
+    }else reasons.push('평가금액·'+(c.priceLabel||'현재가')+'를 읽지 못해 수량을 확인하지 못했어요');
+    if(scale!==null&&a>0){
+      const cost=q*a/scale,plOk=Number.isFinite(pl)?Math.abs((p-a)*q/scale-pl)<=Math.max(2,cost*.003):null,rateOk=Number.isFinite(r)?Math.abs((p-a)/a*100-r)<=.1:null;
+      if(plOk===false||rateOk===false){mismatch=true;reasons.push('매입가가 손익·수익률과 안 맞아요')}
+      else if(plOk===null&&rateOk===null)reasons.push('손익·수익률을 읽지 못해 매입가를 확인하지 못했어요');
+    }
+    if(scale===null&&fundLike&&!mismatch)reasons.push('펀드 기준가가 1좌 값인지 1,000좌 값인지 확인하지 못했어요');
+    return {scale,status:!reasons.length?'ok':mismatch?'mismatch':'unchecked',reasons};
+  }
+  function parseCards(data,accountType,index){
+    if(!TYPES.has(accountType))throw Error('알 수 없는 계좌 구분');
+    const all=words(data),none={layout:null,holdings:[],cards:[],cash:[],warnings:[],regions:[],skipped:{top:0,bottom:0}};
+    if(!all.length)return none;
+    const heights=all.map(w=>w.h).sort((a,b)=>a-b),height=heights[Math.floor(heights.length/2)];
+    const lines=cardLines(all,height);
+    // 줄마다 이름표→값 짝. 값은 그 이름표 오른쪽, 다음 이름표 앞의 첫 숫자.
+    const entries=[];
+    for(const line of lines){
+      const labels=line.segs.filter(s=>s.label);
+      labels.forEach((lab,i)=>{const stop=i+1<labels.length?labels[i+1].x0:Infinity;const val=line.segs.find(s=>s.value&&s.x0>lab.x1&&s.x0<stop);
+        entries.push({line,field:lab.label,label:lab.tight,value:val?val.value:null})});
+    }
+    const ids=lines.map(line=>({line,id:cardIdentity(line)})).filter(x=>x.id);
+    const cashLines=lines.filter(line=>{const i=line.segs.findIndex(s=>/^현금성?자산$/.test(s.tight));return i>=0&&line.segs.slice(i+1).some(s=>s.value&&s.value.unit==='원')});
+    if(!ids.length&&!cashLines.length||!entries.some(e=>e.field==='qty')&&!cashLines.length)return none;
+    // 코드 줄 바로 아래에 이름표 줄이 없으면(위험자산 표시도 없으면) 카드로 보지 않는다.
+    const cards=[];
+    ids.forEach(({line,id})=>{
+      // (비)위험자산 표시가 없으면 바로 아래(4줄 안)에 '잔고' 줄이 있고, 코드 줄에 다른 숫자가 없을 때만 카드로 본다.
+      const below=entries.filter(e=>e.field==='qty'&&e.line.y>line.y&&e.line.y-line.y<=Math.max(height,line.h)*4);
+      if(!id.risk&&(!below.length||line.segs.some(s=>s.value||s.label)))return;
+      cards.push({idLine:line,id});
+    });
+    if(!cards.length&&!cashLines.length)return none;
+    const boundaries=[...cards.map(c=>c.idLine.y),...cashLines.map(l=>l.y)].sort((a,b)=>a-b);
+    const holdings=[],metas=[],regions=[],warnings=[],skipped={top:0,bottom:0};let prevBottom=-Infinity;
+    // 맨 위 카드보다 위에 있는 숫자 줄은 위가 잘린 카드다(다른 캡처에서 읽는다).
+    const first=boundaries.length?boundaries[0]:Infinity;
+    if(entries.some(e=>e.line.y<first&&e.value)){const ys=new Set(entries.filter(e=>e.line.y<first).map(e=>e.line));if(ys.size)skipped.top++}
+    cards.forEach((card,ci)=>{
+      const top=card.idLine.y,next=boundaries.find(y=>y>top)??Infinity,codeX0=card.id.x0;
+      // 이름: 코드 줄 바로 위 줄(길면 두 줄). 왼쪽 동그라미(ETF·펀드 표시)는 빼고 읽는다.
+      const above=lines.filter(l=>l.y<top&&l.y>prevBottom&&top-l.y<=Math.max(height,card.idLine.h)*4&&!l.segs.some(s=>s.label)&&l!==card.idLine);
+      const nameParts=[];let nameLines=[];
+      for(let i=above.length-1;i>=0&&nameLines.length<2;i--){
+        const l=above[i],parts=l.parts.filter(p=>p.bbox.x1>codeX0-height*.5);
+        if(!parts.length)continue;
+        if(nameLines.length&&nameLines[0].y-l.y>Math.max(l.h,height)*2.2)break;
+        if(cardIdentity(l))break;
+        nameLines.unshift(l);nameParts.unshift(...parts);
+      }
+      let kind='';
+      for(const l of lines)if(l.y>=(nameLines[0]?nameLines[0].y:top)-height*2&&l.y<=top+height)for(const p of l.parts)if(p.bbox.x1<=codeX0-height*.3){const b=CARD_BADGES[norm(p.text)];if(b)kind=b}
+      // 한글 낱자 사이 작은 틈은 붙이고, 글자 높이의 절반보다 넓은 틈만 띄어 쓴다(표시용, 비교는 공백 무시).
+      const name=nameLines.map(l=>{const ps=l.parts.filter(p=>p.bbox.x1>codeX0-height*.5);let t='',r=null;for(const p of ps){t+=(r!==null&&p.bbox.x0-r>Math.max(p.h,height)*.5?' ':'')+p.text;r=p.bbox.x1}return t}).join(' ').replace(/\s+/g,' ').trim();
+      const own=entries.filter(e=>e.line.y>top&&e.line.y<next),c={kind};
+      for(const e of own){if(c[e.field]===undefined){c[e.field]=e.value;if(e.field==='price')c.priceLabel=e.label}}
+      prevBottom=own.length?Math.max(...own.map(e=>e.line.y)):top;
+      if(!name||!/[가-힣A-Z]/.test(norm(name))){skipped.top++;return}
+      if(!c.qty||!c.avg){skipped.bottom++;return}
+      if(c.qty.n<=0||c.avg.n<0||c.qty.unit&&!['주','좌'].includes(c.qty.unit)||c.avg.unit&&c.avg.unit!=='원'){skipped.bottom++;return}
+      const check=cardCheck(c);
+      const observed=card.id.code,inMaster=!!(index&&index.byCode&&index.byCode.has(observed));
+      const result=match({name,code:inMaster?observed:''},index);
+      const code=['proposal','matched'].includes(result.status)?result.proposedCode:'';
+      const reasons=check.reasons.slice();
+      if(result.status==='conflict'){reasons.push('화면의 종목코드와 이름이 가리키는 종목이 달라요');warnings.push('OCR 종목코드와 종목명 불일치 — 원문과 마스터를 확인하세요.')}
+      const hint=!code&&inMaster&&result.status!=='conflict'?{code:observed,name:index.byCode.get(observed).name}:null;
+      const avg=check.scale?Math.round(c.avg.n/check.scale*1e9)/1e9:c.avg.n;
+      // 이름 칸만 다시 읽기: 화면 코드가 종목표에 없는 6자리 숫자일 때만(코드 오독 가능성). 펀드 코드·후보가 있는 종목은 건너뛰어 빠르게.
+      if(!code&&!hint&&/^\d{6}$/.test(observed)&&nameLines.length===1){
+        const box={x0:Math.min(...nameParts.map(w=>w.bbox.x0)),x1:Math.max(...nameParts.map(w=>w.bbox.x1)),y0:Math.min(...nameParts.map(w=>w.bbox.y0)),y1:Math.max(...nameParts.map(w=>w.bbox.y1))},pad=(box.y1-box.y0)*.35;
+        regions.push({x0:Math.max(0,Math.floor(box.x0-pad)),x1:Math.ceil(box.x1+pad*4),y0:Math.max(0,Math.floor(box.y0-pad)),y1:Math.ceil(box.y1+pad),bbox:box});
+      }
+      const holding={accountType,name:code?result.canonicalName:name,code,quantity:c.qty.n,avgPrice:avg,source:'OCR',needsReview:check.status!=='ok'||!code||reasons.length>0};
+      holdings.push(holding);
+      metas.push({ocrName:name,observedCode:observed,inMaster,kind:kind||(c.priceLabel==='기준가'?'FUND':''),unit:c.qty.unit||'',priceLabel:c.priceLabel||'현재가',
+        quantity:c.qty.n,shownAvg:c.avg.n,price:c.price?c.price.n:null,value:c.value?c.value.n:null,pl:c.pl?c.pl.n:null,rate:c.rate?c.rate.n:null,
+        scale:check.scale,status:reasons.length&&check.status==='ok'?'mismatch':check.status,reasons,hint});
+    });
+    const cash=cashLines.map(l=>{const i=l.segs.findIndex(s=>/^현금성?자산$/.test(s.tight));return l.segs.slice(i+1).find(s=>s.value&&s.value.unit==='원').value.n}).filter(n=>Number.isFinite(n)&&n>=0);
+    if(skipped.top)warnings.push('위가 잘린 카드 '+skipped.top+'개는 건너뛰었어요(다른 캡처에 온전히 있으면 거기서 읽어요).');
+    if(skipped.bottom)warnings.push('아래가 잘린 카드 '+skipped.bottom+'개는 건너뛰었어요(다른 캡처에 온전히 있으면 거기서 읽어요).');
+    return {layout:'card',layoutVerified:true,holdings,cards:metas,cash,warnings,regions,skipped,rejected:[],headerChecks:{name:true,quantity:true,avgPrice:true}};
+  }
+  // 카드형이면 카드로, 아니면 기존 표 머리글 방식으로 읽는다.
+  function parseAny(data,accountType,index){const c=parseCards(data,accountType,index);return c.layout==='card'?c:parse(data,accountType,index)}
+  // 여러 장 캡처 합치기: 겹친 종목은 한 번만. 값이 같으면 하나만 두고, 다르면 숫자가 서로 맞는 쪽을 쓰되
+  // 둘 다 맞거나 둘 다 안 맞으면 앞의 것을 두고 '두 캡처의 값이 달라요'로 확인을 받는다.
+  function mergeCards(list){
+    const out=[],dup={same:0,differ:0};
+    const id=x=>x.holding.accountType+'|'+(x.meta.observedCode||x.holding.code||norm(x.holding.name));
+    for(const item of list){
+      const i=out.findIndex(o=>id(o)===id(item));
+      if(i<0){out.push({holding:{...item.holding},meta:{...item.meta,reasons:item.meta.reasons.slice()}});continue}
+      const o=out[i];
+      if(number(o.holding.quantity)===number(item.holding.quantity)&&number(o.holding.avgPrice)===number(item.holding.avgPrice)){dup.same++;if(o.meta.status!=='ok'&&item.meta.status==='ok')out[i]={holding:{...item.holding},meta:{...item.meta,reasons:item.meta.reasons.slice()}};continue}
+      dup.differ++;
+      if(o.meta.status!=='ok'&&item.meta.status==='ok'){out[i]={holding:{...item.holding},meta:{...item.meta,reasons:item.meta.reasons.slice()}};continue}
+      if(o.meta.status==='ok'&&item.meta.status!=='ok')continue;
+      o.meta.status='mismatch';o.meta.reasons.push('두 캡처의 수량·매입가가 서로 달라요');o.holding.needsReview=true;
+    }
+    return {items:out,duplicates:dup};
+  }
   const accountKey=row=>row.accountId&&!row.accountId.startsWith('legacy-')?row.accountId:row.accountType;
   const key=row=>accountKey(row)+'|'+(row.code&&/^[A-Z0-9]{6}$/.test(row.code)?row.code:norm(row.name));
   const comparable=row=>JSON.stringify([accountKey(row),norm(row.name),String(row.code||''),number(row.quantity),number(row.avgPrice)]);
@@ -199,5 +354,5 @@
     }
     return rows;
   }
-  return {norm,number,master,match,parse,merge,key,comparable,validate,mixedName,mixedPrefixRegion,refinedName,replaceName,replaceHeaderRegion,offsetReading};
+  return {norm,number,master,match,parse,parseCards,parseAny,mergeCards,cardValue,merge,key,comparable,validate,mixedName,mixedPrefixRegion,refinedName,replaceName,replaceHeaderRegion,offsetReading};
 });
