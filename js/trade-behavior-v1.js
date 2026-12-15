@@ -37,7 +37,14 @@ function model(trades,currency){
  const buckets=BUCKETS.map(([key,label,lo,hi])=>{const g=closed.filter(x=>x.hold>=lo&&x.hold<=hi),w=g.filter(x=>x.pnl>0).length;return {key,label,n:g.length,winRate:g.length?w/g.length:null,avgRet:mean(g.map(x=>x.ret))}});
  const counts=[...perDay.values()];
  const open=[...book.values()].filter(q=>q.some(l=>l.qty>0)).length;
- return {currency,trades:rows.length,buys,closed:closed.length,wins:wins.length,losses:losses.length,
+ // 월별·종목별 실현손익(요약표에 저장해 다음부터는 원장을 다시 읽지 않고 보여 준다).
+ const monthMap=new Map(),stockMap=new Map();
+ for(const x of closed){const mo=kstDay(x.at).slice(0,7),a=monthMap.get(mo)||{month:mo,n:0,wins:0,pnl:0};a.n++;if(x.pnl>0)a.wins++;a.pnl+=x.pnl;monthMap.set(mo,a);
+  const b=stockMap.get(x.listingId)||{listingId:x.listingId,n:0,wins:0,pnl:0,last:0};b.n++;if(x.pnl>0)b.wins++;b.pnl+=x.pnl;b.last=Math.max(b.last,x.at);stockMap.set(x.listingId,b)}
+ const monthly=[...monthMap.values()].sort((a,b)=>b.month.localeCompare(a.month)).slice(0,24).map(a=>({...a,pnl:Math.round(a.pnl)}));
+ const stocks=[...stockMap.values()].map(b=>({...b,pnl:Math.round(b.pnl)})).sort((a,b)=>b.pnl-a.pnl);
+ const realized=Math.round(closed.reduce((s,x)=>s+x.pnl,0)),grossWin=wins.reduce((s,x)=>s+x.pnl,0);
+ return {currency,trades:rows.length,buys,realized,profitFactor:lossSum<0?grossWin/-lossSum:null,monthly,best:stocks.slice(0,5),worst:stocks.filter(x=>x.pnl<0).slice(-5).reverse(),closed:closed.length,wins:wins.length,losses:losses.length,
   winRate:closed.length?wins.length/closed.length:null,avgWin,avgLoss,payoff:avgWin!==null&&avgLoss!==null&&avgLoss<0?avgWin/-avgLoss:null,
   holdWin:mean(wins.map(x=>x.hold)),holdLoss:mean(losses.map(x=>x.hold)),buckets,
   late:{n:late.length,share:losses.length?late.length/losses.length:null,lossShare:lossSum<0?late.reduce((s,x)=>s+x.pnl,0)/lossSum:null,worst:losses.length?Math.min(...losses.map(x=>x.ret)):null},
@@ -61,7 +68,7 @@ function flags(m){
 const CSS='.tbh{margin:8px 0;border:1px solid #2c3a52;border-radius:10px;padding:9px 11px;min-width:0}.tbh h3{margin:0 0 6px;font-size:14px}.tbh p{margin:4px 0;font-size:12px;color:#9fb1c9;overflow-wrap:anywhere}'+
 '.tbh-kpi{display:grid;grid-template-columns:repeat(auto-fit,minmax(96px,1fr));gap:6px;margin:6px 0}.tbh-kpi div{border:1px solid #2c3a52;border-radius:8px;padding:5px 8px;min-width:0}.tbh-kpi small{display:block;font-size:11px;color:#9fb1c9}.tbh-kpi b{font-size:15px;font-variant-numeric:tabular-nums}.tbh-kpi .bad{border-color:#8a3b3b;background:#2a1719}@media(max-width:480px){.tbh-kpi{grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}.tbh-kpi div{padding:4px 5px}.tbh-kpi b{font-size:13px}}'+
 '.tbh-body{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:8px}@media(max-width:700px){.tbh-body{grid-template-columns:1fr}}'+
-'.tbh-hold{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 8px;align-items:center;font-size:12px}.tbh-hold span,.tbh-hold em{white-space:nowrap;font-style:normal;font-variant-numeric:tabular-nums}.tbh-hold em{color:#9fb1c9;text-align:right}.tbh-bar{height:12px;background:#1b2740;border-radius:6px;overflow:hidden}.tbh-bar i{display:block;height:100%;background:#5d86c4;border-radius:6px}.tbh-bar i.neg{background:#e05a57}.tbh-bar i.pos{background:#2fbf71}'+
+'.tbh-hold{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 8px;align-items:center;font-size:12px}.tbh-hold span,.tbh-hold em{white-space:nowrap;font-style:normal;font-variant-numeric:tabular-nums}.tbh-hold em{color:#9fb1c9;text-align:right}.tbh-hold em.neg{color:#7fb2ff}.tbh-bar{height:12px;background:#1b2740;border-radius:6px;overflow:hidden}.tbh-bar i{display:block;height:100%;background:#5d86c4;border-radius:6px}.tbh-bar i.neg{background:#e05a57}.tbh-bar i.pos{background:#2fbf71}'+
 '.tbh ul{margin:0;padding-left:16px;font-size:12px;display:grid;gap:4px}.tbh li.bad{color:#ffb4b0}.tbh li.good{color:#9be2b8}.tbh-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}';
 const pct=v=>v===null?'-':(v*100).toFixed(0)+'%',sgn=v=>v===null?'-':(v>0?'+':'')+v.toFixed(1)+'%';
 
@@ -91,29 +98,55 @@ function render(doc,m){
  return wrap;
 }
 
-// Coach panel: loads only on click, renders per currency, keeps nothing after unmount.
+// 월별·종목별 실현손익 표(요약표에서 바로 그린다).
+function renderPnl(doc,m){
+ const el=(t,c,x)=>{const e=doc.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+ const won=v=>(v>0?'+':'')+Math.round(v).toLocaleString('ko-KR')+(m.currency==='USD'?'¢':'원');
+ const wrap=el('section','tbh');wrap.append(el('h3',null,'실현손익 · '+(m.currency==='USD'?'달러(센트)':'원화')));
+ const kpi=el('div','tbh-kpi');const tile=(l,v,bad)=>{const d=el('div',bad?'bad':null);d.append(el('small',null,l),el('b',null,v));kpi.append(d)};
+ tile('실현손익 합계',won(m.realized||0),(m.realized||0)<0);tile('손익 배수',m.profitFactor==null?'-':m.profitFactor.toFixed(2),m.profitFactor!=null&&m.profitFactor<1);wrap.append(kpi);
+ const body=el('div','tbh-body'),mo=el('div'),st=el('div');
+ mo.append(el('p',null,'월별 (최근 '+Math.min(12,(m.monthly||[]).length)+'개월)'));const g=el('div','tbh-hold');
+ for(const a of (m.monthly||[]).slice(0,12))g.append(el('span',null,a.month),el('span',null,a.n+'건 · 승 '+a.wins),el('em',a.pnl<0?'neg':null,won(a.pnl)));mo.append(g);
+ st.append(el('p',null,'종목별 이익 상위·손실 상위'));const g2=el('div','tbh-hold');
+ const nameOf=c=>{try{return (typeof EXT_MASTER!=='undefined'&&EXT_MASTER?.byCode?.get?.(c)?.name)||c}catch{return c}};
+ const row=x=>{const code=String(x.listingId||'').replace(/^KR:/,''),nm=nameOf(code),name=el('span',null,nm);if(/^[0-9][0-9A-Z]{5}$/.test(code)){name.dataset.stock=code+'|'+nm;name.style.cursor='pointer';name.title='눌러서 차트 보기'}g2.append(name,el('span',null,x.n+'건 · 승 '+x.wins),el('em',null,won(x.pnl)))};
+ for(const x of m.best||[])if(x.pnl>0)row(x);for(const x of m.worst||[])row(x);st.append(g2);
+ body.append(mo,st);wrap.append(body);return wrap;
+}
+
+// 코치 패널: 요약표를 바로 보여 준다(원장 전체는 버전이 바뀐 뒤 한 번만 읽음). 가격 흐름 대조는 누를 때만.
 function panel(doc,ctx){
  const el=(t,c,x)=>{const e=doc.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
- const box=el('section','tbh'),style=el('style'),row=el('div','tbh-row'),button=el('button',null,'원장 행동 분석'),status=el('p'),out=el('div');style.textContent=CSS;button.type='button';status.setAttribute('role','status');
- const ledger=root.MYInvestTradeLedgerV1;
- status.textContent=ledger?'계좌 > 거래내역에서 저장한 체결 원장으로 보유기간·손절 지연·손익비·과매매를 점검합니다.':'체결 원장 모듈이 없습니다.';
- button.disabled=!ledger;row.append(button);box.append(style,el('h3',null,'내 매매 습관 (체결 원장)'),row,status,out);
+ const box=el('section','tbh'),style=el('style'),row=el('div','tbh-row'),button=el('button',null,'다시 계산'),priceBtn=el('button',null,'가격 흐름 대비 보기'),status=el('p'),out=el('div'),extra=el('div');style.textContent=CSS;button.type=priceBtn.type='button';status.setAttribute('role','status');
+ const ledger=root.MYInvestTradeLedgerV1,S=root.MYInvestTradeSummaryV1?.shared;
+ button.disabled=priceBtn.disabled=!ledger||!S;row.append(button,priceBtn);box.append(style,el('h3',null,'내 매매 습관 (체결 원장)'),row,status,out,extra);
+ const time=ms=>new Date(ms).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
  let serial=0;
- button.addEventListener('click',async()=>{
-  if(!ledger)return;if(ctx?.authenticated&&ctx.authenticated()!==true){status.textContent='로그인이 필요합니다.';return}
-  const ticket=++serial;button.disabled=true;status.textContent='원장 불러오는 중…';out.replaceChildren();
-  try{
-   const v=await ledger.trades();if(ticket!==serial||!box.isConnected)return;
-   if(!v.trades.length){status.textContent='저장된 체결 원장이 없습니다. 계좌 > 거래내역에서 공식 파일을 검토해 저장하세요.';return}
-   status.textContent='원장 '+v.total+'건'+(v.truncated?' 중 최근 '+v.trades.length+'건':'')+' 분석 · 화면을 떠나면 지워집니다.';
-   for(const c of ['KRW','USD']){const m=model(v.trades,c);if(m.trades)out.append(render(doc,m))}
-   // 국내 매매는 저장 일봉과 붙여 가격 흐름 대비 매매를 본다(js/trade-price-coach-v1.js).
-   if(root.MYInvestTradePriceCoachV1&&v.trades.some(t=>t?.currency==='KRW'))out.append(root.MYInvestTradePriceCoachV1.section(doc,v.trades,{alive:()=>ticket===serial&&box.isConnected}));
-  }catch(e){if(ticket===serial)status.textContent='원장 조회 실패 · '+String(e?.message||'').slice(0,100)}
+ function draw(v){
+  out.replaceChildren();
+  if(!v.total){status.textContent='저장된 체결 원장이 없습니다. 계좌 > 등록에서 매매내역을 저장하세요.';return}
+  status.textContent='원장 '+v.total+'건'+(v.truncated?'(최근 5,000건)':'')+' 요약 · '+time(v.builtAt)+' 계산'+(v.source==='device'?' · 원장이 바뀌지 않아 저장된 요약을 보여 줍니다':'');
+  for(const c of ['KRW','USD']){const m=v.models?.[c];if(m?.trades){out.append(render(doc,m));if(m.closed)out.append(renderPnl(doc,m))}}
+ }
+ async function load(force){
+  if(!ledger||!S)return;if(ctx?.authenticated&&ctx.authenticated()!==true){status.textContent='로그인하면 저장된 매매 요약을 보여 드려요.';return}
+  const ticket=++serial;button.disabled=true;status.textContent=force?'원장을 다시 읽어 계산하는 중…':'요약 확인 중…';
+  try{const v=await S.get({force});if(ticket===serial&&box.isConnected)draw(v)}
+  catch(e){if(ticket===serial)status.textContent='요약을 불러오지 못했습니다 · '+String(e?.message||'').slice(0,100)}
   finally{if(ticket===serial)button.disabled=false}
+ }
+ button.addEventListener('click',()=>void load(true));
+ // 국내 매매는 저장 일봉과 붙여 가격 흐름 대비 매매를 본다(원장 전체가 필요해 누를 때만).
+ priceBtn.addEventListener('click',async()=>{
+  if(!root.MYInvestTradePriceCoachV1)return;priceBtn.disabled=true;extra.replaceChildren(el('p',null,'원장 불러오는 중…'));
+  try{const v=await ledger.trades();extra.replaceChildren();if(v.trades.some(t=>t?.currency==='KRW'))extra.append(root.MYInvestTradePriceCoachV1.section(doc,v.trades,{alive:()=>box.isConnected}));else extra.append(el('p',null,'국내 매매가 없습니다.'))}
+  catch(e){extra.replaceChildren(el('p',null,'원장 조회 실패 · '+String(e?.message||'').slice(0,100)))}
+  finally{priceBtn.disabled=false}
  });
+ queueMicrotask(()=>void load(false));
  return box;
 }
 
-root.MYInvestTradeBehaviorV1=Object.freeze({RULES,model,flags,render,panel});
+root.MYInvestTradeBehaviorV1=Object.freeze({RULES,model,flags,render,renderPnl,panel});
 })(globalThis);
