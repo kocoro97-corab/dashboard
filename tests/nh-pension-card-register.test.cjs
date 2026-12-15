@@ -71,3 +71,29 @@ test('숫자가 안 맞는 카드는 고치거나 "숫자 맞아요"를 눌러�
  assert.equal(t.button('저장').disabled,false);
  t.ui.destroy();
 });
+test('검토 지적: 화면 코드로 맞출 종목이 이미 있으면 새 줄을 만들지 않고, 고르면 기존 줄을 캡처 값으로 바꾼다',async()=>{
+ const pages={'one.png':{text:'퇴직연금 잔고',words:[...header,...card(560,{...A,name:'가상데스트 반도체ETF'})]}};
+ const t=setup(pages);
+ t.ctx.EXT_ASSETS=[{accountType:'IRP',accountId:'ext-irpsynth01',code:'900010',name:'가상테스트 반도체ETF',quantity:100,avgPrice:11000,source:'MANUAL'}];t.ctx.extResolveCodes();
+ t.ctx.EXT_SAVED_ROWS=t.ctx.EXT_ASSETS.map(x=>({...x}));
+ await t.put(['one.png']);
+ assert.doesNotMatch(t.note(),/이번 캡처에 없는 저장 종목/,'화면 코드가 같은 저장 종목은 캡처에 있는 것으로 센다');
+ assert.equal(t.ctx.EXT_ASSETS.length,2);
+ const asked=[];t.ctx.confirm=m=>{asked.push(m);return false};
+ t.button('화면 코드 900010 · 가상테스트 반도체ETF(으)로 맞추기').fire('click');
+ assert.equal(asked.length,1);assert.equal(t.ctx.EXT_ASSETS.length,2,'취소하면 그대로');assert.equal(t.ctx.EXT_ASSETS.filter(x=>x.code==='900010').length,1);
+ t.ctx.confirm=m=>{asked.push(m);return true};
+ t.button('화면 코드 900010 · 가상테스트 반도체ETF(으)로 맞추기').fire('click');
+ assert.equal(t.ctx.EXT_ASSETS.length,1);assert.deepEqual([t.ctx.EXT_ASSETS[0].quantity,t.ctx.EXT_ASSETS[0].avgPrice],[120,12000]);
+ assert.doesNotThrow(()=>t.ctx.ExternalCore.validate(t.ctx.EXT_ASSETS));
+ t.ui.destroy();
+});
+test('검토 지적: 숫자 확인이 남은 줄은 이름만 고쳐서는 저장이 풀리지 않는다',async()=>{
+ const pages={'one.png':{text:'퇴직연금 잔고',words:[...header,...card(560,{...A,left:['120','1,260,000원','13,000원']})]}};
+ const t=setup(pages);await t.put(['one.png']);
+ assert.equal(t.button('저장').disabled,true);
+ const i=t.ctx.EXT_ASSETS.findIndex(x=>x.code==='900010');t.ctx.editExternalText(i,'name','다른 이름');
+ t.ui.render();
+ assert.equal(t.button('저장').disabled,true,'이름을 바꿔도 같은 줄이라 확인은 남는다');assert.match(t.host.textContent,/캡처 숫자 확인이 필요한 보유 1종목/);
+ t.ui.destroy();
+});

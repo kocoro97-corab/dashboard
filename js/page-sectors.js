@@ -543,7 +543,7 @@ async function readSeriesElastic(ctx,symbol,signal,force=false){
  if(!info.index&&!pin){
   stored=await storedDaily(info.code).catch(()=>null);if(signal.aborted)throw readCancelled();
   if(stored&&storedFresh(info.code,stored)){
-   try{const value=krDailyValue(symbol,stored.filter(Array.isArray).map(b=>({day:String(b[0]),c:Number(b[4]),v:null})),info);SERIES_PROVIDER.set(value,'S');return {value,meta:null,sourceAt:Date.now(),reused:false,accept:null}}catch{}
+   try{const value=krDailyValue(symbol,stored.filter(Array.isArray).map(b=>({day:String(b[0]),c:Number(b[4]),v:null})),info);const lastSrc=String(stored.at(-1)?.[7]||'');SERIES_PROVIDER.set(value,['N','D','Y','NH'].includes(lastSrc)?lastSrc:'S');return {value,meta:null,sourceAt:Date.now(),reused:false,accept:null}}catch{}
   }
  }
  const storedDays=stored?stored.map(b=>String(b?.[0]||'')):[];

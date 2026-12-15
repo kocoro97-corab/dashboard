@@ -49,7 +49,8 @@ function create({post,now=()=>Date.now(),wait=(fn,ms)=>setTimeout(fn,ms)}={}){
   for(const r of ok){const d=String(r[0]);if(!have.has(d)){have.set(d,r.slice(0,8));added++}}
   if(!added)return 0;
   const list=[...have.values()].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0).slice(-MAX_DAYS);
-  cache.delete(code);cache.set(code,{at:now(),days:Math.max(hit.days||0,list.length),list});stats.puts++;
+  // 보관 시간은 늘리지 않는다(서버 일봉은 원래 받은 때부터 10분).
+  cache.delete(code);cache.set(code,{at:hit.at,days:Math.max(hit.days||0,list.length),list});stats.puts++;
   if(cache.size>MAX_CODES)cache.delete(cache.keys().next().value);
   return added;
  }

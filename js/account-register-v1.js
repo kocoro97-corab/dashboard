@@ -214,10 +214,11 @@ function create({host,context}){
  let holdForm=null;
  // 카드형 캡처(NH 퇴직연금 등)에서 읽은 숫자 확인 정보. 화면에만 두고 저장하지 않는다(값 저장 금지).
  // 계좌 id → [{meta, names:Set(이름), code, accepted}] / 계좌 id → [현금성자산 금액]
- let ocrChecks=new Map(),ocrCash=new Map();
+ let ocrChecks=new Map(),ocrCash=new Map(),ocrRow=new WeakMap();
+ // ocrRow: 보유 줄(객체) → 확인 항목. 이름만 고쳐도 확인 대상에서 빠지지 않게 줄 자체에 묶는다.
  const ocrList=id=>ocrChecks.get(id)||[];
  const rowsOf=id=>(g('EXT_ASSETS')||[]).map((x,i)=>({x,i})).filter(({x})=>(x.accountId||'legacy-'+x.accountType)===id);
- function ocrFor(x,id){const n=norm(x.name),c=String(x.code||'');return ocrList(id).find(o=>c&&o.code===c||o.names.has(n))||null}
+ function ocrFor(x,id){const list=ocrList(id),bound=x&&typeof x==='object'?ocrRow.get(x):null;if(bound&&list.includes(bound))return bound;const n=norm(x.name),c=String(x.code||'');return list.find(o=>c&&o.code===c||o.names.has(n))||null}
  // 숫자가 서로 안 맞거나 확인하지 못한 줄 중, 아직 고치거나 '맞아요'를 누르지 않은 것.
  function ocrOpen(id){const rows=rowsOf(id);return ocrList(id).filter(o=>o.meta.status!=='ok'&&!o.accepted&&rows.some(({x})=>ocrFor(x,id)===o))}
  function ocrOpenAll(){let n=0;for(const id of ocrChecks.keys())n+=ocrOpen(id).length;return n}
@@ -277,7 +278,19 @@ function create({host,context}){
  function fmtNum(n){const v=Number(n);return Number.isFinite(v)?v.toLocaleString('ko-KR',{maximumFractionDigits:5}):'-'}
  // 화면에 적힌 코드로 이름·코드 맞추기: 상장 종목표에서 그 코드의 이름으로 바꾼다. 사용자가 누를 때만.
  function applyHints(pairs){
-  let n=0;for(const [o,x] of pairs){const h=o.meta.hint;if(!h||x.code)continue;x.code=h.code;x.name=h.name;o.code=h.code;o.names.add(norm(h.name));n++}
+  let n=0,merged=0,kept=0;
+  for(const [o,x] of pairs){const h=o.meta.hint;if(!h||x.code)continue;
+   // 같은 계좌에 그 종목코드 줄이 이미 있으면(저장된 종목) 새 줄을 만들지 않고, 사용자가 고르면 기존 줄을 캡처 값으로 바꾼다.
+   const id=x.accountId||'legacy-'+x.accountType,same=rowsOf(id).map(r=>r.x).find(r=>r!==x&&String(r.code||'')===h.code);
+   if(same){
+    const ok=typeof root.confirm==='function'&&root.confirm(h.name+' 종목이 이미 있어요.\n지금 줄: 수량 '+fmtNum(same.quantity)+' · 매입가 '+fmtNum(same.avgPrice)+'\n캡처 값: 수량 '+fmtNum(x.quantity)+' · 매입가 '+fmtNum(x.avgPrice)+'\n캡처 값으로 바꿀까요? (취소하면 둘 다 그대로 둬요)');
+    if(!ok){kept++;continue}
+    g('extCheckpoint')?.();same.quantity=x.quantity;same.avgPrice=x.avgPrice;same.needsReview=false;
+    const assets=g('EXT_ASSETS')||[],at=assets.indexOf(x);if(at>=0)assets.splice(at,1);
+    ocrRow.set(same,o);o.code=h.code;o.names.add(norm(h.name));merged++;continue}
+   x.code=h.code;x.name=h.name;o.code=h.code;o.names.add(norm(h.name));n++}
+  if(merged){g('extResolveCodes')?.();g('showExternalSaveButton')?.();say(merged+'종목은 이미 있던 줄을 캡처 값으로 바꿨어요. 저장을 누르면 반영돼요.')}
+  if(kept&&!n&&!merged)say('이미 있는 종목이라 화면 코드를 적용하지 않았어요. 두 줄 중 맞지 않는 줄을 빼 주세요.');
   if(n){g('extResolveCodes')?.();g('showExternalSaveButton')?.();say(n+'종목을 화면에 적힌 종목코드로 맞췄어요. 저장을 누르면 반영돼요.')}
   render();
  }
@@ -471,7 +484,9 @@ function create({host,context}){
     for(const it of merged.items){try{C.validate([it.holding]);ok.push(it)}catch{badName++}}
     if(ok.length){const res=g('extImportQuiet')(ok.map(x=>x.holding));held+=res.added;changed+=res.changed;
      const list=ocrList(acct.id).filter(o=>!ok.some(it=>o.names.has(norm(it.holding.name))||it.holding.code&&o.code===it.holding.code));
-     for(const it of ok)list.push({meta:it.meta,names:new Set([norm(it.holding.name),norm(it.meta.ocrName)]),code:it.holding.code||'',accepted:false});
+     const rowsNow=rowsOf(acct.id).map(({x})=>x);
+     for(const it of ok){const o={meta:it.meta,names:new Set([norm(it.holding.name),norm(it.meta.ocrName)]),code:it.holding.code||'',accepted:false};list.push(o);
+      const k=C.key({...it.holding,accountId:acct.id}),x=rowsNow.find(r=>C.key({...r,accountId:acct.id})===k)||rowsNow.find(r=>norm(r.name)===norm(it.holding.name));if(x)ocrRow.set(x,o)}
      ocrChecks.set(acct.id,list);coded+=applyNameCodes(x=>ok.some(it=>norm(it.holding.name)===norm(x.name)))}
     if(cardCash.length)ocrCash.set(acct.id,[...new Set(cardCash)]);
     logRead(acct,{holdings:ok.length});
@@ -481,7 +496,7 @@ function create({host,context}){
     if(hints)notes.push('이름이 흐리게 읽힌 '+hints+'종목은 화면에 적힌 종목코드로 맞출 수 있어요(아래 버튼)');
     if(badName)notes.push('이름을 읽지 못한 카드 '+badName+'개는 넣지 않았어요');
     const uniq=[...new Set(cardNotes)];if(uniq.length)notes.push(...uniq.map(x=>x.replace(/[.]$/,'')));
-    const savedOnly=(g('EXT_SAVED_ROWS')||[]).filter(r=>(r.accountId||'legacy-'+r.accountType)===acct.id&&!ok.some(it=>C.key({...it.holding,accountId:acct.id})===C.key(r)||norm(it.holding.name)===norm(r.name)));
+    const savedOnly=(g('EXT_SAVED_ROWS')||[]).filter(r=>(r.accountId||'legacy-'+r.accountType)===acct.id&&!ok.some(it=>C.key({...it.holding,accountId:acct.id})===C.key(r)||norm(it.holding.name)===norm(r.name)||it.meta.hint&&r.code===it.meta.hint.code));
     if(savedOnly.length&&ok.length)notes.push('이번 캡처에 없는 저장 종목 '+savedOnly.length+'개는 그대로 뒀어요. 판 종목이면 아래에서 빼기를 눌러 주세요');
    }
    if(coded)notes.push('잔고 종목 '+coded+'개는 이름이 정확히 맞는 종목코드를 붙였어요');

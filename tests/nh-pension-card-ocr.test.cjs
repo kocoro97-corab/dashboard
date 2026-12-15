@@ -55,6 +55,42 @@ test('표 머리글 화면은 그대로 기존 방식으로 읽는다',()=>{
   const r=core.parseAny(data,'ISA',master);assert.notEqual(r.layout,'card');assert.equal(r.holdings.length,1);assert.equal(r.holdings[0].code,'900020');
 });
 test('값 형식: 부호·쉼표·소수·단위만 받는다',()=>{
-  assert.deepEqual(core.cardValue('-1,234원'),{n:-1234,unit:'원'});assert.deepEqual(core.cardValue('1,368.26원'),{n:1368.26,unit:'원'});
-  assert.deepEqual(core.cardValue('−3.5%'),{n:-3.5,unit:'%'});assert.equal(core.cardValue('000-00-000000'),null);assert.equal(core.cardValue('12a'),null);
+  assert.deepEqual(core.cardValue('-1,234원'),{n:-1234,unit:'원',step:1});assert.deepEqual(core.cardValue('1,368.26원'),{n:1368.26,unit:'원',step:0.01});
+  assert.deepEqual(core.cardValue('−3.5%'),{n:-3.5,unit:'%',step:0.1});assert.equal(core.cardValue('000-00-000000'),null);assert.equal(core.cardValue('12a'),null);
+});
+test('검토 지적: 수량·매입가 한 자리 오독은 숫자 확인에서 잡힌다',()=>{
+  const big={...A,left:['1,001','10,500,000원','12,000원'],right:['-1,500,000원','-12.50%','10,500원']};// 실제 1,000주
+  assert.equal(core.parseAny({words:card(560,big)},'IRP',master).cards[0].status,'mismatch');
+  const avg={...A,left:['120','1,260,000원','12,010원']};// 실제 12,000원
+  const m=core.parseAny({words:card(560,avg)},'IRP',master).cards[0];
+  assert.equal(m.status,'mismatch');assert.match(m.reasons.join(),/매입가/);
+  // 맞는 값은 그대로 통과
+  assert.equal(core.parseAny({words:card(560,{...A,left:['1,000','10,500,000원','12,000원'],right:['-1,500,000원','-12.50%','10,500원']})},'IRP',master).cards[0].status,'ok');
+});
+test('검토 지적: 영문·숫자 6자로 시작하는 종목명을 코드 줄로 보지 않는다',()=>{
+  const m2=core.master({schema:1,source:{name:'synthetic'},instruments:[...instruments,{name:'TEST20 가상',code:'900050',type:'ETF'}]});
+  const C={...A,name:'TEST20 가상',code:'900050'};
+  const r=core.parseAny({words:[...card(560,B),...card(1030,C)]},'IRP',m2);
+  assert.equal(r.holdings.length,2);assert.deepEqual(r.holdings.map(h=>h.code),['900020','900050']);assert.deepEqual(r.skipped,{top:0,bottom:0});
+});
+test('검토 지적: 세 장을 합칠 때 한 번 달랐던 종목은 뒤에 같은 값이 와도 확인 필요로 남는다',()=>{
+  const r=core.parseAny({words:card(560,A)},'IRP',master),h=r.holdings[0],ok={...r.cards[0],status:'ok',reasons:[]};
+  const m=core.mergeCards([{holding:{...h,quantity:120},meta:ok},{holding:{...h,quantity:121},meta:ok},{holding:{...h,quantity:120},meta:ok}]);
+  assert.equal(m.items.length,1);assert.equal(m.items[0].meta.status,'mismatch');assert.ok(m.items[0].holding.needsReview);
+  assert.equal(m.items[0].meta.reasons.filter(x=>/두 캡처/.test(x)).length,1);
+});
+test('검토 지적: 60자 넘는 두 줄 펀드 이름도 버리지 않고 앞 60자로 넣는다',()=>{
+  const long={...F,name:'가'.repeat(30)+' '+'나'.repeat(40)};
+  const r=core.parseAny({words:card(560,long)},'IRP',master);
+  assert.equal(r.holdings.length,1);assert.ok(r.holdings[0].name.length<=60&&r.holdings[0].name.length>=50);assert.doesNotThrow(()=>core.validate(r.holdings));
+  assert.match(r.warnings.join(),/60자/);
+});
+test('검토 지적: 예전 업로드 경로는 숫자 확인이 안 된 카드를 넣지 않는다',()=>{
+  const src=require('node:fs').readFileSync(require('node:path').join(__dirname,'..','js/external_accounts.js'),'utf8');
+  const m=/function extLegacyCards\(result\)\{[\s\S]*?\n\}\n/.exec(src);assert.ok(m);
+  const extLegacyCards=new Function(m[0]+';return extLegacyCards')();
+  const bad={...A,left:['120','1,260,000원','13,000원']};
+  const r=extLegacyCards(core.parseAny({words:[...card(560,bad),...card(1030,B)]},'IRP',master));
+  assert.deepEqual(r.holdings.map(h=>h.code),['900020']);assert.match(r.warnings.join(),/등록 화면/);
+  assert.equal(require('node:assert').ok(src.split('extLegacyCards(ExternalCore.parseAny').length===3),undefined);
 });
