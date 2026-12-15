@@ -27,6 +27,8 @@ const SCHEMA=[
  'CREATE TABLE IF NOT EXISTS sector_preview_v1 (key TEXT PRIMARY KEY, wire TEXT NOT NULL, received INTEGER NOT NULL, saved_at INTEGER NOT NULL)',
  'CREATE TABLE IF NOT EXISTS krx_stat2_v1 (code TEXT PRIMARY KEY, day TEXT NOT NULL, name TEXT, venue TEXT, close INTEGER NOT NULL, rate REAL, value INTEGER, high INTEGER, mcap INTEGER, ma5 REAL, ma20 REAL, ma60 REAL, ma120 REAL, c5 INTEGER, c20 INTEGER, c60 INTEGER, h20p INTEGER, h60p INTEGER, h250 INTEGER, l250 INTEGER, v20 REAL, v5 REAL, v5p REAL, upv20 INTEGER, dnv20 INTEGER, n INTEGER NOT NULL)',
  'CREATE TABLE IF NOT EXISTS krx_stat_meta_v1 (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
+ // 시가총액(최신 공개일): 기간 지표 계산이 종목마다 JSON 전체를 다시 훑지 않게 코드 기본키 표로 둔다(D1 읽기 한도 보호).
+ 'CREATE TABLE IF NOT EXISTS krx_mcap_v1 (code TEXT PRIMARY KEY, day TEXT NOT NULL, mcap INTEGER)',
  'CREATE TABLE IF NOT EXISTS krx_stat_v1 (code TEXT PRIMARY KEY, day TEXT NOT NULL, close INTEGER NOT NULL, rate REAL NOT NULL, value INTEGER NOT NULL, high20 INTEGER, high60 INTEGER, value20 INTEGER, days INTEGER NOT NULL, new20 INTEGER NOT NULL, new60 INTEGER NOT NULL, big INTEGER NOT NULL)'];
 
 // 같은 기준일·같은 조건의 목록은 Worker 메모리에 10분 재사용한다(일봉 지표는 하루 1~2번만 바뀜, D1 읽기 한도 보호).
@@ -59,7 +61,9 @@ export function createKrxStockHistory({db,now=Date.now}={}){
  async function recompute2(){
   const list=await days(KEEP_DAYS);if(!list.length)return {status:'empty'};
   const latest=list[0],from=list[list.length-1];
-  await db.batch([db.prepare('DELETE FROM krx_stat2_v1'),
+  await db.batch([db.prepare(`INSERT INTO krx_mcap_v1 (code,day,mcap) SELECT json_extract(j.value,'$[0]'),d.day,json_extract(j.value,'$[11]') FROM krx_stock_daily_v1 d, json_each(d.rows) j WHERE d.day=?1 AND d.venue IN ('KOSPI','KOSDAQ') AND json_extract(j.value,'$[0]') IS NOT NULL
+    ON CONFLICT(code) DO UPDATE SET day=excluded.day,mcap=excluded.mcap WHERE krx_mcap_v1.day<excluded.day`).bind(latest),
+   db.prepare('DELETE FROM krx_stat2_v1'),
    db.prepare(`INSERT INTO krx_stat2_v1 (code,day,name,venue,close,rate,value,high,mcap,ma5,ma20,ma60,ma120,c5,c20,c60,h20p,h60p,h250,l250,v20,v5,v5p,upv20,dnv20,n)
     SELECT a.code,?2,nm.name,nm.venue,a.close,a.rate,a.value,a.high,m.mcap,a.ma5,a.ma20,a.ma60,a.ma120,a.c5,a.c20,a.c60,a.h20p,a.h60p,a.h250,a.l250,a.v20,a.v5,a.v5p,a.upv20,a.dnv20,a.n FROM (
      SELECT code,MAX(CASE WHEN rn=1 THEN day END) AS d1,MAX(CASE WHEN rn=1 THEN close END) AS close,MAX(CASE WHEN rn=1 THEN rate END) AS rate,MAX(CASE WHEN rn=1 THEN value END) AS value,MAX(CASE WHEN rn=1 THEN high END) AS high,
@@ -70,7 +74,7 @@ export function createKrxStockHistory({db,now=Date.now}={}){
       SUM(CASE WHEN rn<=20 AND rate>0 THEN value ELSE 0 END) AS upv20,SUM(CASE WHEN rn<=20 AND rate<0 THEN value ELSE 0 END) AS dnv20,COUNT(*) AS n
      FROM (SELECT code,day,high,low,close,rate,value,ROW_NUMBER() OVER (PARTITION BY code ORDER BY day DESC) AS rn FROM krx_bar_v1 WHERE day>=?1 AND day<=?2) GROUP BY code) a
     LEFT JOIN krx_name_v1 nm ON nm.code=a.code
-    LEFT JOIN (SELECT json_extract(j.value,'$[0]') AS code,json_extract(j.value,'$[11]') AS mcap FROM krx_stock_daily_v1 d, json_each(d.rows) j WHERE d.day=?2 AND d.venue IN ('KOSPI','KOSDAQ')) m ON m.code=a.code
+    LEFT JOIN krx_mcap_v1 m ON m.code=a.code
     WHERE a.d1=?2`).bind(from,latest),
    db.prepare("INSERT INTO krx_stat_meta_v1 (key,value) VALUES ('stat2',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(JSON.stringify({day:latest,days:list.length}))]);
   MEMO.clear();
