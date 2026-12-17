@@ -22,3 +22,9 @@ test('공용 현재가가 늦게 들어오면 계좌 한눈에를 다시 계산�
  assert.match(accounts,/setInterval\(recompute,60000\)/);
  assert.match(accounts,/const liveTab=\(\)=>!!activeContext&&!\['register','trades','settings','ocr','nh'\]\.includes\(tab\)&&globalThis\.document\?\.hidden!==true/);
 });
+test('시세만 다시 계산할 때는 장부를 다시 받지 않고, 입력 중이면 미루고, 세부 표 펼침을 지킨다',()=>{
+ assert.match(accounts,/if\(!quiet\)try\{CL\?\.ensure\?\./);
+ assert.match(accounts,/quiet=true;try\{activeContext\.emit\?\.\(\)\}catch\{\}finally\{quiet=false\}/);
+ assert.match(accounts,/if\(typing\(\)\)\{/);
+ assert.match(accounts,/wasOpen=portfolioTab&&lastPortfolioTab===tab\?/);
+});

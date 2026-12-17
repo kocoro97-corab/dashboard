@@ -150,9 +150,12 @@ function extValuationPrices(){
   if(!quote.lane||(quote.lane===scope.tag&&extQuoteShown(quote.receivedMs)))result[code]=quote;
  }
  // 같은 종목을 다른 화면이 더 새로 받았으면 그 값으로 평가한다(화면마다 현재가가 달라지지 않게).
- for(const [code,quote] of Object.entries(result)){const hub=extHubQuote(code);if(hub&&extQuoteFresh(hub.receivedMs)&&hub.receivedMs>(Number(quote.receivedMs)||0)&&hub.price!==quote.price)result[code]={...hub,name:quote.name,lane:scope.tag}}
+ // 표시 유지 시간(장중 5분·장 밖 12시간) 기준: 30초 기준이면 1분 뒤 다시 계산할 때 옛 값으로 되돌아간다.
+ for(const [code,quote] of Object.entries(result)){const hub=extHubQuote(code);if(hub&&extQuoteShown(hub.receivedMs)&&hub.receivedMs>(Number(quote.receivedMs)||0)&&hub.price!==quote.price)result[code]={...hub,name:quote.name,lane:scope.tag}}
  // 서버 우선: NH 현재가가 없는 종목은 서버 저장본(장중 5분 기록·KRX 종가)으로, 출처·기준 시각과 함께.
  try{const server=window.MYInvestHoldingQuotesV1?.shared?.prices?.()||{};for(const [code,quote] of Object.entries(server))if(!result[code])result[code]=quote}catch{}
+ // 업로드 계좌(ISA·연금 등) 종목 중 아직 현재가가 없는 것은 다른 화면이 받은 공용 현재가로 채운다(조회 없음).
+ try{if(typeof EXT_ASSETS!=='undefined'&&Array.isArray(EXT_ASSETS))for(const x of EXT_ASSETS){const code=String(x?.code||'').trim();if(!/^[A-Z0-9]{6}$/.test(code)||result[code])continue;const hub=extHubQuote(code);if(hub&&extQuoteShown(hub.receivedMs))result[code]={...hub,name:x.name,lane:scope.tag}}}catch{}
  // NH 일반계좌에만 있는 종목도 다른 화면이 받은 공용 현재가(관측 시각 있는 값)가 더 새로우면 그 값을 쓴다.
  try{if(typeof NH_ACCOUNTS!=='undefined'&&Array.isArray(NH_ACCOUNTS))for(const a of NH_ACCOUNTS)for(const h of (a?.domestic?.holdings||[])){const code=String(h?.code||'').trim();if(!/^[A-Z0-9]{6}$/.test(code))continue;const hub=extHubQuote(code);if(hub&&extQuoteShown(hub.receivedMs)&&hub.receivedMs>(Number(result[code]?.receivedMs)||0))result[code]={...hub,name:result[code]?.name??h.name,lane:scope.tag}}}catch{}
  return result;

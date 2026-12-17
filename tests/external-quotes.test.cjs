@@ -410,3 +410,12 @@ test('NH 일반계좌에만 있는 종목도 관측 시각이 있는 공용 현�
  f.ctx.window.MYInvestQuoteHubV1={read:()=>({price:500,observedAt:null,source:'N',label:'네이버'})};
  assert.equal(f.run("extValuationPrices()['123456']"),undefined);
 });
+
+test('업로드 계좌 종목도 아직 현재가가 없으면 공용 현재가로 채운다(표시 유지 시간 기준)',()=>{
+ const f=frontend(),now=Date.now();let observed=now-120000;
+ f.ctx.window.MYInvestQuoteHubV1={read:code=>code==='900020'?{price:700,observedAt:observed,source:'S',label:'서버 5분 기록'}:null};
+ f.run("EXT_ASSETS=[{name:'합성업로드',code:'900020',quantity:1,avgPrice:900,accountType:'ISA'}]");
+ const got=f.run("extValuationPrices()['900020']");
+ assert.equal(got.price,700,'30초가 지난 공용 값도 표시 유지 시간 안이면 쓴다');assert.equal(got.name,'합성업로드');
+ observed=now-13*3600000;assert.equal(f.run("extValuationPrices()['900020']"),undefined);
+});

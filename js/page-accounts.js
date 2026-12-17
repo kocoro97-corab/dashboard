@@ -354,6 +354,8 @@
   }
   window.MYInvestAccountConnectionCheckV1=Object.freeze({mount:mountAccountConnectionCheck});
   DashboardPages.register('accounts',()=>{
+    // held: 마지막으로 그린 보유 종목 코드(공용 현재가 알림 거르기용). quiet: 시세만 다시 계산 중.
+    let held=null,quiet=false;const codesOf=snap=>new Set((snap?.combined||[]).map(r=>r?.code).filter(Boolean));
     let tab='overview',route=null,priorSpecial=null,lastReport=null,lastPortfolioTab=null,tradeView=null,registerView=null,activeContext=null,reportRoot=null,coachEl=null,progressEl=null;
     const holdState={filter:'all',mode:'account',sort:'value',asc:false,pages:{},open:{}};
     const page=DashboardPages.legacy({
@@ -413,8 +415,9 @@
         if(report.dataset)delete report.dataset.view;
         if(tab==='holdings'){
           lastPortfolioTab=null;priorSpecial=null;
-          const CL=window.MYInvestCashLedgerV1;try{CL?.ensure?.(()=>{lastReport=null;ctx.emit?.()})}catch{}
-          const snap=ctx.snapshot(),key=JSON.stringify(['holdings',{...holdState,open:null},NH_ACCOUNT_UPDATED,CL?.stamp?.()||'',snap]);
+          // 시세만 다시 계산할 때(quiet)는 장부를 다시 받지 않는다.
+          const CL=window.MYInvestCashLedgerV1;if(!quiet)try{CL?.ensure?.(()=>{lastReport=null;ctx.emit?.()})}catch{}
+          const snap=ctx.snapshot();held=codesOf(snap);const key=JSON.stringify(['holdings',{...holdState,open:null},NH_ACCOUNT_UPDATED,CL?.stamp?.()||'',snap]);
           if(lastReport!==key){
             const draw=current=>{renderHoldingsView(report,current,holdState,handlers);if(developmentNote)report.append(note(developmentNote));lastReport=JSON.stringify(['holdings',{...holdState,open:null},NH_ACCOUNT_UPDATED,CL?.stamp?.()||'',current])};
             const handlers={onChange(next){Object.assign(holdState,next);draw(ctx.snapshot())},onRefresh:async()=>{
@@ -435,14 +438,15 @@
           priorSpecial=null;
           // NH and OCR own their legacy sections; no portfolio calculation is
           // needed to show either tab. Keep only one previous projection.
-          const snap=(tab==='nh'||tab==='ocr')?null:ctx.snapshot();
+          const snap=(tab==='nh'||tab==='ocr')?null:ctx.snapshot();if(snap)held=codesOf(snap);
           const testCount=snap?snap.testRows.length:EXT_ASSETS.filter(row=>row.source==='synthetic-test').length;
           const portfolioTab=tab==='overview'||tab==='analysis';
           const key=JSON.stringify([portfolioTab?'portfolio':tab,developmentNote,testCount,snap&&NH_ACCOUNT_UPDATED,snap]);
           if(lastReport!==key){
             // 다시 그려도 위험표를 옆으로 민 위치는 그대로 둔다.
-            const scrolled=report.querySelector?.('.prk-scroll')?.scrollLeft||0;
-            if(snap){renderReport(report,snap,tab);if(scrolled){const sc=report.querySelector?.('.prk-scroll');if(sc)sc.scrollLeft=scrolled}}
+            // 같은 탭에서 다시 그릴 때는 사용자가 연 '세부 표' 펼침 상태도 그대로 둔다.
+            const scrolled=report.querySelector?.('.prk-scroll')?.scrollLeft||0,wasOpen=portfolioTab&&lastPortfolioTab===tab?report.querySelector?.('.account-breakdown')?.open:undefined;
+            if(snap){renderReport(report,snap,tab);if(scrolled){const sc=report.querySelector?.('.prk-scroll');if(sc)sc.scrollLeft=scrolled}if(typeof wasOpen==='boolean'){const b=report.querySelector?.('.account-breakdown');if(b)b.open=wasOpen}}
             else{
               report.replaceChildren();
               if(testCount)report.append(note('합성 저장 검증자료 '+testCount+'행은 실제 자산 합계·통합 수량·손익에서 제외했습니다.'));
@@ -465,12 +469,13 @@
     // 받은 시각 기준 시세는 시간이 지나면 빠지므로(장중 5분) 1분마다 한 번 다시 계산해 표와 판정을 맞춘다.
     let hubTimer=0;
     const liveTab=()=>!!activeContext&&!['register','trades','settings','ocr','nh'].includes(tab)&&globalThis.document?.hidden!==true;
-    const recompute=()=>{if(!liveTab())return;try{activeContext.emit?.()}catch{}};
-    const heldCodes=()=>{try{return new Set((activeContext?.snapshot?.().combined||[]).map(r=>r?.code).filter(Boolean))}catch{return null}};
+    // 입력 칸에 초점이 있으면(평단 코치 등) 다시 그리지 않고 잠시 뒤에 다시 본다.
+    const typing=()=>{const a=globalThis.document?.activeElement;return !!a&&/^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName||'')};
+    const recompute=()=>{if(!liveTab())return;if(typing()){if(!hubTimer)hubTimer=globalThis.setTimeout?.(()=>{hubTimer=0;recompute()},5000)||0;return}quiet=true;try{activeContext.emit?.()}catch{}finally{quiet=false}};
     window.addEventListener?.('myinvest:quote-hub',e=>{
       if(!liveTab()||hubTimer)return;
       const keys=e?.detail?.keys;
-      if(Array.isArray(keys)){const held=heldCodes();if(held&&!keys.some(k=>held.has(k)))return}
+      if(Array.isArray(keys)&&held&&!keys.some(k=>held.has(k)))return;
       hubTimer=globalThis.setTimeout?.(()=>{hubTimer=0;recompute()},1500)||0;
     });
     if(typeof globalThis.setInterval==='function')globalThis.setInterval(recompute,60000);

@@ -44,7 +44,13 @@ function model(snap,options={}){
  const all=Array.isArray(snap?.combined)?snap.combined:[];
  const unknown=all.filter(r=>!r||r.verified!==true||r.partial===true||!finite(r.currentPrice)).length;
  const order={stop:0,below:1,target:2,above:3,unknown:4};
- const risk=weighted.slice().sort((a,b)=>order[a.state]-order[b.state]||(a.toStopPct??Infinity)-(b.toStopPct??Infinity)||b.weight-a.weight);
+ // 평가액(시세)이 아직 없는 보유 종목도 위험표 맨 아래에 '시세 미확인'으로 둔다(늦게 조회되는 계좌 종목이 사라져 보이지 않게).
+ // 비중·지도·집중도 분모에는 넣지 않는다.
+ const pending=all.filter(r=>r&&(r.name||r.code)&&!(finite(r.valueKrw)&&r.valueKrw>0)).map(r=>({label:String(r.name||r.code).slice(0,40),code:r.code?String(r.code):null,
+  identity:typeof r.identity==='string'?r.identity:null,market:r.market==='overseas'?'overseas':r.market==='domestic'?'domestic':null,currency:typeof r.currency==='string'?r.currency:null,
+  avgPrice:finite(r.avgPrice)&&r.avgPrice>0?r.avgPrice:null,currentPrice:null,valueKrw:null,weight:null,pending:true,...position({avgPrice:null,currentPrice:null},stopPct,targetPct)}))
+  .sort((a,b)=>a.label.localeCompare(b.label,'ko'));
+ const risk=[...weighted.slice().sort((a,b)=>order[a.state]-order[b.state]||(a.toStopPct??Infinity)-(b.toStopPct??Infinity)||b.weight-a.weight),...pending];
  const BUCKETS=[['≤ −15%',-Infinity,-15],['−15 ~ −7%',-15,-7],['−7 ~ 0%',-7,0],['0 ~ +7%',0,7],['+7 ~ +15%',7,15],['≥ +15%',15,Infinity]];
  const known=weighted.filter(r=>finite(r.pnlPct));
  const distribution=BUCKETS.map(([label,lo,hi],i)=>{const rows=known.filter(r=>r.pnlPct>=lo&&(i===BUCKETS.length-1?true:r.pnlPct<hi));return {label,count:rows.length,weight:total>0?rows.reduce((a,r)=>a+r.valueKrw,0)/total:0,tone:i<2?'loss':i<3?'soft-loss':i<4?'soft-gain':'gain'}});
@@ -80,11 +86,12 @@ function color(pct){
 
 // 가격: 원화는 원 단위 정수, 외화는 그 통화의 소수 자리(USD 2, JPY 0)와 통화 코드, 1 미만은 유효숫자 4자리.
 // 통화를 모르는 해외 값은 원화로 보이지 않게 '통화 미확인'을 붙인다.
-function fractionDigits(c){try{return new Intl.NumberFormat('en-US',{style:'currency',currency:c}).resolvedOptions().maximumFractionDigits}catch{return 2}}
+const DIGITS=new Map();
+function fractionDigits(c){if(!DIGITS.has(c)){let d=2;try{d=new Intl.NumberFormat('en-US',{style:'currency',currency:c}).resolvedOptions().maximumFractionDigits}catch{}DIGITS.set(c,d)}return DIGITS.get(c)}
 function money(v,c,market){
  if(!finite(v))return '미확인';
  if(c==='KRW'||!c&&market==='domestic')return Math.round(v).toLocaleString('ko-KR');
- const n=Math.abs(v)<1&&v!==0?v.toLocaleString('en-US',{maximumSignificantDigits:4}):v.toLocaleString('en-US',{minimumFractionDigits:fractionDigits(c),maximumFractionDigits:fractionDigits(c)});
+ const n=Math.abs(v)<1&&v!==0?v.toLocaleString('en-US',{minimumSignificantDigits:2,maximumSignificantDigits:4}):v.toLocaleString('en-US',{minimumFractionDigits:fractionDigits(c),maximumFractionDigits:fractionDigits(c)});
  return n+' '+(c||'(통화 미확인)');
 }
 const pct=(v,d=1)=>finite(v)?(v*100).toFixed(d)+'%':'미확인';
@@ -201,7 +208,7 @@ function render(target,snap,{format=v=>String(v)}={}){
  wrap.append(grid);
 
  const riskBox=el('section','prk-box');riskBox.append(el('h3',null,'종목별 위험 · 평단 기준 손절 −'+m.stopPct+'% / 목표 +'+m.targetPct+'%'));
- if(!m.count)riskBox.append(el('p','prk-note','표시할 종목 없음'));
+ if(!m.risk.length)riskBox.append(el('p','prk-note','표시할 종목 없음'));
  else{
   // 좁은 화면에서도 카드로 바꾸지 않고 종목당 한 줄로 보여 준다(keep-rows).
   // 열은 숨기지 않는다: 화면보다 넓으면 표를 옆으로 밀어 오른쪽 열을 본다(종목 열은 왼쪽에 고정).
@@ -210,12 +217,13 @@ function render(target,snap,{format=v=>String(v)}={}){
   // 비율만으로는 쓰기 어려워 실제 가격(평단가·현재가·손절가·목표가)을 함께 둔다.
   for(const h of ['종목','상태','비중','평단가','현재가','평단 대비','손절가','손절선까지','목표가','목표까지'])head.append(el('th',null,h));
   thead.append(head);table.append(thead,tbody);
-  for(const r of m.risk.slice(0,12)){const tr=el('tr'),name=el('td'),state=el('td',r.state,STATE[r.state]);name.append(stockLabel(el,r));
+  const priced=m.risk.filter(r=>!r.pending),waiting=m.risk.filter(r=>r.pending),shown=[...priced.slice(0,12),...waiting];
+  for(const r of shown){const tr=el('tr'),name=el('td'),state=el('td',r.state,STATE[r.state]);name.append(stockLabel(el,r));
    if(r.extreme){const f=el('span','prk-flag','확인');f.title='현재가가 평단의 1/5 미만이거나 10배 초과: 저장된 평단·수량 단위 확인';state.append(f)}
    tr.append(name,state,el('td',null,pct(r.weight)),el('td',null,money(r.avgPrice,r.currency,r.market)),el('td',null,money(r.currentPrice,r.currency,r.market)),el('td',null,signed(r.pnlPct)),
     el('td',null,money(r.stopPrice,r.currency,r.market)),el('td',null,r.state==='stop'?'도달':signed(r.toStopPct)),el('td',null,money(r.targetPrice,r.currency,r.market)),el('td',null,r.state==='target'?'도달':signed(r.toTargetPct)));tbody.append(tr)}
   sc.append(table);riskBox.append(sc,el('p','prk-note prk-swipe','표를 옆으로 밀면 오른쪽 열이 더 보여요. 종목 이름을 누르면 차트와 현황이 열려요.'));
-  if(m.risk.length>12)riskBox.append(el('p','prk-note','위험 순 상위 12개 표시 · 전체 '+m.risk.length+'종목'));
+  if(priced.length>12||waiting.length)riskBox.append(el('p','prk-note',(priced.length>12?'위험 순 상위 12개':'시세 있는 '+priced.length+'종목')+(waiting.length?' + 시세 미확인 '+waiting.length+'종목(조회되면 자동으로 다시 계산)':'')+' 표시 · 전체 '+m.risk.length+'종목'));
   const flagged=m.risk.filter(r=>r.extreme);
   if(flagged.length)riskBox.append(el('p','prk-note','확인 표시: '+flagged.slice(0,5).map(r=>r.label+(r.priceSource?'(현재가 '+r.priceSource+')':'')).join(', ')+(flagged.length>5?' 외 '+(flagged.length-5)+'종목':'')+'. 현재가가 평단의 1/5 미만이거나 10배를 넘어요. 실제 손익일 수 있어 계산은 그대로 보여 주고, 저장된 평단이나 수량 단위가 맞는지만 한 번 확인해 주세요.'));
   const basis=priceBasisNote(m.holdings);if(basis)riskBox.append(el('p','prk-note',basis));

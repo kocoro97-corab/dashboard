@@ -105,6 +105,19 @@ test('위험표 종목 이름은 종목 미리보기(data-stock) 단추: 국내�
  assert.ok(all.some(e=>e.tagName==='span'&&e.textContent==='합성선전'),'6자리 숫자 해외 코드는 국내 차트로 열지 않음');
  assert.ok(all.some(e=>e.tagName==='span'&&e.textContent==='합성도쿄'),'미국이 아닌 해외 티커는 미리보기 단추로 만들지 않음');
  assert.ok(all.some(e=>e.textContent==='1,234 JPY'),'엔화는 소수 없이');
- assert.ok(all.some(e=>e.textContent==='12.50 (통화 미확인)')&&all.some(e=>e.textContent==='0.5 (통화 미확인)'),'통화 모르는 해외 값은 원화로 보이지 않게');
+ assert.ok(all.some(e=>e.textContent==='12.50 (통화 미확인)')&&all.some(e=>e.textContent==='0.50 (통화 미확인)'),'통화 모르는 해외 값은 원화로 보이지 않게');
  assert.ok(all.some(e=>e.textContent==='100.00 USD')&&all.some(e=>e.textContent==='95.50 USD'),'외화 가격은 소수 둘째 자리와 통화 코드');
+});
+test('시세가 아직 없는 보유 종목도 위험표 아래에 시세 미확인으로 보이고 비중 분모에는 빠진다',()=>{
+ const R=require('../js/portfolio-risk-v1.js'),target=fakeDoc();
+ const rows=[...Array.from({length:13},(_,i)=>({identity:'KR:9001'+String(i).padStart(2,'0'),name:'합성'+i,code:'9001'+String(i).padStart(2,'0'),market:'domestic',currency:'KRW',valueKrw:100+i,avgPrice:1000,currentPrice:990,verified:true})),
+  {identity:'KR:900200',name:'합성대기',code:'900200',market:'domestic',currency:'KRW',valueKrw:null,avgPrice:1000,currentPrice:null,verified:false}];
+ const m=R.model({complete:false,combined:rows});
+ assert.equal(m.count,13);assert.equal(m.risk.length,14);assert.equal(m.risk.at(-1).label,'합성대기');assert.equal(m.risk.at(-1).state,'unknown');
+ assert.ok(Math.abs(m.holdings.reduce((a,r)=>a+r.weight,0)-1)<1e-9);
+ R.render(target,{complete:false,combined:rows},{format:v=>String(v)});
+ const all=walk(target),body=all.find(e=>e.tagName==='tbody');
+ assert.equal(body.children.length,13,'위험 순 12개 + 시세 미확인 1개');
+ assert.deepEqual(body.children.at(-1).children.slice(1,5).map(c=>c.textContent),['시세 미확인','미확인','1,000','미확인']);
+ assert.ok(all.some(e=>String(e.textContent).startsWith('위험 순 상위 12개 + 시세 미확인 1종목')));
 });
