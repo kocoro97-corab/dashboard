@@ -61,6 +61,8 @@
 #dashboardNav{display:flex;flex-wrap:nowrap;max-width:100%;min-width:0;overflow-x:auto;overscroll-behavior-inline:contain;scrollbar-width:thin}
 #dashboardNav a{white-space:nowrap;padding-inline:8px}
 #pageViewport .account-table-scroll{max-width:100%;overscroll-behavior-inline:contain;scrollbar-width:thin}
+/* keep-rows 표: 좁아도 카드로 바꾸지 않고 한 줄씩. 화면보다 넓으면 감싼 틀(.tw)에서 옆으로 밀어 본다. */
+#pageViewport table.keep-rows{width:max-content;min-width:100%;max-width:none}#pageViewport table.keep-rows :is(th,td){white-space:nowrap}
 #pageViewport .account-table-scroll:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
 #pageViewport .account-row-table{width:max-content;min-width:100%;max-width:none}
 #pageViewport .account-row-table :is(td,th){white-space:nowrap;overflow-wrap:normal;font-variant-numeric:tabular-nums}

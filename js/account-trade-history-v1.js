@@ -9,6 +9,7 @@ const amount=(s,c)=>{
 function create({host,context,source=root.MYInvestTradeHistorySourceV1,now=Date.now}){
  let serial=0,key=null,revision,offset=0,next=null,expires=0,timer=null,closed=false,lastUserKey,previewSerial=0,previewTimer=null,previewTable=null,previewBytes=null,previewExpires=0;
  const node=(tag,text)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;return n;};
+ const scrollBox=t=>{const w=document.createElement('div');w.className='tw account-table-scroll';w.tabIndex=0;w.append(t);return w;};
  const title=node('h2','거래내역'),status=node('p','거래내역 연결 상태를 확인하세요.'),body=node('div'),actions=node('div'),refresh=node('button','저장 거래내역 조회'),more=node('button','다음 페이지');
  status.setAttribute('role','status');body.style.overflowX='auto';more.disabled=true;
  const coach=node('a','투자코치 보기');coach.href='#/coach';
@@ -60,14 +61,15 @@ function create({host,context,source=root.MYInvestTradeHistorySourceV1,now=Date.
    if(v?.status!=='ready'){clear(v?.reason==='REVISION_CHANGED'?'거래내역이 변경되었습니다. 첫 페이지부터 다시 조회하세요.':'검증된 거래내역을 읽을 수 없습니다.');return;}
    if(v.schemaVersion!==1||!/^[a-f0-9]{64}$/.test(v.revision)||!Number.isSafeInteger(v.total)||v.total<at||!Array.isArray(v.rows)||v.rows.length!==Math.min(25,v.total-at)||!Number.isSafeInteger(v.asOf)||v.asOf>now()||!Number.isSafeInteger(v.expiresAt)||v.expiresAt<=now()||v.expiresAt>v.asOf+30000||at&&v.revision!==revision||v.nextOffset!==(at+v.rows.length<v.total?at+v.rows.length:null))throw Error('PAGE');
    // 머리글은 thead에 둔다: 화면이 좁아 표를 카드로 바꿀 때 머리글 줄이 카드 하나로 보이지 않게.
+   // 열이 많아도 카드로 바꾸지 않고 한 줄씩 두고, 화면보다 넓으면 옆으로 밀어 본다(keep-rows + 가로 스크롤 틀).
    const table=node('table'),thead=node('thead'),tbody=node('tbody'),head=node('tr'),cols=['증권사','계좌','체결번호','거래시각(KST)','종목','매매','수량','단가','거래금액','수수료','세금','통화'];
-   for(const t of cols)head.append(node('th',t));thead.append(head);table.append(thead,tbody);
+   table.className='keep-rows';for(const t of cols)head.append(node('th',t));thead.append(head);table.append(thead,tbody);
    for(const r of v.rows){
     if(!/^[A-Za-z0-9._:-]{1,128}$/.test(r.id)||!/^[A-Za-z0-9._:-]{1,128}$/.test(r.listingId)||!['BUY','SELL'].includes(r.side)||!['KRW','USD'].includes(r.currency)||!Number.isSafeInteger(r.quantity)||r.quantity<1||!Number.isSafeInteger(r.at)||r.at<0||r.at>v.asOf||r.priceMinor!==null)throw Error('ROW');
     const tr=node('tr');for(const t of [/^nh(us|f|i)?:/.test(r.id)?(/^nhi:/.test(r.id)?'NH 이미지':/^nhf:/.test(r.id)?'NH 파일':'NH 조회'):/^toss:/.test(r.id)?'토스':'파일',BF?.accountOf(r.id)||'-',r.id,new Date(r.at).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'}),r.listingId,r.side==='BUY'?'매수':'매도',String(r.quantity),'미확인',amount(r.grossMinor,r.currency),amount(r.feeMinor,r.currency),amount(r.taxMinor,r.currency),r.currency])tr.append(node('td',t));tbody.append(tr);
    }
    // 해당 기간에 저장된 체결이 없으면 빈 표 대신 안내만.
-   if(v.total===0)body.replaceChildren(node('p','이 기간에 원장에 저장된 체결이 없습니다. 위 "증권사 체결내역 가져오기"에서 증권사로 조회해 저장하거나 공식 거래내역 파일을 올리면 여기에 보입니다.'));else body.replaceChildren(table);revision=v.revision;offset=at;next=v.nextOffset;expires=v.expiresAt;more.disabled=next===null;
+   if(v.total===0)body.replaceChildren(node('p','이 기간에 원장에 저장된 체결이 없습니다. 위 "증권사 체결내역 가져오기"에서 증권사로 조회해 저장하거나 공식 거래내역 파일을 올리면 여기에 보입니다.'));else body.replaceChildren(scrollBox(table));revision=v.revision;offset=at;next=v.nextOffset;expires=v.expiresAt;more.disabled=next===null;
    status.textContent=v.total===0?'검증된 조회 범위에 체결내역이 없습니다.':'현재 계좌 · 전체 '+v.total+'건 중 '+(offset+1)+'~'+(offset+v.rows.length)+'건 · 정정 반영 원장 기준';
    timer=setTimeout(()=>{if(!closed)clear('표시 유효기간이 지났습니다. 다시 조회하세요.');},Math.max(0,expires-now()));
   }catch{if(!closed&&ticket===serial)clear('거래내역 형식 또는 연결 확인에 실패했습니다.');}
@@ -133,7 +135,7 @@ function create({host,context,source=root.MYInvestTradeHistorySourceV1,now=Date.
    const mapping={};for(const s of mappingBox.querySelectorAll('select'))if(s.value)mapping[s.dataset.field]=s.value;
    const result=root.MYInvestOfficialTradeFileV1.review(previewTable,{mapping,moneyUnit:unit.value,buyValue:buy.value,sellValue:sell.value});
    previewBody.replaceChildren();previewStatus.textContent='검토본 '+result.total+'행 / 형식 오류 '+result.invalid+'행 · 원천·계좌·종목마스터 미검증 · 저장 및 실제/모의 성과 분석 금지';
-   const table=node('table');for(const item of result.items.slice(0,25)){const row=node('tr');for(const v of [String(item.row),item.raw.id,item.raw.at,item.raw.listingId,item.raw.side,item.raw.quantity,item.raw.priceMinor,item.raw.grossMinor,item.raw.feeMinor,item.raw.taxMinor,item.raw.correctionId,item.errors.join(', ')||'형식 검토 통과 · 원천 미검증'])row.append(node('td',v));table.append(row);}previewBody.append(table);
+   const table=node('table');for(const item of result.items.slice(0,25)){const row=node('tr');for(const v of [String(item.row),item.raw.id,item.raw.at,item.raw.listingId,item.raw.side,item.raw.quantity,item.raw.priceMinor,item.raw.grossMinor,item.raw.feeMinor,item.raw.taxMinor,item.raw.correctionId,item.errors.join(', ')||'형식 검토 통과 · 원천 미검증'])row.append(node('td',v));table.append(row);}table.className='keep-rows';previewBody.append(scrollBox(table));
    if(ledger&&source===ledger.source){const u=userKey(),ticket=previewSerial;previewExpires=now()+180000;clearTimeout(previewTimer);previewTimer=setTimeout(clearPreview,180000);previewStatus.textContent='검토본 '+result.total+'행 / 형식 오류 '+result.invalid+'행 · 계좌·기간 확인 후 아래에서 원장에 저장할 수 있습니다(3분 안).';saveCard?.destroy();saveCard=ledger.mountSave(saveBox,result,{valid:()=>!closed&&ticket===previewSerial&&u===userKey()&&previewExpires>now()});}
   }catch{previewBody.replaceChildren();previewStatus.textContent='필수 열 매핑과 금액 단위·매수/매도 표시값을 확인하세요.';}
  };reviewButton.addEventListener('click',reviewFile);

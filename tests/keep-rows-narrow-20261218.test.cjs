@@ -6,6 +6,13 @@ const accounts=fs.readFileSync(path.join(__dirname,'../js/page-accounts.js'),'ut
 test('카드 전환 대상에서 keep-rows 표를 뺀다',()=>{
  assert.match(src,/querySelectorAll\('table:not\(\.account-row-table\):not\(\.keep-rows\)'\)/);
 });
-test('한눈에 세부 표는 이번 범위 밖이라 기존 카드 전환을 그대로 쓴다',()=>{
- assert.doesNotMatch(accounts,/keep-rows/);
+test('계좌관리의 넓은 표도 한 줄씩 두고 가로 스크롤 틀 안에 둔다',()=>{
+ assert.equal((accounts.match(/node\('table',null,'keep-rows'\)/g)||[]).length,2,'요약·세부 표');
+ const trades=fs.readFileSync(path.join(__dirname,'../js/account-trade-history-v1.js'),'utf8');
+ assert.equal((trades.match(/table\.className='keep-rows'/g)||[]).length,2,'거래내역·파일 검토 표');
+ assert.equal((trades.match(/scrollBox\(table\)/g)||[]).length,2);assert.match(trades,/w\.className='tw account-table-scroll'/);
+ const reg=fs.readFileSync(path.join(__dirname,'../js/account-register-v1.js'),'utf8');
+ assert.match(reg,/el\('table',null,'reg-table keep-rows'\),thead=el\('thead'\)/);
+ const css=fs.readFileSync(path.join(__dirname,'../css/dashboard-dense.css'),'utf8');
+ assert.match(css,/#pageViewport table\.keep-rows\{width:max-content;min-width:100%;max-width:none\}/,'공통 max-width:100%를 풀어야 옆으로 밀림');
 });

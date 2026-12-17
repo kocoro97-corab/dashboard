@@ -56,38 +56,48 @@ test('현재가 기준 안내: 관측·조회 시각 종목 수와 가장 이른
  const m=R.model(snap);assert.equal(m.holdings[0].state,'below');assert.equal(m.holdings[0].priceBasis,'received');assert.equal(m.signals.unknown,0);
 });
 
-test('현재가가 평단의 1/5 미만·10배 초과면 값 확인 필요, 정상 급등·큰 수익·환차는 그대로',()=>{
+test('극단값(현재가가 평단의 1/5 미만·10배 초과)은 판정을 그대로 두고 확인 표시만 붙인다',()=>{
  const R=require('../js/portfolio-risk-v1.js');
  const row=(name,avgPrice,currentPrice,returnPct,currency='KRW',valueKrw=100)=>({identity:'KR:'+name,name,code:name,market:currency==='KRW'?'domestic':'overseas',currency,valueKrw,avgPrice,currentPrice,returnPct,verified:true});
- const snap={complete:true,combined:[row('900010',117000,1170,null),row('900020',1000,1300,0),row('900030',1000,2160,100),row('900040',100,90,5,'USD'),row('900050',1000,900,-10),row('900060',1000,9000,null),row('900070',1000,11000,null)]};
+ const snap={complete:true,combined:[row('900010',100000,1000,null),row('900020',1000,1300,0),row('900030',1000,2160,100),row('900040',100,90,5,'USD'),row('900050',1000,900,-10),row('900060',1000,9000,null),row('900070',1000,11000,null),row('900080',50000,7000,null)]};
  const m=R.model(snap),by=Object.fromEntries(m.holdings.map(h=>[h.code,h]));
- assert.equal(by['900010'].state,'check');assert.equal(by['900010'].toStopPct,null);
- assert.equal(by['900020'].state,'target','상한가 30%는 그대로 목표 도달');
+ assert.equal(by['900010'].state,'stop','−99%도 손절선 도달로 판정');assert.equal(by['900010'].extreme,true);assert.ok(Math.abs(by['900010'].pnlPct+99)<1e-9);
+ assert.equal(by['900080'].state,'stop');assert.equal(by['900080'].extreme,true,'−85% 손실은 판정하고 확인 표시');
+ assert.equal(by['900020'].state,'target','상한가 30%는 그대로 목표 도달');assert.equal(by['900020'].extreme,false);
  assert.equal(by['900030'].state,'target','큰 수익 종목도 그대로');
  assert.equal(by['900040'].state,'stop','해외 외화 기준 −10%는 원화 손익률과 상관없이 손절선 도달');
- assert.equal(by['900050'].state,'stop');assert.equal(by['900060'].state,'target');assert.equal(by['900070'].state,'check');
- assert.equal(m.signals.check,2);assert.equal(m.signals.stop,2);assert.equal(m.risk[0].state,'check');
- assert.equal(m.unknownPosition,0);assert.equal(m.checkPosition,2);
+ assert.equal(by['900050'].state,'stop');assert.equal(by['900060'].extreme,false);assert.equal(by['900070'].state,'target');assert.equal(by['900070'].extreme,true);
+ assert.equal(m.signals.extreme,3);assert.equal(m.signals.stop,4);assert.equal(m.risk[0].code,'900010','손절 중 가장 깊은 종목이 맨 위');
+ assert.equal(m.unknownPosition,0);assert.equal(m.distribution.reduce((a,b)=>a+b.count,0),8,'극단값도 분포에 포함');
+ assert.ok(Math.abs(by['900050'].stopPrice-930)<1e-9);assert.ok(Math.abs(by['900050'].targetPrice-1150)<1e-9);
 });
-test('위험표는 머리줄을 thead에 두고 좁은 화면 카드 전환에서 빠진다(keep-rows)',()=>{
- const R=require('../js/portfolio-risk-v1.js');
- class El{constructor(t){this.tagName=t;this.children=[];this.className='';this.style={};this.dataset={};this.textContent=''}append(...c){this.children.push(...c)}setAttribute(){}get isConnected(){return true}}
- const doc={createElement:t=>new El(t)},target=new El('div');target.ownerDocument=doc;
- const snap={complete:true,combined:[{identity:'KR:900010',name:'합성',code:'900010',market:'domestic',currency:'KRW',valueKrw:100,avgPrice:117000,currentPrice:1170,priceSource:'KRX 종가',verified:true}]};
+const fakeDoc=()=>{class El{constructor(t){this.tagName=t;this.children=[];this.className='';this.style={};this.dataset={};this.textContent='';this.attrs={}}append(...c){this.children.push(...c)}setAttribute(k,v){this.attrs[k]=v}get isConnected(){return true}}
+ const doc={createElement:t=>new El(t)},target=new El('div');target.ownerDocument=doc;return target};
+const walk=t=>{const all=[];(function w(e){all.push(e);for(const c of e.children||[])if(c&&typeof c==='object')w(c)})(t);return all};
+test('위험표: thead·keep-rows, 열을 숨기지 않고 가로 스크롤, 가격 열과 확인 표시',()=>{
+ const R=require('../js/portfolio-risk-v1.js'),target=fakeDoc();
+ const snap={complete:true,combined:[{identity:'KR:900010',name:'합성',code:'900010',market:'domestic',currency:'KRW',valueKrw:100,avgPrice:100000,currentPrice:1000,priceSource:'KRX 종가',verified:true}]};
  R.render(target,snap,{format:v=>String(v)});
- const all=[];(function walk(e){all.push(e);for(const c of e.children||[])if(c&&typeof c==='object')walk(c)})(target);
- const table=all.find(e=>e.tagName==='table');assert.match(table.className,/keep-rows/);
+ const all=walk(target),table=all.find(e=>e.tagName==='table');assert.match(table.className,/keep-rows/);
  assert.deepEqual(table.children.map(c=>c.tagName),['thead','tbody']);
- const text=all.map(e=>e.textContent).join('|');
- assert.ok(text.includes('값 확인 필요: 합성 평단 117000원 · 현재가 1170원(KRX 종가)'));
- assert.ok(text.split('|').includes('—'),'값 확인 필요 행은 평단 대비를 비움');
+ assert.deepEqual(table.children[0].children[0].children.map(c=>c.textContent),['종목','상태','비중','평단가','현재가','평단 대비','손절가','손절선까지','목표가','목표까지']);
+ assert.ok(all.every(e=>!/prk-hide/.test(e.className)),'좁은 화면에서도 숨기는 열 없음');
+ const row=table.children[1].children[0].children.map(c=>c.textContent);
+ assert.deepEqual(row.slice(2),['100.0%','100,000','1,000','-99.0%','93,000','도달','115,000','+11400.0%']);
+ assert.ok(all.some(e=>e.className==='prk-flag'&&e.textContent==='확인'));
+ assert.ok(all.some(e=>String(e.textContent).startsWith('확인 표시: 합성(현재가 KRX 종가).')));
+ const style=all.find(e=>e.tagName==='style').textContent;assert.match(style,/\.prk-scroll\{overflow-x:auto/);assert.match(style,/\.prk-table\{width:max-content;min-width:100%/);
+ assert.doesNotMatch(style,/prk-hide/);
 });
-
-test('값 확인 안내는 외화 종목에 통화 단위를 붙인다',()=>{
- const R=require('../js/portfolio-risk-v1.js');
- class El{constructor(t){this.tagName=t;this.children=[];this.className='';this.style={};this.dataset={};this.textContent=''}append(...c){this.children.push(...c)}setAttribute(){}get isConnected(){return true}}
- const doc={createElement:t=>new El(t)},target=new El('div');target.ownerDocument=doc;
- R.render(target,{complete:true,combined:[{identity:'US:XNAS:TEST',name:'합성해외',code:'TEST',market:'overseas',currency:'USD',valueKrw:100,avgPrice:100,currentPrice:5,verified:true}]},{format:v=>String(v)});
- const all=[];(function walk(e){all.push(e);for(const c of e.children||[])if(c&&typeof c==='object')walk(c)})(target);
- assert.ok(all.some(e=>String(e.textContent).includes('합성해외 평단 100 USD · 현재가 5 USD')));
+test('위험표 종목 이름은 종목 미리보기(data-stock) 단추: 국내·미국 코드만',()=>{
+ const R=require('../js/portfolio-risk-v1.js'),target=fakeDoc();
+ R.render(target,{complete:true,combined:[
+  {identity:'KR:900010',name:'합성국내',code:'900010',market:'domestic',currency:'KRW',valueKrw:200,avgPrice:1000,currentPrice:950,verified:true},
+  {identity:'US:XNAS:TEST',name:'합성해외',code:'TEST',market:'overseas',currency:'USD',valueKrw:100,avgPrice:100,currentPrice:95.5,verified:true},
+  {identity:'X:1',name:'코드 이상',code:'bad code!',market:null,currency:'KRW',valueKrw:50,avgPrice:10,currentPrice:10,verified:true}]},{format:v=>String(v)});
+ const all=walk(target),buttons=all.filter(e=>e.tagName==='button'&&e.className==='prk-link');
+ assert.deepEqual(buttons.map(b=>b.attrs['data-stock']).sort(),['900010|합성국내','TEST|합성해외']);
+ assert.ok(buttons.every(b=>b.type==='button'));
+ assert.ok(all.some(e=>e.tagName==='span'&&e.textContent==='코드 이상'));
+ assert.ok(all.some(e=>e.textContent==='100.00 USD')&&all.some(e=>e.textContent==='95.50 USD'),'외화 가격은 소수 둘째 자리와 통화 코드');
 });

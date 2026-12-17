@@ -299,7 +299,8 @@ function create({host,context}){
   if(!checks.length&&!amounts.length)return;
   const open=ocrOpen(id).length,box=el('div',null,'reg-card'+(open?' bad':''));
   box.append(el('b','캡처에서 읽은 값 확인'+(open?' · 확인 필요 '+open+'종목':' · 모두 맞음')),el('p','캡처 안의 숫자끼리(수량×현재가=평가금액, 매입가↔손익·수익률) 맞춰 봤어요. 틀린 칸은 아래 종목 카드에서 고치면 돼요.','reg-msg'));
-  const t=el('table',null,'reg-table'),hr=el('tr');for(const h of ['종목','수량','매입가','현재가','평가금액','확인'])hr.append(el('th',h));t.append(hr);
+  // 머리줄은 thead에, 좁은 화면에서도 카드로 바꾸지 않고 한 줄씩(keep-rows). 넓으면 틀에서 옆으로 밀어 본다.
+  const t=el('table',null,'reg-table keep-rows'),thead=el('thead'),hr=el('tr');for(const h of ['종목','수량','매입가','현재가','평가금액','확인'])hr.append(el('th',h));thead.append(hr);t.append(thead);
   for(const {o,row} of checks){const m=o.meta,tr=el('tr'),good=m.status==='ok'||o.accepted;
    tr.append(el('td',row.x.name),el('td',fmtNum(m.quantity)+(m.unit||'')),el('td',fmtNum(m.shownAvg)),el('td',m.price==null?'-':fmtNum(m.price)),el('td',m.value==null?'-':fmtNum(m.value)),el('td',m.status==='ok'?'맞음':o.accepted?'확인함':'확인 필요',good?'ok':'bad'));t.append(tr)}
   for(const a of amounts){const tr=el('tr');tr.append(el('td','현금성자산'),el('td','-'),el('td','-'),el('td','-'),el('td',fmtNum(a)),el('td','보유종목 아님'));t.append(tr)}
