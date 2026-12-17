@@ -6,7 +6,7 @@
 (function(root){
 'use strict';
 const finite=v=>typeof v==='number'&&Number.isFinite(v);
-const DEFAULTS=Object.freeze({stopPct:7,targetPct:15,concentration:0.25,mapLimit:20,checkLow:0.2,checkHigh:5,checkGapPct:15});
+const DEFAULTS=Object.freeze({stopPct:7,targetPct:15,concentration:0.25,mapLimit:20,checkLow:0.2,checkHigh:10});
 
 function holdings(snap){
  return (Array.isArray(snap?.combined)?snap.combined:[]).filter(r=>r&&finite(r.valueKrw)&&r.valueKrw>0)
@@ -19,19 +19,18 @@ function holdings(snap){
   .sort((a,b)=>b.valueKrw-a.valueKrw||a.label.localeCompare(b.label,'ko'));
 }
 
-// 평단과 현재가가 비정상적으로 벌어졌거나(1/5 미만·5배 초과), 증권사 평가손익률과 크게 어긋나면
-// 단위·종목·저장값 오류일 수 있어 손절·목표 판정 대신 '값 확인 필요'로 둔다(실제 값일 수도 있음).
-function suspicious(h,pnlPct){
+// 현재가가 평단의 1/5 미만이거나 10배를 넘으면 단위·종목·저장값 오류일 수 있어
+// 손절·목표 판정 대신 '값 확인 필요'로 둔다(실제 값일 수도 있음). 같은 통화끼리의 비율이라 해외 종목에도 같다.
+// 증권사 손익률과의 비교는 하지 않는다: 조회 시점·환차가 달라 정상 급등락에도 어긋난다.
+function suspicious(h){
  const ratio=h.currentPrice/h.avgPrice;
- if(ratio<DEFAULTS.checkLow||ratio>DEFAULTS.checkHigh)return 'ratio';
- if(finite(h.returnPct)&&Math.abs(pnlPct-h.returnPct)>DEFAULTS.checkGapPct)return 'gap';
- return null;
+ return ratio<DEFAULTS.checkLow||ratio>DEFAULTS.checkHigh?'ratio':null;
 }
 function position(h,stopPct=DEFAULTS.stopPct,targetPct=DEFAULTS.targetPct){
  if(h.avgPrice===null||h.currentPrice===null)return {state:'unknown',pnlPct:null,toStopPct:null,toTargetPct:null};
  const stop=h.avgPrice*(1-stopPct/100),target=h.avgPrice*(1+targetPct/100),cur=h.currentPrice;
  const pnlPct=(cur/h.avgPrice-1)*100,toStopPct=(cur/stop-1)*100,toTargetPct=(target/cur-1)*100;
- const check=suspicious(h,pnlPct);if(check)return {state:'check',check,pnlPct,toStopPct:null,toTargetPct:null};
+ const check=suspicious(h);if(check)return {state:'check',check,pnlPct,toStopPct:null,toTargetPct:null};
  const state=cur<=stop?'stop':cur>=target?'target':cur<h.avgPrice?'below':'above';
  return {state,pnlPct,toStopPct,toTargetPct};
 }
@@ -52,7 +51,7 @@ function model(snap,options={}){
  const distribution=BUCKETS.map(([label,lo,hi],i)=>{const rows=known.filter(r=>r.pnlPct>=lo&&(i===BUCKETS.length-1?true:r.pnlPct<hi));return {label,count:rows.length,weight:total>0?rows.reduce((a,r)=>a+r.valueKrw,0)/total:0,tone:i<2?'loss':i<3?'soft-loss':i<4?'soft-gain':'gain'}});
  const knownValue=known.reduce((a,r)=>a+r.valueKrw,0);
  return {
-  distribution,unknownPosition:weighted.length-known.length,weightedPnl:knownValue>0?known.reduce((a,r)=>a+r.pnlPct*r.valueKrw,0)/knownValue:null,
+  distribution,unknownPosition:weighted.filter(r=>!finite(r.pnlPct)).length,checkPosition:weighted.filter(r=>r.state==='check').length,weightedPnl:knownValue>0?known.reduce((a,r)=>a+r.pnlPct*r.valueKrw,0)/knownValue:null,
   total:total>0?total:null,count:weighted.length,holdings:weighted,risk,
   concentration:{top1:share(1),top3:share(3),top5:share(5),effectiveN:hhi>0?1/hhi:null,
    over:weighted.filter(r=>r.weight>=DEFAULTS.concentration).map(r=>({label:r.label,weight:r.weight}))},
@@ -80,6 +79,7 @@ function color(pct){
  return pct>=0?`rgb(${mix(40,22)},${mix(70,150)},${mix(60,90)})`:`rgb(${mix(80,190)},${mix(55,45)},${mix(60,55)})`;
 }
 
+const unit=c=>!c||c==='KRW'?'원':' '+c;
 const pct=(v,d=1)=>finite(v)?(v*100).toFixed(d)+'%':'미확인';
 const signed=(v,d=1)=>finite(v)?(v>0?'+':'')+v.toFixed(d)+'%':'미확인';
 const STATE=Object.freeze({check:'값 확인 필요',stop:'손절선 도달',below:'평단 아래',target:'목표 도달',above:'평단 위',unknown:'시세 미확인'});
@@ -93,7 +93,7 @@ const CSS='.prk-strip{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 8px}.prk-
 '.prk-table{width:100%;border-collapse:collapse;font-size:12px;table-layout:fixed}.prk-table th,.prk-table td{padding:4px 6px;border-bottom:1px solid #2c3a52;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.prk-table th:first-child,.prk-table td:first-child{text-align:left}'+
 '.prk-table td.check{color:#ffb86b}.prk-table td.stop{color:#ff8a87}.prk-table td.below{color:#ffd98a}.prk-table td.target{color:#7ee2a8}.prk-table td.unknown{color:#8fa3bf}.prk-scroll{overflow-x:auto}'+
 '@media(min-width:1001px){.portfolio-visuals .pv-panels{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}}.portfolio-visuals .pv-kpis{gap:6px;margin:6px 0}.portfolio-visuals .pv-kpi{padding:7px 10px}.portfolio-visuals .pv-panel{padding:9px}.portfolio-visuals .pv-panel h3{margin:0 0 6px;font-size:14px}.portfolio-visuals .pv-bar-row{margin:6px 0}'+
-'.prk-table th:nth-child(2),.prk-table td:nth-child(2){text-align:left}@media(max-width:900px){.prk-grid{grid-template-columns:1fr}.prk-map{height:220px}}@media(max-width:480px){.prk-map{height:200px}.prk-table .prk-hide{display:none}.prk-table{font-size:11px}.prk-table th,.prk-table td{padding:4px 3px}.prk-table th:nth-child(1),.prk-table td:nth-child(1){width:30%}.prk-table th:nth-child(2),.prk-table td:nth-child(2){width:24%}}';
+'.prk-table th:nth-child(2),.prk-table td:nth-child(2){text-align:left}@media(max-width:900px){.prk-grid{grid-template-columns:1fr}.prk-map{height:220px}}@media(max-width:480px){.prk-map{height:200px}.prk-table .prk-hide{display:none}.prk-table{font-size:11px}#pageViewport .prk-table :is(th,td){padding:4px 3px}.prk-table th:nth-child(1),.prk-table td:nth-child(1){width:30%}.prk-table th:nth-child(2),.prk-table td:nth-child(2){width:24%}}';
 
 function strip(doc,m,format){
  const el=(t,c,x)=>{const e=doc.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
@@ -146,7 +146,7 @@ function render(target,snap,{format=v=>String(v)}={}){
  if(!m.count)mapBox.append(el('p','prk-note','확인된 평가액이 있는 보유종목이 없습니다 · 미조회는 미보유를 뜻하지 않습니다.'));
  else{
   const top=m.holdings.slice(0,DEFAULTS.mapLimit),restValue=m.holdings.slice(DEFAULTS.mapLimit).reduce((a,r)=>a+r.valueKrw,0);
-  const items=top.map(r=>({value:r.valueKrw,r}));if(restValue>0)items.push({value:restValue,r:{label:'기타 '+(m.count-top.length)+'종목',returnPct:null,weight:restValue/m.total,valueKrw:restValue,other:true}});
+  const items=top.map(r=>({value:r.valueKrw,r:r.state==='check'?{...r,returnPct:null}:r}));if(restValue>0)items.push({value:restValue,r:{label:'기타 '+(m.count-top.length)+'종목',returnPct:null,weight:restValue/m.total,valueKrw:restValue,other:true}});
   const map=el('div','prk-map');map.setAttribute('role','img');
   map.setAttribute('aria-label','보유 지도 · '+top.slice(0,8).map(r=>r.label+' '+pct(r.weight)+' '+signed(r.returnPct)).join(', '));
   for(const {item,x,y,w,h} of layout(items)){
@@ -163,7 +163,7 @@ function render(target,snap,{format=v=>String(v)}={}){
  const distBox=el('section','prk-box');distBox.append(el('h3',null,'평단 대비 위치 분포 · 평가액 비중'));
  if(!m.count)distBox.append(el('p','prk-note','표시할 종목 없음'));
  else{const g=el('div','prk-dist');for(const b of m.distribution){const bar=el('div','prk-distbar'),fill=el('i',b.tone);fill.style.width=(b.weight*100).toFixed(1)+'%';bar.append(fill);g.append(el('span',null,b.label),bar,el('em',null,b.count+'종목 · '+pct(b.weight)))}distBox.append(g);
-  distBox.append(el('p','prk-note','평가액 가중 평단 대비 '+signed(m.weightedPnl)+(m.unknownPosition?' · 현재가·평단 미확인 '+m.unknownPosition+'종목 제외':'')+' · −7% 이하 구간이 크면 손절 기준 점검 대상이 많다는 뜻입니다.'))}
+  distBox.append(el('p','prk-note','평가액 가중 평단 대비 '+signed(m.weightedPnl)+(m.unknownPosition?' · 현재가·평단 미확인 '+m.unknownPosition+'종목 제외':'')+(m.checkPosition?' · 값 확인 필요 '+m.checkPosition+'종목 제외':'')+' · −7% 이하 구간이 크면 손절 기준 점검 대상이 많다는 뜻입니다.'))}
  left.append(distBox);grid.append(left);
 
  const conc=el('section','prk-box');conc.append(el('h3',null,'집중도'));
@@ -189,12 +189,12 @@ function render(target,snap,{format=v=>String(v)}={}){
   for(const [h,hide] of [['종목'],['상태'],['비중'],['평단 대비'],['손절선까지'],['목표까지',true]]){const th=el('th',hide?'prk-hide':null,h);head.append(th)}
   thead.append(head);table.append(thead,tbody);
   for(const r of m.risk.slice(0,12)){const tr=el('tr');
-   tr.append(el('td',null,r.label),el('td',r.state,STATE[r.state]),el('td',null,pct(r.weight)),el('td',null,signed(r.pnlPct)),
+   tr.append(el('td',null,r.label),el('td',r.state,STATE[r.state]),el('td',null,pct(r.weight)),el('td',null,r.state==='check'?'—':signed(r.pnlPct)),
     el('td',null,r.state==='stop'?'도달':signed(r.toStopPct)),el('td','prk-hide',r.state==='target'?'도달':signed(r.toTargetPct)));tbody.append(tr)}
   sc.append(table);riskBox.append(sc);
   if(m.risk.length>12)riskBox.append(el('p','prk-note','위험 순 상위 12개 표시 · 전체 '+m.risk.length+'종목'));
   const checks=m.risk.filter(r=>r.state==='check');
-  if(checks.length)riskBox.append(el('p','prk-note','값 확인 필요: '+checks.slice(0,3).map(r=>r.label+' 평단 '+format(r.avgPrice)+'원 · 현재가 '+format(r.currentPrice)+'원'+(r.priceSource?'('+r.priceSource+')':'')+(r.check==='gap'&&finite(r.returnPct)?' · 증권사 손익률 '+signed(r.returnPct):'')).join(' / ')+(checks.length>3?' 외 '+(checks.length-3)+'종목':'')+'. 평단과 현재가 차이가 너무 크거나 증권사 손익률과 맞지 않아 손절 판정에서 뺐어요. 평단이 실제와 다르면 등록에서 고쳐 주세요.'));
+  if(checks.length)riskBox.append(el('p','prk-note','값 확인 필요: '+checks.slice(0,3).map(r=>r.label+' 평단 '+format(r.avgPrice)+unit(r.currency)+' · 현재가 '+format(r.currentPrice)+unit(r.currency)+(r.priceSource?'('+r.priceSource+')':'')).join(' / ')+(checks.length>3?' 외 '+(checks.length-3)+'종목':'')+'. 현재가가 평단의 1/5 미만이거나 10배를 넘어 손절·목표 판정에서 뺐어요. 저장된 평단이나 수량 단위가 실제와 같은지 확인해 주세요.'));
   const basis=priceBasisNote(m.holdings);if(basis)riskBox.append(el('p','prk-note',basis));
   riskBox.append(el('p','prk-note','규칙 기반 참고값입니다. 평단 대비 고정 비율로 계산하며 매수·매도 지시가 아닙니다. 기준 비율은 통합보유종목 탭의 평균단가 대응 지도에서 바꿔 볼 수 있습니다.'));
  }

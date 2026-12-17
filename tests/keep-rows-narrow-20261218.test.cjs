@@ -6,7 +6,6 @@ const accounts=fs.readFileSync(path.join(__dirname,'../js/page-accounts.js'),'ut
 test('카드 전환 대상에서 keep-rows 표를 뺀다',()=>{
  assert.match(src,/querySelectorAll\('table:not\(\.account-row-table\):not\(\.keep-rows\)'\)/);
 });
-test('한눈에 세부 표(요약·계좌·종목별 집중도)는 keep-rows로 한 줄 목록을 유지한다',()=>{
- assert.match(accounts,/summaryTable=node\('table',null,'keep-rows'\)/);
- assert.match(accounts,/table=node\('table',null,'keep-rows'\),thead=node\('thead'\)/);
+test('한눈에 세부 표는 이번 범위 밖이라 기존 카드 전환을 그대로 쓴다',()=>{
+ assert.doesNotMatch(accounts,/keep-rows/);
 });
