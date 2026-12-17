@@ -9,7 +9,7 @@ const amount=(s,c)=>{
 function create({host,context,source=root.MYInvestTradeHistorySourceV1,now=Date.now}){
  let serial=0,key=null,revision,offset=0,next=null,expires=0,timer=null,closed=false,lastUserKey,previewSerial=0,previewTimer=null,previewTable=null,previewBytes=null,previewExpires=0;
  const node=(tag,text)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;return n;};
- const scrollBox=t=>{const w=document.createElement('div');w.className='tw account-table-scroll';w.tabIndex=0;w.append(t);return w;};
+ const scrollBox=t=>{const w=document.createElement('div');w.className='tw account-table-scroll';w.tabIndex=0;w.setAttribute('role','region');w.setAttribute('aria-label','거래내역 표, 옆으로 밀어 더 보기');w.append(t);return w;};
  const title=node('h2','거래내역'),status=node('p','거래내역 연결 상태를 확인하세요.'),body=node('div'),actions=node('div'),refresh=node('button','저장 거래내역 조회'),more=node('button','다음 페이지');
  status.setAttribute('role','status');body.style.overflowX='auto';more.disabled=true;
  const coach=node('a','투자코치 보기');coach.href='#/coach';

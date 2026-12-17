@@ -304,7 +304,7 @@ function create({host,context}){
   for(const {o,row} of checks){const m=o.meta,tr=el('tr'),good=m.status==='ok'||o.accepted;
    tr.append(el('td',row.x.name),el('td',fmtNum(m.quantity)+(m.unit||'')),el('td',fmtNum(m.shownAvg)),el('td',m.price==null?'-':fmtNum(m.price)),el('td',m.value==null?'-':fmtNum(m.value)),el('td',m.status==='ok'?'맞음':o.accepted?'확인함':'확인 필요',good?'ok':'bad'));t.append(tr)}
   for(const a of amounts){const tr=el('tr');tr.append(el('td','현금성자산'),el('td','-'),el('td','-'),el('td','-'),el('td',fmtNum(a)),el('td','보유종목 아님'));t.append(tr)}
-  const wrap=el('div',null,'reg-scroll');wrap.append(t);box.append(wrap);
+  const wrap=el('div',null,'reg-scroll');wrap.tabIndex=0;wrap.setAttribute('role','region');wrap.setAttribute('aria-label','캡처 확인 표, 옆으로 밀어 더 보기');wrap.append(t);box.append(wrap);
   const hints=checks.filter(({o,row})=>o.meta.hint&&!row.x.code);
   if(hints.length>1)box.append(btn('화면에 적힌 코드로 '+hints.length+'종목 한 번에 맞추기',()=>applyHints(hints.map(({o,row})=>[o,row.x]))));
   for(const a of amounts)box.append(btn('현금성자산 '+fmtNum(a)+'원을 보유 한 줄로 넣기',()=>{

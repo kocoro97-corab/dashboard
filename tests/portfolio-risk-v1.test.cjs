@@ -94,10 +94,17 @@ test('위험표 종목 이름은 종목 미리보기(data-stock) 단추: 국내�
  R.render(target,{complete:true,combined:[
   {identity:'KR:900010',name:'합성국내',code:'900010',market:'domestic',currency:'KRW',valueKrw:200,avgPrice:1000,currentPrice:950,verified:true},
   {identity:'US:XNAS:TEST',name:'합성해외',code:'TEST',market:'overseas',currency:'USD',valueKrw:100,avgPrice:100,currentPrice:95.5,verified:true},
-  {identity:'X:1',name:'코드 이상',code:'bad code!',market:null,currency:'KRW',valueKrw:50,avgPrice:10,currentPrice:10,verified:true}]},{format:v=>String(v)});
+  {identity:'X:1',name:'코드 이상',code:'bad code!',market:null,currency:'KRW',valueKrw:50,avgPrice:10,currentPrice:10,verified:true},
+  {identity:'CN:XSHE:900099',name:'합성선전',code:'900099',market:'overseas',currency:'CNY',valueKrw:40,avgPrice:12.5,currentPrice:12,verified:true},
+  {identity:'JP:XTKS:9999',name:'합성도쿄',code:'ABCD',market:'overseas',currency:'JPY',valueKrw:30,avgPrice:1234,currentPrice:1200,verified:true},
+  {identity:'US:XNAS:NOCUR',name:'합성통화없음',code:'NOCUR',market:'overseas',currency:null,valueKrw:20,avgPrice:12.5,currentPrice:0.5,verified:true}]},{format:v=>String(v)});
  const all=walk(target),buttons=all.filter(e=>e.tagName==='button'&&e.className==='prk-link');
- assert.deepEqual(buttons.map(b=>b.attrs['data-stock']).sort(),['900010|합성국내','TEST|합성해외']);
+ assert.deepEqual(buttons.map(b=>b.attrs['data-stock']).sort(),['900010|합성국내','NOCUR|합성통화없음','TEST|합성해외']);
  assert.ok(buttons.every(b=>b.type==='button'));
  assert.ok(all.some(e=>e.tagName==='span'&&e.textContent==='코드 이상'));
+ assert.ok(all.some(e=>e.tagName==='span'&&e.textContent==='합성선전'),'6자리 숫자 해외 코드는 국내 차트로 열지 않음');
+ assert.ok(all.some(e=>e.tagName==='span'&&e.textContent==='합성도쿄'),'미국이 아닌 해외 티커는 미리보기 단추로 만들지 않음');
+ assert.ok(all.some(e=>e.textContent==='1,234 JPY'),'엔화는 소수 없이');
+ assert.ok(all.some(e=>e.textContent==='12.50 (통화 미확인)')&&all.some(e=>e.textContent==='0.5 (통화 미확인)'),'통화 모르는 해외 값은 원화로 보이지 않게');
  assert.ok(all.some(e=>e.textContent==='100.00 USD')&&all.some(e=>e.textContent==='95.50 USD'),'외화 가격은 소수 둘째 자리와 통화 코드');
 });

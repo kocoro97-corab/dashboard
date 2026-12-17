@@ -16,3 +16,9 @@ test('계좌관리의 넓은 표도 한 줄씩 두고 가로 스크롤 틀 안�
  const css=fs.readFileSync(path.join(__dirname,'../css/dashboard-dense.css'),'utf8');
  assert.match(css,/#pageViewport table\.keep-rows\{width:max-content;min-width:100%;max-width:none\}/,'공통 max-width:100%를 풀어야 옆으로 밀림');
 });
+test('공용 현재가가 늦게 들어오면 계좌 한눈에를 다시 계산한다(조회 없이, 보일 때만)',()=>{
+ assert.match(accounts,/addEventListener\?\.\('myinvest:quote-hub'/);
+ assert.match(accounts,/setTimeout\?\.\(\(\)=>\{hubTimer=0;recompute\(\)\},1500\)/);
+ assert.match(accounts,/setInterval\(recompute,60000\)/);
+ assert.match(accounts,/const liveTab=\(\)=>!!activeContext&&!\['register','trades','settings','ocr','nh'\]\.includes\(tab\)&&globalThis\.document\?\.hidden!==true/);
+});

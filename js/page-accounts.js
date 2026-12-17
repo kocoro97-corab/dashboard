@@ -128,6 +128,8 @@
     return labels;
   }
   // Read-only portfolio visuals: use calculated KRW values, never recompute FX or account cost basis.
+  // 넓은 표를 감싸는 가로 스크롤 틀: 키보드로도 옆으로 밀 수 있게 초점을 받고 이름을 붙인다.
+  function scrollRegion(label){const w=node('div',null,'tw');w.tabIndex=0;w.setAttribute('role','region');w.setAttribute('aria-label',label+', 옆으로 밀어 더 보기');return w}
   function portfolioVisuals(target,snap,labels){
     const result=snap.result||{},summary=result.summary||{};
     const section=node('section',null,'card');section.classList.add('portfolio-visuals');
@@ -184,13 +186,13 @@
       const breakdown=node('details',null,'card account-breakdown');
       breakdown.open=tab==='analysis';
       breakdown.append(node('summary','세부 평가금액·계좌·통화·종목별 표'));
-      const summary=node('div',null,'tw'),summaryTable=node('table',null,'keep-rows'),summaryHead=node('tr'),summaryBody=node('tr');
+      const summary=scrollRegion('평가 요약 표'),summaryTable=node('table',null,'keep-rows'),summaryHead=node('tr'),summaryBody=node('tr');
       for(const [title,value] of [['확인된 평가금액(KRW)',snap.knownSubtotal],['조회자료 매입금액(KRW)',result.summary.costKrw],['조회자료 평가손익(KRW)',result.summary.profitKrw],['수익률(%)',result.summary.returnPct]]){summaryHead.append(node('th',title));summaryBody.append(node('td',format(value)))}const summaryThead=node('thead'),summaryTbody=node('tbody');summaryThead.append(summaryHead);summaryTbody.append(summaryBody);summaryTable.append(summaryThead,summaryTbody);summary.append(summaryTable);breakdown.append(summary);
       target.append(note('NH 마지막 조회: '+(NH_ACCOUNT_UPDATED||'미조회')+' · 외부계좌 저장자료: '+(snap.externalLoaded?'조회됨':'미조회')+' · 서로 다른 통화의 금액을 임의 환산하지 않습니다.'));
       target.append(note('보유종목 평가 기준입니다. 예수금·현금과 미연결 계좌를 포함한 전체 순자산으로 간주하지 않습니다.'));
       for(const [title,list,map] of [['계좌별 비중·평가손익',result.accounts,labels],['국내·해외 비중',snap.byMarket,labels],['보유 통화별 원화 평가액',result.byCurrency,labels],['종목별 집중도·평가손익',result.exposures,names]]){
         const section=node('section',null,'card');section.append(node('h2',title));if(!list.length)section.append(note('미조회'));
-        if(list.length){const wrap=node('div',null,'tw'),table=node('table',null,'keep-rows'),thead=node('thead'),head=node('tr');for(const h of ['구분','평가금액(KRW)','평가손익(KRW)','비중(%)'])head.append(node('th',h));thead.append(head);table.append(thead);const tbody=node('tbody');for(const row of list){const label=row.key===null?'미확인':map.get(row.key)||row.key;const tr=node('tr');for(const value of [label,format(row.valueKrw),format(row.profitKrw),row.weight===null?'미확인':format(row.weight*100)])tr.append(presentCell(value));tbody.append(tr)}table.append(tbody);wrap.append(table);section.append(wrap)}breakdown.append(section);
+        if(list.length){const wrap=scrollRegion(title+' 표'),table=node('table',null,'keep-rows'),thead=node('thead'),head=node('tr');for(const h of ['구분','평가금액(KRW)','평가손익(KRW)','비중(%)'])head.append(node('th',h));thead.append(head);table.append(thead);const tbody=node('tbody');for(const row of list){const label=row.key===null?'미확인':map.get(row.key)||row.key;const tr=node('tr');for(const value of [label,format(row.valueKrw),format(row.profitKrw),row.weight===null?'미확인':format(row.weight*100)])tr.append(presentCell(value));tbody.append(tr)}table.append(tbody);wrap.append(table);section.append(wrap)}breakdown.append(section);
       }
       target.append(breakdown);
       target.append(note(result.risk.unknownExposure?'종목 집중 위험: 식별자 미확인 종목이 있어 확정할 수 없습니다.':result.risk.incomplete?'종목 집중 위험: 조회 범위가 불완전합니다.':result.risk.concentrated.length?'종목 집중 위험: 확인된 평가액의 25% 이상을 차지하는 종목이 있습니다.':'조회된 범위에서 25% 이상 단일 종목 집중 없음'));
@@ -438,7 +440,9 @@
           const portfolioTab=tab==='overview'||tab==='analysis';
           const key=JSON.stringify([portfolioTab?'portfolio':tab,developmentNote,testCount,snap&&NH_ACCOUNT_UPDATED,snap]);
           if(lastReport!==key){
-            if(snap)renderReport(report,snap,tab);
+            // 다시 그려도 위험표를 옆으로 민 위치는 그대로 둔다.
+            const scrolled=report.querySelector?.('.prk-scroll')?.scrollLeft||0;
+            if(snap){renderReport(report,snap,tab);if(scrolled){const sc=report.querySelector?.('.prk-scroll');if(sc)sc.scrollLeft=scrolled}}
             else{
               report.replaceChildren();
               if(testCount)report.append(note('합성 저장 검증자료 '+testCount+'행은 실제 자산 합계·통합 수량·손익에서 제외했습니다.'));
@@ -456,6 +460,20 @@
         }
       }
     });
+    // 다른 화면이나 늦게 끝난 조회가 공용 현재가(quote hub)에 보유 종목 값을 새로 넣으면 한눈에·보유종목을 다시 계산한다.
+    // 조회는 하지 않고, 계좌 화면이 열려 있고 보일 때만, 1.5초 안의 변경은 한 번에 처리한다.
+    // 받은 시각 기준 시세는 시간이 지나면 빠지므로(장중 5분) 1분마다 한 번 다시 계산해 표와 판정을 맞춘다.
+    let hubTimer=0;
+    const liveTab=()=>!!activeContext&&!['register','trades','settings','ocr','nh'].includes(tab)&&globalThis.document?.hidden!==true;
+    const recompute=()=>{if(!liveTab())return;try{activeContext.emit?.()}catch{}};
+    const heldCodes=()=>{try{return new Set((activeContext?.snapshot?.().combined||[]).map(r=>r?.code).filter(Boolean))}catch{return null}};
+    window.addEventListener?.('myinvest:quote-hub',e=>{
+      if(!liveTab()||hubTimer)return;
+      const keys=e?.detail?.keys;
+      if(Array.isArray(keys)){const held=heldCodes();if(held&&!keys.some(k=>held.has(k)))return}
+      hubTimer=globalThis.setTimeout?.(()=>{hubTimer=0;recompute()},1500)||0;
+    });
+    if(typeof globalThis.setInterval==='function')globalThis.setInterval(recompute,60000);
     window.addEventListener?.('myinvest:holding-quotes',()=>{if(activeContext&&!['register','trades','settings','ocr','nh'].includes(tab)){lastReport=null;try{activeContext.emit?.()}catch{}}});
     return {...page,resume(ctx){if(tab==='ocr')renderExternalAssets();else ctx.emit();return ctx.resumeAccount()},setRoute(next){route=next},mount(container,ctx){page.mount(container,ctx);try{window.MYInvestHoldingQuotesV1?.shared?.fill?.()}catch{}if(tab==='ocr')renderExternalAssets();applyExternalAutoRefresh()},unmount(){flowView?.destroy?.();flowView=null;const loggedOut=typeof activeContext?.authenticated==='function'&&!activeContext.authenticated();if(tradeView||registerView||loggedOut){lastReport=null;priorSpecial=null;lastPortfolioTab=null;}if(tradeView){tradeView.destroy();tradeView=null;}if(registerView){registerView.destroy();registerView=null;}try{settingsMode(false)}catch{}if(loggedOut)reportRoot?.replaceChildren();activeContext=null;stopExternalAutoRefresh();if(window.ExternalAccountUI)ExternalAccountUI.closeImport();page.unmount()}};
   });
