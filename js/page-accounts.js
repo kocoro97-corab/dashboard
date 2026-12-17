@@ -184,13 +184,13 @@
       const breakdown=node('details',null,'card account-breakdown');
       breakdown.open=tab==='analysis';
       breakdown.append(node('summary','세부 평가금액·계좌·통화·종목별 표'));
-      const summary=node('div',null,'tw'),summaryTable=node('table'),summaryHead=node('tr'),summaryBody=node('tr');
+      const summary=node('div',null,'tw'),summaryTable=node('table',null,'keep-rows'),summaryHead=node('tr'),summaryBody=node('tr');
       for(const [title,value] of [['확인된 평가금액(KRW)',snap.knownSubtotal],['조회자료 매입금액(KRW)',result.summary.costKrw],['조회자료 평가손익(KRW)',result.summary.profitKrw],['수익률(%)',result.summary.returnPct]]){summaryHead.append(node('th',title));summaryBody.append(node('td',format(value)))}const summaryThead=node('thead'),summaryTbody=node('tbody');summaryThead.append(summaryHead);summaryTbody.append(summaryBody);summaryTable.append(summaryThead,summaryTbody);summary.append(summaryTable);breakdown.append(summary);
       target.append(note('NH 마지막 조회: '+(NH_ACCOUNT_UPDATED||'미조회')+' · 외부계좌 저장자료: '+(snap.externalLoaded?'조회됨':'미조회')+' · 서로 다른 통화의 금액을 임의 환산하지 않습니다.'));
       target.append(note('보유종목 평가 기준입니다. 예수금·현금과 미연결 계좌를 포함한 전체 순자산으로 간주하지 않습니다.'));
       for(const [title,list,map] of [['계좌별 비중·평가손익',result.accounts,labels],['국내·해외 비중',snap.byMarket,labels],['보유 통화별 원화 평가액',result.byCurrency,labels],['종목별 집중도·평가손익',result.exposures,names]]){
         const section=node('section',null,'card');section.append(node('h2',title));if(!list.length)section.append(note('미조회'));
-        if(list.length){const wrap=node('div',null,'tw'),table=node('table'),thead=node('thead'),head=node('tr');for(const h of ['구분','평가금액(KRW)','평가손익(KRW)','비중(%)'])head.append(node('th',h));thead.append(head);table.append(thead);const tbody=node('tbody');for(const row of list){const label=row.key===null?'미확인':map.get(row.key)||row.key;const tr=node('tr');for(const value of [label,format(row.valueKrw),format(row.profitKrw),row.weight===null?'미확인':format(row.weight*100)])tr.append(presentCell(value));tbody.append(tr)}table.append(tbody);wrap.append(table);section.append(wrap)}breakdown.append(section);
+        if(list.length){const wrap=node('div',null,'tw'),table=node('table',null,'keep-rows'),thead=node('thead'),head=node('tr');for(const h of ['구분','평가금액(KRW)','평가손익(KRW)','비중(%)'])head.append(node('th',h));thead.append(head);table.append(thead);const tbody=node('tbody');for(const row of list){const label=row.key===null?'미확인':map.get(row.key)||row.key;const tr=node('tr');for(const value of [label,format(row.valueKrw),format(row.profitKrw),row.weight===null?'미확인':format(row.weight*100)])tr.append(presentCell(value));tbody.append(tr)}table.append(tbody);wrap.append(table);section.append(wrap)}breakdown.append(section);
       }
       target.append(breakdown);
       target.append(note(result.risk.unknownExposure?'종목 집중 위험: 식별자 미확인 종목이 있어 확정할 수 없습니다.':result.risk.incomplete?'종목 집중 위험: 조회 범위가 불완전합니다.':result.risk.concentrated.length?'종목 집중 위험: 확인된 평가액의 25% 이상을 차지하는 종목이 있습니다.':'조회된 범위에서 25% 이상 단일 종목 집중 없음'));

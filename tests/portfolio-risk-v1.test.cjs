@@ -55,3 +55,28 @@ test('현재가 기준 안내: 관측·조회 시각 종목 수와 가장 이른
  const snap={complete:true,combined:[{identity:'KR:900010',name:'합성',code:'900010',market:'domestic',currency:'KRW',valueKrw:100,avgPrice:10,currentPrice:9.6,priceBasis:'received',priceAt:'2026-12-16T13:06:01.000Z',verified:true}]};
  const m=R.model(snap);assert.equal(m.holdings[0].state,'below');assert.equal(m.holdings[0].priceBasis,'received');assert.equal(m.signals.unknown,0);
 });
+
+test('평단과 현재가가 비정상적으로 벌어지거나 증권사 손익률과 어긋나면 손절 대신 값 확인 필요',()=>{
+ const R=require('../js/portfolio-risk-v1.js');
+ const row=(name,avgPrice,currentPrice,returnPct,valueKrw=100)=>({identity:'KR:'+name,name,code:name,market:'domestic',currency:'KRW',valueKrw,avgPrice,currentPrice,returnPct,verified:true});
+ const snap={complete:true,combined:[row('900010',117000,1170,null),row('900020',1000,1100,10,900),row('900030',1000,920,-45),row('900040',1000,6000,null),row('900050',1000,900,-10)]};
+ const m=R.model(snap),by=Object.fromEntries(m.holdings.map(h=>[h.code,h]));
+ assert.equal(by['900010'].state,'check');assert.equal(by['900010'].check,'ratio');assert.equal(by['900010'].toStopPct,null);
+ assert.equal(by['900030'].state,'check');assert.equal(by['900030'].check,'gap');
+ assert.equal(by['900040'].state,'check');
+ assert.equal(by['900020'].state,'above');assert.equal(by['900050'].state,'stop');
+ assert.equal(m.signals.check,3);assert.equal(m.signals.stop,1);assert.equal(m.risk[0].state,'check');
+ assert.equal(m.unknownPosition,3);
+});
+test('위험표는 머리줄을 thead에 두고 좁은 화면 카드 전환에서 빠진다(keep-rows)',()=>{
+ const R=require('../js/portfolio-risk-v1.js');
+ class El{constructor(t){this.tagName=t;this.children=[];this.className='';this.style={};this.dataset={};this.textContent=''}append(...c){this.children.push(...c)}setAttribute(){}get isConnected(){return true}}
+ const doc={createElement:t=>new El(t)},target=new El('div');target.ownerDocument=doc;
+ const snap={complete:true,combined:[{identity:'KR:900010',name:'합성',code:'900010',market:'domestic',currency:'KRW',valueKrw:100,avgPrice:117000,currentPrice:1170,priceSource:'KRX 종가',verified:true}]};
+ R.render(target,snap,{format:v=>String(v)});
+ const all=[];(function walk(e){all.push(e);for(const c of e.children||[])if(c&&typeof c==='object')walk(c)})(target);
+ const table=all.find(e=>e.tagName==='table');assert.match(table.className,/keep-rows/);
+ assert.deepEqual(table.children.map(c=>c.tagName),['thead','tbody']);
+ const text=all.map(e=>e.textContent).join('|');
+ assert.ok(text.includes('값 확인 필요: 합성 평단 117000원 · 현재가 1170원(KRX 종가)'));
+});

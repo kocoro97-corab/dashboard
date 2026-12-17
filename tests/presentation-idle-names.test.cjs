@@ -47,7 +47,7 @@ test('native account table skips cell decoration and selected menu scrolls only 
  const normal={classList:{toggle(){}},querySelector(){return null},querySelectorAll(q){if(q==='thead th')return [{textContent:'정상 표'}];return [{children:[cell]}]}};
  const viewport={get clientWidth(){return navWidth},style:{setProperty(){}},getBoundingClientRect:()=>({top:44}),querySelectorAll(q){
   if(q==='table'){tabReads++;return [financial,normal]}
-  if(q==='table:not(.account-row-table)'){tabReads++;return [normal]}
+  if(q==='table:not(.account-row-table):not(.keep-rows)'){tabReads++;return [normal]}
   return [];
  }};
  const nav={get clientWidth(){return navWidth},scrollWidth:650,get scrollLeft(){return scroll},set scrollLeft(n){scroll=n},
