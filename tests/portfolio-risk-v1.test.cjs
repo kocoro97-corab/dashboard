@@ -46,3 +46,12 @@ test('position distribution buckets and value-weighted pnl',()=>{
  assert.equal(m.unknownPosition,1);
  assert.equal(m.weightedPnl.toFixed(3),((-20*100+-5*300+20*100)/500).toFixed(3));
 });
+
+test('현재가 기준 안내: 관측·조회 시각 종목 수와 가장 이른 조회 시각(한국 시각)',()=>{
+ const R=require('../js/portfolio-risk-v1.js');
+ const rows=[{currentPrice:10,priceBasis:'observed',priceAt:'2026-12-16T06:30:00.000Z'},{currentPrice:10,priceBasis:'received',priceAt:'2026-12-16T13:06:01.000Z'},{currentPrice:10,priceBasis:'received',priceAt:'2026-12-16T12:00:00.000Z'},{currentPrice:null,priceBasis:null,priceAt:null}];
+ assert.equal(R.priceBasisNote(rows),'현재가 기준: 시세 관측 1종목 · 조회해 받은 시각 기준 2종목(가장 이른 12/16 21:00)');
+ assert.equal(R.priceBasisNote([{currentPrice:null}]),null);
+ const snap={complete:true,combined:[{identity:'KR:900010',name:'합성',code:'900010',market:'domestic',currency:'KRW',valueKrw:100,avgPrice:10,currentPrice:9.6,priceBasis:'received',priceAt:'2026-12-16T13:06:01.000Z',verified:true}]};
+ const m=R.model(snap);assert.equal(m.holdings[0].state,'below');assert.equal(m.holdings[0].priceBasis,'received');assert.equal(m.signals.unknown,0);
+});

@@ -13,6 +13,7 @@ function holdings(snap){
   .map(r=>({label:String(r.name||r.code||'미확인').slice(0,40),code:r.code?String(r.code):null,market:r.market==='overseas'?'overseas':r.market==='domestic'?'domestic':null,
    currency:typeof r.currency==='string'?r.currency:null,valueKrw:r.valueKrw,profitKrw:finite(r.profitKrw)?r.profitKrw:null,returnPct:finite(r.returnPct)?r.returnPct:null,
    avgPrice:finite(r.avgPrice)&&r.avgPrice>0?r.avgPrice:null,currentPrice:finite(r.currentPrice)&&r.currentPrice>0?r.currentPrice:null,
+   priceBasis:r.priceBasis==='observed'||r.priceBasis==='received'?r.priceBasis:null,priceAt:typeof r.priceAt==='string'?r.priceAt:null,
    verified:r.verified===true,partial:r.partial===true,draft:r.draft===true}))
   .sort((a,b)=>b.valueKrw-a.valueKrw||a.label.localeCompare(b.label,'ko'));
 }
@@ -112,6 +113,15 @@ function leaderCodes(){
  return new Set(api?api.leaders(themes).map(t=>t.leader.code):[]);
 }
 
+// 현재가가 어느 시각 기준인지 한 줄로 알려 준다(관측 시각 / 조회해서 받은 시각). 받은 시각은 가장 이른 것을 보여 준다.
+function kstStamp(iso){const t=Date.parse(iso);if(!Number.isFinite(t))return null;const d=new Date(t+9*3600000),z=n=>String(n).padStart(2,'0');return (d.getUTCMonth()+1)+'/'+d.getUTCDate()+' '+z(d.getUTCHours())+':'+z(d.getUTCMinutes())}
+function priceBasisNote(list){
+ const priced=(list||[]).filter(r=>r.currentPrice!==null);if(!priced.length)return null;
+ const observed=priced.filter(r=>r.priceBasis==='observed').length,received=priced.filter(r=>r.priceBasis==='received'),oldest=received.map(r=>r.priceAt).filter(Boolean).sort()[0];
+ const parts=[];if(observed)parts.push('시세 관측 '+observed+'종목');if(received.length)parts.push('조회해 받은 시각 기준 '+received.length+'종목'+(oldest&&kstStamp(oldest)?'(가장 이른 '+kstStamp(oldest)+')':''));
+ return parts.length?'현재가 기준: '+parts.join(' · '):null;
+}
+
 function render(target,snap,{format=v=>String(v)}={}){
  if(!target||typeof target.append!=='function')return null;
  const doc=target.ownerDocument||root.document;if(!doc)return null;
@@ -171,12 +181,13 @@ function render(target,snap,{format=v=>String(v)}={}){
     el('td',null,r.state==='stop'?'도달':signed(r.toStopPct)),el('td','prk-hide',r.state==='target'?'도달':signed(r.toTargetPct)));table.append(tr)}
   sc.append(table);riskBox.append(sc);
   if(m.risk.length>12)riskBox.append(el('p','prk-note','위험 순 상위 12개 표시 · 전체 '+m.risk.length+'종목'));
+  const basis=priceBasisNote(m.holdings);if(basis)riskBox.append(el('p','prk-note',basis));
   riskBox.append(el('p','prk-note','규칙 기반 참고값입니다. 평단 대비 고정 비율로 계산하며 매수·매도 지시가 아닙니다. 기준 비율은 통합보유종목 탭의 평균단가 대응 지도에서 바꿔 볼 수 있습니다.'));
  }
  side.append(riskBox);
  target.append(wrap);return wrap;
 }
 
-const api=Object.freeze({DEFAULTS,holdings,position,model,layout,color,render});
+const api=Object.freeze({DEFAULTS,holdings,position,model,layout,color,priceBasisNote,render});
 if(typeof module==='object'&&module.exports)module.exports=api;else root.MYInvestPortfolioRiskV1=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

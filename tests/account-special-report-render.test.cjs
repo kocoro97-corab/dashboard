@@ -89,3 +89,17 @@ test('overview and analysis reuse one portfolio report; data changes rebuild and
  assert.deepEqual(subtract(h.count(),before),{snapshots:3,nodes:0,reportClears:0});
  h.setPortfolio({...snap,complete:false});h.update();assert.equal(h.count().reportClears,before.reportClears+1);assert.notEqual(h.report.children,children);
 });
+
+test('종목별 집중도 그래프와 세부 표는 종목 코드 대신 종목명을 보여 준다',()=>{
+ const h=harness();
+ const combined=[{identity:'KR:900010',code:'900010',name:'합성종목가',market:'domestic',currency:'KRW',valueKrw:700,verified:true},{identity:'KR:900020',code:'900020',name:'',market:'domestic',currency:'KRW',valueKrw:300,verified:true}];
+ const exposures=[{key:'KR:900010',valueKrw:700,profitKrw:50,weight:.7},{key:'KR:900020',valueKrw:300,profitKrw:-10,weight:.3}];
+ const accounts=[{key:'ext-synthetic-a',valueKrw:1000,profitKrw:40,weight:1}];
+ const snap={details:[{accountKey:'ext-synthetic-a',accountLabel:'합성계좌'}],combined,testRows:[],complete:true,draft:false,externalLoaded:true,knownSubtotal:1000,byMarket:[],result:{summary:{costKrw:960,profitKrw:40,returnPct:4},accounts,byCurrency:[],exposures,risk:{unknownExposure:false,incomplete:false,concentrated:[]}}};
+ h.setPortfolio(snap);h.page.setRoute({tab:'analysis'});h.update();
+ const text=h.texts();
+ assert.ok(text.includes('합성종목가'),'종목명이 보여야 함');
+ assert.ok(!text.includes('KR:900010'),'종목 식별자가 이름 대신 보이면 안 됨');
+ assert.ok(text.includes('900020'),'이름이 비면 종목 코드로 표시');
+ assert.ok(text.includes('합성계좌'),'계좌 그래프는 계좌 이름 그대로');
+});

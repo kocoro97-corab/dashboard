@@ -39,7 +39,7 @@ test('unqueried data is unknown; only a confirmed empty read is zero',()=>{
 });
 test('receipt timestamps cannot be presented as latest observed market prices',()=>{
   const row={accountType:'IRP',code:'123456',quantity:1,avgPrice:10,match:{status:'matched'}};
-  const receipt=build({...base,accounts:[],external:[row],prices:{'123456':{price:20,updatedAt:'2026-11-15T01:00:00Z'}}});assert.equal(receipt.details[0].receivedAt,'2026-11-15T01:00:00.000Z');assert.equal(receipt.combined[0].observedAt,null);assert.equal(receipt.combined[0].currentPrice,null);
+  const receipt=build({...base,accounts:[],external:[row],prices:{'123456':{price:20,updatedAt:'2026-11-15T01:00:00Z'}}});assert.equal(receipt.details[0].receivedAt,'2026-11-15T01:00:00.000Z');assert.equal(receipt.combined[0].observedAt,null);assert.equal(receipt.combined[0].currentPrice,20);assert.equal(receipt.combined[0].priceBasis,'received');assert.equal(receipt.combined[0].priceAt,'2026-11-15T01:00:00.000Z');
   const observed=build({...base,accounts:[],external:[row],prices:{'123456':{price:20,observedAt:'2026-11-15T01:00:00Z'}}});assert.equal(observed.combined[0].currentPrice,20);
   assert.doesNotThrow(()=>build({...base,nhReceivedAt:1e50}));
   const future=build({...base,accounts:[],external:[row],prices:{'123456':{price:20,observedAt:Date.now()+86400000}}});assert.equal(future.combined[0].currentPrice,null);
@@ -70,4 +70,32 @@ test('catalog index preserves first matching record, receipt times and independe
   assert.equal(out.details[2].storedAt,'2026-11-15T02:00:00.000Z');
   assert.equal(out.byMarket[0].valueKrw,550);assert.equal(out.byMarket[1].valueKrw,6000);
   assert.equal(JSON.stringify({catalog,external}),original);
+});
+
+test('NH 보유 행은 조회 시각을 수신 기준으로 현재가를 쓰고, 관측 시각으로 적지 않는다',()=>{
+  const out=build({...base,nhReceivedAt:'2026-12-16 22:06:01'});
+  const row=out.combined.find(x=>x.identity==='KR:123456');
+  assert.equal(row.currentPrice,110);assert.equal(row.priceBasis,'received');assert.equal(row.observedAt,null);assert.equal(row.priceAt,'2026-12-16T13:06:01.000Z');
+  assert.equal(out.details[0].observedAt,null);assert.equal(out.details[0].currentPrice,110);
+});
+test('NH 조회 시각 문구가 없으면 기기 수신 시각을 쓰고, 둘 다 없으면 시세 미확인',()=>{
+  assert.equal(build({...base,nhFetchedAt:Date.parse('2026-12-17T13:00:00Z')}).combined[0].priceAt,'2026-12-17T13:00:00.000Z');
+  assert.equal(build(base).combined[0].currentPrice,null);
+  assert.equal(build({...base,nhReceivedAt:'잘못된 값'}).combined[0].currentPrice,null);
+});
+test('공용 시세가 NH 조회보다 새로우면 합친 현재가만 그 값을 쓰고 계좌 원본 행은 그대로',()=>{
+  const newer=build({...base,nhReceivedAt:'2026-12-17 10:00:00',prices:{'123456':{price:120,observedAt:'2026-12-17T10:05:00+09:00',source:'서버 5분 10:05'}}});
+  const row=newer.combined.find(x=>x.identity==='KR:123456');
+  assert.equal(row.currentPrice,120);assert.equal(row.priceBasis,'observed');assert.equal(row.observedAt,'2026-12-17T01:05:00.000Z');assert.equal(row.priceSource,'서버 5분 10:05');
+  assert.equal(newer.details[0].currentPrice,110);assert.equal(newer.result.rows[0].valueKrw,220);
+  const older=build({...base,nhReceivedAt:'2026-12-17 10:00:00',prices:{'123456':{price:120,observedAt:'2026-12-17T09:55:00+09:00'}}});
+  assert.equal(older.combined.find(x=>x.identity==='KR:123456').currentPrice,110);
+  const timeless=build({...base,nhReceivedAt:'2026-12-17 10:00:00',prices:{'123456':{price:120}}});
+  assert.equal(timeless.combined.find(x=>x.identity==='KR:123456').currentPrice,110);
+});
+test('미래 수신 시각이나 시각 없는 시세는 현재가로 쓰지 않는다',()=>{
+  const row={accountType:'IRP',code:'123456',quantity:1,avgPrice:10,match:{status:'matched'}};
+  assert.equal(build({...base,accounts:[],external:[row],prices:{'123456':{price:20,receivedMs:Date.now()+86400000}}}).combined[0].currentPrice,null);
+  assert.equal(build({...base,accounts:[],external:[row],prices:{'123456':{price:20}}}).combined[0].currentPrice,null);
+  const ms=Date.parse('2026-12-17T01:00:00Z');assert.equal(build({...base,accounts:[],external:[row],prices:{'123456':{price:20,receivedMs:ms}}}).combined[0].priceAt,'2026-12-17T01:00:00.000Z');
 });
