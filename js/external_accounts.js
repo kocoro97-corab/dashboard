@@ -153,6 +153,8 @@ function extValuationPrices(){
  for(const [code,quote] of Object.entries(result)){const hub=extHubQuote(code);if(hub&&extQuoteFresh(hub.receivedMs)&&hub.receivedMs>(Number(quote.receivedMs)||0)&&hub.price!==quote.price)result[code]={...hub,name:quote.name,lane:scope.tag}}
  // 서버 우선: NH 현재가가 없는 종목은 서버 저장본(장중 5분 기록·KRX 종가)으로, 출처·기준 시각과 함께.
  try{const server=window.MYInvestHoldingQuotesV1?.shared?.prices?.()||{};for(const [code,quote] of Object.entries(server))if(!result[code])result[code]=quote}catch{}
+ // NH 일반계좌에만 있는 종목도 다른 화면이 받은 공용 현재가(관측 시각 있는 값)가 더 새로우면 그 값을 쓴다.
+ try{if(typeof NH_ACCOUNTS!=='undefined'&&Array.isArray(NH_ACCOUNTS))for(const a of NH_ACCOUNTS)for(const h of (a?.domestic?.holdings||[])){const code=String(h?.code||'').trim();if(!/^[A-Z0-9]{6}$/.test(code))continue;const hub=extHubQuote(code);if(hub&&extQuoteShown(hub.receivedMs)&&hub.receivedMs>(Number(result[code]?.receivedMs)||0))result[code]={...hub,name:result[code]?.name??h.name,lane:scope.tag}}}catch{}
  return result;
 }
 function extPositivePrice(v){

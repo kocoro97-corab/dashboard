@@ -40,12 +40,14 @@
         accountCount:new Set(items.map(x=>x.row.accountKey)).size,verified:!!calculated.identity,partial:items.some(x=>x.calculated.valueKrw===null),draft:items.some(x=>x.row.draft)};
     });
   }
-  function build({accounts=[],external=[],prices={},catalog=[],nhLoaded=false,nhPartial=false,nhReceivedAt=null,nhFetchedAt=null,externalLoaded=false,externalUpdatedAt=null,externalPartial=false,draft=false,analyze}){
+  function build({accounts=[],external=[],prices={},catalog=[],nhLoaded=false,nhPartial=false,nhReceivedAt=null,nhFetchedAt=null,receivedFresh=null,externalLoaded=false,externalUpdatedAt=null,externalPartial=false,draft=false,analyze}){
     let partial=!nhLoaded||nhPartial||!externalLoaded||externalPartial||draft;const rows=[],details=[],testRows=external.filter(row=>row.source==='synthetic-test');
     // Build one lookup per snapshot, retaining the first catalog record just
     // as Array.find did. Never change the underlying account catalog.
     const catalogById=new Map();
     for(const account of catalog)if(!catalogById.has(account.id))catalogById.set(account.id,account);
+    // 수신 시각 기준 현재가는 신선도 기준(장중 5분·장 밖 12시간 등, 호출 쪽이 넘김)을 넘으면 쓰지 않는다.
+    const usableReceipt=at=>!!at&&(typeof receivedFresh!=='function'||receivedFresh(Date.parse(at))===true)?at:null;
     const nhTime=time(nhReceivedAt)||time(nhFetchedAt),externalTime=time(externalUpdatedAt);
     accounts.forEach((account,i)=>{
       if(account.errors?.length)partial=true;
@@ -57,7 +59,8 @@
           const row={...h,code:validCode?h.code:null,instrumentId:market==='domestic'?null:h.instrumentId,accountKey:'nh-'+i,market,source:'NH',draft:false,receivedAt:nhTime,observedAt:time(h.observedAt)};
           // NH 보유 행에는 관측 시각이 없다. 현재가는 NH 조회 시각(수신)으로 표시하고,
           // 공용 시세에 관측 시각이 더 새로운 같은 종목 값이 있으면 합친 현재가는 그 값을 쓴다(계좌 원본 행은 그대로).
-          row.priceReceivedAt=row.observedAt?null:nhTime;
+          // 이전 조회값을 유지한 시장(stale)은 언제 받은 값인지 모르므로 수신 시각을 붙이지 않는다.
+          row.priceReceivedAt=row.observedAt||data.stale?null:usableReceipt(nhTime);
           const shared=market==='domestic'&&validCode?prices[h.code]:null,sharedAt=time(shared?.observedAt);
           if(sharedAt&&Number.isFinite(shared.price)&&shared.price>0)row.sharedQuote={price:shared.price,at:sharedAt,basis:'observed',source:shared.source||null};
           rows.push(row);
@@ -73,7 +76,7 @@
         evalAmount:null,profit:null,source:({ocr:'OCR',drive:'Drive',manual:'수동',file:'파일'})[String(h.source||'').toLowerCase()]||'저장자료 · 입력방식 미확인',draft,storedAt:externalTime,
         quoteSource:quote?.source||null,receivedAt:time(quote?.updatedAt),observedAt:time(quote?.observedAt)};
       // NH 현재가 조회 결과에도 관측 시각이 없다. 조회(수신) 시각이 확인되면 그 시각을 기준으로 표시한다.
-      row.priceReceivedAt=row.observedAt?null:row.receivedAt||time(quote?.receivedMs);
+      row.priceReceivedAt=row.observedAt?null:usableReceipt(row.receivedAt||time(quote?.receivedMs));
       rows.push(row);details.push({...row,broker:account?.broker||'증권사 미지정',accountLabel:account?.accountName||({ISA:'ISA',PENSION:'연금저축',IRP:'IRP',GENERAL:'일반 외부계좌'})[h.accountType]||'외부계좌',valuationCurrency:'KRW'});
     });
     const result=analyze({holdings:rows,partial});

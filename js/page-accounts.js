@@ -75,10 +75,12 @@
     wrap.setAttribute('role','region');wrap.setAttribute('aria-label',label);wrap.tabIndex=0;
     return {wrap,table};
   }
+  // ISO 시각을 한국 시각 'M/D HH:MM'으로 보여 준다(읽을 수 없으면 원문 그대로).
+  function kstTime(iso){const t=Date.parse(iso);if(!Number.isFinite(t))return String(iso);const d=new Date(t+9*3600000),z=n=>String(n).padStart(2,'0');return (d.getUTCMonth()+1)+'/'+d.getUTCDate()+' '+z(d.getUTCHours())+':'+z(d.getUTCMinutes())}
   function combinedTable(target,snap){
     const section=node('section',null,'card');section.append(node('h2','동일 종목 통합 수량·평균매입가'),note('검증된 식별자·시장·통화가 같은 종목만 통합합니다. 평균매입가는 수량 가중평균입니다. 해외 식별자가 미확인인 행은 합치지 않습니다.'));
-    const {wrap,table}=scrollTable('동일 종목 통합 보유 표'),head=node('tr');for(const title of ['종목','코드','시장','통화','계좌 수','통합 수량','통합 평단가','최근 관측 시세','평가금액(KRW)','평가손익(KRW)','수익률(%)','확인 상태'])head.append(node('th',title));const thead=node('thead');thead.append(head);table.append(thead);const body=node('tbody');
-    for(const row of snap.combined){const tr=node('tr');for(const value of [displayName(row,row.verified),row.code||'미확인',row.market==='domestic'?'국내':'해외',row.currency||'미확인',row.accountCount,format(row.quantity),format(row.avgPrice),format(row.currentPrice),format(row.valueKrw),format(row.profitKrw),format(row.returnPct),(row.verified?'식별자 확인':'식별자 미확인 · 별도 행')+(row.partial?' · 일부 시세 미확인':'')+(row.draft?' · 임시':'')+(row.observedAt?' · 관측 '+row.observedAt:row.priceBasis==='received'&&row.priceAt?' · 수신 '+row.priceAt+' (관측시각 미제공)':' · 시세 관측시각 미확인')])tr.append(presentCell(value));body.append(tr)}
+    const {wrap,table}=scrollTable('동일 종목 통합 보유 표'),head=node('tr');for(const title of ['종목','코드','시장','통화','계좌 수','통합 수량','통합 평단가','현재가','평가금액(KRW)','평가손익(KRW)','수익률(%)','확인 상태'])head.append(node('th',title));const thead=node('thead');thead.append(head);table.append(thead);const body=node('tbody');
+    for(const row of snap.combined){const tr=node('tr');for(const value of [displayName(row,row.verified),row.code||'미확인',row.market==='domestic'?'국내':'해외',row.currency||'미확인',row.accountCount,format(row.quantity),format(row.avgPrice),format(row.currentPrice),format(row.valueKrw),format(row.profitKrw),format(row.returnPct),(row.verified?'식별자 확인':'식별자 미확인 · 별도 행')+(row.partial?' · 일부 시세 미확인':'')+(row.draft?' · 임시':'')+(row.observedAt?' · 관측 '+kstTime(row.observedAt):row.priceBasis==='received'&&row.priceAt?' · 조회 '+kstTime(row.priceAt)+' 기준(관측시각 미제공)':' · 시세 관측시각 미확인')+(row.priceSource?' · '+row.priceSource:'')])tr.append(presentCell(value));body.append(tr)}
     table.append(body);wrap.append(table);section.append(wrap);if(!snap.combined.length)section.append(note(snap.status==='empty'?'조회된 계좌 범위에 보유종목이 없습니다.':'미조회 · 보유종목이 없다는 뜻이 아닙니다.'));target.append(section);
   }
   // Projection only. Preserve combined identity/market/currency boundaries, never derive KRW P/L from current FX.

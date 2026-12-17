@@ -399,3 +399,14 @@ test('받은 외부계좌 시세는 장 밖에서 12시간, 장중엔 5분 동�
  now+=3600000;assert.equal(f.run("extValuationPrices()['035720'].price"),100);
  now+=12*3600000;assert.equal(f.run('Object.keys(extValuationPrices()).length'),0);
 });
+
+test('NH 일반계좌에만 있는 종목도 관측 시각이 있는 공용 현재가를 계좌 평가 시세로 받는다',()=>{
+ const f=frontend(),now=Date.now();let observed=now-60000;
+ f.ctx.window.MYInvestQuoteHubV1={read:code=>code==='123456'?{price:500,observedAt:observed,source:'N',label:'네이버'}:null};
+ f.run("NH_ACCOUNTS=[{domestic:{holdings:[{code:'123456',name:'다른종목',currentPrice:480}]}}]");
+ const got=f.run("extValuationPrices()['123456']");
+ assert.equal(got.price,500);assert.equal(got.observedAt,new Date(observed).toISOString());
+ observed=now-13*3600000;assert.equal(f.run("extValuationPrices()['123456']"),undefined);
+ f.ctx.window.MYInvestQuoteHubV1={read:()=>({price:500,observedAt:null,source:'N',label:'네이버'})};
+ assert.equal(f.run("extValuationPrices()['123456']"),undefined);
+});

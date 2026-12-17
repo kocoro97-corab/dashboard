@@ -99,3 +99,19 @@ test('미래 수신 시각이나 시각 없는 시세는 현재가로 쓰지 않
   assert.equal(build({...base,accounts:[],external:[row],prices:{'123456':{price:20}}}).combined[0].currentPrice,null);
   const ms=Date.parse('2026-12-17T01:00:00Z');assert.equal(build({...base,accounts:[],external:[row],prices:{'123456':{price:20,receivedMs:ms}}}).combined[0].priceAt,'2026-12-17T01:00:00.000Z');
 });
+test('이전 조회값을 유지한(stale) NH 시장 행에는 새 조회 시각을 붙이지 않는다',()=>{
+  const stale={...account,domestic:{...account.domestic,stale:true}};
+  const out=build({...base,accounts:[stale],nhReceivedAt:'2026-12-16 10:00:00'});
+  const row=out.combined.find(x=>x.identity==='KR:123456');assert.equal(row.currentPrice,null);assert.equal(row.priceAt,null);
+  const shared=build({...base,accounts:[stale],nhReceivedAt:'2026-12-16 10:00:00',prices:{'123456':{price:120,observedAt:'2026-12-16T10:05:00+09:00'}}});
+  assert.equal(shared.combined.find(x=>x.identity==='KR:123456').currentPrice,120);
+});
+test('수신 기준 현재가는 호출 쪽 신선도 기준을 넘으면 쓰지 않고, 관측 시각 값은 영향 없음',()=>{
+  const old=Date.parse('2026-12-16T01:00:00Z'),seen=[];
+  const receivedFresh=ms=>{seen.push(ms);return ms!==old};
+  assert.equal(build({...base,nhReceivedAt:'2026-12-16 10:00:00',receivedFresh}).combined[0].currentPrice,null);assert.ok(seen.includes(old));
+  assert.equal(build({...base,nhReceivedAt:'2026-12-16 10:01:00',receivedFresh}).combined[0].currentPrice,110);
+  const row={accountType:'IRP',code:'123456',quantity:1,avgPrice:10,match:{status:'matched'}};
+  assert.equal(build({...base,accounts:[],external:[row],receivedFresh,prices:{'123456':{price:20,receivedMs:old}}}).combined[0].currentPrice,null);
+  assert.equal(build({...base,accounts:[],external:[row],receivedFresh:()=>false,prices:{'123456':{price:20,observedAt:'2026-12-16T01:00:00Z'}}}).combined[0].currentPrice,20);
+});
