@@ -4,6 +4,14 @@ import {createKrxStockHistory} from "./myinvest-index-close-worker-local/worker/
 import {createIntradayCollector} from "./myinvest-index-close-worker-local/worker/krx-intraday-collect.mjs";
 import {createAlerts, storeProblem} from "./myinvest-index-close-worker-local/worker/krx-alerts.mjs";
 import {createKrxEtfDaily} from "./myinvest-index-close-worker-local/worker/krx-etf-daily.mjs";
+// 진단 화면 '서버 자동 수집' 표시용: 시세 값 없이 날짜·건수·상태 이름·시각만 돌려준다.
+async function collectStatus(env, history) {
+  const out = { etf: null, runs: {} };
+  try { const e = await createKrxEtfDaily({db:env.MARKET_D1}).status(); out.etf = { days: e.days, keepDays: e.keepDays, latest: e.latest, oldest: e.oldest, skipped: e.skipped, key: e.key }; } catch {}
+  try { for (const r of await history.runs()) if (r.k === "store" || r.k === "pending") { let v = r.v; if (r.k === "store") try { v = JSON.parse(r.v); } catch { v = null; } out.runs[r.k] = { v, at: r.at, okAt: r.ok_at ?? null }; } } catch {}
+  try { const m = await env.MARKET_D1.prepare("SELECT (SELECT calls FROM krx_stock_daily_meter_v1 WHERE day=?1) AS krx, (SELECT calls FROM krx_etf_meter_v1 WHERE day=?1) AS etf").bind(new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10)).first(); out.calls = { krx: m?.krx ?? 0, etf: m?.etf ?? 0 }; } catch {}
+  return out;
+}
 import {createPublicSnap, snapKey} from "./myinvest-index-close-worker-local/worker/public-snap.mjs";
 var __create = Object.create;
 var __defProp = Object.defineProperty;
@@ -1303,7 +1311,7 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
         if (value.status === "invalid") throw failure("RELAY_BAD_REQUEST", 400);
         if (value.status === "empty") result = { success: false, code: "KRX_EMPTY", layer: "krx" };
         else result = action === "krxPeriodTop" ? { success: true, day: value.day, days: value.days, fields: value.fields, rows: value.rows }
-          : { success: true, storedDays: value.storedDays, keepDays: value.keepDays, latest: value.latest, oldest: value.oldest, todayRows: value.todayRows, rowCap: value.rowCap, stat: value.stat };
+          : { success: true, storedDays: value.storedDays, keepDays: value.keepDays, latest: value.latest, oldest: value.oldest, todayRows: value.todayRows, rowCap: value.rowCap, rowUnit: value.rowUnit, stat: value.stat, ...(await readWithin(() => collectStatus(env, history), readSignal)) };
       }
       else if (action === "publicSnapshot") {
         // 저장된 공개 시세 묶음(외부 조회 없음). 화면 첫 그리기용.

@@ -40,12 +40,24 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--account', required=True)
     ap.add_argument('--deploy', action='store_true', help='actually upload (default: check only)')
+    ap.add_argument('--expect-etag', help='live ETag prefix to expect, after confirming the live script is the 515669e source')
+    # 2026-12-21: Workers Logs(무료, 7일 보관)를 켠다. 모듈·바인딩·비밀값·예약은 그대로, 설정만 바꾼다.
+    ap.add_argument('--observability', choices=['on', 'off', 'show'], help='PATCH/GET script-settings observability only (no upload)')
     a = ap.parse_args()
     base = f'{API}/accounts/{a.account}/workers/scripts/{NAME}'
+    if a.observability:
+        if a.observability != 'show':
+            body = json.dumps({'observability': {'enabled': a.observability == 'on', 'head_sampling_rate': 1,
+                               'logs': {'enabled': a.observability == 'on', 'invocation_logs': True, 'head_sampling_rate': 1}}}).encode()
+            status, _, out = call('PATCH', base + '/script-settings', body, {'Content-Type': 'application/json'})
+            print('script-settings', status, json.loads(out).get('success'))
+        _, _, out = call('GET', base + '/script-settings')
+        print('observability', json.dumps(json.loads(out).get('result', {}).get('observability')))
+        return
     _, headers, _ = call('GET', base + '/content/v2')
     etag = headers.get('Etag', '').strip('"')
     print('live etag', etag)
-    if not etag.startswith(EXPECTED_ETAG_PREFIX):
+    if not etag.startswith(a.expect_etag or EXPECTED_ETAG_PREFIX):
         sys.exit('LIVE_SCRIPT_CHANGED: re-read the live script before deploying')
     mods = modules()
     for n, b in mods:

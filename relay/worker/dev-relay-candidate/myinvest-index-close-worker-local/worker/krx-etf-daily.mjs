@@ -1,8 +1,12 @@
 // KRX ETF 일별매매정보 (etp/etf_bydd_trd): 종가·NAV·순자산·거래대금.
 // 하루치 전체를 D1 한 줄로 보관하고(쓰기 1행/일), 화면은 저장본만 읽는다.
 // 키가 이 API에 이용신청되지 않았으면(401·403) 6시간 동안 다시 묻지 않는다.
+// 보관 250영업일(52주 고저·60일 비교용). 하루치 약 85KB, 250일 약 21MB.
+// 휴장일: 주식 일별이 이미 휴장('NONE')으로 확정한 날은 KRX를 부르지 않고 빈 날(count 0)로 남긴다.
+// 2026-12-16~21: 10-09(한글날) ETF 응답이 계속 실패해 그 날에서 멈춰 50일에 머물렀다.
+// 같은 날이 서로 다른 1시간마다 FAIL_SKIP번 실패하면(최신 후보일 제외) 받지 못한 날(count -1)로 표시하고 더 앞 날로 넘어간다.
 const ORIGIN='https://data-dbg.krx.co.kr',PATH='/svc/apis/etp/etf_bydd_trd';
-const MAX_BODY=3*1024*1024,MAX_ROWS=3000,MIN_ROWS=100,CALL_CAP=24,KEEP=70,DENY_MS=6*3600000;
+const MAX_BODY=3*1024*1024,MAX_ROWS=3000,MIN_ROWS=100,CALL_CAP=24,KEEP=250,DENY_MS=6*3600000,FAIL_SKIP=6;
 const KST=9*3600000,DAY=86400000;
 const PERIOD_DAYS={'1d':1,'5d':5,'20d':20,'60d':60};
 const BENCH='069500';
@@ -10,6 +14,11 @@ const isDay=s=>typeof s==='string'&&/^\d{4}-\d\d-\d\d$/.test(s)&&new Date(s+'T00
 const kstDay=t=>new Date(t+KST).toISOString().slice(0,10);
 const weekday=s=>{const d=new Date(s+'T00:00:00Z').getUTCDay();return d>0&&d<6};
 const prevDay=s=>new Date(Date.parse(s+'T00:00:00Z')-DAY).toISOString().slice(0,10);
+const nextDay=s=>new Date(Date.parse(s+'T00:00:00Z')+DAY).toISOString().slice(0,10);
+// 빈 응답을 휴장일로 확정하는 시각: 다음 영업일 10:00 KST(주말에 금요일이 빈 채로 나오면 아직 기다린다).
+function confirmEmptyAt(day){let n=nextDay(day);while(!weekday(n))n=nextDay(n);return Date.parse(n+'T10:00:00+09:00')}
+// 아직 안 나온 최신 후보일은 2시간마다만 다시 묻고, 그 사이에는 더 앞 날을 채운다.
+const PENDING_MS=2*3600000,FAIL_GAP=3600000;
 const int=s=>{if(typeof s!=='string')return null;const t=s.replaceAll(',','');if(!/^-?\d{1,16}$/.test(t))return null;const n=Number(t);return Number.isSafeInteger(n)?n:null};
 const dec=s=>{if(typeof s!=='string')return null;const t=s.replaceAll(',','');if(!/^-?\d{1,9}(?:\.\d{1,4})?$/.test(t))return null;const n=Number(t);return Number.isFinite(n)?n:null};
 
@@ -58,7 +67,8 @@ export function createKrxEtfDaily({db,fetchImpl=globalThis.fetch,now=Date.now,ti
  async function state(){await ensure();return await db.prepare("SELECT v,at FROM krx_etf_state_v1 WHERE k='key'").first()}
  async function setState(v){await db.prepare("INSERT INTO krx_etf_state_v1 (k,v,at) VALUES ('key',?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v,at=excluded.at").bind(v,now()).run()}
  async function meter(){
-  const r=await db.prepare('INSERT INTO krx_etf_meter_v1 (day,calls) VALUES (?,1) ON CONFLICT(day) DO UPDATE SET calls=calls+1 RETURNING calls').bind(kstDay(now())).first();
+  // 상한에 닿은 뒤에는 쓰지 않는다(조건이 거짓이면 행이 돌아오지 않는다).
+  const r=await db.prepare('INSERT INTO krx_etf_meter_v1 (day,calls) VALUES (?,1) ON CONFLICT(day) DO UPDATE SET calls=calls+1 WHERE calls<? RETURNING calls').bind(kstDay(now()),CALL_CAP).first();
   return Number.isSafeInteger(r?.calls)&&r.calls<=CALL_CAP;
  }
  async function fetchDay(day,key){
@@ -74,30 +84,49 @@ export function createKrxEtfDaily({db,fetchImpl=globalThis.fetch,now=Date.now,ti
   }catch{return {status:'upstream'}}
   finally{if(response?.body&&!response.bodyUsed)void response.body.cancel().catch(()=>{})}
  }
+ async function stockHoliday(day){try{return !!await db.prepare("SELECT 1 AS ok FROM krx_stock_daily_v1 WHERE day=? AND venue='NONE'").bind(day).first()}catch{return false}}
+ // 실패는 1시간에 한 번만 센다: KRX가 잠깐 멈춘 동안 여러 날이 한꺼번에 '받지 못한 날'이 되지 않도록.
+ async function failed(day){
+  const r=await db.prepare("INSERT INTO krx_etf_state_v1 (k,v,at) VALUES (?,'1',?) ON CONFLICT(k) DO UPDATE SET v=CAST(CAST(v AS INTEGER)+1 AS TEXT),at=excluded.at WHERE excluded.at-at>=? RETURNING v").bind('fail:'+day,now(),FAIL_GAP).first();
+  return Number(r?.v)||0;
+ }
+ const setPending=day=>db.prepare("INSERT INTO krx_etf_state_v1 (k,v,at) VALUES ('pending',?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v,at=excluded.at").bind(day,now()).run();
  // 예약 실행이 한 번에 하루치만 채운다. latest = 공개된 최신 영업일 후보.
  async function backfillOne(key,latest){
   if(typeof key!=='string'||!/^[!-~]{1,256}$/.test(key)||!isDay(latest))return {status:'held'};
   const st=await state();
   if(st?.v==='denied'&&now()-st.at<DENY_MS)return {status:'key-denied'};
   const have=new Set((await days()).map(r=>r.day));
+  const pend=await db.prepare("SELECT v,at FROM krx_etf_state_v1 WHERE k='pending'").first();
+  const waiting=pend?.v===latest&&now()-pend.at<PENDING_MS;
   let day=latest,n=0;
   // 최근 KEEP 영업일 안에서 비어 있는 가장 최근 날(휴장일은 count 0 줄로 남아 건너뛴다).
   while(n<KEEP){
    if(!weekday(day)){day=prevDay(day);continue}
-   if(!have.has(day))break;
+   if(!have.has(day)&&!(waiting&&day===latest))break;
    n++;day=prevDay(day);
   }
   if(n>=KEEP)return {status:'complete'};
+  const put=(count,rows='[]')=>db.prepare('INSERT OR IGNORE INTO krx_etf_daily_v1 (day,rows,count,stored_at) VALUES (?,?,?,?)').bind(day,rows,count,now()).run();
+  if(day!==latest&&await stockHoliday(day)){await put(0);return {status:'holiday',day}}
   if(!await meter())return {status:'budget'};
   const r=await fetchDay(day,key);
   if(r.status==='key-denied'){await setState('denied');return r}
-  if(r.status!=='ok')return {...r,day};
+  if(r.status!=='ok'){
+   // 최신일이 실패하면 2시간 동안 앞 날을 먼저 채운다(최신일 하나에 하루 호출을 다 쓰지 않도록).
+   if(day===latest){await setPending(day);return {...r,day}}
+   if(r.status!=='rate-limited'&&await failed(day)>=FAIL_SKIP){await put(-1);return {...r,status:'skipped',reason:r.status,day}}
+   return {...r,day};
+  }
   if(st?.v!=='ok')await setState('ok');
   if(!r.rows.length){
-   // 최신 후보일은 오전 10시 전이면 아직 안 나온 것일 수 있어 기록하지 않는다. 그 밖엔 휴장일로 기록.
-   if(day===latest&&new Date(now()+KST).getUTCHours()<10)return {status:'empty',day};
+   // 다음 영업일 10시 전이면 아직 안 나온 것일 수 있어 기록하지 않는다. 그 뒤에도 비어 있으면 휴장일로 기록.
+   if(now()<confirmEmptyAt(day)){
+    if(day===latest)await setPending(day);
+    return {status:'empty',day};
+   }
   }else if(r.rows.length<MIN_ROWS)return {status:'invalid',day};
-  await db.prepare('INSERT OR IGNORE INTO krx_etf_daily_v1 (day,rows,count,stored_at) VALUES (?,?,?,?)').bind(day,JSON.stringify(r.rows),r.rows.length,now()).run();
+  await put(r.rows.length,JSON.stringify(r.rows));
   // 오래된 날은 지운다(보관 KEEP+10일).
   await db.prepare('DELETE FROM krx_etf_daily_v1 WHERE day NOT IN (SELECT day FROM krx_etf_daily_v1 ORDER BY day DESC LIMIT ?)').bind(KEEP+10).run();
   return {status:'backfill',day,count:r.rows.length};
@@ -128,6 +157,7 @@ export function createKrxEtfDaily({db,fetchImpl=globalThis.fetch,now=Date.now,ti
   const k=sort;rows.sort((a,b)=>(b[k]??-1e18)-(a[k]??-1e18));
   return {status:'ok',day,base:span<list.length?base:null,days:list.length,bench:bRet===null?null:+bRet.toFixed(2),rows:rows.slice(0,top)};
  }
- async function status(){const st=await state(),list=await days();return {status:'ok',days:list.filter(r=>r.count>0).length,latest:list[0]?.day||null,key:st?.v||'unknown',keyAt:st?.at||null}}
+ async function status(){const st=await state(),list=await days(),got=list.filter(r=>r.count>0);
+  return {status:'ok',days:got.length,keepDays:KEEP,latest:got[0]?.day||null,oldest:got.at(-1)?.day||null,skipped:list.filter(r=>r.count<0).map(r=>r.day),key:st?.v||'unknown',keyAt:st?.at||null}}
  return {backfillOne,top,status,days};
 }

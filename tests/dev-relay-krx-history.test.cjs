@@ -81,3 +81,25 @@ test('조회처 일봉 저장·기간 분석 미리보기: 세션 필요, 허용
     {action:'sectorPreviewSave',key:'x',wire,received:1},{action:'sectorPreviewRead'},{action:'sectorPreviewRead',key,extra:1}]){const r=await send(body);assert.ok(r.status>=400,JSON.stringify(body))}
   const off=await send({action:'sectorPreviewRead',key},{...env,MYINVEST_KRX_DISPLAY_ENABLED:'false'});assert.equal(off.status,403);
 });
+test('주말 예약 실행: 일요일에도 과거 일봉을 채우고, 안 나온 날은 2시간 미루며 실행 기록을 남긴다',async()=>{
+  const {runStockStore}=await import('../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/krx-pilot-entry-candidate.mjs');
+  const {sqliteD1}=await import('./helpers/sqlite-d1.mjs');const {fakeKrx}=await import('./krx-stock-daily-read.test.mjs');
+  const ev=s=>({cron:'*/5 * * * *',scheduledTime:Date.parse(s)});
+  // 12-20(일) 정오: 예전에는 금요일(12-18)을 '공개 전'으로 보고 매번 멈췄다.
+  {const db=sqliteD1(),env={MYINVEST_KRX_DISPLAY_ENABLED:'true',MARKET_D1:db,KRX_API_KEY:'SYNTHETIC'},k=fakeKrx({count:350});
+   const t='2026-12-20T12:00:00+09:00',r=await runStockStore(ev(t),env,{now:()=>Date.parse(t),fetchImpl:k.f});
+   assert.equal(r.status,'backfill');assert.equal(r.day,'2026-12-18');
+   const t2='2026-12-20T12:05:00+09:00',r2=await runStockStore(ev(t2),env,{now:()=>Date.parse(t2),fetchImpl:k.f});
+   assert.equal(r2.day,'2026-12-17','다음 실행은 더 앞 날');
+   const run=db.raw.prepare("SELECT v,at,ok_at FROM krx_run_v1 WHERE k='store'").get();
+   assert.equal(JSON.parse(run.v).status,'backfill');assert.ok(run.ok_at>0);}
+  // 12-19(토) 09시: 금요일 자료가 아직 비어 있으면(다음 영업일 10시 전) 미루고 목요일을 채운다.
+  {const db=sqliteD1(),env={MYINVEST_KRX_DISPLAY_ENABLED:'true',MARKET_D1:db,KRX_API_KEY:'SYNTHETIC'},k=fakeKrx({count:350,empty:new Set(['20261218'])});
+   const t='2026-12-19T09:00:00+09:00',r=await runStockStore(ev(t),env,{now:()=>Date.parse(t),fetchImpl:k.f});
+   assert.equal(r.status,'backfill');assert.equal(r.day,'2026-12-17');
+   assert.equal(db.raw.prepare("SELECT v FROM krx_run_v1 WHERE k='pending'").get().v,'2026-12-18');
+   const before=k.calls.filter(c=>c.day==='20261218').length;
+   const t2='2026-12-19T09:05:00+09:00',r2=await runStockStore(ev(t2),env,{now:()=>Date.parse(t2),fetchImpl:k.f});
+   assert.equal(r2.day,'2026-12-16');assert.equal(k.calls.filter(c=>c.day==='20261218').length,before,'2시간 안에는 다시 묻지 않음');
+   const ok=db.raw.prepare("SELECT ok_at FROM krx_run_v1 WHERE k='store'").get().ok_at;assert.equal(ok,Date.parse(t2),'성공 시각 갱신');}
+});

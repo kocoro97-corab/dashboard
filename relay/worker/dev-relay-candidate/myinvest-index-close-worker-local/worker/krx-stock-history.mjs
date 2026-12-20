@@ -2,9 +2,13 @@
 // 무료 Worker는 요청당 처리 시간이 짧으므로 하루치가 들어올 때 지표를 한 번 계산해 두고,
 // 화면 요청은 계산된 표(krx_stat_v1)만 읽는다. 시세 외 계좌 자료는 다루지 않는다.
 const KEEP_DAYS=250,STAT_DAYS=60,SERIES_CODES_MAX=20,LIST_MAX=300;
-// 과거 채우기 하루 쓰기 한도(UTC 날짜, 행 수). D1 무료 쓰기 10만 행/일 중 장중 기록·일봉 저장 몫을 남긴다.
-const BACKFILL_ROW_CAP=48000,PERIOD_TOP_MAX=60;
+// 과거 채우기 하루 쓰기 한도(UTC 날짜 = KST 09:00 기준, D1 기록 행 수). D1 무료 쓰기는 하루 10만 행이고,
+// 색인이 있는 표는 한 행에 2행으로 센다(표 1 + 색인 krx_bar_code_v1 1). 예전에는 막대 행 수만 세어(한도 4.8만)
+// 실제로는 하루 약 10만 행을 써서 밤마다 쓰기 한도가 바닥나 알림 설정·공개 시세 저장본·ETF 저장이 다음 날 09시까지 실패했다.
+// 다른 작업 몫(하루 약 4.5만 행): 장중 5분 기록 약 1만 + 지난 기록 정리 약 1만, 최신일 지표 재계산 약 2만, 공개 시세 저장본 약 5천.
+const BACKFILL_ROW_CAP=50000,WRITES_PER_BAR=2,PERIOD_TOP_MAX=60;
 const BAR_SOURCES=['Y','NH','N','D'],BAR_ITEMS_MAX=20,BAR_ROWS_MAX=2000,BAR_DAILY_CAP=12000,BAR_KEEP_DAYS=400,PREVIEW_MAX=9000;
+const RUN_WRITE_GAP=1800000;
 const PREVIEW_KEY=/^sector-preview:v1:\["(?:KR|US)","(?:industry|theme)","(?:1d|5d|20d|60d)"\]$/;
 const kstNow=t=>new Date(t+9*3600000),kstDay=t=>kstNow(t).toISOString().slice(0,10);
 const dayShift=(d,n)=>new Date(Date.parse(d+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
@@ -18,6 +22,7 @@ const SCHEMA=[
  // 테마 일별: 화면(산업·테마)이 보낸 그날 요약. 같은 날 다시 보내면 최신 값으로 바꾼다.
  'CREATE TABLE IF NOT EXISTS krx_theme_v1 (day TEXT NOT NULL, no TEXT NOT NULL, name TEXT NOT NULL, rate REAL, value INTEGER NOT NULL, leader TEXT, leader_name TEXT, leader_value INTEGER, members INTEGER NOT NULL, saved_at INTEGER NOT NULL, PRIMARY KEY(day, no)) WITHOUT ROWID',
  'CREATE TABLE IF NOT EXISTS krx_hist_meter_v1 (day TEXT PRIMARY KEY, n INTEGER NOT NULL)',
+ 'CREATE TABLE IF NOT EXISTS krx_run_v1 (k TEXT PRIMARY KEY, v TEXT NOT NULL, at INTEGER NOT NULL, ok_at INTEGER)',
  'CREATE TABLE IF NOT EXISTS krx_name_v1 (code TEXT PRIMARY KEY, name TEXT NOT NULL, venue TEXT NOT NULL)',
  // 지표: 최신 영업일 기준. new20/new60 = 오늘 고가가 최근 20/60영업일 최고가, big = 등락률 10% 이상.
  // 조회처 일봉(Yahoo·NH·네이버·다음): 화면이 검증해 보낸 확정 종가. 같은 날은 먼저 들어온 값을 둔다. KRX 일봉(krx_bar_v1)이 있으면 그것이 우선.
@@ -85,7 +90,7 @@ export function createKrxStockHistory({db,now=Date.now}={}){
  async function backfillStatus(){
   await ensure();const all=await days(KEEP_DAYS);
   const m=await db.prepare('SELECT n FROM krx_hist_meter_v1 WHERE day=?').bind(new Date(now()).toISOString().slice(0,10)).first();
-  return {status:'ok',storedDays:all.length,keepDays:KEEP_DAYS,latest:all[0]||null,oldest:all.at(-1)||null,todayRows:Number(m?.n)||0,rowCap:BACKFILL_ROW_CAP,stat:await stat2Meta()};
+  return {status:'ok',storedDays:all.length,keepDays:KEEP_DAYS,latest:all[0]||null,oldest:all.at(-1)||null,todayRows:Number(m?.n)||0,rowCap:BACKFILL_ROW_CAP,rowUnit:'d1-writes',stat:await stat2Meta()};
  }
  // 기간별 후보(5d·20d·60d). 기준 숫자는 화면에서 바꾸되 범위를 검사하고 SQL에는 값만 묶는다.
  // 공통: 보통주만(코드 끝자리 0), 스팩 제외, 거래 없는 종목(거래정지) 제외, 시총·20일 평균 거래대금 하한.
@@ -135,7 +140,16 @@ export function createKrxStockHistory({db,now=Date.now}={}){
  // 과거 채우기 하루 한도(UTC 날짜 기준, D1 쓰기 한도 10만 행 보호): 하루치 약 5,400행 × 10일.
  // 행 수 기준: 오늘(UTC) 채운 행이 한도 미만이면 하루치를 더 받는다. 받은 뒤 chargeBackfill로 실제 행 수를 더한다.
  async function takeBackfill(cap=BACKFILL_ROW_CAP){await ensure();const r=await db.prepare('SELECT n FROM krx_hist_meter_v1 WHERE day=?').bind(new Date(now()).toISOString().slice(0,10)).first();return (Number(r?.n)||0)<cap}
- async function chargeBackfill(rows){if(!Number.isSafeInteger(rows)||rows<0)return;await db.prepare('INSERT INTO krx_hist_meter_v1 (day,n) VALUES (?,?) ON CONFLICT(day) DO UPDATE SET n=n+excluded.n').bind(new Date(now()).toISOString().slice(0,10),rows).run()}
+ async function chargeBackfill(rows){if(!Number.isSafeInteger(rows)||rows<0)return;await db.prepare('INSERT INTO krx_hist_meter_v1 (day,n) VALUES (?,?) ON CONFLICT(day) DO UPDATE SET n=n+excluded.n').bind(new Date(now()).toISOString().slice(0,10),rows*WRITES_PER_BAR).run()}
+ // 예약 실행 기록(진단 화면 '서버 자동 수집' 표시용). 상태가 바뀌었거나 30분이 지났을 때만 쓴다(하루 수십 행).
+ async function runGet(k){await ensure();return await db.prepare('SELECT k,v,at,ok_at FROM krx_run_v1 WHERE k=?').bind(k).first()}
+ async function runSet(k,v,at,ok=false){
+  if(typeof k!=='string'||typeof v!=='string'||v.length>400||!Number.isSafeInteger(at))return;
+  await ensure();
+  await db.prepare(`INSERT INTO krx_run_v1 (k,v,at,ok_at) VALUES (?1,?2,?3,?4) ON CONFLICT(k) DO UPDATE SET v=excluded.v,at=excluded.at,ok_at=COALESCE(excluded.ok_at,krx_run_v1.ok_at)
+   WHERE excluded.v<>krx_run_v1.v OR excluded.at-krx_run_v1.at>=?5 OR (excluded.ok_at IS NOT NULL AND krx_run_v1.ok_at IS NULL)`).bind(k,v,at,ok?at:null,k==='pending'?0:RUN_WRITE_GAP).run();
+ }
+ async function runs(){await ensure();const r=await db.prepare('SELECT k,v,at,ok_at FROM krx_run_v1').all();return r?.results||[]}
  // 주도주 후보 목록: 거래대금·신고가·장대양봉 조건으로 계산된 표만 읽는다.
  async function leaders({minValue=100000000000,filter='all',top=100}={}){
   if(!Number.isSafeInteger(minValue)||minValue<0||!['all','new20','new60','big'].includes(filter)||!Number.isSafeInteger(top)||top<1||top>LIST_MAX)return {status:'invalid'};
@@ -242,5 +256,5 @@ export function createKrxStockHistory({db,now=Date.now}={}){
   return {status:'ok',days:list.reverse(),fields:['day','no','name','rate','value','leader','leaderName','leaderValue','members'],
    rows:(r?.results||[]).map(x=>[x.day,x.no,x.name,x.rate,x.value,x.leader,x.leader_name,x.leader_value,x.members])};
  }
- return Object.freeze({ingest,recompute,recompute2,stat2Meta,backfillStatus,period,leaders,series,missing,days,hasDay,takeBackfill,chargeBackfill,saveThemes,themes,saveBars,savePreview,readPreview});
+ return Object.freeze({ingest,recompute,recompute2,stat2Meta,backfillStatus,period,leaders,series,missing,days,hasDay,takeBackfill,chargeBackfill,runGet,runSet,runs,saveThemes,themes,saveBars,savePreview,readPreview});
 }

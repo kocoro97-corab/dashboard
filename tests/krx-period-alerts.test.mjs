@@ -31,10 +31,10 @@ test('기간 지표: 보통주·시총 하한·스팩 제외, 20·60일 조건�
  const F=p5.fields,ret=p5.rows[0][F.indexOf('ret')];assert.ok(ret>0.3);
  assert.equal((await h.period({period:'1y'})).status,'invalid');assert.equal((await h.period({period:'5d',near:2})).status,'invalid');
 });
-test('과거 채우기: 오늘 채운 행 수가 한도 미만일 때만 더 받고, 진행 상황을 알려 준다',async()=>{
+test('과거 채우기: 오늘 쓴 D1 행 수(막대 1행 = 표+색인 2행)가 한도 미만일 때만 더 받고, 진행 상황을 알려 준다',async()=>{
  const {h}=await build(12);
- assert.equal(await h.takeBackfill(100),true);await h.chargeBackfill(80);assert.equal(await h.takeBackfill(100),true);await h.chargeBackfill(30);assert.equal(await h.takeBackfill(100),false);
- const s=await h.backfillStatus();assert.equal(s.storedDays,12);assert.equal(s.keepDays,250);assert.equal(s.todayRows,110);assert.equal(s.latest,'2026-12-11');
+ assert.equal(await h.takeBackfill(200),true);await h.chargeBackfill(80);assert.equal(await h.takeBackfill(200),true);await h.chargeBackfill(30);assert.equal(await h.takeBackfill(200),false);
+ const s=await h.backfillStatus();assert.equal(s.storedDays,12);assert.equal(s.keepDays,250);assert.equal(s.todayRows,220);assert.equal(s.rowCap,50000);assert.equal(s.rowUnit,'d1-writes');assert.equal(s.latest,'2026-12-11');
 });
 test('단타 재료: 오늘 5분 기록 + 오늘 최고가 + 20일 평균 거래대금, 기록 없는 테마 종목은 지표만',async()=>{
  const {db}=await build(30);

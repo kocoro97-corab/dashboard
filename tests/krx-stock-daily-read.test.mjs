@@ -7,7 +7,7 @@ export function fakeD1(){
  const rows=new Map(),meter=new Map();
  const stmt=(sql,args=[])=>({bind:(...a)=>stmt(sql,a),
   async all(){if(sql.startsWith('SELECT venue'))return {success:true,results:[...rows.values()].filter(r=>r.day===args[0])};throw Error(sql)},
-  async first(){if(sql.startsWith('INSERT INTO krx_stock_daily_meter_v1')){const c=(meter.get(args[0])||0)+1;meter.set(args[0],c);return {calls:c}}throw Error(sql)},
+  async first(){if(sql.startsWith('INSERT INTO krx_stock_daily_meter_v1')){const cur=meter.get(args[0])||0;if(cur&&args.length>1&&cur>=args[1])return null;const c=cur+1;meter.set(args[0],c);return {calls:c}}throw Error(sql)},
   async run(){if(sql.startsWith('INSERT OR IGNORE INTO krx_stock_daily_v1')){const none=sql.includes("'NONE'"),[day,venue,...rest]=args,k=day+':'+(none?'NONE':venue);
     if(!rows.has(k))rows.set(k,none?{day,venue:'NONE',rows:'[]',count:0,stored_at:args[1]}:{day,venue,rows:rest[0],count:rest[1],stored_at:rest[2]});return {success:true}}
    if(sql.startsWith('CREATE'))return {success:true};throw Error(sql)}});
@@ -30,6 +30,11 @@ test('최근 공개일 계산: 다음 영업일 오전 8시 이후',()=>{
  assert.equal(krxLatestCandidate(at('2026-12-11T07:00:00+09:00')),'2026-12-09');
  assert.equal(krxLatestCandidate(at('2026-12-13T12:00:00+09:00')),'2026-12-11'); // 일요일
  assert.equal(krxLatestCandidate(at('2026-12-14T09:00:00+09:00')),'2026-12-11'); // 월요일 오전
+ // 금요일 자료는 토요일 오전 8시 이후 공개: 주말·월요일 새벽에 아직 공개 안 된 날을 고르지 않음(일요일 멈춤 원인).
+ assert.equal(krxLatestCandidate(at('2026-12-19T10:00:00+09:00')),'2026-12-18'); // 토요일
+ assert.equal(krxLatestCandidate(at('2026-12-20T12:00:00+09:00')),'2026-12-18'); // 일요일
+ assert.equal(krxLatestCandidate(at('2026-12-21T07:00:00+09:00')),'2026-12-18'); // 월요일 새벽
+ assert.equal(krxLatestCandidate(at('2026-12-19T07:00:00+09:00')),'2026-12-17'); // 토요일 새벽
 });
 
 test('행 압축: 잘못된 행은 빼고, 대부분 잘못되면 형식 변경으로 본다',()=>{
@@ -78,6 +83,7 @@ test('하루 호출 상한을 넘으면 멈춘다',async()=>{
  db.meter.set('2026-12-11',72);
  const r=await createKrxStockDailyRead({db,readKey:()=>'K',authorizeSession:async()=>true,fetchImpl:k.f,now})('t',{tradingDay:'2026-12-10'});
  assert.equal(r.status,'budget');assert.equal(k.calls.length,0);
+ assert.equal(db.meter.get('2026-12-11'),72,'상한에 닿은 뒤에는 계량기를 더 쓰지 않음');
 });
 
 test('KRX가 키를 거부하면 세션 거부가 아닌 key-denied',async()=>{

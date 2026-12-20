@@ -41,3 +41,59 @@ test('하루치씩 채우고, 키 거부면 6시간 쉬며, 순위는 순자산�
  assert.ok(r.rows[0].excess>0&&typeof r.rows[0].netGrowth==='number');
  assert.equal((await etf.top({period:'1y'})).status,'invalid');assert.equal((await etf.top({maxGap:50})).status,'invalid');
 });
+
+// 12-16~21 멈춤 재현: 10-09(한글날) 같은 휴장일·계속 실패하는 날·아직 안 나온 최신일에서 멈추지 않아야 한다.
+function scriptedFetch(calls,plan){
+ return async(url)=>{const bas=url.searchParams.get('basDd');calls.push(bas);const p=plan(bas);
+  if(p==='fail')return new Response('{}',{status:500,headers:{'content-type':'application/json'}});
+  const list=p==='empty'?[]:universe(bas,1);
+  return new Response(JSON.stringify({OutBlock_1:list}),{status:200,headers:{'content-type':'application/json'}})};
+}
+const kst=s=>Date.parse(s+'+09:00');
+test('주식이 휴장으로 확정한 날은 ETF를 부르지 않고 빈 날로 남긴다',async()=>{
+ const db=sqliteD1(),calls=[];
+ db.raw.exec("CREATE TABLE krx_stock_daily_v1 (day TEXT NOT NULL, venue TEXT NOT NULL, rows TEXT NOT NULL, count INTEGER NOT NULL, stored_at INTEGER NOT NULL, PRIMARY KEY(day, venue))");
+ db.raw.exec("INSERT INTO krx_stock_daily_v1 VALUES ('2026-12-09','NONE','[]',0,1)");
+ const etf=createKrxEtfDaily({db,fetchImpl:scriptedFetch(calls,()=>'ok'),now:()=>kst('2026-12-14T12:00:00')});
+ assert.equal((await etf.backfillOne('k','2026-12-11')).status,'backfill');
+ assert.equal((await etf.backfillOne('k','2026-12-11')).status,'backfill');
+ const h=await etf.backfillOne('k','2026-12-11');assert.equal(h.status,'holiday');assert.equal(h.day,'2026-12-09');
+ assert.equal((await etf.backfillOne('k','2026-12-11')).day,'2026-12-08');
+ assert.deepEqual(calls,['20261211','20261210','20261208'],'휴장일은 묻지 않음');
+ const s=await etf.status();assert.equal(s.days,3);assert.equal(s.keepDays,250);assert.deepEqual(s.skipped,[]);
+});
+test('계속 실패하는 날은 6번 뒤 받지 못한 날로 표시하고 앞 날로 넘어간다',async()=>{
+ const db=sqliteD1(),calls=[];let t=kst('2026-12-14T12:00:00');
+ const etf=createKrxEtfDaily({db,fetchImpl:scriptedFetch(calls,b=>b==='20261210'?'fail':'ok'),now:()=>t});
+ assert.equal((await etf.backfillOne('k','2026-12-11')).status,'backfill');
+ assert.equal((await etf.backfillOne('k','2026-12-11')).status,'upstream');
+ assert.equal((await etf.backfillOne('k','2026-12-11')).status,'upstream');
+ assert.equal(db.raw.prepare("SELECT v FROM krx_etf_state_v1 WHERE k='fail:2026-12-10'").get().v,'1','1시간 안 실패는 한 번만 셈');
+ for(let i=0;i<4;i++){t+=3600000;assert.equal((await etf.backfillOne('k','2026-12-11')).status,'upstream')}
+ t+=3600000;
+ const s6=await etf.backfillOne('k','2026-12-11');assert.equal(s6.status,'skipped');assert.equal(s6.day,'2026-12-10');
+ assert.equal((await etf.backfillOne('k','2026-12-11')).day,'2026-12-09');
+ const s=await etf.status();assert.deepEqual(s.skipped,['2026-12-10']);assert.equal(s.days,2);
+});
+test('최신일이 실패하면 앞 날을 먼저 채우고, 상한에 닿으면 계량기도 더 쓰지 않는다',async()=>{
+ const db=sqliteD1(),calls=[];
+ const etf=createKrxEtfDaily({db,fetchImpl:scriptedFetch(calls,()=>'fail'),now:()=>kst('2026-12-14T12:00:00')});
+ for(let i=0;i<24;i++)assert.equal((await etf.backfillOne('k','2026-12-11')).status,'upstream');
+ assert.equal(calls[0],'20261211');assert.ok(calls.slice(1).every(d=>d!=='20261211'),'최신일 실패 뒤 2시간은 앞 날을 채움');
+ assert.deepEqual((await etf.status()).skipped,[],'한 시간 안 실패로는 건너뛰지 않음');
+ assert.equal((await etf.backfillOne('k','2026-12-11')).status,'budget');
+ assert.equal(calls.length,24);
+ assert.equal(db.raw.prepare("SELECT calls FROM krx_etf_meter_v1").get().calls,24);
+ const w=db.stats().writes;await etf.backfillOne('k','2026-12-11');assert.equal(db.stats().writes,w,'상한 뒤 쓰기 없음');
+});
+test('아직 안 나온 최신일은 2시간 기다리는 동안 앞 날을 채우고, 다음 영업일 10시 뒤에도 비면 휴장으로 기록',async()=>{
+ const db=sqliteD1(),calls=[];let t=kst('2026-12-12T10:00:00');// 토요일
+ const etf=createKrxEtfDaily({db,fetchImpl:scriptedFetch(calls,b=>b==='20261211'?'empty':'ok'),now:()=>t});
+ assert.equal((await etf.backfillOne('k','2026-12-11')).status,'empty');
+ const r=await etf.backfillOne('k','2026-12-11');assert.equal(r.status,'backfill');assert.equal(r.day,'2026-12-10');
+ t+=2*3600000+1;
+ assert.equal((await etf.backfillOne('k','2026-12-11')).status,'empty','2시간 뒤 다시 확인');
+ t=kst('2026-12-14T10:30:00');
+ const h=await etf.backfillOne('k','2026-12-11');assert.equal(h.status,'backfill');assert.equal(h.count,0);
+ assert.equal((await etf.status()).latest,'2026-12-10','빈 날은 보유일로 세지 않음');
+});

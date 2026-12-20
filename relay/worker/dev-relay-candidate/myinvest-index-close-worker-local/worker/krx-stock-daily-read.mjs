@@ -14,19 +14,21 @@ const prevDay=s=>new Date(Date.parse(s+'T00:00:00Z')-DAY).toISOString().slice(0,
 const int=s=>{if(typeof s!=='string')return null;const t=s.replaceAll(',','');if(!/^-?\d{1,16}$/.test(t))return null;const n=Number(t);return Number.isSafeInteger(n)?n:null};
 const dec=s=>{if(typeof s!=='string')return null;const t=s.replaceAll(',','');if(!/^-?\d{1,6}(?:\.\d{1,4})?$/.test(t))return null;const n=Number(t);return Number.isFinite(n)?n:null};
 
-// Latest day whose data KRX has published: the previous weekday before today
-// (KRX OpenAPI publishes a trading day the next business morning, 08:00 KST).
+// 자료가 나왔을 수 있는 최신 영업일: KRX는 거래일 자료를 다음 날 아침 08:00(KST)부터 내준다.
+// 주말에도 금요일 자료를 받을 수 있다(2026-12-20 일요일 09:00에 12-18 ETF 일별 저장 확인).
+// 예전에는 "다음 영업일 08:00"으로 계산해 토·일·월 오전에 최신 후보(금요일)가 아직 공개 전으로 막혀
+// 과거 채우기가 그 날에서 멈췄다(2026-12-20 일요일 채우기 0건).
 export function krxLatestCandidate(at){
- const k=new Date(at+KST);let d=kstDay(at);
- if(k.getUTCHours()<8||!weekday(d))d=prevDay(d);
- d=prevDay(d);
+ let d=prevDay(kstDay(at));
+ if(new Date(at+KST).getUTCHours()<8)d=prevDay(d);
  while(!weekday(d))d=prevDay(d);
  return d;
 }
-// A day may be read from KRX only once it can have been published.
 const nextDay=s=>new Date(Date.parse(s+'T00:00:00Z')+DAY).toISOString().slice(0,10);
+// 받아 볼 수 있는 시각: 다음 날 08:00 KST. 빈 응답을 휴장일로 확정하는 시각은 더 보수적으로 다음 영업일 10:00.
+export function krxAvailableAt(day){return Date.parse(nextDay(day)+'T08:00:00+09:00')}
 function publishAt(day,hour=8){let next=nextDay(day);while(!weekday(next))next=nextDay(next);return Date.parse(next+'T'+String(hour).padStart(2,'0')+':00:00+09:00')}
-function publishable(day,at){return isDay(day)&&weekday(day)&&day>='2010-01-04'&&at>=publishAt(day)}
+function publishable(day,at){return isDay(day)&&weekday(day)&&day>='2010-01-04'&&at>=krxAvailableAt(day)}
 
 // Compact row: [code,name,venue,close,diff,rate,open,high,low,volume,value,marketCap]
 export function compactKrxRows(payload,venue,basDd){
@@ -59,7 +61,8 @@ const SCHEMA=['CREATE TABLE IF NOT EXISTS krx_stock_daily_v1 (day TEXT NOT NULL,
  'CREATE TABLE IF NOT EXISTS krx_stock_daily_meter_v1 (day TEXT PRIMARY KEY, calls INTEGER NOT NULL)'];
 
 // onDay(day): 하루치를 읽거나 새로 받은 뒤 알림(일봉 보관 모듈이 막대로 옮길 때 사용).
-// 하루 KRX 호출 상한 44 = 화면 요청 24 + 과거 일봉 채우기 20(하루 10일 × 2시장).
+// 하루 KRX 호출 상한 72 = 화면 요청 + 과거 일봉 채우기(하루 약 10일 × 2시장, 휴장 확인 포함).
+// 상한에 닿으면 계량기 행도 더 쓰지 않는다(WHERE calls<?), D1 쓰기 한도를 아끼기 위해.
 export function createKrxStockDailyRead({db,readKey,authorizeSession,fetchImpl=globalThis.fetch,now=Date.now,timeoutMs=10000,onDay}={}){
  if(typeof db?.prepare!=='function'||typeof readKey!=='function'||typeof authorizeSession!=='function'||typeof fetchImpl!=='function')
   throw TypeError('KRX_STOCK_DAILY_CONFIG');
@@ -72,7 +75,8 @@ export function createKrxStockDailyRead({db,readKey,authorizeSession,fetchImpl=g
   return out;
  }
  async function meter(at){
-  const r=await db.prepare('INSERT INTO krx_stock_daily_meter_v1 (day,calls) VALUES (?,1) ON CONFLICT(day) DO UPDATE SET calls=calls+1 RETURNING calls').bind(kstDay(at)).first();
+  // 상한에 닿은 뒤에는 쓰지 않는다(예약 실행마다 쓰기 1행 낭비 방지): 조건이 거짓이면 행이 돌아오지 않는다.
+  const r=await db.prepare('INSERT INTO krx_stock_daily_meter_v1 (day,calls) VALUES (?,1) ON CONFLICT(day) DO UPDATE SET calls=calls+1 WHERE calls<? RETURNING calls').bind(kstDay(at),DAILY_CALL_CAP).first();
   return Number.isSafeInteger(r?.calls)&&r.calls<=DAILY_CALL_CAP;
  }
  async function fetchVenue(venue,day,key,signal){
