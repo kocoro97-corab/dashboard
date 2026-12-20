@@ -79,6 +79,14 @@ function extQuoteShown(at,now=Date.now()){
  let open=false;try{open=window.MYInvestHoldingQuotesV1?.krOpen?.(now)===true}catch{}
  return Number.isSafeInteger(at)&&at>0&&now>=at&&now-at<(open?300000:12*3600000);
 }
+// 미국 정규장(뉴욕 시각 평일 9:30~16:00)인지. 휴장일은 따로 보지 않는다(그날은 5분 기준이 적용될 뿐).
+function extUsOpen(now=Date.now()){
+ try{const p=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(now)).map(x=>[x.type,x.value]));
+  const m=Number(p.hour)*60+Number(p.minute);return !['Sat','Sun'].includes(p.weekday)&&m>=570&&m<960}catch{return false}
+}
+// 해외 종목의 조회(수신) 시각 기준 현재가: 미국 장중엔 5분, 그 밖엔 12시간.
+// 국내 장중 5분 기준을 해외 종목에 쓰면 미국 장이 닫혀 값이 안 바뀌는데도 5분 뒤 '시세 미확인'이 된다.
+function extQuoteShownOverseas(at,now=Date.now()){return Number.isSafeInteger(at)&&at>0&&now>=at&&now-at<(extUsOpen(now)?300000:12*3600000)}
 function extQuoteFresh(at,now=Date.now()){return Number.isSafeInteger(at)&&at>0&&now>=at&&now-at<EXT_NH_QUOTE_TTL_MS}
 function cachedAccountDomesticQuote(code,lane,fresh){
  const cached=EXT_QUOTE_CACHE.get(code),nh=fresh[code];

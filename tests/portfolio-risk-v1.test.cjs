@@ -71,10 +71,10 @@ test('극단값(현재가가 평단의 1/5 미만·10배 초과)은 판정을 �
  assert.equal(m.unknownPosition,0);assert.equal(m.distribution.reduce((a,b)=>a+b.count,0),8,'극단값도 분포에 포함');
  assert.ok(Math.abs(by['900050'].stopPrice-930)<1e-9);assert.ok(Math.abs(by['900050'].targetPrice-1150)<1e-9);
 });
-const fakeDoc=()=>{class El{constructor(t){this.tagName=t;this.children=[];this.className='';this.style={};this.dataset={};this.textContent='';this.attrs={}}append(...c){this.children.push(...c)}setAttribute(k,v){this.attrs[k]=v}get isConnected(){return true}}
+const fakeDoc=()=>{class El{constructor(t){this.tagName=t;this.children=[];this.className='';this.style={};this.dataset={};this.textContent='';this.attrs={};this.on={}}append(...c){this.children.push(...c)}replaceChildren(...c){this.children=[...c]}addEventListener(k,f){this.on[k]=f}setAttribute(k,v){this.attrs[k]=v}get isConnected(){return true}}
  const doc={createElement:t=>new El(t)},target=new El('div');target.ownerDocument=doc;return target};
 const walk=t=>{const all=[];(function w(e){all.push(e);for(const c of e.children||[])if(c&&typeof c==='object')w(c)})(t);return all};
-test('위험표: thead·keep-rows, 열을 숨기지 않고 가로 스크롤, 가격 열과 확인 표시',()=>{
+test('위험표: thead·keep-rows, 열을 숨기지 않고 가로 스크롤, 가격 열, 큰 손실에 확인 표시 없음',()=>{
  const R=require('../js/portfolio-risk-v1.js'),target=fakeDoc();
  const snap={complete:true,combined:[{identity:'KR:900010',name:'합성',code:'900010',market:'domestic',currency:'KRW',valueKrw:100,avgPrice:100000,currentPrice:1000,priceSource:'KRX 종가',verified:true}]};
  R.render(target,snap,{format:v=>String(v)});
@@ -84,8 +84,8 @@ test('위험표: thead·keep-rows, 열을 숨기지 않고 가로 스크롤, 가
  assert.ok(all.every(e=>!/prk-hide/.test(e.className)),'좁은 화면에서도 숨기는 열 없음');
  const row=table.children[1].children[0].children.map(c=>c.textContent);
  assert.deepEqual(row.slice(2),['100.0%','100,000','1,000','-99.0%','93,000','도달','115,000','+11400.0%']);
- assert.ok(all.some(e=>e.className==='prk-flag'&&e.textContent==='확인'));
- assert.ok(all.some(e=>String(e.textContent).startsWith('확인 표시: 합성(현재가 KRX 종가).')));
+ assert.ok(all.every(e=>e.className!=='prk-flag'&&!/^확인 표시/.test(String(e.textContent))),'실제 큰 손실에 \'확인\'(조회 안 됨처럼 읽힘) 표시를 붙이지 않음');
+ assert.equal(row[1],'손절선 도달');
  const style=all.find(e=>e.tagName==='style').textContent;assert.match(style,/\.prk-scroll\{overflow-x:auto/);assert.match(style,/\.prk-table\{width:max-content;min-width:100%/);
  assert.doesNotMatch(style,/prk-hide/);
 });
@@ -119,5 +119,24 @@ test('시세가 아직 없는 보유 종목도 위험표 아래에 시세 미확
  const all=walk(target),body=all.find(e=>e.tagName==='tbody');
  assert.equal(body.children.length,13,'위험 순 12개 + 시세 미확인 1개');
  assert.deepEqual(body.children.at(-1).children.slice(1,5).map(c=>c.textContent),['시세 미확인','미확인','1,000','미확인']);
- assert.ok(all.some(e=>String(e.textContent).startsWith('위험 순 상위 12개 + 시세 미확인 1종목')));
+ assert.ok(all.some(e=>e.textContent==='위험 순 상위 12개 표시 · 전체 14종목 · 시세·평단 미확인 1종목은 맨 아래(시세가 들어오면 자동으로 다시 계산)'));
+ const more=all.find(e=>e.tagName==='button'&&e.className==='prk-more');assert.equal(more.textContent,'나머지 1종목도 보기');
+ more.on.click();
+ assert.equal(body.children.length,14,'펼치면 전체');assert.equal(body.children.at(-1).children[1].textContent,'시세 미확인','미확인 종목은 펼쳐도 맨 아래');
+ assert.equal(more.textContent,'위험 순 상위 12개만 보기');assert.equal(more.attrs['aria-expanded'],'true');
+ more.on.click();assert.equal(body.children.length,13);
+});
+test('평가액은 있는데 현재가가 늦게 오는 종목(시세 미확인)도 위험 순 12개 밖으로 밀려 숨지 않는다',()=>{
+ const R=require('../js/portfolio-risk-v1.js'),target=fakeDoc();
+ const rows=[...Array.from({length:14},(_,i)=>({identity:'KR:9003'+String(i).padStart(2,'0'),name:'합성'+i,code:'9003'+String(i).padStart(2,'0'),market:'domestic',currency:'KRW',valueKrw:1000+i,avgPrice:1000,currentPrice:900,verified:true})),
+  {identity:'US:XNAS:LATE',name:'합성늦은해외',code:'LATE',market:'overseas',currency:'USD',valueKrw:500,avgPrice:10,currentPrice:null,verified:true}];
+ R.render(target,{complete:false,nhLoaded:true,externalLoaded:false,combined:rows},{format:v=>String(v)});
+ const all=walk(target),body=all.find(e=>e.tagName==='tbody');
+ assert.equal(body.children.length,13,'위험 순 12개 + 시세 미확인 1개');
+ assert.equal(body.children.at(-1).children[0].children[0].textContent,'합성늦은해외');
+ assert.ok(all.some(e=>e.textContent==='업로드 계좌(ISA·연금 등) 자료가 아직 안 들어왔어요. 들어오면 이 표에 자동으로 더해요.'));
+ assert.ok(all.some(e=>e.className==='prk-more'&&e.textContent==='나머지 2종목도 보기'));
+ const later=fakeDoc();R.render(later,{complete:true,nhLoaded:true,externalLoaded:true,combined:rows.slice(0,3)},{format:v=>String(v)});
+ const done=walk(later);assert.ok(done.every(e=>!/아직 안 들어왔어요/.test(String(e.textContent))));assert.ok(done.every(e=>e.className!=='prk-more'));
+ assert.ok(done.some(e=>e.textContent==='전체 3종목 표시'));
 });

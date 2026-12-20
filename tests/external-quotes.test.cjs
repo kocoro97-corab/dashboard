@@ -419,3 +419,19 @@ test('업로드 계좌 종목도 아직 현재가가 없으면 공용 현재가�
  assert.equal(got.price,700,'30초가 지난 공용 값도 표시 유지 시간 안이면 쓴다');assert.equal(got.name,'합성업로드');
  observed=now-13*3600000;assert.equal(f.run("extValuationPrices()['900020']"),undefined);
 });
+
+test('해외 종목 수신 시세는 미국 정규장에만 5분, 그 밖엔 12시간 보인다(국내 장중 5분 기준을 쓰지 않음)',()=>{
+ const f=frontend();
+ // 2026-12-18(금) 10:00 KST = 미국 12-17(목) 20:00 ET: 미국 장 닫힘 → 6분 전 값도 보임.
+ const krDay=Date.parse('2026-12-18T01:00:00Z');
+ assert.equal(f.run(`extUsOpen(${krDay})`),false);
+ assert.equal(f.run(`extQuoteShownOverseas(${krDay-6*60000},${krDay})`),true);
+ assert.equal(f.run(`extQuoteShownOverseas(${krDay-13*3600000},${krDay})`),false);
+ // 2026-12-17(목) 11:00 ET = 16:00 UTC: 미국 장중 → 6분 전 값은 안 보임.
+ const usDay=Date.parse('2026-12-17T16:00:00Z');
+ assert.equal(f.run(`extUsOpen(${usDay})`),true);
+ assert.equal(f.run(`extQuoteShownOverseas(${usDay-6*60000},${usDay})`),false);
+ assert.equal(f.run(`extQuoteShownOverseas(${usDay-2*60000},${usDay})`),true);
+ // 주말은 닫힘.
+ assert.equal(f.run(`extUsOpen(${Date.parse('2026-12-19T16:00:00Z')})`),false);
+});

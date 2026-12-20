@@ -115,3 +115,14 @@ test('수신 기준 현재가는 호출 쪽 신선도 기준을 넘으면 쓰지
   assert.equal(build({...base,accounts:[],external:[row],receivedFresh,prices:{'123456':{price:20,receivedMs:old}}}).combined[0].currentPrice,null);
   assert.equal(build({...base,accounts:[],external:[row],receivedFresh:()=>false,prices:{'123456':{price:20,observedAt:'2026-12-16T01:00:00Z'}}}).combined[0].currentPrice,20);
 });
+
+test('수신 기준 신선도 판정에 시장(국내·해외)을 함께 넘긴다: 해외 행은 해외 기준으로 판정',()=>{
+  const calls=[];const receivedFresh=(ms,market)=>{calls.push(market);return market==='overseas'};
+  const out=build({...base,nhReceivedAt:'2026-12-16 10:00:00',receivedFresh});
+  assert.ok(calls.includes('domestic')&&calls.includes('overseas'));
+  assert.equal(out.combined.find(x=>x.code==='TEST').currentPrice,5,'해외 기준으로 아직 보이는 값은 유지');
+  assert.equal(out.combined.find(x=>x.code==='123456').currentPrice,null,'국내 기준을 넘은 값은 빠짐');
+  const row={accountType:'IRP',code:'123456',quantity:1,avgPrice:10,match:{status:'matched'}};calls.length=0;
+  build({...base,accounts:[],external:[row],receivedFresh,prices:{'123456':{price:20,receivedMs:Date.parse('2026-12-16T01:00:00Z')}}});
+  assert.deepEqual([...new Set(calls)],['domestic'],'업로드 계좌(국내) 행은 국내 기준');
+});

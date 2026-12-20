@@ -90,7 +90,7 @@
       return AccountOverview.build({accounts:NH_ACCOUNT_SESSION===token?NH_ACCOUNTS:[],external:EXT_ASSETS,prices:typeof extValuationPrices==='function'?extValuationPrices():EXT_PRICES,catalog:window.ExternalAccountUI?ExternalAccountUI.list():[],
         nhLoaded:!!token&&NH_ACCOUNT_SESSION===token&&NH_ACCOUNT_FETCHED_AT>0,externalLoaded:!!EXT_SAVED_REV,
         nhPartial:document.getElementById('nhAccountStatus')?.textContent.includes('조회 실패')===true,
-        nhReceivedAt:NH_ACCOUNT_UPDATED,nhFetchedAt:typeof NH_ACCOUNT_FETCHED_AT==='number'&&NH_ACCOUNT_FETCHED_AT>0?NH_ACCOUNT_FETCHED_AT:null,receivedFresh:typeof extQuoteShown==='function'?ms=>extQuoteShown(ms):null,
+        nhReceivedAt:NH_ACCOUNT_UPDATED,nhFetchedAt:typeof NH_ACCOUNT_FETCHED_AT==='number'&&NH_ACCOUNT_FETCHED_AT>0?NH_ACCOUNT_FETCHED_AT:null,receivedFresh:typeof extQuoteShown==='function'?(ms,market)=>market==='overseas'&&typeof extQuoteShownOverseas==='function'?extQuoteShownOverseas(ms):extQuoteShown(ms):null,
         externalPartial:document.getElementById('externalStatus')?.textContent.includes('외부계좌 자료 조회 실패')===true,
         externalUpdatedAt:window.ExternalAccountUI?ExternalAccountUI.updatedAt():null,
         draft:JSON.stringify(extRows(EXT_ASSETS.filter(x=>x.source!=='synthetic-test')))!==JSON.stringify(EXT_SAVED_ROWS.filter(x=>x.source!=='synthetic-test')),analyze:analyzePortfolio});

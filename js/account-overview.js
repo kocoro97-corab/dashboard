@@ -46,8 +46,8 @@
     // as Array.find did. Never change the underlying account catalog.
     const catalogById=new Map();
     for(const account of catalog)if(!catalogById.has(account.id))catalogById.set(account.id,account);
-    // 수신 시각 기준 현재가는 신선도 기준(장중 5분·장 밖 12시간 등, 호출 쪽이 넘김)을 넘으면 쓰지 않는다.
-    const usableReceipt=at=>!!at&&(typeof receivedFresh!=='function'||receivedFresh(Date.parse(at))===true)?at:null;
+    // 수신 시각 기준 현재가는 신선도 기준(장중 5분·장 밖 12시간 등, 호출 쪽이 시장별로 넘김)을 넘으면 쓰지 않는다.
+    const usableReceipt=(at,market='domestic')=>!!at&&(typeof receivedFresh!=='function'||receivedFresh(Date.parse(at),market)===true)?at:null;
     const nhTime=time(nhReceivedAt)||time(nhFetchedAt),externalTime=time(externalUpdatedAt);
     accounts.forEach((account,i)=>{
       if(account.errors?.length)partial=true;
@@ -60,7 +60,7 @@
           // NH 보유 행에는 관측 시각이 없다. 현재가는 NH 조회 시각(수신)으로 표시하고,
           // 공용 시세에 관측 시각이 더 새로운 같은 종목 값이 있으면 합친 현재가는 그 값을 쓴다(계좌 원본 행은 그대로).
           // 이전 조회값을 유지한 시장(stale)은 언제 받은 값인지 모르므로 수신 시각을 붙이지 않는다.
-          row.priceReceivedAt=row.observedAt||data.stale?null:usableReceipt(nhTime);
+          row.priceReceivedAt=row.observedAt||data.stale?null:usableReceipt(nhTime,market);
           const shared=market==='domestic'&&validCode?prices[h.code]:null,sharedAt=time(shared?.observedAt);
           if(sharedAt&&Number.isFinite(shared.price)&&shared.price>0)row.sharedQuote={price:shared.price,at:sharedAt,basis:'observed',source:shared.source||null};
           rows.push(row);
