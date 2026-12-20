@@ -228,15 +228,15 @@ function render(target,snap,{format=v=>String(v)}={}){
   for(const r of shown)tbody.append(row(r));
   sc.append(table);riskBox.append(sc,el('p','prk-note prk-swipe','표를 옆으로 밀면 오른쪽 열이 더 보여요. 종목 이름을 누르면 차트와 현황이 열려요.'));
   const count=(SHOW.all||!rest.length?'전체 '+m.risk.length+'종목 표시':'위험 순 상위 12개 표시 · 전체 '+m.risk.length+'종목')+(late.length?' · 시세·평단 미확인 '+late.length+'종목은 맨 아래(시세가 들어오면 자동으로 다시 계산)':'');
-  const countEl=el('p','prk-note',count);riskBox.append(countEl);
-  if(rest.length){const more=el('button','prk-more',SHOW.all?'위험 순 상위 12개만 보기':'나머지 '+rest.length+'종목도 보기');more.type='button';more.setAttribute('aria-expanded',String(SHOW.all));
+  const countEl=el('p','prk-note',count);countEl.setAttribute('aria-live','polite');riskBox.append(countEl);
+  if(rest.length){const more=el('button','prk-more',SHOW.all?'위험 순 상위 12개만 보기':'나머지 '+rest.length+'종목도 보기');more.type='button';more.setAttribute('aria-expanded',String(SHOW.all));table.id='prk-risk-table';more.setAttribute('aria-controls','prk-risk-table');
    more.addEventListener?.('click',()=>{SHOW.all=!SHOW.all;const scroll=sc.scrollLeft||0;
     tbody.replaceChildren(...(SHOW.all?[...lead,...late]:[...lead.slice(0,12),...late]).map(row));more.textContent=SHOW.all?'위험 순 상위 12개만 보기':'나머지 '+rest.length+'종목도 보기';more.setAttribute('aria-expanded',String(SHOW.all));
     countEl.textContent=(SHOW.all?'전체 '+m.risk.length+'종목 표시':'위험 순 상위 12개 표시 · 전체 '+m.risk.length+'종목')+(late.length?' · 시세·평단 미확인 '+late.length+'종목은 맨 아래(시세가 들어오면 자동으로 다시 계산)':'');sc.scrollLeft=scroll});
    riskBox.append(more)}
-  // 아직 안 들어온 계좌가 있으면 알린다(들어오면 표를 자동으로 다시 계산).
+  // 아직 표에 없는 계좌를 알린다. 조회 중·실패·미연결을 여기서는 구분할 수 없어 사실만 적는다(조회 상태는 각 계좌 칸에 있음).
   const waitFor=[];if(snap?.nhLoaded===false)waitFor.push('NH 일반계좌');if(snap?.externalLoaded===false)waitFor.push('업로드 계좌(ISA·연금 등)');
-  if(waitFor.length)riskBox.append(el('p','prk-note',waitFor.join('·')+' 자료가 아직 안 들어왔어요. 들어오면 이 표에 자동으로 더해요.'));
+  if(waitFor.length)riskBox.append(el('p','prk-note',waitFor.join('·')+' 자료는 아직 이 표에 없어요. 들어오면 자동으로 더해요.'));
   const basis=priceBasisNote(m.holdings);if(basis)riskBox.append(el('p','prk-note',basis));
   riskBox.append(el('p','prk-note','규칙 기반 참고값입니다. 평단 대비 고정 비율로 계산하며 매수·매도 지시가 아닙니다. 기준 비율은 통합보유종목 탭의 평균단가 대응 지도에서 바꿔 볼 수 있습니다.'));
  }

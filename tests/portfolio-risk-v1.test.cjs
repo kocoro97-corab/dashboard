@@ -121,6 +121,7 @@ test('시세가 아직 없는 보유 종목도 위험표 아래에 시세 미확
  assert.deepEqual(body.children.at(-1).children.slice(1,5).map(c=>c.textContent),['시세 미확인','미확인','1,000','미확인']);
  assert.ok(all.some(e=>e.textContent==='위험 순 상위 12개 표시 · 전체 14종목 · 시세·평단 미확인 1종목은 맨 아래(시세가 들어오면 자동으로 다시 계산)'));
  const more=all.find(e=>e.tagName==='button'&&e.className==='prk-more');assert.equal(more.textContent,'나머지 1종목도 보기');
+ assert.equal(more.attrs['aria-controls'],'prk-risk-table');
  more.on.click();
  assert.equal(body.children.length,14,'펼치면 전체');assert.equal(body.children.at(-1).children[1].textContent,'시세 미확인','미확인 종목은 펼쳐도 맨 아래');
  assert.equal(more.textContent,'위험 순 상위 12개만 보기');assert.equal(more.attrs['aria-expanded'],'true');
@@ -134,9 +135,9 @@ test('평가액은 있는데 현재가가 늦게 오는 종목(시세 미확인)
  const all=walk(target),body=all.find(e=>e.tagName==='tbody');
  assert.equal(body.children.length,13,'위험 순 12개 + 시세 미확인 1개');
  assert.equal(body.children.at(-1).children[0].children[0].textContent,'합성늦은해외');
- assert.ok(all.some(e=>e.textContent==='업로드 계좌(ISA·연금 등) 자료가 아직 안 들어왔어요. 들어오면 이 표에 자동으로 더해요.'));
+ assert.ok(all.some(e=>e.textContent==='업로드 계좌(ISA·연금 등) 자료는 아직 이 표에 없어요. 들어오면 자동으로 더해요.'));
  assert.ok(all.some(e=>e.className==='prk-more'&&e.textContent==='나머지 2종목도 보기'));
  const later=fakeDoc();R.render(later,{complete:true,nhLoaded:true,externalLoaded:true,combined:rows.slice(0,3)},{format:v=>String(v)});
- const done=walk(later);assert.ok(done.every(e=>!/아직 안 들어왔어요/.test(String(e.textContent))));assert.ok(done.every(e=>e.className!=='prk-more'));
+ const done=walk(later);assert.ok(done.every(e=>!/아직 이 표에 없어요/.test(String(e.textContent))));assert.ok(done.every(e=>e.className!=='prk-more'));
  assert.ok(done.some(e=>e.textContent==='전체 3종목 표시'));
 });
