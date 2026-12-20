@@ -98,6 +98,24 @@ const pct=(v,d=1)=>finite(v)?(v*100).toFixed(d)+'%':'미확인';
 const signed=(v,d=1)=>finite(v)?(v>0?'+':'')+v.toFixed(d)+'%':'미확인';
 // 위험표 '나머지 보기' 펼침 상태(화면 안에서만, 저장하지 않음).
 const SHOW={all:false};
+// 위험표 손절·목표가 → 텔레그램 알림 규칙(확인표를 거쳐 사용자가 고른 종목만). 다시 그려도 고른 상태 유지.
+const ALERT={open:false,pick:new Map(),msg:''};
+const KR_CODE=/^[0-9][0-9A-Z]{5}$/;
+// 알림으로 옮길 후보(순수): 국내 종목, 손절가·목표가 계산된 줄만. 원 단위 반올림.
+// 이미 손절선 아래·목표 위인 종목은 저장하면 장중 재알림 간격마다 계속 울리므로 기본으로 고르지 않는다.
+// 평단 대비 극단값(1/5 미만·10배 초과)은 평단·수량 입력 확인이 먼저라 기본으로 고르지 않는다.
+function alertPlan(risk,existing=()=>null){
+ const out=[],seen=new Set();
+ for(const r of Array.isArray(risk)?risk:[]){
+  if(r?.market!=='domestic'||!KR_CODE.test(r.code||'')||seen.has(r.code)||!finite(r.stopPrice)||!finite(r.targetPrice)||r.stopPrice<=0)continue;
+  seen.add(r.code);
+  const stop=Math.round(r.stopPrice),target=Math.round(r.targetPrice),old=existing(r.code);
+  const note=r.extreme?'평단과 현재가 차이가 매우 큼 · 평단 확인 먼저':r.state==='stop'?'이미 손절선 아래 · 저장하면 장중 계속 알림':r.state==='target'?'이미 목표 위 · 저장하면 장중 계속 알림':'';
+  out.push({code:r.code,name:r.label,stop,target,state:r.state,extreme:r.extreme===true,note,
+   old:old&&(old.stop||old.target)?{stop:old.stop??null,target:old.target??null}:null,pick:!note});
+ }
+ return out;
+}
 const STATE=Object.freeze({stop:'손절선 도달',below:'평단 아래',target:'목표 도달',above:'평단 위',unknown:'시세 미확인'});
 const CSS='.prk-strip{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 8px}.prk-chip{font-size:12px;padding:3px 9px;border-radius:999px;background:#1b2740;color:#c9d6e8;white-space:nowrap}.prk-chip b{margin-left:4px;color:#fff}'+
 '.prk-chip.bad{background:#4f1a1a;color:#ffb0ae}.prk-chip.warn{background:#4d3a12;color:#ffd98a}.prk-chip.good{background:#16462e;color:#9ff0c2}'+
@@ -109,6 +127,7 @@ const CSS='.prk-strip{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 8px}.prk-
 '.prk-table{width:max-content;min-width:100%;border-collapse:separate;border-spacing:0;font-size:12px;table-layout:auto}.prk-table th,.prk-table td{padding:4px 6px;border-bottom:1px solid #2c3a52;text-align:right;white-space:nowrap}.prk-table th:first-child,.prk-table td:first-child{text-align:left;position:sticky;left:0;z-index:1;background:var(--panel,#121c2d);box-shadow:1px 0 0 #2c3a52}'+
 '.prk-link,.prk-name{display:block;max-width:11em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.prk-link{min-height:24px;background:none;border:0;padding:0;margin:0;color:inherit;font:inherit;text-align:left;cursor:pointer;text-decoration:underline dotted #6f84a3;text-underline-offset:3px}.prk-link:focus-visible{outline:2px solid #4d94ff;outline-offset:1px}.prk-swipe{display:none}'+
 '.prk-more{margin:2px 0 4px;padding:6px 12px;min-height:32px;border:1px solid #40516a;border-radius:8px;background:#172238;color:#c9d6e8;font:inherit;font-size:12px;cursor:pointer}.prk-more:focus-visible{outline:2px solid #4d94ff;outline-offset:1px}.prk-table td.stop{color:#ff8a87}.prk-table td.below{color:#ffd98a}.prk-table td.target{color:#7ee2a8}.prk-table td.unknown{color:#8fa3bf}.prk-scroll{overflow-x:auto;overscroll-behavior-inline:contain;-webkit-overflow-scrolling:touch}'+
+'.prk-alert{margin-top:6px}.prk-alert .prk-table td:first-child{text-align:center}.prk-warn{color:#f0b86b}.prk-more:disabled{opacity:.55;cursor:default}'+
 '@media(min-width:1001px){.portfolio-visuals .pv-panels{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}}.portfolio-visuals .pv-kpis{gap:6px;margin:6px 0}.portfolio-visuals .pv-kpi{padding:7px 10px}.portfolio-visuals .pv-panel{padding:9px}.portfolio-visuals .pv-panel h3{margin:0 0 6px;font-size:14px}.portfolio-visuals .pv-bar-row{margin:6px 0}'+
 '.prk-table th:nth-child(2),.prk-table td:nth-child(2){text-align:left}@media(max-width:900px){.prk-grid{grid-template-columns:1fr}.prk-map{height:220px}}@media(max-width:600px){.prk-swipe{display:block}}@media(max-width:480px){.prk-map{height:200px}.prk-table{font-size:11px}#pageViewport .prk-table :is(th,td){padding:4px 5px}.prk-link,.prk-name{max-width:8.5em}}#pageViewport .prk-table{border-collapse:separate;border-spacing:0}';
 
@@ -159,6 +178,40 @@ function stockLabel(el,r){
  if(!ok){const n=el('span','prk-name',r.label);n.title=r.label;return n}
  const b=el('button','prk-link',r.label);b.type='button';b.setAttribute('data-stock',code+'|'+r.label.replace(/\|/g,' '));b.title=r.label+' · 눌러서 차트·현황 보기';
  return b;
+}
+function alertBox(el,m,alerts){
+ const box=el('div','prk-alert'),plan=alertPlan(m.risk,c=>{try{return alerts.levels(c)}catch{return null}});
+ const toggle=el('button','prk-more',ALERT.open?'알림 확인표 닫기':'손절·목표가를 텔레그램 알림으로 보내기');toggle.type='button';toggle.setAttribute('aria-expanded',String(ALERT.open));
+ const panel=el('div'),msg=el('p','prk-note',ALERT.msg);msg.setAttribute('aria-live','polite');panel.hidden=!ALERT.open;
+ const picked=x=>ALERT.pick.has(x.code)?ALERT.pick.get(x.code):x.pick;
+ if(!plan.length)panel.append(el('p','prk-note','알림으로 보낼 국내 종목이 없습니다(해외 종목은 알림 대상이 아니에요).'));
+ else{
+  panel.append(el('p','prk-note','고른 종목의 손절가·목표가를 서버 알림 규칙으로 저장합니다. 장중 5분 기록 기준으로 텔레그램이 갑니다. 같은 종목의 기존 값은 바뀝니다.'));
+  const sc=el('div','prk-scroll'),t=el('table','prk-table keep-rows'),head=el('tr'),body=el('tbody');
+  for(const h of ['보내기','종목','손절가','목표가','지금 알림','확인'])head.append(el('th',null,h));
+  const th=el('thead');th.append(head);t.append(th,body);
+  const save=el('button','prk-more');save.type='button';
+  const count=()=>{const n=plan.filter(picked).length;save.textContent='고른 '+n+'종목 알림 저장';save.disabled=!n};
+  for(const x of plan){
+   const tr=el('tr'),cb=el('input');cb.type='checkbox';cb.checked=picked(x);cb.setAttribute('aria-label',x.name+' 알림 보내기');
+   cb.addEventListener?.('change',()=>{ALERT.pick.set(x.code,cb.checked);count()});
+   const c0=el('td');c0.append(cb);
+   const old=x.old?('손절 '+(x.old.stop?x.old.stop.toLocaleString('ko-KR'):'—')+' · 목표 '+(x.old.target?x.old.target.toLocaleString('ko-KR'):'—')):'없음';
+   tr.append(c0,el('td',null,x.name+' ('+x.code+')'),el('td',null,x.stop.toLocaleString('ko-KR')),el('td',null,x.target.toLocaleString('ko-KR')),el('td',null,old),el('td',x.note?'prk-warn':null,x.note||'—'));
+   body.append(tr);
+  }
+  count();
+  save.addEventListener?.('click',async()=>{
+   const list=plan.filter(picked).map(x=>({code:x.code,name:x.name,stop:x.stop,target:x.target}));
+   save.disabled=true;msg.textContent='저장 중…';
+   const r=await alerts.setLevelsMany(list);
+   ALERT.msg=r?.ok?r.count+'종목 알림을 저장했어요'+(r.dropped?' · 규칙이 60개를 넘어 오래된 직접 규칙 '+r.dropped+'개는 빠졌어요':'')+'.':(r?.message||'저장하지 못했어요.');
+   msg.textContent=ALERT.msg;count();
+  });
+  sc.append(t);panel.append(sc,save);
+ }
+ toggle.addEventListener?.('click',()=>{ALERT.open=!ALERT.open;panel.hidden=!ALERT.open;toggle.textContent=ALERT.open?'알림 확인표 닫기':'손절·목표가를 텔레그램 알림으로 보내기';toggle.setAttribute('aria-expanded',String(ALERT.open))});
+ box.append(toggle,panel,msg);return box;
 }
 function render(target,snap,{format=v=>String(v)}={}){
  if(!target||typeof target.append!=='function')return null;
@@ -239,11 +292,13 @@ function render(target,snap,{format=v=>String(v)}={}){
   if(waitFor.length)riskBox.append(el('p','prk-note',waitFor.join('·')+' 자료는 아직 이 표에 없어요. 들어오면 자동으로 더해요.'));
   const basis=priceBasisNote(m.holdings);if(basis)riskBox.append(el('p','prk-note',basis));
   riskBox.append(el('p','prk-note','규칙 기반 참고값입니다. 평단 대비 고정 비율로 계산하며 매수·매도 지시가 아닙니다. 기준 비율은 통합보유종목 탭의 평균단가 대응 지도에서 바꿔 볼 수 있습니다.'));
+  const alerts=root.MYInvestAlertSettingsV1?.shared;
+  if(typeof alerts?.setLevelsMany==='function')riskBox.append(alertBox(el,m,alerts));
  }
  side.append(riskBox);
  target.append(wrap);return wrap;
 }
 
-const api=Object.freeze({DEFAULTS,holdings,position,model,layout,color,priceBasisNote,render});
+const api=Object.freeze({DEFAULTS,holdings,position,model,layout,color,priceBasisNote,alertPlan,render});
 if(typeof module==='object'&&module.exports)module.exports=api;else root.MYInvestPortfolioRiskV1=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

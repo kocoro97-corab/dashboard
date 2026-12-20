@@ -48,6 +48,18 @@ function create({post,storage=()=>{try{return root.localStorage}catch{return nul
   setOpts({...o,manual:manual.slice(0,MAX)});
   try{await push();return {ok:true}}catch(e){return {ok:false,message:e?.code==='AUTH_REQUIRED'?'로그인 후 저장됩니다.':'서버 저장 실패 · 다시 시도해 주세요.'}}
  }
+ // 여러 종목의 목표가·손절가를 한 번에(위험표 '알림으로 보내기'). 서버 저장은 한 번만 한다.
+ // 같은 종목의 기존 직접 규칙은 새 값으로 바꾸되 급등락·거래대금 켜짐 여부는 유지한다. 새 것을 앞에 두고 최대 60개.
+ async function setLevelsMany(list){
+  const pick=(Array.isArray(list)?list:[]).filter(x=>CODE.test(x?.code||'')&&[x.target,x.stop].every(v=>v===null||Number.isSafeInteger(v)&&v>0&&v<=1e9)&&(x.target!==null||x.stop!==null));
+  if(!pick.length)return {ok:false,message:'저장할 국내 종목이 없습니다.'};
+  const o=opts(),codes=new Set(pick.map(x=>x.code)),old=new Map(o.manual.map(r=>[r.code,r]));
+  const fresh=pick.map(x=>({code:x.code,name:String(x.name||'').slice(0,30),target:x.target,stop:x.stop,move:old.get(x.code)?.move!==false,surge:old.get(x.code)?.surge!==false}));
+  const manual=[...fresh,...o.manual.filter(r=>!codes.has(r.code))];
+  setOpts({...o,manual:manual.slice(0,MAX)});
+  const dropped=Math.max(0,manual.length-MAX);
+  try{await push();return {ok:true,count:fresh.length,dropped}}catch(e){setOpts(o);return {ok:false,message:e?.code==='AUTH_REQUIRED'?'로그인 후 저장됩니다.':e?.alertText?'서버 저장 실패 · '+e.alertText:'서버 저장 실패 · 다시 시도해 주세요.'}}
+ }
  function levels(code){return opts().manual.find(r=>r.code===code)||null}
  function el(tag,text,cls){const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n}
  function mount(host){
@@ -86,7 +98,7 @@ function create({post,storage=()=>{try{return root.localStorage}catch{return nul
   }
   box.addEventListener('toggle',()=>{if(box.open&&!cache)load().then(draw,e=>{status.textContent='알림 설정을 읽지 못했습니다'+why(e)})});
  }
- return {load,push,setLevels,levels,mount,mergeRules};
+ return {load,push,setLevels,setLevelsMany,levels,mount,mergeRules};
 }
 const api=Object.freeze({mergeRules,testText,create,DEFAULT_CFG});
 if(typeof module==='object'&&module.exports)module.exports=api;

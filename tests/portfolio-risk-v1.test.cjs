@@ -141,3 +141,36 @@ test('평가액은 있는데 현재가가 늦게 오는 종목(시세 미확인)
  const done=walk(later);assert.ok(done.every(e=>!/아직 이 표에 없어요/.test(String(e.textContent))));assert.ok(done.every(e=>e.className!=='prk-more'));
  assert.ok(done.some(e=>e.textContent==='전체 3종목 표시'));
 });
+test('알림 후보: 국내 종목만, 원 단위, 이미 손절·목표·극단값은 기본으로 고르지 않음',()=>{
+ const R=require('../js/portfolio-risk-v1.js');
+ const m=R.model({complete:true,combined:[
+  {identity:'KR:900010',name:'보통',code:'900010',market:'domestic',currency:'KRW',valueKrw:300,avgPrice:10000,currentPrice:9800,verified:true},
+  {identity:'KR:900011',name:'손절아래',code:'900011',market:'domestic',currency:'KRW',valueKrw:200,avgPrice:10000,currentPrice:9000,verified:true},
+  {identity:'KR:900012',name:'극단',code:'900012',market:'domestic',currency:'KRW',valueKrw:150,avgPrice:100000,currentPrice:1000,verified:true},
+  {identity:'US:XNAS:TEST',name:'해외',code:'TEST',market:'overseas',currency:'USD',valueKrw:100,avgPrice:100,currentPrice:99,verified:true},
+  {identity:'KR:900013',name:'평단없음',code:'900013',market:'domestic',currency:'KRW',valueKrw:50,currentPrice:1000,verified:true}]});
+ const plan=R.alertPlan(m.risk,c=>c==='900010'?{stop:9000,target:null}:null);
+ assert.deepEqual(plan.map(x=>x.code).sort(),['900010','900011','900012']);
+ const by=Object.fromEntries(plan.map(x=>[x.code,x]));
+ assert.deepEqual([by['900010'].stop,by['900010'].target,by['900010'].pick],[9300,11500,true]);
+ assert.deepEqual(by['900010'].old,{stop:9000,target:null});
+ assert.equal(by['900011'].pick,false);assert.match(by['900011'].note,/손절선 아래/);
+ assert.equal(by['900012'].pick,false);assert.match(by['900012'].note,/평단 확인/);
+});
+test('알림 확인표: 알림 기능이 있을 때만, 고른 종목만 한 번에 저장',async()=>{
+ const R=require('../js/portfolio-risk-v1.js'),target=fakeDoc(),saved=[];
+ globalThis.MYInvestAlertSettingsV1={shared:{levels:()=>null,setLevelsMany:async l=>{saved.push(l);return {ok:true,count:l.length,dropped:0}}}};
+ try{
+  R.render(target,{complete:true,combined:[
+   {identity:'KR:900010',name:'보통',code:'900010',market:'domestic',currency:'KRW',valueKrw:300,avgPrice:10000,currentPrice:9800,verified:true},
+   {identity:'KR:900011',name:'손절아래',code:'900011',market:'domestic',currency:'KRW',valueKrw:200,avgPrice:10000,currentPrice:9000,verified:true}]},{format:v=>String(v)});
+  const all=walk(target),box=all.find(e=>e.className==='prk-alert');assert.ok(box,'확인표 칸');
+  const [toggle,panel]=box.children;assert.equal(panel.hidden,true,'처음엔 닫힘');toggle.on.click();assert.equal(panel.hidden,false);
+  const tables=walk(box).filter(e=>e.tagName==='table');assert.equal(tables.length,1);
+  const rows=tables[0].children[1].children;assert.equal(rows.length,2);
+  const save=walk(box).find(e=>/알림 저장$/.test(e.textContent));assert.equal(save.textContent,'고른 1종목 알림 저장');
+  await save.on.click();assert.deepEqual(saved,[[{code:'900010',name:'보통',stop:9300,target:11500}]]);
+  assert.match(box.children[2].textContent,/1종목 알림을 저장/);
+  toggle.on.click();
+ }finally{delete globalThis.MYInvestAlertSettingsV1}
+});

@@ -137,7 +137,7 @@ const layer={browser:'브라우저',relay:'중계',gas:'GAS',nh:'NH',storage:'�
 const time=value=>value?new Date(value).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',hour12:false}):'미확인';
 const table=headers=>{const t=node('table'),head=node('tr');for(const h of headers)head.append(node('th',h));t.append(head);return t};
 DashboardPages.register('diagnostics',()=>{
- let view,boardHost=null,summary,issues,coverage,checks,copyText,copyStatus,sessionStatus,performanceHost,performanceDetails,integratedHost,warmRender=null,probe=null,resourcePanel=null,active=false,filter='all',pageFilter='all';
+ let view,boardHost=null,summary,issues,coverage,checks,copyText,copyStatus,sessionStatus,performanceHost,performanceDetails,integratedHost,warmRender=null,probe=null,resourcePanel=null,collectPanel=null,active=false,filter='all',pageFilter='all';
  function draw(){if(!active)return;const data=hub.snapshot();const report=renderIntegrated(data);drawBoard(data,report);warmRender?.();const fail=data.issues.filter(r=>r.active).length,unvisited=data.pages.filter(r=>r.status==='NOT_VISITED').length;
   const session=sessionEvidence();if(sessionStatus)sessionStatus.textContent='세션: 화면 활동 기준 60분 · 서버 정책 '+(session?.serverPolicyIdleMs?session.serverPolicyIdleMs/60000+'분':'미확인')+' · 현재 인증 세션 '+(session?.serverIdleMs?session.serverIdleMs/60000+'분':'미확인')+' · 서버 응답 '+(sessionStates[session.state]||'미확인')+(session?.code?' · '+session.code:'');
   summary.replaceChildren();for(const [title,value] of [['수집 오류',fail],['해결 기록',data.issues.length-fail],['미점검 메뉴',unvisited],['실행 전 검사',data.checks.filter(r=>r.status==='NOT_RUN').length],['실행 중 검사',data.checks.filter(r=>r.status==='RUNNING').length],['검사 오류',data.checks.filter(r=>r.status==='FAIL').length]]){const card=node('div');card.append(node('small',title),node('strong',String(value)));summary.append(card)}
@@ -304,6 +304,10 @@ DashboardPages.register('diagnostics',()=>{
   view.append(warmDetails);
   const resourceDetails=node('details'),resourceHost=node('div');resourceDetails.append(node('summary','서버 실행 증거·자원관리'),node('p','기존 서버 표본만 표시합니다. 미연결 또는 미관측이면 Cron·D1 저장·분석 재사용을 미확인으로 둡니다.','dv-muted'),resourceHost);view.append(resourceDetails);
   resourcePanel=root.MYInvestResourceMonitorPanelV1?.mount(resourceHost)||null;
+  // 서버 자동 수집(과거 일봉·ETF 채우기, 오늘 쓰기·호출, 마지막 예약 실행): 펼칠 때 한 번 조회.
+  const collectDetails=node('details'),collectHost=node('div');collectDetails.append(node('summary','서버 자동 수집 · 일봉·ETF 채우기'),collectHost);view.append(collectDetails);
+  collectPanel=root.MYInvestCollectionStatusV1?.mount(collectHost)||null;
+  collectDetails.addEventListener('toggle',()=>{if(collectDetails.open)collectPanel?.load()});
   const storage=node('details'),storageInfo=node('p','저장 상태 미확인');
   storage.append(node('summary','공개 일봉 저장소 · 상태와 복구'),storageInfo,
    node('p','확정 이력 최대 128개 항목 공유 · 종목별 최대 1,600봉/512 KiB · 이전 승인 버전 보존. 단기 캐시와 계좌자료는 별도입니다.'),
@@ -331,6 +335,6 @@ DashboardPages.register('diagnostics',()=>{
   const references=node('details');references.append(node('summary','자동 테스트·오프라인 검증 기록'));for(const [label,url] of [['GitHub 자동 테스트','https://github.com/kocoro97-corab/dashboard/actions'],['국내 분봉 연결 전 검증','https://github.com/kocoro97-corab/dashboard/blob/integration/news-strategy-20261121/docs/KOREAN_INTRADAY_QUALIFICATION.md']]){const p=node('p'),link=node('a',label);link.href=url;link.target='_blank';link.rel='noopener noreferrer';p.append(link);references.append(p)}references.append(node('p','정적·합성·오프라인 검증 기록은 현재 로그인에서의 실제 수신 결과와 구분합니다.'));view.append(references);
   container.replaceChildren(view);root.addEventListener('myinvest:development-diagnostics',draw);root.addEventListener('myinvest:development-session',draw);draw();
  }
- return {mount,refresh(){draw()},unmount(){active=false;root.removeEventListener('myinvest:development-diagnostics',draw);root.removeEventListener('myinvest:development-session',draw);probe?.destroy();probe=null;resourcePanel?.destroy();resourcePanel=null;view?.remove();copyText=null;performanceHost=null;performanceDetails=null;integratedHost=null;warmRender=null},getStatus:()=>({status:active?'ready':'unmounted'})};
+ return {mount,refresh(){draw()},unmount(){active=false;root.removeEventListener('myinvest:development-diagnostics',draw);root.removeEventListener('myinvest:development-session',draw);probe?.destroy();probe=null;resourcePanel?.destroy();resourcePanel=null;collectPanel?.destroy();collectPanel=null;view?.remove();copyText=null;performanceHost=null;performanceDetails=null;integratedHost=null;warmRender=null},getStatus:()=>({status:active?'ready':'unmounted'})};
 });
 })(window);

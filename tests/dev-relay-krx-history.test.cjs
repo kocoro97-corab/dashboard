@@ -22,6 +22,9 @@ test('krxStockDaily → 일봉 보관 → krxLeaders·krxStockSeries, 과거 채
     assert.equal(l.status,200,JSON.stringify(l));assert.equal(l.success,true);assert.equal(l.rows.length,5);assert.equal(l.fields[10],'new20');assert.ok(l.storedDays>=1);
     await settle();const l2=await send({action:'krxLeaders',minValue:0,top:1});await settle();assert.ok(l2.storedDays>=2,'요청마다 과거 하루씩 채움: '+l2.storedDays);
     const s=await send({action:'krxStockSeries',codes:[l.rows[0][0]],days:5});assert.equal(s.success,true);assert.ok(s.series[l.rows[0][0]].length>=1);
+    const b=await send({action:'krxBackfillStatus'});assert.equal(b.success,true,JSON.stringify(b));assert.ok(b.storedDays>=2);assert.equal(b.rowUnit,'d1-writes');
+    assert.equal(b.etf.keepDays,250);assert.equal(b.etf.days,0);assert.deepEqual(b.etf.skipped,[]);assert.ok(Number.isSafeInteger(b.calls.krx)&&b.calls.krx>=2);assert.deepEqual(b.runs,{});
+    assert.ok(!JSON.stringify(b).includes('SYNTHETIC'),'키 값은 돌려주지 않음');
     for(const body of [{action:'krxLeaders',filter:'x'},{action:'krxLeaders',extra:1},{action:'krxStockSeries'},{action:'krxStockSeries',codes:['bad']}]){const r=await send(body);assert.ok(r.status>=400,JSON.stringify(body))}
   }finally{globalThis.fetch=orig}
 });
