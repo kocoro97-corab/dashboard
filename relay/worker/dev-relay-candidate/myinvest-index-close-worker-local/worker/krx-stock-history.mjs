@@ -6,7 +6,7 @@ const KEEP_DAYS=250,STAT_DAYS=60,SERIES_CODES_MAX=20,LIST_MAX=300;
 // 색인이 있는 표는 한 행에 2행으로 센다(표 1 + 색인 krx_bar_code_v1 1). 예전에는 막대 행 수만 세어(한도 4.8만)
 // 실제로는 하루 약 10만 행을 써서 밤마다 쓰기 한도가 바닥나 알림 설정·공개 시세 저장본·ETF 저장이 다음 날 09시까지 실패했다.
 // 다른 작업 몫(하루 약 4.5만 행): 장중 5분 기록 약 1만 + 지난 기록 정리 약 1만, 최신일 지표 재계산 약 2만, 공개 시세 저장본 약 5천.
-const BACKFILL_ROW_CAP=50000,WRITES_PER_BAR=2,PERIOD_TOP_MAX=60;
+const BACKFILL_ROW_CAP=45000,WRITES_PER_BAR=2,PERIOD_TOP_MAX=60;
 const BAR_SOURCES=['Y','NH','N','D'],BAR_ITEMS_MAX=20,BAR_ROWS_MAX=2000,BAR_DAILY_CAP=12000,BAR_KEEP_DAYS=400,PREVIEW_MAX=9000;
 const RUN_WRITE_GAP=1800000;
 const PREVIEW_KEY=/^sector-preview:v1:\["(?:KR|US)","(?:industry|theme)","(?:1d|5d|20d|60d)"\]$/;

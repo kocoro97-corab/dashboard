@@ -186,7 +186,7 @@ function alertBox(el,m,alerts){
  const picked=x=>ALERT.pick.has(x.code)?ALERT.pick.get(x.code):x.pick;
  if(!plan.length)panel.append(el('p','prk-note','알림으로 보낼 국내 종목이 없습니다(해외 종목은 알림 대상이 아니에요).'));
  else{
-  panel.append(el('p','prk-note','고른 종목의 손절가·목표가를 서버 알림 규칙으로 저장합니다. 장중 5분 기록 기준으로 텔레그램이 갑니다. 같은 종목의 기존 값은 바뀝니다.'));
+  panel.append(el('p','prk-note','고른 종목의 손절가·목표가를 서버 알림 규칙으로 저장합니다. 새로 넣는 종목은 급등락·거래대금 급증 알림도 함께 켜집니다(기준은 설정의 텔레그램 알림 칸). 장중 5분 기록 기준이며, 같은 종목의 기존 값은 바뀝니다.'));
   const sc=el('div','prk-scroll'),t=el('table','prk-table keep-rows'),head=el('tr'),body=el('tbody');
   for(const h of ['보내기','종목','손절가','목표가','지금 알림','확인'])head.append(el('th',null,h));
   const th=el('thead');th.append(head);t.append(th,body);

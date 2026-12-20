@@ -39,26 +39,39 @@ function create({post,storage=()=>{try{return root.localStorage}catch{return nul
  const holdings=()=>{try{const out=[];for(const a of (typeof NH_ACCOUNTS!=='undefined'&&Array.isArray(NH_ACCOUNTS)?NH_ACCOUNTS:[]))for(const h of a?.domestic?.holdings||[])if(CODE.test(String(h?.code||'')))out.push({code:String(h.code),name:String(h.name||'')});return out}catch{return []}};
  async function load(){const r=await call('alertRules',{});if(r?.store===false)throw Object.assign(Error(r.reason),{code:'ALERT_STORE',alertText:testText(r).replace('보내지 못했습니다 · ','')});cache={rules:Array.isArray(r?.rules)?r.rules:[],cfg:{...DEFAULT_CFG,...(r?.cfg||{})},telegram:r?.telegram===true};return cache}
  async function push(cfg){const o=opts(),rules=mergeRules(o.manual,{watch:o.watch?watchCodes():[],hold:o.hold?holdings():[]});
-  const r=await call('alertRules',{rules,cfg:cfg||cache?.cfg||{...DEFAULT_CFG}});if(r?.store===false)throw Object.assign(Error(r.reason),{code:'ALERT_STORE',alertText:testText(r).replace('보내지 못했습니다 · ','')});cache={rules:r?.rules||rules,cfg:r?.cfg||cfg,telegram:r?.telegram===true};return cache}
+  const sent=cfg||cache?.cfg||{...DEFAULT_CFG};
+  const r=await call('alertRules',{rules,cfg:sent});if(r?.store===false)throw Object.assign(Error(r.reason),{code:'ALERT_STORE',alertText:testText(r).replace('보내지 못했습니다 · ','')});cache={rules:r?.rules||rules,cfg:r?.cfg||sent,telegram:r?.telegram===true};return cache}
+ // 종목별 저장 전에 서버 설정을 먼저 읽는다: 알림 칸을 열지 않은 채 저장해도 기준 숫자(급등락 %·배수·간격)가 기본값으로 덮이지 않고,
+ // 다른 기기에서 넣은 목표가·손절가 규칙도 이 기기 목록에 합쳐 지워지지 않게 한다.
+ async function sync(){
+  if(!cache)await load();
+  const o=opts(),mine=new Set(o.manual.map(r=>r.code));
+  const extra=(cache?.rules||[]).filter(r=>CODE.test(r?.code||'')&&(r.target||r.stop)&&!mine.has(r.code))
+   .map(r=>({code:r.code,name:String(r.name||'').slice(0,30),target:r.target??null,stop:r.stop??null,move:r.move!==false,surge:r.surge!==false}));
+  if(extra.length)setOpts({...o,manual:[...o.manual,...extra].slice(0,MAX)});
+ }
+ const failText=e=>e?.code==='AUTH_REQUIRED'?'로그인 후 저장됩니다.':e?.alertText?'서버 저장 실패 · '+e.alertText:'서버 저장 실패 · 다시 시도해 주세요.';
  // 종목 하나의 목표가·손절가(미리보기 창에서). 둘 다 비우면 직접 규칙에서 뺀다.
  async function setLevels(code,name,{target=null,stop=null}={}){
   if(!CODE.test(code))return {ok:false,message:'국내 종목만 알림을 설정할 수 있습니다.'};
+  try{await sync()}catch(e){return {ok:false,message:failText(e)}}
   const o=opts(),manual=o.manual.filter(r=>r.code!==code);
   if(target!==null||stop!==null)manual.unshift({code,name,target,stop,move:true,surge:true});
   setOpts({...o,manual:manual.slice(0,MAX)});
-  try{await push();return {ok:true}}catch(e){return {ok:false,message:e?.code==='AUTH_REQUIRED'?'로그인 후 저장됩니다.':'서버 저장 실패 · 다시 시도해 주세요.'}}
+  try{await push();return {ok:true}}catch(e){return {ok:false,message:failText(e)}}
  }
  // 여러 종목의 목표가·손절가를 한 번에(위험표 '알림으로 보내기'). 서버 저장은 한 번만 한다.
  // 같은 종목의 기존 직접 규칙은 새 값으로 바꾸되 급등락·거래대금 켜짐 여부는 유지한다. 새 것을 앞에 두고 최대 60개.
  async function setLevelsMany(list){
   const pick=(Array.isArray(list)?list:[]).filter(x=>CODE.test(x?.code||'')&&[x.target,x.stop].every(v=>v===null||Number.isSafeInteger(v)&&v>0&&v<=1e9)&&(x.target!==null||x.stop!==null));
   if(!pick.length)return {ok:false,message:'저장할 국내 종목이 없습니다.'};
+  try{await sync()}catch(e){return {ok:false,message:failText(e)}}
   const o=opts(),codes=new Set(pick.map(x=>x.code)),old=new Map(o.manual.map(r=>[r.code,r]));
   const fresh=pick.map(x=>({code:x.code,name:String(x.name||'').slice(0,30),target:x.target,stop:x.stop,move:old.get(x.code)?.move!==false,surge:old.get(x.code)?.surge!==false}));
   const manual=[...fresh,...o.manual.filter(r=>!codes.has(r.code))];
   setOpts({...o,manual:manual.slice(0,MAX)});
   const dropped=Math.max(0,manual.length-MAX);
-  try{await push();return {ok:true,count:fresh.length,dropped}}catch(e){setOpts(o);return {ok:false,message:e?.code==='AUTH_REQUIRED'?'로그인 후 저장됩니다.':e?.alertText?'서버 저장 실패 · '+e.alertText:'서버 저장 실패 · 다시 시도해 주세요.'}}
+  try{await push();return {ok:true,count:fresh.length,dropped}}catch(e){setOpts(o);return {ok:false,message:failText(e)}}
  }
  function levels(code){return opts().manual.find(r=>r.code===code)||null}
  function el(tag,text,cls){const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n}

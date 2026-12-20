@@ -35,15 +35,19 @@ const closeRelay=composeKrxCloseRelay(active,{
 const PENDING_MS=2*3600000;
 const OK_STATUS=new Set(['ok','backfill','etf-backfill','complete']);
 export async function runStockStore(event,env,opts={}){
- const res=await stockStoreOnce(event,env,opts);
+ // 실행 기록과 채우기가 같은 인스턴스를 써서 표 준비(스키마 확인)를 한 번만 한다.
+ const history=typeof env?.MARKET_D1?.prepare==='function'?createKrxStockHistory({db:env.MARKET_D1,now:opts.now}):null;
+ const res=await stockStoreOnce(event,env,{...opts,history});
  // 진단 화면용 실행 기록: 실패해도 수집 결과에는 영향 없음.
- if(res?.status!=='held'&&typeof env?.MARKET_D1?.prepare==='function')try{
+ if(res?.status!=='held'&&history)try{
   const v=JSON.stringify({status:String(res.status),day:res.day||null,etf:res.etf||null,alerts:res.alerts||null});
-  await createKrxStockHistory({db:env.MARKET_D1,now:opts.now}).runSet('store',v,event.scheduledTime,OK_STATUS.has(res.status));
+  await history.runSet('store',v,event.scheduledTime,OK_STATUS.has(res.status));
  }catch{}
  return res;
 }
-async function stockStoreOnce(event,env,{now=Date.now,fetchImpl=globalThis.fetch}={}){
+// 휴장으로 확정된 날(빈 응답이 다음 영업일 10시 뒤)은 미룰 필요가 없다.
+async function confirmedHoliday(db,day){try{return !!await db.prepare("SELECT 1 AS ok FROM krx_stock_daily_v1 WHERE day=? AND venue='NONE'").bind(day).first()}catch{return false}}
+async function stockStoreOnce(event,env,{now=Date.now,fetchImpl=globalThis.fetch,history:given=null}={}){
  if(env?.MYINVEST_KRX_DISPLAY_ENABLED!=='true'||event?.cron!=='*/5 * * * *'||!Number.isSafeInteger(event?.scheduledTime)||typeof env.MARKET_D1?.prepare!=='function')return {status:'held'};
  const at=event.scheduledTime;
  const slot=intradaySlot(at);
@@ -59,7 +63,7 @@ async function stockStoreOnce(event,env,{now=Date.now,fetchImpl=globalThis.fetch
  let etf='held';try{etf=(await createKrxEtfDaily({db:env.MARKET_D1,fetchImpl,now}).backfillOne(env.KRX_API_KEY,latest)).status}catch{etf='failed'}
  // 한 실행에서 큰 응답 둘을 풀지 않는다(무료 CPU 한도 보호): ETF를 받았으면 주식 채우기는 다음 실행으로.
  if(etf==='backfill')return {status:'etf-backfill',etf};
- const history=createKrxStockHistory({db:env.MARKET_D1,now});
+ const history=given||createKrxStockHistory({db:env.MARKET_D1,now});
  const cand=await history.missing(latest,{limit:3});
  if(!cand.length){
   // 다 채웠으면 기간 지표를 전체 일수로 한 번 다시 계산한다.
@@ -74,10 +78,11 @@ async function stockStoreOnce(event,env,{now=Date.now,fetchImpl=globalThis.fetch
  const reader=createKrxStockDailyRead({db:env.MARKET_D1,readKey:()=>env.KRX_API_KEY,authorizeSession:async()=>true,fetchImpl,now});
  let day=list[0],got=await reader.loadDay(day);
  if(got.status==='empty'||got.status==='not-published'){
-  // 이 날은 2시간 뒤에 다시 묻고, 이번 실행은 바로 앞 빈 날로 넘어간다.
-  await history.runSet('pending',day,at);
+  // 이 날은 2시간 뒤에 다시 묻고(휴장 확정이면 미루지 않음), 이번 실행은 바로 앞 빈 날로 넘어간다.
+  if(!await confirmedHoliday(env.MARKET_D1,day))await history.runSet('pending',day,at);
   if(!list[1])return {status:'backfill-'+got.status,day,etf};
   day=list[1];got=await reader.loadDay(day);
+  if((got.status==='empty'||got.status==='not-published')&&!await confirmedHoliday(env.MARKET_D1,day))await history.runSet('pending',day,at);
  }
  if(got.status!=='ok')return {status:'backfill-'+got.status,day,etf};
  const r=await history.ingest(day);

@@ -1278,7 +1278,9 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
         if (action === "krxLeaders") ctx?.waitUntil?.((async () => {
           const reader = createKrxStockDailyRead({db:env.MARKET_D1, readKey:() => env.KRX_API_KEY, authorizeSession: async () => true});
           // 최신 공개일부터 거꾸로 비어 있는 날 하나(휴장일 기록은 건너뜀). 새 영업일이 먼저 채워진다.
-          const [day] = await history.missing(krxLatestCandidate(Date.now()), { limit: 1 });
+          // 예약 실행이 미뤄 둔 날(아직 공개 전·빈 응답)은 2시간 동안 묻지 않고 그 앞 날을 채운다.
+          const pend = await history.runGet("pending"), t = Date.now();
+          const [day] = (await history.missing(krxLatestCandidate(t), { limit: 2 })).filter(d => !(pend?.v === d && t - pend.at < 7200000));
           if (!day || !await history.takeBackfill()) return;
           const got = await reader.loadDay(day);
           // 예약 실행과 같은 하루 한도에 함께 센다(D1 쓰기 한도 보호).

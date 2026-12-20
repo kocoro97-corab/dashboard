@@ -103,7 +103,7 @@ function create(ctx,{post,storage=()=>{try{return root.localStorage}catch{return
   if(prefs.tab!=='etf'&&(!progress||now()-progress.at>600000))call('krxBackfillStatus',{}).then(p=>{progress={at:now(),v:p};drawFoot()},()=>{progress={at:now(),v:null}});
  }
  function drawFoot(){if(!foot)return;const p=progress?.v;
-  foot.textContent=prefs.tab==='etf'?'ETF: 순자산·괴리율 기준으로 거른 뒤 정렬 · 레버리지·인버스는 이름으로 표시':p?.success?'과거 일봉 '+p.storedDays+'/'+p.keepDays+'영업일 저장'+(p.oldest?' ('+p.oldest+' ~ '+p.latest+')':'')+(p.storedDays<p.keepDays?' · 장 밖 시간에 하루 약 9~10일치씩 채우는 중 · 60일 조건은 121일 이상부터':''):''}
+  foot.textContent=prefs.tab==='etf'?'ETF: 순자산·괴리율 기준으로 거른 뒤 정렬 · 레버리지·인버스는 이름으로 표시':p?.success?'과거 일봉 '+p.storedDays+'/'+p.keepDays+'영업일 저장'+(p.oldest?' ('+p.oldest+' ~ '+p.latest+')':'')+(p.storedDays<p.keepDays?' · 장 밖 시간에 하루 약 8일치씩 채우는 중 · 60일 조건은 121일 이상부터':''):''}
  function draw(){
   if(!body)return;body.replaceChildren();drawFoot();
   if(state.msg)body.append(el('p',state.msg,'t2p-muted'));
