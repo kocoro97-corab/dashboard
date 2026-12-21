@@ -174,3 +174,16 @@ test('알림 확인표: 알림 기능이 있을 때만, 고른 종목만 한 번
   toggle.on.click();
  }finally{delete globalThis.MYInvestAlertSettingsV1}
 });
+test('위험표: 증권사가 준 거래 국가가 미국이고 달러인 해외 종목은 식별자 없이도 미리보기 단추',()=>{
+ const R=require('../js/portfolio-risk-v1.js'),target=fakeDoc();
+ const r=(name,code,country,currency='USD')=>({identity:null,name,code,market:'overseas',currency,country,valueKrw:100,avgPrice:10,currentPrice:11,verified:false});
+ R.render(target,{complete:true,combined:[r('합성미국1','TSTA','미국'),r('합성미국2','TSTB','USA'),r('합성일본','TSTC','일본'),r('합성국가없음','TSTD',null),r('합성원화','TSTE','미국','KRW'),r('합성숫자','900011','미국')]},{format:v=>String(v)});
+ const all=walk(target),buttons=all.filter(e=>e.tagName==='button'&&e.className==='prk-link');
+ assert.deepEqual(buttons.map(b=>b.attrs['data-stock']).sort(),['TSTA|합성미국1','TSTB|합성미국2']);
+ for(const n of ['합성일본','합성국가없음','합성원화','합성숫자'])assert.ok(all.some(e=>e.tagName==='span'&&e.textContent===n),n+'은 추측하지 않고 글자로');
+});
+test('위험표: 아직 평가액이 없는 미국 종목도 국가 정보를 잃지 않음',()=>{
+ const R=require('../js/portfolio-risk-v1.js');
+ const m=R.model({complete:false,combined:[{identity:null,name:'합성대기',code:'TSTF',market:'overseas',currency:'USD',country:'미국',valueKrw:null}]});
+ assert.equal(m.risk.find(x=>x.code==='TSTF').country,'미국');
+});

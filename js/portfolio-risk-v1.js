@@ -11,7 +11,7 @@ const DEFAULTS=Object.freeze({stopPct:7,targetPct:15,concentration:0.25,mapLimit
 function holdings(snap){
  return (Array.isArray(snap?.combined)?snap.combined:[]).filter(r=>r&&finite(r.valueKrw)&&r.valueKrw>0)
   .map(r=>({label:String(r.name||r.code||'미확인').slice(0,40),code:r.code?String(r.code):null,identity:typeof r.identity==='string'?r.identity:null,market:r.market==='overseas'?'overseas':r.market==='domestic'?'domestic':null,
-   currency:typeof r.currency==='string'?r.currency:null,valueKrw:r.valueKrw,profitKrw:finite(r.profitKrw)?r.profitKrw:null,returnPct:finite(r.returnPct)?r.returnPct:null,
+   currency:typeof r.currency==='string'?r.currency:null,country:typeof r.country==='string'?r.country:null,valueKrw:r.valueKrw,profitKrw:finite(r.profitKrw)?r.profitKrw:null,returnPct:finite(r.returnPct)?r.returnPct:null,
    avgPrice:finite(r.avgPrice)&&r.avgPrice>0?r.avgPrice:null,currentPrice:finite(r.currentPrice)&&r.currentPrice>0?r.currentPrice:null,
    priceSource:typeof r.priceSource==='string'?r.priceSource:null,
    priceBasis:r.priceBasis==='observed'||r.priceBasis==='received'?r.priceBasis:null,priceAt:typeof r.priceAt==='string'?r.priceAt:null,
@@ -48,7 +48,7 @@ function model(snap,options={}){
  // 비중·지도·집중도 분모에는 넣지 않는다.
  const pending=all.filter(r=>r&&(r.name||r.code)&&!(finite(r.valueKrw)&&r.valueKrw>0)).map(r=>({label:String(r.name||r.code).slice(0,40),code:r.code?String(r.code):null,
   identity:typeof r.identity==='string'?r.identity:null,market:r.market==='overseas'?'overseas':r.market==='domestic'?'domestic':null,currency:typeof r.currency==='string'?r.currency:null,
-  avgPrice:finite(r.avgPrice)&&r.avgPrice>0?r.avgPrice:null,currentPrice:null,valueKrw:null,weight:null,pending:true,...position({avgPrice:null,currentPrice:null},stopPct,targetPct)}))
+  country:typeof r.country==='string'?r.country:null,avgPrice:finite(r.avgPrice)&&r.avgPrice>0?r.avgPrice:null,currentPrice:null,valueKrw:null,weight:null,pending:true,...position({avgPrice:null,currentPrice:null},stopPct,targetPct)}))
   .sort((a,b)=>a.label.localeCompare(b.label,'ko'));
  const risk=[...weighted.slice().sort((a,b)=>order[a.state]-order[b.state]||(a.toStopPct??Infinity)-(b.toStopPct??Infinity)||b.weight-a.weight),...pending];
  const BUCKETS=[['≤ −15%',-Infinity,-15],['−15 ~ −7%',-15,-7],['−7 ~ 0%',-7,0],['0 ~ +7%',0,7],['+7 ~ +15%',7,15],['≥ +15%',15,Infinity]];
@@ -171,10 +171,13 @@ function priceBasisNote(list){
 // 종목 이름: 국내·미국 종목 코드면 누를 수 있는 단추로 만든다. 누르면 공용 종목 미리보기(stock-peek-v1)가
 // data-stock 표시를 보고 저장된 일봉 차트·현황 창을 연다. 새 조회를 더하지 않고 기존 창을 재사용한다.
 // 코드 모양만으로 국내·미국을 정하지 않는다(해외 6자리 숫자 코드가 같은 번호의 국내 종목 차트로 열리는 것 방지).
-const PEEK_KR=/^[0-9][0-9A-Z]{5}$/,PEEK_US=/^[A-Z]{1,5}(?:[.-][A-Z])?$/;
+const PEEK_KR=/^[0-9][0-9A-Z]{5}$/,PEEK_US=/^[A-Z]{1,5}(?:[.-][A-Z])?$/,US_COUNTRY=/^(?:미국|USA?|U\.S\.?A?\.?|United States(?: of America)?)$/i;
 function stockLabel(el,r){
  const code=typeof r.code==='string'?r.code.trim().toUpperCase():'';
- const ok=r.market==='domestic'&&PEEK_KR.test(code)||r.market==='overseas'&&/^US:/.test(r.identity||'')&&PEEK_US.test(code);
+ // 미국 종목: 검증된 미국 식별자(US:…)이거나, 증권사(NH)가 준 거래 국가가 미국이고 통화가 달러인 경우만.
+ // 국가가 비었거나 다른 나라면 추측하지 않고 열지 않는다.
+ const us=/^US:/.test(r.identity||'')||r.currency==='USD'&&US_COUNTRY.test(String(r.country||'').trim());
+ const ok=r.market==='domestic'&&PEEK_KR.test(code)||r.market==='overseas'&&us&&PEEK_US.test(code);
  if(!ok){const n=el('span','prk-name',r.label);n.title=r.label;return n}
  const b=el('button','prk-link',r.label);b.type='button';b.setAttribute('data-stock',code+'|'+r.label.replace(/\|/g,' '));b.title=r.label+' · 눌러서 차트·현황 보기';
  return b;

@@ -33,7 +33,7 @@
       const {row,calculated}=items[0],quantity=sum(items.map(x=>x.row.quantity>=0?x.row.quantity:null)),nativeCost=sum(items.map(x=>Number.isFinite(x.row.quantity)&&x.row.quantity>=0&&Number.isFinite(x.row.avgPrice)&&x.row.avgPrice>=0?finite(x.row.quantity*x.row.avgPrice):null));
       const best=pickPrice(items);
       const valueKrw=sum(items.map(x=>x.calculated.valueKrw)),costKrw=sum(items.map(x=>x.calculated.costKrw)),profitKrw=sum(items.map(x=>x.calculated.profitKrw));
-      return {identity:calculated.identity,code:row.code,name:row.name,market:row.market,currency:calculated.currency,quantity,
+      return {identity:calculated.identity,code:row.code,name:row.name,market:row.market,currency:calculated.currency,country:typeof row.country==='string'&&row.country?row.country:null,quantity,
         avgPrice:quantity>0&&nativeCost!==null?finite(nativeCost/quantity):null,
         currentPrice:best?.price??null,observedAt:best?.basis==='observed'?best.at:null,priceAt:best?.at??null,priceBasis:best?.basis??null,priceSource:best?.source??null,
         valueKrw,costKrw,profitKrw,returnPct:costKrw>0&&profitKrw!==null?finite(profitKrw/costKrw*100):null,

@@ -27,6 +27,15 @@ function detect(target){
  return null;
 }
 const fmt=n=>Number.isFinite(n)?Math.round(n).toLocaleString('ko-KR'):'—';
+// 미국 종목 가격은 달러 소수 둘째 자리.
+const usd=n=>Number.isFinite(n)?n.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})+' USD':'—';
+// 종목 분석이 받은 미국 일봉(bars [{t,o,h,l,c,v}], 뉴욕 장 기준) → 저장 일봉 행 꼴 [day,o,h,l,c,null,v]. 순수 함수.
+function usRows(bars){
+ if(!Array.isArray(bars))return [];
+ let f=null;try{f=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'})}catch{return []}
+ const out=[];for(const b of bars){if(!b||!Number.isFinite(b.t)||!(b.c>0))continue;out.push([f.format(new Date(b.t)),b.o,b.h,b.l,b.c,null,Number.isFinite(b.v)&&b.v>0?b.v:null])}
+ return out;
+}
 const pct=n=>Number.isFinite(n)?(n>0?'+':'')+n.toFixed(2)+'%':'—';
 // 종가 배열 → SVG 경로(종가선 + 20일 평균). 순수 함수.
 function chartPath(closes,w=320,h=120,pad=4){
@@ -132,7 +141,7 @@ function create({post,now=()=>Date.now(),doc=root.document}={}){
   card.append(head,price,chart,grid,note,alertRow(code,name),actions);box.append(card);
   box.addEventListener('click',e=>{if(e.target===box)close()});doc.addEventListener('keydown',onKey,true);
   doc.body.append(box);go.focus?.({preventScroll:true});
-  if(!KR.test(code)){note.textContent='미국 종목은 서버 저장 일봉이 없어 차트는 종목 분석에서 봅니다.';return true}
+  if(!KR.test(code)){showUs(code,my,{price,chart,grid,note});return true}
   Promise.all([series(code),intraday(code)]).then(([rows,intra])=>{
    if(my!==ticket||!box)return;
    const s=summarize(rows);
@@ -154,6 +163,26 @@ function create({post,now=()=>Date.now(),doc=root.document}={}){
   });
   return true;
  }
+ // 미국 종목: 종목 분석 화면과 같은 일봉 경로(InvestWorkflow.ensure → 같은 캐시·저장본)를 쓴다.
+ // 이미 본 종목이면 다시 묻지 않고, 처음이면 종목 분석과 같은 한 번의 공개 일봉 조회만 한다.
+ async function usSeries(code){
+  const W=root.InvestWorkflow;if(typeof W?.ensure!=='function')return null;
+  try{const d=await W.ensure({symbol:code},false,{background:true});return d?.symbol===code&&d.currency==='USD'?d:null}catch{return null}
+ }
+ function showUs(code,my,{price,chart,grid,note}){
+  note.textContent='일봉 불러오는 중…';
+  usSeries(code).then(d=>{
+   if(my!==ticket||!box)return;
+   const s=d?summarize(usRows(d.bars)):null;
+   if(!s){note.textContent='미국 일봉을 아직 받지 못했어요. 종목 분석에서 확인하세요.';return}
+   const cls=s.rate>0?'spk-up':s.rate<0?'spk-down':'';
+   price.append(el('strong',usd(s.last.c)),el('span',pct(s.rate),cls),el('small',s.last.day+' 미국 종가'));
+   chart.append(candles(s.bars.slice(-80)));
+   for(const [k,v,c] of [['5일',pct(s.r5),s.r5],['20일',pct(s.r20),s.r20],['20일 고점 대비',pct(s.fromHigh),s.fromHigh],['20일 고가',usd(s.hi20)],['20일 저가',usd(s.lo20)],['20일선',s.aboveMa===null?'—':s.aboveMa?'위':'아래']]){
+    const cell=el('div');cell.append(el('span',k+' '),el('b',v,c>0?'spk-up':c<0?'spk-down':null));grid.append(cell)}
+   note.textContent='일봉 '+s.bars.length+'일 · 마지막 '+s.last.day+'(뉴욕) · '+(d.source||'공개 일봉')+' · 빨강 상승·파랑 하락 캔들, 점선 20일 평균, 아래 막대 거래량';
+  });
+ }
  function onClick(e){
   if(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey)return;
   // 종목 분석 화면 안에서는 글자 인식으로 창을 띄우지 않는다(이미 그 화면).
@@ -166,7 +195,7 @@ function create({post,now=()=>Date.now(),doc=root.document}={}){
  function stop(){doc?.removeEventListener?.('click',onClick);close()}
  return {open,close,start,stop,series};
 }
-const api=Object.freeze({detect,chartPath,candleShapes,summarize,create});
+const api=Object.freeze({detect,chartPath,candleShapes,summarize,usRows,create});
 if(typeof module==='object'&&module.exports)module.exports=api;
 else{const shared=create();root.MYInvestStockPeekV1=Object.freeze({...api,open:(s,o)=>shared.open(s,o),close:shared.close,shared});
  if(root.document?.readyState==='loading')root.document.addEventListener('DOMContentLoaded',shared.start);else shared.start();}
