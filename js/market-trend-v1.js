@@ -61,12 +61,13 @@ async function load(id,{now=Date.now()}={}){
 const CSS='.mtr{background:#131d30;border:1px solid #35445c;border-radius:8px;padding:8px 10px;min-width:0}.mtr h3{margin:0 0 6px;font-size:14px}.mtr-note{font-size:11px;color:#9fb1c9;margin:4px 0 0}'+
 '.mtr-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,210px),1fr));gap:6px}.mtr-card{border:1px solid #2c3a52;border-radius:7px;padding:6px 8px;min-width:0;background:#172238;color:#e7eef9;text-align:left;font:inherit;cursor:pointer}.mtr-card:hover{border-color:#72b5ff}'+
 '.mtr-head{display:flex;justify-content:space-between;align-items:baseline;gap:6px}.mtr-head b{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.mtr-head span{font-size:13px;font-weight:700;font-variant-numeric:tabular-nums}'+
-'.mtr-card svg{display:block;width:100%;height:46px;margin:3px 0}.mtr-nums{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:2px;font-size:11px;font-variant-numeric:tabular-nums}.mtr-nums em{font-style:normal;color:#9fb1c9;display:block;font-size:10px}'+
+'.mtr-card svg{display:block;width:100%;height:46px;margin:3px 0}.mtr-ends{display:flex;justify-content:space-between;font-size:10px;color:#9fb1c9;font-variant-numeric:tabular-nums;margin:-2px 0 3px}.mtr-nums{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:2px;font-size:11px;font-variant-numeric:tabular-nums}.mtr-nums em{font-style:normal;color:#9fb1c9;display:block;font-size:10px}'+
 '.mtr-up{color:#ff8a8a}.mtr-down{color:#8ab8ff}.mtr-range{position:relative;height:5px;background:#2c3a52;border-radius:3px;margin:5px 0 3px}.mtr-range i{position:absolute;top:-2px;width:9px;height:9px;border-radius:50%;background:#e7eef9;transform:translateX(-50%)}'+
 '.mtr-tone{font-size:11px;padding:1px 6px;border-radius:999px;background:#243149;color:#c9d6e8;display:inline-block;margin-top:2px;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.mtr-tone.good{background:#16462e;color:#9ff0c2}.mtr-tone.warn{background:#4d3a12;color:#ffd98a}.mtr-tone.bad{background:#4f1a1a;color:#ffb0ae}';
 
 const fmt=(v,d=2)=>finite(v)?v.toLocaleString('ko-KR',{maximumFractionDigits:d}):'미확인';
 const sgn=(v,rate)=>finite(v)?(v>0?'+':'')+(rate?v.toFixed(2)+'%p':v.toFixed(1)+'%'):'—';
+const md=t=>{try{return new Date(t).toLocaleDateString('ko-KR',{timeZone:'Asia/Seoul',year:'2-digit',month:'numeric',day:'numeric'}).replace(/\.\s*/g,'/').replace(/\/$/,'')}catch{return ''}};
 const dirCls=v=>!finite(v)||v===0?'':v>0?'mtr-up':'mtr-down';
 
 function spark(doc,m){
@@ -94,6 +95,8 @@ function render(host,models,{onOpen}={}){
   ok++;latest=Math.max(latest,m.at);
   head.append(el('span',null,fmt(m.last,m.rate||m.id==='^VIX'?2:m.id==='KRW=X'?1:0)+(m.rate?'%':'')));
   card.append(head,spark(doc,m));
+  // 선 아래 첫·마지막 봉 날짜(어느 기간 선인지, 최신인지 보이게).
+  const ends=el('div','mtr-ends');ends.append(el('span',null,md(m.spark[0].t)),el('span',null,md(m.spark.at(-1).t)));card.append(ends);
   const nums=el('div','mtr-nums');
   for(const [k,v] of [['1일',m.d1],['1개월',m.m1],['3개월',m.m3]]){const d=el('span',dirCls(v));d.append(el('em',null,k),doc.createTextNode(sgn(v,m.rate)));nums.append(d)}
   card.append(nums);

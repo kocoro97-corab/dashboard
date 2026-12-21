@@ -66,10 +66,23 @@ function priceTrace(bars){
  return {count:points.length,min,max,first:points[0].t,last:points.at(-1).t,
   line:points.map((b,i)=>(8+i*304/(points.length-1)).toFixed(2)+','+(span===0?50:8+(max-b.c)*84/span).toFixed(2)).join(' ')};
 }
+// 봉 날짜(거래소 시간대 기준 YYYY-MM-DD).
+function barDays(points,currency){
+ let f=null;try{f=new Intl.DateTimeFormat('en-CA',{timeZone:currency==='USD'?'America/New_York':'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'})}catch{return null}
+ return points.map(b=>{const p=Object.fromEntries(f.formatToParts(new Date(b.t)).map(x=>[x.type,x.value]));return p.year+'-'+p.month+'-'+p.day});
+}
 function priceTracePanel(bars,currency,stale){
  const p=priceTrace(bars);if(!p||!['KRW','USD'].includes(currency)||typeof document.createElementNS!=='function')return null;
  const panel=el('section',undefined,'sva-card sva-price-trace');panel.dataset.module='stock-price-trace-v1';
- panel.append(el('h3','가격 추세 · 최근 '+p.count+'봉'),el('p','일봉 관측 종가 · '+currency+(stale?' · 오래된 자료':'')+' · 실시간 가격 아님','sva-muted'));
+ const points=bars.slice(-60),days=barDays(points,currency),peek=root.MYInvestStockPeekV1;
+ // 시가·고가·저가가 있으면 캔들 + 아래 날짜 축(미리보기와 같은 그림). 없으면 종가 선.
+ const ohlc=days&&typeof peek?.candleChart==='function'&&points.every(b=>Number.isFinite(b.o)&&Number.isFinite(b.h)&&Number.isFinite(b.l));
+ panel.append(el('h3','가격 추세 · 최근 '+p.count+'봉'),el('p',(ohlc?'일봉 캔들':'일봉 관측 종가')+' · '+currency+(days&&peek?.rangeText?' · '+peek.rangeText(days):'')+(stale?' · 오래된 자료':'')+' · 실시간 가격 아님','sva-muted'));
+ if(ohlc){
+  panel.append(peek.candleChart(document,points.map((b,i)=>({day:days[i],o:b.o,h:b.h,l:b.l,c:b.c,v:Number.isFinite(b.v)&&b.v>0?b.v:null})),{label:'최근 일봉 캔들'}));
+  panel.append(el('p','빨강 상승·파랑 하락 · 점선 20일 평균 · 아래 막대 거래량 · 마지막 봉 '+days.at(-1)+' · 표시 범위 저가 '+fmt(Math.min(...points.map(b=>b.l)))+' ~ 고가 '+fmt(Math.max(...points.map(b=>b.h)))+' '+currency,'sva-muted'));
+  return panel;
+ }
  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),line=document.createElementNS(ns,'polyline');
  svg.setAttribute('viewBox','0 0 320 100');svg.setAttribute('role','img');svg.setAttribute('aria-label','최근 '+p.count+'봉 종가 추세, 최저 '+fmt(p.min)+', 최고 '+fmt(p.max)+' '+currency);
  line.setAttribute('points',p.line);line.setAttribute('fill','none');line.setAttribute('stroke','currentColor');line.setAttribute('stroke-width','2');line.setAttribute('stroke-linejoin','round');svg.append(line);panel.append(svg);

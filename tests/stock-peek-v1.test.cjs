@@ -48,7 +48,7 @@ test('미국 종목 미리보기: 종목 분석과 같은 일봉 경로(InvestWo
   const all=peekWalk(doc.body),texts=all.map(e=>e.textContent);
   assert.ok(texts.includes('129.50 USD'),'마지막 종가 달러 표시');
   assert.ok(texts.some(t=>/미국 종가$/.test(t)));
-  assert.ok(all.some(e=>e.attrs['aria-label']==='일봉 캔들 30일'),'캔들 차트');
+  assert.ok(all.some(e=>/^일봉 캔들 30개 · \d{4}\.\d\d\.\d\d ~ /.test(e.attrs['aria-label']||'')),'캔들 차트');
   assert.ok(texts.some(t=>/^일봉 30일 · 마지막 \d{4}-\d{2}-\d{2}\(뉴욕\) · 합성 일봉/.test(t)));
   assert.ok(!texts.some(t=>/서버 저장 일봉이 없어/.test(t)),'예전 안내 문구 없음');
   p.close();assert.equal(calls[0][2].signal.aborted,true,'창을 닫으면 이 창의 조회 참여를 끊음');
@@ -115,4 +115,15 @@ test('오늘(잠정) 봉을 붙이면 등락·5일·20일 고가에 오늘이 �
  // 저장 일봉보다 앞이거나 같은 날이면 붙이지 않는다
  assert.equal(P.summarize(base,{today:{day:last[0],c:1}}).bars.length,25);
  const k=P.candleShapes(s.bars);assert.equal(k.candles.at(-1).prov,true);assert.equal(k.candles.at(-2).prov,false);
+});
+test('날짜 축: 첫·마지막 봉 포함 약 5개, 붙은 눈금은 빼고 해가 바뀌면 연도 표시',()=>{
+ const P=require('../js/stock-peek-v1.js');
+ const days=Array.from({length:60},(_,i)=>{const d=new Date(Date.UTC(2026,9,20)+i*86400000);return d.toISOString().slice(0,10)}),xs=days.map((_,i)=>4+i*312/60+2.6);
+ const t=P.dateTicks(days,xs);
+ assert.equal(t.length,5);assert.equal(t[0].day,'2026-10-20');assert.equal(t.at(-1).day,'2026-12-18');
+ assert.equal(t[0].label,'26/10/20');assert.equal(t.at(-1).label,'12/18');
+ const y=P.dateTicks(['2026-12-30','2026-12-31','2027-01-02','2027-01-05'],[10,100,200,310]);
+ assert.deepEqual(y.map(x=>x.label),['26/12/30','12/31','27/1/2','1/5']);
+ const near=P.dateTicks(['2026-12-17','2026-12-18'],[150,170]);assert.deepEqual(near.map(x=>x.day),['2026-12-18']);
+ assert.equal(P.rangeText(days),'2026.10.20 ~ 12.18');assert.equal(P.rangeText(['2026-12-30','2027-01-05']),'2026.12.30 ~ 2027.01.05');
 });
