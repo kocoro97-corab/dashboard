@@ -93,8 +93,13 @@
     readState:()=>root.DashboardTransport?.readState?.(),
     loadAccount:()=>ctx.warmAccount(),
     load:async(item,signal,onReuse)=>{
-      if(item.kind==='benchmark')return root.MYInvestSectorWarm?.benchmark(ctx,item.market,signal,onReuse);
-      if(item.kind==='market-inputs')return root.MYInvestSectorWarm?.inputs(ctx,item.market,signal,onReuse);
+      if(item.kind==='benchmark'||item.kind==='market-inputs'){
+        // The warm helpers live with the sector menu; development builds fetch that menu's scripts first.
+        const assets=root.MYInvestRouteAssetsV1?.pending?.('sectors');
+        if(assets&&!await Promise.resolve(assets).catch(()=>false))return false;
+        if(signal?.aborted)return;
+        return item.kind==='benchmark'?root.MYInvestSectorWarm?.benchmark(ctx,item.market,signal,onReuse):root.MYInvestSectorWarm?.inputs(ctx,item.market,signal,onReuse);
+      }
       if(item.kind==='dataset')return warmDataset(item.id,signal);
       const value=await root.InvestWorkflow?.ensure({symbol:item.symbol},false,{signal,background:true,onReuse});
       return value?.symbol===item.symbol&&Array.isArray(value.bars)&&value.bars.length>=21;
@@ -176,6 +181,27 @@
     current=route;manualJob=null;const epoch=++revision,presentation=++statusVersion;title.textContent=titles[route.page];title.focus({preventScroll:true});
     for(const a of nav.querySelectorAll('a')){if(a.dataset.page===route.page)a.setAttribute('aria-current','page');else if(privateReport(route.page)&&a.dataset.page==='strategy')a.setAttribute('aria-current','location');else a.removeAttribute('aria-current')}
     setStatus('loading','페이지 연결 중');root.DevelopmentDiagnostics?.pageResult(route.page,'mounted');
+    // Development builds fetch menu-only scripts when the menu first opens (route-assets-v1).
+    // Every other build, and every later visit, opens synchronously as before.
+    const assets=root.MYInvestRouteAssetsV1?.pending?.(route.page)??null;
+    if(assets){
+      viewport.replaceChildren(DashboardPages.note('이 메뉴 화면을 불러오는 중입니다.'));setStatus('loading','메뉴 화면 파일 받는 중');
+      const releaseAssets=idlePrefetch?.hold?.()??(()=>{});
+      Promise.resolve(assets).catch(()=>false).then(ok=>{
+        if(epoch!==revision||presentation!==statusVersion||current!==route||!started||!ctx.authenticated())return;
+        if(ok){open(route,epoch,presentation);return}
+        root.MYInvestWebPerformance?.finish(navMeasure,'failed');navMeasure=null;
+        const retry=DashboardPages.button('다시 시도',()=>{if(current===route)change(route)});
+        const reload=DashboardPages.button('새로고침',()=>root.location.reload());
+        const box=document.createElement('div');box.className='hr';box.append(retry,reload);
+        viewport.replaceChildren(DashboardPages.note('이 메뉴 화면 파일을 받지 못했습니다. 연결을 확인하거나, 새 게시본이 올라왔다면 새로고침해 주세요. 다른 메뉴는 계속 사용할 수 있습니다.'),box);
+        error();
+      }).finally(releaseAssets);
+      return;
+    }
+    open(route,epoch,presentation);
+  }
+  function open(route,epoch,presentation){
     const releaseForeground=idlePrefetch?.hold?.()??(()=>{});
     try{
       if(!instances.has(route.page))instances.set(route.page,DashboardPages.create(route.page));
@@ -219,6 +245,8 @@
   function refreshPage(force=true,{quiet=false}={}){
     if(!started||!current)return Promise.resolve();
     const epoch=revision,name=current.page,page=instances.get(name);
+    // The menu's scripts are still arriving (route-assets-v1); the page opens and refreshes itself once they land.
+    if(!page)return Promise.resolve();
     if(manualJob?.epoch===epoch&&manualJob.force===force)return manualJob.promise;
     if(force)clearDeferredRetry();
     const job={epoch,force,promise:null},presentation=++statusVersion;
@@ -267,6 +295,6 @@
     unmount(name);instances.delete(name);
     if(active){current=null;change(route)}
   }
-  root.DashboardShell=Object.freeze({start,refresh:(force,options)=>refreshPage(force!==false,options),navigate:path=>router?.go(path),getStatus:()=>({page:current?.page||null,path:current?.path||null,pages:[...instances].map(([name,page])=>{try{return {name,...page.getStatus()}}catch{return {name,status:'error'}}}),...ctx.state()}),connect});
+  root.DashboardShell=Object.freeze({start,refresh:(force,options)=>refreshPage(force!==false,options),navigate:path=>router?.go(path),getStatus:()=>({page:current?.page||null,path:current?.path||null,pages:[...[...instances].map(([name,page])=>{try{return {name,...page.getStatus()}}catch{return {name,status:'error'}}}),...(current&&!instances.has(current.page)?[{name:current.page,status:'loading'}]:[])],...ctx.state()}),connect});
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',prepare,{once:true});else prepare();
 })(window);

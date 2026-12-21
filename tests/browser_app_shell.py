@@ -44,10 +44,12 @@ class Gas(ns['Gas']):
   if u.hostname!='query1.finance.yahoo.com':return super().public(url,token)
   symbol=unquote(u.path.rsplit('/',1)[-1]);out=json.loads(super().public(url,token));out['chart']['result'][0]['meta'].update(symbol=symbol,regularMarketTime=1794528000,currency='KRW' if symbol=='KRW=X' else 'USD');return json.dumps(out)
 
+# --split-route-assets: the same walk with menu-only scripts fetched when each menu opens.
+SPLIT='--split-route-assets' in sys.argv[1:]
 with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
- artifact=Path(tmp)/'public';build(artifact,use_public_config=False);browser=p.chromium.launch(headless=True)
+ artifact=Path(tmp)/'public';build(artifact,use_public_config=False,split_route_assets=SPLIT);browser=p.chromium.launch(headless=True)
  try:
-  for development,width in [(True,1440),(True,344),(True,690),(False,1440)]:
+  for development,width in ([(True,1440),(True,344)] if SPLIT else [(True,1440),(True,344),(True,690),(False,1440)]):
    gas=Gas();edge=PublicDevelopment(RelayApp(configuration(origins=frozenset({ORIGIN}),public_market=True),gas),ORIGIN+'/dashboard-v2-dev/',CODE);edge.host=HOST
    context=browser.new_context(viewport={'width':width,'height':900},timezone_id='Asia/Seoul',service_workers='block');errors=[];unexpected=[]
    def route(r):
@@ -87,6 +89,10 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
      };
    }""")
    assert startup['ocrBeforeLogin']==0 and startup['catalogBeforeLogin']==0,startup
+   if SPLIT:
+    # Before login no menu-only script is fetched; the list is verified and enabled.
+    lazy=page.evaluate("()=>({on:MYInvestRouteAssetsV1.enabled,sectors:performance.getEntriesByType('resource').filter(x=>x.name.includes('/js/page-sectors.js')).length,groups:MYInvestRouteAssetsV1.status().groups})")
+    assert lazy['on'] and lazy['sectors']==0 and set(lazy['groups'].values())=={'idle'},lazy
    if development:
     page.locator('#devEndpoint').fill(ENDPOINT);page.locator('#devCode').fill(CODE);page.locator('#devConnectSubmit').click()
     page.wait_for_function("()=>!!document.getElementById('devBanner')||document.getElementById('devConnectStatus').textContent.includes('(')")
@@ -108,6 +114,7 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
     if page.locator('a[href="#'+path+'"]').count():page.locator('a[href="#'+path+'"]').first.click()
     else:page.evaluate('(p)=>DashboardShell.navigate(p)',path)
     page.wait_for_function('(path)=>DashboardShell.getStatus().path===path',arg=path)
+    if SPLIT:page.wait_for_function("()=>MYInvestRouteAssetsV1.pending(DashboardShell.getStatus().page)===null&&!!document.querySelector('#pageViewport .page-content')",timeout=30000)
    go('/home');page.wait_for_function('()=>!MK_BUSY');home_top=page.locator('#pageViewport').evaluate('e=>{e.scrollTop=90;return e.scrollTop}')
    if width<=1000:
     # 좁은 화면 메뉴: 메뉴 단추를 누르면 메뉴가 닫히고 새 창이 보인다. 뒤로가기는 페이지를 떠나지 않고 맨 위 창만 닫는다.
@@ -130,6 +137,13 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
     go(path);page.wait_for_function("()=>!DashboardShell.getStatus().pages.some(p=>p.status==='loading')",timeout=30000)
     assert page.evaluate("LS('invest_session_token')")==token
     assert page.locator('#pageViewport .page-content').count()==1
+    if path=='/news':
+     # 실시간 시장 뉴스(왼쪽)·기본 관심종목 뉴스(오른쪽), 600px 이하는 위아래.
+     boxes=page.evaluate("()=>[...document.querySelectorAll('#newsSection>.card')].map(e=>{const r=e.getBoundingClientRect();return [Math.round(r.left),Math.round(r.top),Math.round(r.width)]})")
+     assert len(boxes)==2 and all(b[2]>0 for b in boxes),boxes
+     if width>600:assert boxes[0][1]==boxes[1][1] and boxes[0][0]<boxes[1][0],boxes
+     else:assert boxes[0][0]==boxes[1][0] and boxes[0][1]<boxes[1][1],boxes
+     assert 'MARKET' in page.evaluate("()=>document.querySelector('#newsSection>.card h2').textContent.includes('실시간 시장 뉴스')?'MARKET':''")
     if path=='/market':
      assert not page.locator('#marketSection').is_visible()
      # This scenario tests reuse of a completed market visit. The visible
@@ -172,6 +186,10 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
      };
    }""")
    perf['ocrRequestsBeforeUpload']=ocr_before_upload
+   if SPLIT:
+    groups=page.evaluate('()=>MYInvestRouteAssetsV1.status().groups')
+    assert 'failed' not in groups.values(),groups
+    perf['routeAssetGroups']=groups
    perf.update(startup)
    assert perf['anonymous'] and perf['ocrRequestsAfterUpload']>=ocr_before_upload,perf
    print('PERF_SYNTHETIC '+json.dumps({'development':development,'width':width,**perf},sort_keys=True),flush=True)

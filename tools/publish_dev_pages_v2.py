@@ -20,6 +20,9 @@ mode change, unexpected manifest set, identifier count mismatch.
 """
 import argparse, difflib, hashlib, json, os, re, subprocess, sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import route_assets  # noqa: E402
+
 BRANCH = 'dev-pages'
 META = 'development-only.json'
 MANIFEST = 'asset-manifest.json'
@@ -224,6 +227,21 @@ def plan(pages, source, commit, base, remote_head, multi=False):
         html = multi_preview(html)
     add = {path: blob(source, commit, path) for path in added_paths}
     versioned = version_local_styles(html, commit, {**manifest, **add})
+    route_config = blob(source, commit, route_assets.CONFIG)
+    if route_config is not None:
+        # Development-only split of menu scripts; integrity comes from the exact bytes published here.
+        def published_bytes(path):
+            if path in TRANSFORMS:
+                raise Stop('ROUTE_ASSET_TRANSFORMED_FILE: ' + path)
+            if path not in manifest and path not in add:
+                return None
+            return replace.get(path) or add.get(path) or blob(pages, base, path)
+        try:
+            versioned, _ = route_assets.apply(versioned, route_config, published_bytes)
+        except route_assets.RouteAssetsError as e:
+            raise Stop(str(e))
+    elif 'id="' + route_assets.BLOCK_ID + '"' in versioned:
+        raise Stop('ROUTE_ASSETS_CONFIG_REMOVED_FULL_BUILD_REQUIRED')
     derived = {INDEX: versioned.encode('utf-8')}
     raw_meta = blob(pages, base, META)
     if json.dumps(meta).encode() != raw_meta:

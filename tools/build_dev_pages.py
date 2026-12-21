@@ -25,7 +25,7 @@ def fixed_relay(value):
 
 
 def build(output, root=ROOT, relay_endpoint=None, *, use_public_config=True, public_data=None,
-          source_branch='feat/nh-integration-v2', source_revision=None, private_briefing_endpoint=None, include_investment_read_adapter=False, preserve_verified_bls_history=False, saved_index_providers=None, enable_multi_briefing_preview=False):
+          source_branch='feat/nh-integration-v2', source_revision=None, private_briefing_endpoint=None, include_investment_read_adapter=False, preserve_verified_bls_history=False, saved_index_providers=None, enable_multi_briefing_preview=False, split_route_assets=False):
     # Only the original V2 branch and this specific isolated performance review
     # may identify the source of a development Pages artifact.
     if source_branch not in ('feat/nh-integration-v2','fix/visible-first-market-20261125','fix/visible-first-data-20261125','fix/relay-timing-diagnostics-20261125','fix/relay-retry-isolation-preview-20261126','feat/mobile-sector-news-calendar-ui-20261126','fix/verified-query-performance-20261126','feat/private-original-briefing-read-20261126','fix/validated-candidate-20261129','fix/private-briefing-sheets-20261202'):
@@ -177,6 +177,16 @@ def build(output, root=ROOT, relay_endpoint=None, *, use_public_config=True, pub
                 (target / source.name).write_text(closed)
             else:
                 shutil.copyfile(source, target / source.name)
+    if type(split_route_assets) is not bool:
+        raise ValueError('DEV_ROUTE_ASSETS_FLAG_INVALID')
+    if split_route_assets:
+        # Opt-in: menu-only scripts leave index.html and are fetched (with SRI) when the menu opens.
+        import route_assets
+        def built(path):
+            file = output / path
+            return file.read_bytes() if file.is_file() and not file.is_symlink() else None
+        index_text, _ = route_assets.apply((output / 'index.html').read_text(), (root / route_assets.CONFIG).read_text(), built)
+        (output / 'index.html').write_text(index_text)
     (output / 'data').mkdir()
     shutil.copyfile(root / 'data/krx-instruments.json', output / 'data/krx-instruments.json')
     shutil.copyfile(root / 'data/us-theme-instruments.json', output / 'data/us-theme-instruments.json')
@@ -257,6 +267,7 @@ if __name__ == '__main__':
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--relay-endpoint',help='Verified fixed development Worker URL; never a GAS URL or credential')
     parser.add_argument('--preserve-public-data',type=Path,help='Existing development Pages data directory; carry forward only fresher validated public schedules')
+    parser.add_argument('--split-route-assets',action='store_true',help='Fetch menu-only scripts when the menu opens (config/route-assets-v1.json)')
     args = parser.parse_args()
-    build(args.output,relay_endpoint=args.relay_endpoint,public_data=args.preserve_public_data)
+    build(args.output,relay_endpoint=args.relay_endpoint,public_data=args.preserve_public_data,split_route_assets=args.split_route_assets)
     print(json.dumps({'status': 'PASS', 'artifact': 'DEV_FRONTEND_ONLY', 'secretsIncluded': False}))

@@ -59,6 +59,7 @@ jobs:
           run_browser tests/browser_manual_preview.py
           run_browser tests/browser_account_inquiry.py
           run_browser tests/browser_app_shell.py
+          run_browser tests/browser_app_shell.py --split-route-assets
           run_browser tests/browser_market_sector_recheck.py
           run_browser tests/browser_integration_958.py
           run_browser tests/browser_sector_followup.py
