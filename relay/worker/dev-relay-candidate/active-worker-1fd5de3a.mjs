@@ -804,7 +804,7 @@ __export(legacy_worker_exports, {
   default: () => legacy_worker_default
 });
 init_calendar_worker_node_globals();
-var policy = { "auth": ["appVersion", "login", "logout", "sessionInfo"], "newsQueries": ["(\uC0BC\uC131\uC804\uC790 OR SK\uD558\uC774\uB2C9\uC2A4 OR \uD55C\uBBF8\uBC18\uB3C4\uCCB4 OR \uC54C\uD14C\uC624\uC820) when:2d", "\uCF54\uC2A4\uD53C OR \uC99D\uC2DC OR \uB098\uC2A4\uB2E5 when:2d"], "productionDeployment": "AKfycbxySfUKUai418Ar7C8RI6gwBJpjSZXH4y8EX2JhJZG9nGz7RVB0WCZGl3H1wHxOWGVd", "productionSheetHash": "a151f7f6339a9f699aa24cc0d8b968e7c11777c374942250dda33bed11a52c95", "reads": ["externalAccounts", "externalHistory", "externalHoldings", "nhAccounts", "nhExternalQuotes", "nhStockDaily", "nhTradeExecutions", "tradeLedgerAll", "tradeLedgerRead", "tradeLedgerState", "userLayoutRead", "userLayoutState"], "writes": ["restoreExternalHoldings", "saveExternalAccounts", "saveExternalHoldings", "tradeLedgerSave", "tradeLedgerUndo", "userLayoutSave"] };
+var policy = { "auth": ["appVersion", "login", "logout", "sessionInfo"], "newsQueries": ["(\uC0BC\uC131\uC804\uC790 OR SK\uD558\uC774\uB2C9\uC2A4 OR \uD55C\uBBF8\uBC18\uB3C4\uCCB4 OR \uC54C\uD14C\uC624\uC820) when:2d", "\uCF54\uC2A4\uD53C OR \uC99D\uC2DC OR \uB098\uC2A4\uB2E5 when:2d"], "productionDeployment": "AKfycbxySfUKUai418Ar7C8RI6gwBJpjSZXH4y8EX2JhJZG9nGz7RVB0WCZGl3H1wHxOWGVd", "productionSheetHash": "a151f7f6339a9f699aa24cc0d8b968e7c11777c374942250dda33bed11a52c95", "reads": ["assetDailyRead", "externalAccounts", "externalHistory", "externalHoldings", "nhAccounts", "nhExternalQuotes", "nhStockDaily", "nhTradeExecutions", "tradeLedgerAll", "tradeLedgerRead", "tradeLedgerState", "userLayoutRead", "userLayoutState"], "writes": ["assetDailySave", "restoreExternalHoldings", "saveExternalAccounts", "saveExternalHoldings", "tradeLedgerSave", "tradeLedgerUndo", "userLayoutSave"] };
 var ORIGIN = "https://kocoro97-corab.github.io";
 var TOKEN = /^[a-fA-F0-9]{64}$/;
 var MAX_RESPONSE = 2 * 1024 * 1024;
@@ -1123,6 +1123,15 @@ function validatePayload(body) {
   if (action === "userLayoutSave") {
     keys.push("layout", "expectedRevision", "confirmReplace");
     if (!body.layout || typeof body.layout !== "object" || Array.isArray(body.layout) || JSON.stringify(body.layout).length > 16e3) throw failure("RELAY_BAD_REQUEST", 400);
+  }
+  // 하루 1회 계좌 평가액 기록(합계·시장별 합계만, 계좌번호·종목 목록 없음). 값 검사는 GAS가 한다.
+  if (action === "assetDailyRead" && "days" in body) {
+    keys.push("days");
+    if (!Number.isInteger(body.days) || body.days < 1 || body.days > 4e3) throw failure("RELAY_BAD_REQUEST", 400);
+  }
+  if (action === "assetDailySave") {
+    keys.push("snapshot", "expectedRevision", "confirmReplace");
+    if (!body.snapshot || typeof body.snapshot !== "object" || Array.isArray(body.snapshot) || JSON.stringify(body.snapshot).length > 600) throw failure("RELAY_BAD_REQUEST", 400);
   }
   if (action === "nhTradeExecutions") {
     keys.push("from", "to");
