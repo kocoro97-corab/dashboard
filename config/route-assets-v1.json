@@ -16,7 +16,7 @@
     "coach": ["invest-coach-session-v1.js", "page-invest-coach-v1.js", "coach-pattern-v1.js"],
     "news": ["news-briefing-archive-v1.js", "news-briefing-transfer-v1.js", "news-briefing-panel-v1.js", "news-briefing-public-feed-v1.js",
              "private-briefing-viewer.js", "private-original-briefing.js", "briefing-browser-v2.js", "briefing-host-v2.js",
-             "page-news.js", "news-drivers-v1.js"],
+             "ai-market-brief-v1.js", "page-news.js", "news-drivers-v1.js"],
     "accounts": ["official-trade-file-v1.js", "broker-trade-file-v1.js", "nh-us-isin-ticker-v1.js", "trade-image-v1.js",
                  "nh-trade-executions-v1.js", "toss-local-v1.js", "account-trade-history-v1.js", "import-patterns-v1.js",
                  "cash-ledger-v1.js", "asset-daily-v1.js", "account-list-v1.js", "account-trades-view-v1.js", "account-register-v1.js",

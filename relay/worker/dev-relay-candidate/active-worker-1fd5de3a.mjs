@@ -13,6 +13,7 @@ async function collectStatus(env, history) {
   return out;
 }
 import {createPublicSnap, snapKey} from "./myinvest-index-close-worker-local/worker/public-snap.mjs";
+import {createAiMarketBrief, aiBriefGateOp} from "./myinvest-index-close-worker-local/worker/ai-market-brief.mjs";
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -1094,6 +1095,11 @@ function validatePayload(body) {
   if (action === "krxDayTop" && "codes" in body) keys.push("codes");
   if (action === "publicSnapshot") { keys.push("urls"); if (!Array.isArray(body.urls) || body.urls.length < 1 || body.urls.length > 40 || !body.urls.every((u) => snapKey(u))) throw failure("RELAY_BAD_REQUEST", 400); }
   if (action === "krxEtfTop") for (const k of ["period", "minNet", "maxGap", "top", "sort"]) if (k in body) keys.push(k);
+  // AI 지금 장 요약: 저장본 읽기(기본) 또는 generate:true 로 새로 만들기. 다른 키는 받지 않는다.
+  if (action === "aiMarketBrief" && "generate" in body) {
+    keys.push("generate");
+    if (body.generate !== true) throw failure("RELAY_BAD_REQUEST", 400);
+  }
   if (action === "alertRules") { for (const k of ["rules", "cfg"]) if (k in body) keys.push(k); if (JSON.stringify(body.rules ?? null).length > 16e3) throw failure("RELAY_BAD_REQUEST", 400); }
   if (action === "nhQuotes") {
     keys.push("items");
@@ -1240,7 +1246,7 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
         throw failure("RELAY_BAD_REQUEST", 400);
       }
       if (!body || Array.isArray(body) || typeof body !== "object" || ["token", "backendUrl", "gasUrl", "targetUrl", "stagingBinding"].some((k) => k in body)) throw failure("RELAY_BAD_REQUEST", 400);
-      const action = body.action, allowed = auth.has(action) || config.market && (action === "publicFetch" || action === "publicFetchBatch" || env.MYINVEST_KRX_DISPLAY_ENABLED === "true" && (action === "krxSavedClose" || action === "krxStockDaily" || action === "krxLeaders" || action === "krxStockSeries" || action === "krxIntraday" || action === "krxIntradayTop" || action === "krxWatch" || action === "krxIntradayPin" || action === "krxThemeSave" || action === "krxThemes" || action === "dailyBarSave" || action === "sectorPreviewSave" || action === "sectorPreviewRead" || action === "krxPeriodTop" || action === "krxDayTop" || action === "krxBackfillStatus" || action === "alertRules" || action === "alertTest" || action === "krxEtfTop" || action === "publicSnapshot")) || config.futures && action === "nhQuotes" || config.accounts && reads.has(action) || config.store && writes.has(action);
+      const action = body.action, allowed = auth.has(action) || config.market && (action === "publicFetch" || action === "publicFetchBatch" || env.MYINVEST_KRX_DISPLAY_ENABLED === "true" && (action === "krxSavedClose" || action === "krxStockDaily" || action === "krxLeaders" || action === "krxStockSeries" || action === "krxIntraday" || action === "krxIntradayTop" || action === "krxWatch" || action === "krxIntradayPin" || action === "krxThemeSave" || action === "krxThemes" || action === "dailyBarSave" || action === "sectorPreviewSave" || action === "sectorPreviewRead" || action === "krxPeriodTop" || action === "krxDayTop" || action === "krxBackfillStatus" || action === "alertRules" || action === "alertTest" || action === "krxEtfTop" || action === "publicSnapshot" || action === "aiMarketBrief")) || config.futures && action === "nhQuotes" || config.accounts && reads.has(action) || config.store && writes.has(action);
       if (!allowed) throw failure("RELAY_SCOPE_BLOCKED", 403);
       const bearer = request.headers.get("Authorization");
       if (["appVersion", "login"].includes(action)) {
@@ -1375,6 +1381,15 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
           result = { success: true, sent: false, reason: storeProblem(e), telegram: ready, store: false };
         }
       }
+      else if (action === "aiMarketBrief") {
+        // 공개 자료만 모아 Gemini 무료 API로 요약한다. 키는 비밀값(GEMINI_API_KEY)으로만 읽고 응답에 넣지 않는다.
+        if (await readWithin(() => publicSessionOk(body.token, gateway.post, marks, gate), readSignal) !== true) throw failure("AUTH_REQUIRED", 401);
+        const gateOp = async (op) => { const r = await gate.fetch("https://gate/ai-brief", { method: "POST", body: JSON.stringify(op) }); if (!r.ok) throw Error("AI_GATE"); return r.json(); };
+        const ai = createAiMarketBrief({ db: env.MARKET_D1, env, gateOp, newsQueries: policy.newsQueries });
+        let v;
+        try { v = body.generate === true ? await ai.generate() : await ai.latest(); } catch { v = { status: "failed", reason: "STORE" }; }
+        result = { success: true, ...v, ai: typeof env.GEMINI_API_KEY === "string" && env.GEMINI_API_KEY.length >= 20 };
+      }
       else if (action === "krxIntradayTop") {
         if (await readWithin(() => publicSessionOk(body.token, gateway.post, marks, gate), readSignal) !== true) throw failure("AUTH_REQUIRED", 401);
         const value = await readWithin(() => createIntradayCollector({db:env.MARKET_D1}).top("top" in body ? body.top : 100), readSignal);
@@ -1420,6 +1435,8 @@ var RelayGate = class {
       return new Response(null, { status: 400 });
     }
     const memoPath = new URL(request.url).pathname;
+    // AI 지금 장 요약의 하루 횟수·간격·저장본(한 칸). 이 문지기 안에서 차례대로 처리된다.
+    if (memoPath === "/ai-brief") return new Response(JSON.stringify(await aiBriefGateOp(this.state.storage, input)), { headers: { "Content-Type": "application/json" } });
     if (memoPath === "/memo-get" || memoPath === "/memo-put") {
       // Shared short-lived memo for all isolates: GAS identity proof and positive public-read
       // session checks. In-memory only (lost on eviction = safe miss), bounded, hex64 keys.

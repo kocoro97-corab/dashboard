@@ -135,7 +135,7 @@ function create(){
 
  const BRIEF_KEY='myinvest_public_ai_briefings_v1';
  const briefToday=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
- let briefingArea=null,selectedBrief='',briefOpen=true;
+ let aiBrief=null,briefingArea=null,selectedBrief='',briefOpen=true;
  let sharedPublicFeed=null,archivePanel=null,privateOriginal=null;
  const refreshPrivateAfterConnection=()=>{if(active&&root.MYInvestPrivateOriginalBriefing?.available())void privateOriginal?.refreshIfNeeded()};
  function readBriefs(){try{const x=JSON.parse(localStorage.getItem(BRIEF_KEY)||'[]');if(!Array.isArray(x))return [];const rows=x.map(normalizeBrief).filter(Boolean).sort((a,b)=>b.at-a.at),unique=new Map();for(const r of rows)if(!unique.has(r.date))unique.set(r.date,r);return [...unique.values()].sort((a,b)=>b.date.localeCompare(a.date)).slice(0,30)}catch{return []}}
@@ -312,6 +312,7 @@ function create(){
   driversHost=el('div');driversHost.dataset.newsBlock='drivers';driversKey=null;view.append(driversHost);
   // 뉴스 묶음은 전체 폭: 실시간 시장 뉴스(왼쪽)·기본 관심종목 뉴스(오른쪽), 좁은 화면(600px 이하)은 위아래.
   const split=el('div',undefined,'nev5-split'),splitMain=el('div',undefined,'nev5-split-main');split.append(splitMain);view.append(split);
+  const aiHost=el('div');splitMain.append(aiHost);aiBrief=root.MYInvestAiMarketBriefV1?.mount(aiHost)||null;
   const privateHost=el('div');privateHost.dataset.newsBlock='private-original';splitMain.append(privateHost);
   if(typeof root.MutationObserver==='function'){driversObserver=new root.MutationObserver(scheduleDrivers);driversObserver.observe(privateHost,{childList:true,subtree:true})}
   {const hub=root.MYInvestDataHub;for(const id of ['themes.day','calendar.near'])hub?.need?.(id)?.then?.(scheduleDrivers,()=>{})}
@@ -354,7 +355,7 @@ function create(){
    symbols();
    await outcome?.annotations;
    return {dataState:sourceFailed?'degraded':'ready'};
-  },unmount(){active=false;clearTimeout(driversTimer);driversTimer=null;driversObserver?.disconnect();driversObserver=null;driversHost=null;driversKey=null;headingEls=[];root.removeEventListener('myinvest-private-briefing-capability',refreshPrivateAfterConnection);root.removeEventListener('myinvest:news-feed',filterNewsByDay);root.removeEventListener('myinvest:instrument-names',invalidateTitleMatches);invalidateTitleMatches();krNamesKey=null;newsEpoch++;newsVersion++;symbolsKey=null;closeCalendar();newsDayHost=null;newsDayStatus=null;todayButton=null;recentButton=null;retryNewsButton=null;newsReadJob=null;newsReadState='idle';newsScope='all';scopeButtons=[];articleMatches=new WeakMap();archivePanel?.destroy?.();archivePanel=null;sharedPublicFeed?.destroy?.();sharedPublicFeed=null;privateOriginal?.destroy?.();privateOriginal=null;ctxRef=null;newsHoldings=()=>[];briefingArea=null;view?.remove();legacy.unmount()},getStatus:()=>({status:active?'ready':'unmounted',events:loadEvents().length})};
+  },unmount(){active=false;clearTimeout(driversTimer);driversTimer=null;driversObserver?.disconnect();driversObserver=null;driversHost=null;driversKey=null;headingEls=[];root.removeEventListener('myinvest-private-briefing-capability',refreshPrivateAfterConnection);root.removeEventListener('myinvest:news-feed',filterNewsByDay);root.removeEventListener('myinvest:instrument-names',invalidateTitleMatches);invalidateTitleMatches();krNamesKey=null;newsEpoch++;newsVersion++;symbolsKey=null;closeCalendar();newsDayHost=null;newsDayStatus=null;todayButton=null;recentButton=null;retryNewsButton=null;newsReadJob=null;newsReadState='idle';newsScope='all';scopeButtons=[];articleMatches=new WeakMap();archivePanel?.destroy?.();archivePanel=null;sharedPublicFeed?.destroy?.();sharedPublicFeed=null;privateOriginal?.destroy?.();privateOriginal=null;aiBrief?.destroy?.();aiBrief=null;ctxRef=null;newsHoldings=()=>[];briefingArea=null;view?.remove();legacy.unmount()},getStatus:()=>({status:active?'ready':'unmounted',events:loadEvents().length})};
 
 }
 root.MYInvestCalendar=Object.freeze({open:()=>{openCalendar();const id=++economicRequest;Promise.resolve(root.MYInvestEventContext?.refreshAll()).then(()=>{if(id===economicRequest&&calendarDialog?.isConnected)calendarRedraw?.()}).catch(()=>{});return true},close:closeCalendar});DashboardPages.register('news',create);
