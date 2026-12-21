@@ -115,7 +115,8 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
     if page.locator('a[href="#'+path+'"]').count():page.locator('a[href="#'+path+'"]').first.click()
     else:page.evaluate('(p)=>DashboardShell.navigate(p)',path)
     page.wait_for_function('(path)=>DashboardShell.getStatus().path===path',arg=path)
-    if SPLIT:page.wait_for_function("()=>MYInvestRouteAssetsV1.pending(DashboardShell.getStatus().page)===null&&!!document.querySelector('#pageViewport .page-content')",timeout=30000)
+    # 진단 화면은 .page-content 대신 자체 틀(.dv-center)을 쓰므로, '받는 중' 안내가 사라졌는지로 본다.
+    if SPLIT:page.wait_for_function("()=>{const v=document.getElementById('pageViewport');return MYInvestRouteAssetsV1.pending(DashboardShell.getStatus().page)===null&&!!v?.firstElementChild&&!v.textContent.includes('이 메뉴 화면을 불러오는 중입니다.')}",timeout=30000)
    go('/home');page.wait_for_function('()=>!MK_BUSY');home_top=page.locator('#pageViewport').evaluate('e=>{e.scrollTop=90;return e.scrollTop}')
    if width<=1000:
     # 좁은 화면 메뉴: 메뉴 단추를 누르면 메뉴가 닫히고 새 창이 보인다. 뒤로가기는 페이지를 떠나지 않고 맨 위 창만 닫는다.
