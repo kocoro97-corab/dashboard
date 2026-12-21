@@ -175,12 +175,20 @@
     const accountsList=Array.isArray(snap.result?.accounts)?snap.result.accounts:[];
     flowView=CL.mountSummary(host,{unrealized:()=>new Map(accountsList.filter(x=>x&&x.key!=null).map(x=>[x.key,x.profitKrw]))});
   }
+  // 한눈에: 하루 1회 평가액 기록 그래프. 계산이 끝날 때마다 조건이 맞으면 오늘 값을 저장한다(완성된 날만, 하루 몇 번 이하).
+  let assetView=null;
+  function renderAssetHistory(target){
+    assetView?.destroy?.();assetView=null;const AD=window.MYInvestAssetDailyV1;if(!AD?.mount)return;
+    const host=node('div');target.append(host);assetView=AD.mount(host);
+  }
   function renderReport(target,snap,tab){
-    const result=snap.result;target.replaceChildren();if(tab!=='overview'&&tab!=='analysis'){flowView?.destroy?.();flowView=null}
+    const result=snap.result;target.replaceChildren();if(tab!=='overview'&&tab!=='analysis'){flowView?.destroy?.();flowView=null;assetView?.destroy?.();assetView=null}
+    try{window.MYInvestAssetDailyV1?.record?.(snap)}catch{}
     if(snap.testRows.length)target.append(note('합성 저장 검증자료 '+snap.testRows.length+'행은 실제 자산 합계·통합 수량·손익에서 제외했습니다.'));
     if(tab==='overview'||tab==='analysis'){
       const labels=accountLabelIndex(snap.details),names=instrumentLabelIndex(snap.combined);
       try{renderFlowSummary(target,snap)}catch{}
+      try{renderAssetHistory(target)}catch{}
       portfolioVisuals(target,snap,labels);
       target.append(note((snap.complete?'조회된 계좌 범위의 합계':'부분 합계 · 미조회 계좌/누락 시세 제외')+(snap.draft?' · 외부계좌 임시 검토값 포함':'')));
       const breakdown=node('details',null,'card account-breakdown');
@@ -196,7 +204,7 @@
       }
       target.append(breakdown);
       target.append(note(result.risk.unknownExposure?'종목 집중 위험: 식별자 미확인 종목이 있어 확정할 수 없습니다.':result.risk.incomplete?'종목 집중 위험: 조회 범위가 불완전합니다.':result.risk.concentrated.length?'종목 집중 위험: 확인된 평가액의 25% 이상을 차지하는 종목이 있습니다.':'조회된 범위에서 25% 이상 단일 종목 집중 없음'));
-      target.append(note('실현손익·현금 수익은 저장된 매매·입출금 기록으로 계산해요(이동평균 원가). 과거 평가액 이력은 없어서 기간 수익률 그래프는 만들지 않아요.'));
+      target.append(note('실현손익·현금 수익은 저장된 매매·입출금 기록으로 계산해요(이동평균 원가). 자산 추이는 계좌를 모두 조회한 평일에 하루 한 번 저장한 평가액으로 그려요.'));
     }else if(tab==='holdings'){
       combinedTable(target,snap);
       window.MYInvestAvgPriceCoachV1?.render(target,snap);

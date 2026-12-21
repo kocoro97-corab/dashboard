@@ -19,7 +19,7 @@
              "page-news.js", "news-drivers-v1.js"],
     "accounts": ["official-trade-file-v1.js", "broker-trade-file-v1.js", "nh-us-isin-ticker-v1.js", "trade-image-v1.js",
                  "nh-trade-executions-v1.js", "toss-local-v1.js", "account-trade-history-v1.js", "import-patterns-v1.js",
-                 "cash-ledger-v1.js", "account-list-v1.js", "account-trades-view-v1.js", "account-register-v1.js",
+                 "cash-ledger-v1.js", "asset-daily-v1.js", "account-list-v1.js", "account-trades-view-v1.js", "account-register-v1.js",
                  "page-accounts.js", "coach-avg-price-v1.js", "portfolio-risk-v1.js", "external-holding-file-v1.js"],
     "diagnostics": ["five-minute-read-candidate-v1.js", "five-minute-reference-panel-v1.js", "system-status-board-v1.js",
                     "collection-status-v1.js", "resource-monitor-view-v1.js", "resource-monitor-panel-v1.js", "page-diagnostics.js"]
