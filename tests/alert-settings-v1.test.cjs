@@ -33,3 +33,29 @@ test('여러 종목 한 번에: 서버 설정을 먼저 읽어 기준 숫자·�
  const g=A.create({storage,post:async()=>{throw Object.assign(Error('x'),{code:'AUTH_REQUIRED'})}});
  assert.deepEqual(await g.setLevelsMany([{code:'900070',stop:1,target:null}]),{ok:false,message:'로그인 후 저장됩니다.'},'서버 설정을 못 읽으면 저장하지 않음');
 });
+test('보유 종목 목록: NH 국내 + 외부계좌 확인된 국내 종목, 중복·미확인·해외 제외',()=>{
+ const A=require('../js/alert-settings-v1.js');
+ const nh=[{domestic:{holdings:[{code:'900010',name:'가'},{code:'AAPL',name:'애플'}]}},{domestic:null}];
+ const ext=[{match:{status:'matched',code:'900010',name:'가2'}},{match:{status:'matched',code:'900020'},name:'나'},{match:{status:'unmatched',code:'900030'}},{match:{status:'matched',code:'TSLA'}}];
+ assert.deepEqual(A.holdingList(nh,ext),[{code:'900010',name:'가'},{code:'900020',name:'나'}]);
+ assert.deepEqual(A.holdingList(null,undefined),[]);
+});
+test('자동 맞춤: 옵션 켰을 때만, 보유 목록이 비면 안 함, 바뀐 경우만 서버 저장(서버 기준 숫자 유지)',async()=>{
+ const A=require('../js/alert-settings-v1.js'),store=new Map(),storage=()=>({getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v)}),sent=[];
+ const server={rules:[],cfg:{movePct:6,surgeMult:3,repeatMin:30},telegram:true};
+ const s=A.create({storage,post:async(a,b)=>{if(!('rules' in b))return server;sent.push(b);return {rules:b.rules,cfg:b.cfg,telegram:true}}});
+ assert.equal((await s.autoSync()).status,'off');
+ store.set('myinvest_alert_opts_v1',JSON.stringify({watch:false,hold:true,manual:[]}));
+ globalThis.NH_ACCOUNTS=[];globalThis.EXT_ASSETS=[];
+ try{
+  assert.equal((await s.autoSync()).status,'no-holdings','계좌를 아직 못 읽었으면 지우지 않음');
+  globalThis.NH_ACCOUNTS=[{domestic:{holdings:[{code:'900010',name:'가'}]}}];globalThis.EXT_ASSETS=[{match:{status:'matched',code:'900020'},name:'나'}];
+  const r=await s.autoSync();assert.equal(r.status,'ok');assert.equal(sent.length,1);
+  assert.deepEqual(sent[0].rules.map(x=>[x.code,x.hold,x.move,x.surge]),[['900010',true,true,true],['900020',true,true,true]]);
+  assert.deepEqual(sent[0].cfg,{movePct:6,surgeMult:3,repeatMin:30});
+  assert.equal((await s.autoSync()).status,'same','같으면 다시 저장 안 함');assert.equal(sent.length,1);
+  globalThis.EXT_ASSETS=[];
+  assert.equal((await s.autoSync()).status,'later','10분 안에는 다시 저장 안 함');
+  assert.equal((await s.autoSync({force:true})).status,'ok');assert.deepEqual(sent[1].rules.map(x=>x.code),['900010']);
+ }finally{delete globalThis.NH_ACCOUNTS;delete globalThis.EXT_ASSETS}
+});

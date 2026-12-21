@@ -6,7 +6,7 @@
 (function(root){
 'use strict';
 const CODE=/^[0-9][0-9A-Z]{5}$/,WATCH_KEY='myinvest_sector_watch_v2',OPT_KEY='myinvest_alert_opts_v1',MAX=60;
-const DEFAULT_CFG=Object.freeze({movePct:5,surgeMult:3,repeatMin:60});
+const DEFAULT_CFG=Object.freeze({movePct:5,surgeMult:3,repeatMin:60}),SIG_KEY='myinvest_alert_sig_v1',AUTO_GAP=10*60000,AUTO_WAIT=5000;
 const intOrNull=v=>{const n=Number(String(v??'').replace(/[,\s원]/g,''));return String(v??'').trim()===''?null:Number.isSafeInteger(n)&&n>0&&n<=1e9?n:NaN};
 // 화면 규칙 정리(순수): 직접 정한 규칙 + 관심·보유 종목 자동 규칙(급등락·거래대금만). 같은 코드는 직접 정한 것을 우선.
 function mergeRules(manual,{watch=[],hold=[]}={}){
@@ -15,6 +15,13 @@ function mergeRules(manual,{watch=[],hold=[]}={}){
  for(const h of hold)if(CODE.test(h.code||'')&&!out.has(h.code))out.set(h.code,{code:h.code,name:String(h.name||'').slice(0,30),target:null,stop:null,move:true,surge:true,hold:true});
  for(const c of watch)if(CODE.test(c)&&!out.has(c))out.set(c,{code:c,name:'',target:null,stop:null,move:true,surge:true,hold:false});
  return [...out.values()].slice(0,MAX);
+}
+// 국내 보유 종목 목록(순수): NH 국내 보유 + 외부계좌에서 종목 확인(matched)된 국내 종목. 같은 코드는 한 번, 이름은 먼저 나온 것.
+function holdingList(nh,ext){
+ const out=new Map();
+ try{for(const a of Array.isArray(nh)?nh:[])for(const h of a?.domestic?.holdings||[]){const c=String(h?.code||'');if(CODE.test(c)&&!out.has(c))out.set(c,{code:c,name:String(h.name||'').slice(0,30)})}}catch{}
+ try{for(const x of Array.isArray(ext)?ext:[]){if(x?.match?.status!=='matched')continue;const c=String(x.match.code||x.code||'');if(CODE.test(c)&&!out.has(c))out.set(c,{code:c,name:String(x.match.name||x.name||'').slice(0,30)})}}catch{}
+ return [...out.values()];
 }
 // 연결 확인 결과 → 원인별 안내(토큰·대화 번호 값은 다루지 않는다).
 function testText(r){
@@ -36,11 +43,12 @@ function create({post,storage=()=>{try{return root.localStorage}catch{return nul
  const opts=()=>{try{const v=JSON.parse(storage()?.getItem(OPT_KEY)||'null');return {watch:v?.watch===true,hold:v?.hold===true,manual:Array.isArray(v?.manual)?v.manual:[]}}catch{return {watch:false,hold:false,manual:[]}}};
  const setOpts=o=>{try{storage()?.setItem(OPT_KEY,JSON.stringify(o))}catch{}};
  const watchCodes=()=>{try{const a=JSON.parse(storage()?.getItem(WATCH_KEY)||'[]');return Array.isArray(a)?a.filter(c=>CODE.test(c)):[]}catch{return []}};
- const holdings=()=>{try{const out=[];for(const a of (typeof NH_ACCOUNTS!=='undefined'&&Array.isArray(NH_ACCOUNTS)?NH_ACCOUNTS:[]))for(const h of a?.domestic?.holdings||[])if(CODE.test(String(h?.code||'')))out.push({code:String(h.code),name:String(h.name||'')});return out}catch{return []}};
+ // 국내 보유 종목: NH 국내 보유 + 다른 증권사(외부계좌)에서 종목 확인된 국내 종목. 코드·이름만.
+ const holdings=()=>holdingList(typeof NH_ACCOUNTS!=='undefined'?NH_ACCOUNTS:[],typeof EXT_ASSETS!=='undefined'?EXT_ASSETS:[]);
  async function load(){const r=await call('alertRules',{});if(r?.store===false)throw Object.assign(Error(r.reason),{code:'ALERT_STORE',alertText:testText(r).replace('보내지 못했습니다 · ','')});cache={rules:Array.isArray(r?.rules)?r.rules:[],cfg:{...DEFAULT_CFG,...(r?.cfg||{})},telegram:r?.telegram===true};return cache}
  async function push(cfg){const o=opts(),rules=mergeRules(o.manual,{watch:o.watch?watchCodes():[],hold:o.hold?holdings():[]});
   const sent=cfg||cache?.cfg||{...DEFAULT_CFG};
-  const r=await call('alertRules',{rules,cfg:sent});if(r?.store===false)throw Object.assign(Error(r.reason),{code:'ALERT_STORE',alertText:testText(r).replace('보내지 못했습니다 · ','')});cache={rules:r?.rules||rules,cfg:r?.cfg||sent,telegram:r?.telegram===true};return cache}
+  const r=await call('alertRules',{rules,cfg:sent});if(r?.store===false)throw Object.assign(Error(r.reason),{code:'ALERT_STORE',alertText:testText(r).replace('보내지 못했습니다 · ','')});cache={rules:r?.rules||rules,cfg:r?.cfg||sent,telegram:r?.telegram===true};try{storage()?.setItem(SIG_KEY,sigOf(cache.rules))}catch{}return cache}
  // 종목별 저장 전에 서버 설정을 먼저 읽는다: 알림 칸을 열지 않은 채 저장해도 기준 숫자(급등락 %·배수·간격)가 기본값으로 덮이지 않고,
  // 다른 기기에서 넣은 목표가·손절가 규칙도 이 기기 목록에 합쳐 지워지지 않게 한다.
  async function sync(){
@@ -50,6 +58,23 @@ function create({post,storage=()=>{try{return root.localStorage}catch{return nul
    .map(r=>({code:r.code,name:String(r.name||'').slice(0,30),target:r.target??null,stop:r.stop??null,move:r.move!==false,surge:r.surge!==false}));
   if(extra.length)setOpts({...o,manual:[...o.manual,...extra].slice(0,MAX)});
  }
+ // 관심·보유 종목이 바뀌면 서버 알림 목록을 자동으로 맞춘다(옵션을 켠 경우만, 바뀐 경우만 저장 → 쓰기 최소).
+ // 계좌를 아직 못 읽어 보유 종목이 비어 있으면 맞추지 않는다(잠깐 빈 목록으로 서버 규칙이 지워지지 않게).
+ let autoTimer=null,autoBusy=false,autoAt=0;
+ const sigOf=rules=>rules.map(r=>[r.code,r.target||'',r.stop||'',r.move?1:0,r.surge?1:0,r.hold?1:0].join(':')).join(',');
+ async function autoSync({force=false}={}){
+  const o=opts();if(!o.watch&&!o.hold)return {status:'off'};
+  if(root.DashboardTransport?.isRelay?.()===false)return {status:'not-relay'};
+  const hold=o.hold?holdings():[];if(o.hold&&!hold.length)return {status:'no-holdings'};
+  const sig=sigOf(mergeRules(o.manual,{watch:o.watch?watchCodes():[],hold}));
+  let last=null;try{last=storage()?.getItem(SIG_KEY)}catch{}
+  if(!force&&sig===last)return {status:'same'};
+  if(autoBusy||!force&&Date.now()-autoAt<AUTO_GAP)return {status:'later'};
+  autoBusy=true;autoAt=Date.now();
+  try{await sync();const r=await push();try{storage()?.setItem(SIG_KEY,sigOf(r.rules))}catch{}return {status:'ok',count:r.rules.length}}
+  catch{return {status:'failed'}}finally{autoBusy=false}
+ }
+ function scheduleAuto(){clearTimeout(autoTimer);autoTimer=setTimeout(()=>{void autoSync()},AUTO_WAIT)}
  const failText=e=>e?.code==='AUTH_REQUIRED'?'로그인 후 저장됩니다.':e?.alertText?'서버 저장 실패 · '+e.alertText:'서버 저장 실패 · 다시 시도해 주세요.';
  // 종목 하나의 목표가·손절가(미리보기 창에서). 둘 다 비우면 직접 규칙에서 뺀다.
  async function setLevels(code,name,{target=null,stop=null}={}){
@@ -83,12 +108,13 @@ function create({post,storage=()=>{try{return root.localStorage}catch{return nul
   const num=(label,key,step,min,max)=>{const w=el('label',label+' ','alr-num'),i=el('input');i.type='number';i.step=String(step);i.min=String(min);i.max=String(max);i.dataset.key=key;w.append(i);return [w,i]};
   const [w1,i1]=num('급등락 %','movePct',0.5,1,30),[w2,i2]=num('거래대금 배수','surgeMult',0.5,1,20),[w3,i3]=num('재알림 간격(분)','repeatMin',5,5,1440);
   const o=opts(),cw=el('label',null,'alr-chk'),cwi=el('input'),ch=el('label',null,'alr-chk'),chi=el('input');cwi.type=chi.type='checkbox';cwi.checked=o.watch;chi.checked=o.hold;
-  cw.append(cwi,document.createTextNode(' 관심 종목 전체(급등락·거래대금)'));ch.append(chi,document.createTextNode(' 보유 종목(코드만 서버로)'));
+  cw.append(cwi,document.createTextNode(' 관심 종목 전체(급등락·거래대금)'));ch.append(chi,document.createTextNode(' 보유 종목 전체(NH·다른 증권사 국내, 코드·이름만 서버로)'));
   const save=el('button','저장'),test=el('button','연결 확인');save.type=test.type='button';
   form.append(w1,w2,w3,cw,ch,save,test);
   function draw(){
    if(!cache)return;i1.value=cache.cfg.movePct;i2.value=cache.cfg.surgeMult;i3.value=cache.cfg.repeatMin;
-   status.textContent=(cache.telegram?'텔레그램 비밀값 설정됨':'텔레그램 비밀값 미설정 · 아래 순서대로 등록하면 알림이 갑니다')+' · 알림 종목 '+cache.rules.length+'개 · 장중(09:00~15:35) 5분 기록 기준';
+   const nHold=cache.rules.filter(r=>r.hold).length,nLv=cache.rules.filter(r=>r.target||r.stop).length,nMove=cache.rules.filter(r=>r.move||r.surge).length;
+   status.textContent=(cache.telegram?'텔레그램 비밀값 설정됨':'텔레그램 비밀값 미설정 · 아래 순서대로 등록하면 알림이 갑니다')+' · 알림 종목 '+cache.rules.length+'개(보유 '+nHold+' · 목표/손절 '+nLv+' · 급등락·거래대금 '+nMove+') · 장중(09:00~15:35) 5분 기록 기준'+(cwi.checked?'':' · 관심 종목 전체는 꺼져 있어요');
    guide.hidden=cache.telegram;list.replaceChildren();
    const manual=cache.rules.filter(r=>r.target||r.stop);
    if(manual.length){const t=el('table',null,'alr-table'),h=el('tr');for(const x of ['종목','목표가','손절가',''])h.append(el('th',x));t.append(h);
@@ -111,9 +137,9 @@ function create({post,storage=()=>{try{return root.localStorage}catch{return nul
   }
   box.addEventListener('toggle',()=>{if(box.open&&!cache)load().then(draw,e=>{status.textContent='알림 설정을 읽지 못했습니다'+why(e)})});
  }
- return {load,push,setLevels,setLevelsMany,levels,mount,mergeRules};
+ return {load,push,setLevels,setLevelsMany,levels,mount,mergeRules,autoSync,scheduleAuto,holdings};
 }
-const api=Object.freeze({mergeRules,testText,create,DEFAULT_CFG});
+const api=Object.freeze({mergeRules,holdingList,testText,create,DEFAULT_CFG});
 if(typeof module==='object'&&module.exports)module.exports=api;
 else{root.MYInvestAlertSettingsV1=Object.freeze({...api,shared:create()});
  // 상단 '지수 설정' 버튼을 '설정'으로 바꾸고, 그 창 아래에 텔레그램 알림 칸을 함께 둔다(설정 메뉴는 상단 메뉴에서 빠져 있음).
@@ -125,5 +151,10 @@ else{root.MYInvestAlertSettingsV1=Object.freeze({...api,shared:create()});
   if(close&&!document.getElementById('moAlertBtn')){const b=document.createElement('button');b.id='moAlertBtn';b.type='button';b.dataset.shellControl='true';b.textContent='🔔 텔레그램 알림';b.style.marginLeft='auto';b.style.marginRight='6px';
    b.addEventListener('click',()=>{try{closeModal()}catch{}const shell=typeof DashboardShell!=='undefined'?DashboardShell:root.DashboardShell;if(typeof shell?.navigate==='function')shell.navigate('/settings');else location.hash='#/settings';setTimeout(()=>{const d=document.querySelector('#pageViewport .alr-box');if(d){d.open=true;d.scrollIntoView({block:'start'})}},400)});close.before(b)}
  }catch{}};
- if(root.document){if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',wire,{once:true});else wire()}}
+ if(root.document){if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',wire,{once:true});else wire()}
+ // 계좌·관심 종목 화면이 새로 그려지면(보유 시세 반영 포함) 알림 대상 자동 맞춤을 예약한다.
+ const sh=root.MYInvestAlertSettingsV1.shared;
+ root.addEventListener?.('myinvest:holding-quotes',()=>sh.scheduleAuto());
+ root.addEventListener?.('myinvest:page-refreshed',e=>{if(['accounts','home','sectors','leaders'].includes(e?.detail?.page))sh.scheduleAuto()});
+}
 })(globalThis);
