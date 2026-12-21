@@ -75,7 +75,7 @@ export const SYSTEM_PROMPT=['너는 한국 개인 투자자를 돕는 시장 요
  '형식:','지금 장 한 줄','- (한 문장)','지수·환율','- ...','강한 쪽','- ...','약한 쪽','- ...','뉴스에서 볼 것','- ...','남은 시간 점검할 것','- (관찰 포인트만, 권유 아님)'].join('\n');
 // Gemini 호출. 키는 헤더로만 보내고 응답에 넣지 않는다. 429·404·5xx면 가벼운 모델로 한 번 더.
 export async function callGemini({key,model,input,fetchImpl=fetch,timeoutMs=AI_BRIEF.TIMEOUT_MS,deadline=Date.now()+timeoutMs+2000,clock=Date.now}){
- const models=[...new Set([model||'gemini-2.5-flash','gemini-2.5-flash-lite'])];let last={status:'failed',http:0};
+ const models=[...new Set([model||'gemini-2.5-flash','gemini-2.5-flash-lite'])];let last={status:'failed',reason:'TIMEOUT',http:0};
  for(const m of models){
   if(!/^[a-z0-9.-]{3,60}$/.test(m))return {status:'failed',reason:'MODEL_NAME'};
   const left=Math.min(timeoutMs,deadline-clock());if(left<4000)break;
@@ -91,7 +91,7 @@ export async function callGemini({key,model,input,fetchImpl=fetch,timeoutMs=AI_B
  return last;
 }
 // 중계 동작: generate가 아니면 저장본만 돌려준다(외부 호출 없음).
-export function createAiMarketBrief({db,env,gateOp,fetchImpl=fetch,newsQueries=[],now=Date.now}){
+export function createAiMarketBrief({db,env,gateOp,fetchImpl=fetch,newsQueries=[],now=Date.now,deadline=Infinity}){
  const view=g=>({day:g.day,count:g.count,max:g.max,running:g.running,brief:g.last?{text:g.last.text,slot:g.last.slot,model:g.last.model,generatedAt:g.last.generatedAt,dataAt:g.last.dataAt,counts:g.last.counts}:null});
  async function latest(){const g=await gateOp({op:'get'});return {status:'ok',...view(g)}}
  async function generate(){
@@ -101,7 +101,7 @@ export function createAiMarketBrief({db,env,gateOp,fetchImpl=fetch,newsQueries=[
    const data=await gatherMarket({db,fetchImpl,newsQueries,now});
    if(!data.counts.indices&&!data.counts.movers&&!data.counts.news){await gateOp({op:'release'});return {status:'failed',reason:'NO_DATA',...view(c)}}
    const stamp='자료 기준 '+(data.dataAt?new Date(data.dataAt+9*3600000).toISOString().slice(0,16).replace('T',' '):'미확인')+' KST, 요약 시각 '+new Date(now()+9*3600000).toISOString().slice(0,16).replace('T',' ')+' KST\n';
-   const r=await callGemini({deadline:start+20000,clock:now,key,model:typeof env.GEMINI_MODEL==='string'&&env.GEMINI_MODEL?env.GEMINI_MODEL:'gemini-2.5-flash',input:stamp+data.text,fetchImpl});
+   const r=await callGemini({deadline:Math.min(start+20000,deadline),clock:now,key,model:typeof env.GEMINI_MODEL==='string'&&env.GEMINI_MODEL?env.GEMINI_MODEL:'gemini-2.5-flash',input:stamp+data.text,fetchImpl});
    if(r.status!=='ok'){await gateOp({op:'release'});return {status:'failed',reason:r.reason,http:r.http||0,...view(c)}}
    const p=await gateOp({op:'put',value:{text:r.text,slot:c.slot,model:r.model,generatedAt:now(),dataAt:data.dataAt,counts:data.counts}});
    return {status:'ok',...view(p.ok?p:c),...(p.ok?{}:{brief:{text:r.text,slot:c.slot,model:r.model,generatedAt:now(),dataAt:data.dataAt,counts:data.counts}})};

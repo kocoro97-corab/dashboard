@@ -57,3 +57,12 @@ test('생성: 키가 없으면 끄고, 있으면 공개 자료로 만들어 저�
   const fail=await ai.generate();assert.equal(fail.status,'failed');assert.equal(fail.brief.text,'요약 본문');
   assert.equal((await ai.latest()).brief.text,'요약 본문');
 });
+
+test('중계 시간 예산: 남은 시간이 4초 안이면 Gemini를 부르지 않고 TIMEOUT으로 돌려준다',async()=>{
+  const st=new Map(),gateOp=async x=>aiBriefGateOp({get:async k=>structuredClone(st.get(k)),put:async(k,v)=>{st.set(k,structuredClone(v))}},x,T0);
+  let called=0;const fetchImpl=async url=>{if(String(url).includes('generativelanguage'))called++;return new Response('<rss><item><title>합성 뉴스 제목</title></item></rss>',{status:200})};
+  const db={prepare:()=>({bind(){return this},all:async()=>({results:[]}),first:async()=>null})};
+  const ai=createAiMarketBrief({db,env:{GEMINI_API_KEY:FAKE_KEY},gateOp,fetchImpl,newsQueries:['합성'],now:()=>T0,deadline:T0+3000});
+  const r=await ai.generate();
+  assert.equal(called,0);assert.equal(r.reason,'TIMEOUT',JSON.stringify(r));
+});
