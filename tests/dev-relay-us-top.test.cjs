@@ -1,0 +1,53 @@
+'use strict';
+// 개발 중계 후보: usTop은 로그인 세션·KRX 표시 허용에서만, 다른 키는 거부. Yahoo 형식이 바뀌거나 막히면 저장본 또는 실패 사유. 가짜 상대만 쓴다.
+const {test}=require('node:test'),assert=require('node:assert/strict'),path=require('node:path');
+const MOD=path.join(__dirname,'../relay/worker/dev-relay-candidate/active-worker-1fd5de3a.mjs');
+const US=path.join(__dirname,'../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/us-top.mjs');
+const GAS='https://script.google.com/macros/s/SYNTHETIC_TEST_DEPLOYMENT/exec',HOST='relay-test.synthetic.workers.dev';
+const expected={freshTestEnvironment:true,testEnvironment:'nh-staging',gatewayVersion:2,storeEngine:'account-store-v2',scriptHash:'1'.repeat(64),sheetHash:'2'.repeat(64),sourceDigest:'3'.repeat(64)};
+const quote=(s,p,c,v,t='EQUITY')=>({symbol:s,shortName:s+' Synthetic Inc',regularMarketPrice:p,regularMarketChangePercent:c,regularMarketVolume:v,marketCap:5e10,quoteType:t,fullExchangeName:'NasdaqGS',regularMarketTime:1766400000});
+const body=quotes=>JSON.stringify({finance:{result:[{id:'x',quotes}],error:null}});
+async function harness(extra={}){
+  const mod=await import(MOD);
+  const rows=new Map(),storage={get:async k=>structuredClone(rows.get(k)),put:async(k,v)=>rows.set(k,structuredClone(v)),delete:async k=>rows.delete(k),transaction:async fn=>fn(storage)};
+  const actor=new mod.RelayGate({storage},{}),gate={fetch:async(u,o)=>actor.fetch(new Request(u,o))};
+  const fetcher=async(url,opts)=>{const b=JSON.parse(opts.body);const v=b.action==='appVersion'?{success:true,...expected}:{success:true,mustChangePassword:false};return new Response(JSON.stringify(v),{status:200,headers:{'Content-Type':'application/json'}})};
+  const handler=mod.createHandler({fetcher});
+  const env={MYINVEST_ENABLED:'true',MYINVEST_EXPECTED_METADATA:JSON.stringify(expected),MYINVEST_GAS_URL:GAS,MYINVEST_PUBLIC_HOST:HOST,MYINVEST_PUBLIC_MARKET:'true',MYINVEST_PUBLIC_FUTURES:'true',MYINVEST_ACCOUNT_READS:'false',MYINVEST_EXTERNAL_STORE:'false',MYINVEST_KRX_DISPLAY_ENABLED:'true',GATE:{idFromName:()=>1,get:()=>gate},...extra};
+  const send=async b=>{const r=await handler(new Request('https://'+HOST+'/api',{method:'POST',headers:{Origin:'https://kocoro97-corab.github.io','X-MyInvest-Dev-Client':'dashboard-v2-dev','Content-Type':'application/json','CF-Connecting-IP':'192.0.2.1',Authorization:'Bearer '+'c'.repeat(64)},body:JSON.stringify(b)}),env);return {...(await r.clone().json()),http:r.status,text:await r.text()}};
+  return {send,rows};
+}
+async function withFetch(fn,impl){const orig=globalThis.fetch;let calls=0;globalThis.fetch=async(...a)=>{calls++;return impl(...a)};try{await fn(()=>calls)}finally{globalThis.fetch=orig}}
+test('두 목록을 합쳐 작은 행으로 주고, 신선한 동안은 다시 받지 않는다',async()=>{
+  await withFetch(async calls=>{
+    const {send}=await harness();
+    const a=await send({action:'usTop'});assert.equal(a.http,200,a.text);assert.equal(a.status,'ok');
+    assert.deepEqual(a.rows.map(r=>r.s).sort(),['AAA','BBB','QQQ']);assert.equal(a.rows.find(r=>r.s==='QQQ').t,'ETF');
+    assert.ok(!('regularMarketPrice' in a.rows[0]));assert.equal(calls(),2);
+    const b=await send({action:'usTop'});assert.equal(b.cached,true);assert.equal(calls(),2,'저장본이 신선하면 외부 조회 없음');
+  },async url=>{assert.match(String(url),/^https:\/\/query1\.finance\.yahoo\.com\/v1\/finance\/screener\/predefined\/saved\?/);
+    return new Response(String(url).includes('most_actives')?body([quote('AAA',10,1.5,9e6),quote('BBB',20,-2,5e6),quote('QQQ',500,0.4,3e7,'ETF')]):body([quote('AAA',10,1.5,9e6),{symbol:'<x>',quoteType:'EQUITY'}]),{status:200})});
+});
+test('형식이 바뀌거나 막히면 저장본이 없을 때 실패 사유만 준다',async()=>{
+  await withFetch(async()=>{const {send}=await harness();const a=await send({action:'usTop'});assert.equal(a.http,200,a.text);assert.equal(a.status,'failed');assert.equal(a.reason,'HTTP_401')},async()=>new Response('{"finance":{"error":{"code":"Unauthorized"}}}',{status:401}));
+  await withFetch(async()=>{const {send}=await harness();const a=await send({action:'usTop'});assert.equal(a.status,'failed');assert.equal(a.reason,'FORMAT')},async()=>new Response('{"something":"else"}',{status:200}));
+});
+test('저장본이 있으면 실패 때 오래된 표시와 함께 돌려준다',async()=>{
+  const us=await import(US);const rows=new Map(),storage={get:async k=>structuredClone(rows.get(k)),put:async(k,v)=>rows.set(k,structuredClone(v))};
+  let t=Date.UTC(2026,11,22,15,0);const gateOp=op=>us.usTopGateOp(storage,op,t);
+  const good=async()=>new Response(body([quote('AAA',10,1,1e6)]),{status:200}),bad=async()=>new Response('x',{status:503});
+  const a=await us.createUsTop({gateOp,fetchImpl:good,now:()=>t}).read();assert.equal(a.status,'ok');assert.equal(a.cached,false);
+  t+=10*60000;const b=await us.createUsTop({gateOp,fetchImpl:bad,now:()=>t}).read();assert.equal(b.status,'ok');assert.equal(b.stale,true);assert.equal(b.reason,'HTTP_503');assert.equal(b.rows[0].s,'AAA');
+  t+=40*3600000;const c=await us.createUsTop({gateOp,fetchImpl:bad,now:()=>t}).read();assert.equal(c.status,'failed');
+});
+test('정규장 판정(뉴욕 시각)',async()=>{
+  const us=await import(US);
+  assert.equal(us.usSession(Date.UTC(2026,11,22,15,0)),'open');// 10:00 EST
+  assert.equal(us.usSession(Date.UTC(2026,11,22,22,0)),'post');
+  assert.equal(us.usSession(Date.UTC(2026,11,26,15,0)),'closed');// 토요일
+  assert.equal(us.usSession(Date.UTC(2026,6,6,13,45)),'open');// 09:45 EDT
+});
+test('다른 키는 막고 허용 꺼짐이면 범위 밖',async()=>{
+  const {send}=await harness();const r=await send({action:'usTop',list:'x'});assert.ok(r.http>=400);
+  const off=await harness({MYINVEST_KRX_DISPLAY_ENABLED:'false'});const o=await off.send({action:'usTop'});assert.equal(o.http,403);assert.equal(o.code,'RELAY_SCOPE_BLOCKED');
+});

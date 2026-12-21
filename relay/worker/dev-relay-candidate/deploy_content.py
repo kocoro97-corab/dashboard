@@ -17,7 +17,9 @@ EXTRA_MODULES = ['myinvest-index-close-worker-local/worker/krx-stock-daily-read.
     # 2026-12-14: 알림(krx-alerts)·ETF 일별(krx-etf-daily)·공개 시세 저장본(public-snap) 모듈 추가 → 33모듈.
     'myinvest-index-close-worker-local/worker/krx-alerts.mjs', 'myinvest-index-close-worker-local/worker/krx-etf-daily.mjs', 'myinvest-index-close-worker-local/worker/public-snap.mjs',
     # 2026-12-21: AI 지금 장 요약(Gemini 무료, 비밀값 GEMINI_API_KEY) 모듈 추가 → 34모듈.
-    'myinvest-index-close-worker-local/worker/ai-market-brief.mjs']
+    'myinvest-index-close-worker-local/worker/ai-market-brief.mjs',
+    # 2026-12-22: 미국 TOP20 재료(Yahoo 무료 목록, 키 없음) 모듈 추가 → 35모듈.
+    'myinvest-index-close-worker-local/worker/us-top.mjs']
 SUMS = Path(__file__).resolve().parent.parent / 'krx-deployed-snapshot' / 'DEPLOYED_SHA256SUMS'
 ROOT = Path(__file__).resolve().parent
 API = 'https://api.cloudflare.com/client/v4'
@@ -33,7 +35,7 @@ def call(method, url, data=None, headers=None):
 
 def modules():
     names = [line.split()[1] for line in SUMS.read_text().splitlines() if line.strip()] + EXTRA_MODULES
-    if len(names) != 34 or ENTRY not in names or len(set(names)) != len(names):
+    if len(names) != 35 or ENTRY not in names or len(set(names)) != len(names):
         sys.exit('MODULE_SET_CHANGED')
     return [(n, (ROOT / n).read_bytes()) for n in names]
 
