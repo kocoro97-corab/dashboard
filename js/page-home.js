@@ -115,7 +115,7 @@ DashboardPages.register('home',()=>{
   set('homev4-risk','위험',risk[0]+(recent?' · VIX '+v.price.toFixed(1):''),risk[1],'VIX 기준 변동성 위험도 · 20 이상 경계 · 30 이상 높음');
  }
  // ---- shared datasets shown on home (read from the shared layer's caches; no own requests) ----
- let lastThemes=null,lastAgenda=null,lastFlow=null,storedThemes=null,storedThemesAsked=false;
+ let lastThemes=null,lastAgenda=null,lastFlow=null,storedThemes=null,storedThemesAsked=false,usBusy=false;
  let lastNews=null;
  function renderNews(view){
   // Reads the shared market-news render (#nl_mk); text only, https links only.
@@ -241,8 +241,13 @@ DashboardPages.register('home',()=>{
   const leadSum=view.querySelector('.homev4-leadsum'),radar=root.MYInvestLeaderRadarV1;
   if(leadSum&&radar?.renderHomeSummary){
    const live=typeof THM!=='undefined'&&Array.isArray(THM)&&THM.length?THM:null,themes=live??storedThemes?.rows??[];
-   const trend=root.MYInvestMarketTrendV1?.cached?.(region)??[],key=JSON.stringify([live?THM_AT:storedThemes?.received??null,themes.length,trend.map(x=>[x.id,x.at,x.last])]);
-   if(leadSum.dataset.key!==key){leadSum.dataset.key=key;radar.renderHomeSummary(leadSum,{themes,trend,onPick:(r,theme)=>root.MYInvestStockSelection?.open(r.code,{name:r.name,theme,source:'home'}),onOpen:()=>{root.location.hash='#/market'}})}
+   const trend=root.MYInvestMarketTrendV1?.cached?.(region)??[];
+   // 미국 시간(또는 미국 선택)에는 오늘의 대장주를 미국 목록(중계 usTop)에서 고른다. 5분 넘으면 다시 받고 받으면 다시 그린다.
+   const usSvc=region==='US'?root.MYInvestUsTopV1:null,usv=usSvc?.shared?.peek?.()||null;
+   if(usSvc&&!usBusy&&(!usv||Date.now()-(usv.receivedAt||0)>5*60000)){usBusy=true;usSvc.shared.load().catch(()=>null).finally(()=>{usBusy=false;if(active&&viewRef===view)render(view,ctx)})}
+   const us=usSvc?{api:usSvc,value:usv,loading:usBusy}:null;
+   const key=JSON.stringify([region,live?THM_AT:storedThemes?.received??null,themes.length,trend.map(x=>[x.id,x.at,x.last]),usv?.receivedAt??null,usBusy]);
+   if(leadSum.dataset.key!==key){leadSum.dataset.key=key;radar.renderHomeSummary(leadSum,{themes,trend,us,onPick:(r,theme)=>root.MYInvestStockSelection?.open(r.code,{name:r.name,theme,source:'home',...(r.market==='US'?{market:'US'}:{})}),onOpen:()=>{root.location.hash='#/market'},onUs:()=>{root.location.hash='#/leaders'}})}
   }
   renderThemes(view);renderAgenda(view);renderFlow(view);renderNews(view);
   renderEditor(view);

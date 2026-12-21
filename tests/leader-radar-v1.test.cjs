@@ -67,3 +67,18 @@ test('portfolio rules flag names, weights and non-leaders',()=>{
  assert.deepEqual(r.leadersHeld,['A']);assert.deepEqual(r.nonLeaders.map(x=>x.label),['B','D']);
  assert.equal(L.portfolioRules(h,new Set()).leaderKnown,false);
 });
+test('홈 요약: 미국 시간에는 미국 목록의 주식 거래대금 상위 3이 오늘의 대장주, 둘째 칸은 급등 1위',()=>{
+ const R=require('../js/leader-radar-v1.js'),U=require('../js/us-top-v1.js');
+ const mk=t=>({tag:t,children:[],textContent:'',className:'',title:'',listeners:{},dataset:{},ownerDocument:null,append(...c){this.children.push(...c)},replaceChildren(...c){this.children=c},addEventListener(k,f){this.listeners[k]=f}});
+ const doc={createElement:mk,createTextNode:t=>({textContent:t,children:[]}),getElementById:()=>null,head:mk('head')};
+ const host=mk('div');host.ownerDocument=doc;
+ const text=e=>[e.textContent||'',...(e.children||[]).map(text)].join(' ');
+ const value={ok:true,rows:U.rows({rows:[{s:'AAA',n:'Alpha',p:100,c:2,v:1e7,t:'EQ'},{s:'SPY',n:'SPY ETF',p:600,c:1,v:9e7,t:'ETF'},{s:'BBB',n:'Beta',p:10,c:25,v:1e7,t:'EQ'}]}),receivedAt:1};
+ const picks=[];R.renderHomeSummary(host,{themes:[],us:{api:U,value,loading:false},onPick:r=>picks.push(r)});
+ const t=text(host);
+ assert.match(t,/오늘의 대장주 · 미국/);assert.doesNotMatch(t,/SPY ETF/);assert.match(t,/급등 1위 · 미국[\s\S]*Beta \+25\.00%/);
+ const first=host.children[0].children[0].children[1];first.listeners.click();assert.deepEqual(picks,[{code:'AAA',name:'Alpha',market:'US'}]);
+ const h2=mk('div');h2.ownerDocument=doc;R.renderHomeSummary(h2,{themes:[],us:{api:U,value:{ok:false,message:'미국 목록을 받지 못했어요 · 원천 형식이 바뀜'},loading:false}});
+ assert.match(text(h2),/원천 형식이 바뀜/);
+ const h3=mk('div');h3.ownerDocument=doc;R.renderHomeSummary(h3,{themes:[]});assert.match(text(h3),/돈 몰리는 테마/);
+});
