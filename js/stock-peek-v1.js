@@ -56,24 +56,45 @@ function candleShapes(bars,w=320,h=130,vh=34,pad=4){
  const lo=Math.min(...list.map(loOf)),hi=Math.max(...list.map(hiOf)),span=hi-lo||1,step=(w-2*pad)/list.length,bw=Math.max(1,Math.min(8,step*0.7));
  const y=n=>pad+(h-2*pad)*(1-(n-lo)/span),vmax=Math.max(...list.map(b=>b.v||0))||1;
  const ma=list.map((_,i)=>i<19?null:list.slice(i-19,i+1).reduce((a,b)=>a+b.c,0)/20);
- const out=list.map((b,i)=>{const x=pad+step*(i+0.5),up=b.o===null?null:b.c>=b.o;
-  return {x,up,wick:b.h!==null&&b.l!==null?[y(b.h),y(b.l)]:null,body:b.o===null?[y(b.c),y(b.c)]:[y(Math.max(b.o,b.c)),y(Math.min(b.o,b.c))],bw,vol:b.v?Math.max(1,(vh-2)*b.v/vmax):0}});
+ const out=list.map((b,i)=>{const x=pad+step*(i+0.5),up=b.o==null?null:b.c>=b.o;
+  return {x,up,prov:b.prov===true,wick:b.h!=null&&b.l!=null?[y(b.h),y(b.l)]:null,body:b.o==null?[y(b.c),y(b.c)]:[y(Math.max(b.o,b.c)),y(Math.min(b.o,b.c))],bw,vol:b.v?Math.max(1,(vh-2)*b.v/vmax):0}});
  const line=ma.map((n,i)=>n===null?'':(ma[i-1]===null||i===0?'M':'L')+out[i].x.toFixed(1)+' '+y(n).toFixed(1)).join('');
  return {candles:out,ma:line,lo,hi,vh};
 }
-// 저장 일봉 행 [day,o,h,l,c,rate,value,src] → 요약.
-function summarize(rows){
+// 오늘(잠정) 봉(순수). 서버 일봉은 다음 영업일 아침에야 오늘 것이 저장되므로, 오늘 5분 기록(그리고 더 새 공용 현재가)으로
+// 아직 확정되지 않은 봉 하나를 만든다. 저장 일봉의 마지막 날보다 뒤인 날만. 시가는 첫 5분 기록 값이라 실제 시가와 다를 수 있다.
+// intra: {day, rows:[[t,price,rate,value,volume]]}, hub: {price, observedAt(ms)}, lastDay: 저장 일봉 마지막 날.
+const kstDay=ms=>Number.isFinite(ms)?new Date(ms+9*3600000).toISOString().slice(0,10):null;
+function todayBar(intra,hub,lastDay){
+ const ok=v=>Number.isFinite(v)&&v>0,rows=Array.isArray(intra?.rows)?intra.rows.filter(r=>Array.isArray(r)&&ok(Number(r[1]))):[];
+ let bar=null;
+ if(rows.length&&typeof intra.day==='string'&&/^\d{4}-\d\d-\d\d$/.test(intra.day)){
+  const p=rows.map(r=>Number(r[1])),last=rows.at(-1);
+  bar={day:intra.day,o:p[0],h:Math.max(...p),l:Math.min(...p),c:p.at(-1),v:ok(Number(last[3]))?Number(last[3]):null,prov:true,src:'5분 기록 '+String(last[0]).replace(/^(\d\d)(\d\d)$/,'$1:$2'),at:null};
+ }
+ // 공용 현재가가 같은 날 더 새 값이면 종가·고가·저가에 반영. 5분 기록이 없으면 종가만 있는 봉(시가·고저 없음).
+ const hd=kstDay(hub?.observedAt);
+ if(hub&&ok(hub.price)&&hd){
+  if(bar&&hd===bar.day){bar.c=hub.price;bar.h=Math.max(bar.h,hub.price);bar.l=Math.min(bar.l,hub.price);bar.at=hub.observedAt}
+  else if(!bar){const w=new Date(hub.observedAt+9*3600000).getUTCDay();if(w>0&&w<6)bar={day:hd,o:null,h:null,l:null,c:hub.price,v:null,prov:true,src:'현재가',at:hub.observedAt}}
+ }
+ if(!bar||typeof lastDay==='string'&&bar.day<=lastDay)return null;
+ return bar;
+}
+// 저장 일봉 행 [day,o,h,l,c,rate,value,src] → 요약. today(잠정 봉)가 있으면 맨 뒤에 붙여 등락·고저·평균에 포함한다.
+function summarize(rows,{today=null}={}){
  const bars=(Array.isArray(rows)?rows:[]).filter(r=>Array.isArray(r)&&typeof r[0]==='string'&&Number.isFinite(Number(r[4]))&&Number(r[4])>0)
   .map(r=>{const n=v=>v!==null&&v!==undefined&&Number.isFinite(Number(v))&&Number(v)>0?Number(v):null;return {day:r[0],c:Number(r[4]),o:n(r[1]),h:n(r[2]),l:n(r[3]),v:n(r[6])}})
   .sort((a,b)=>a.day<b.day?-1:a.day>b.day?1:0);
  if(!bars.length)return null;
+ if(today&&Number.isFinite(today.c)&&today.c>0&&today.day>bars.at(-1).day)bars.push({day:today.day,c:today.c,o:today.o??null,h:today.h??null,l:today.l??null,v:today.v??null,prov:true});
  const closes=bars.map(b=>b.c),last=bars.at(-1),prev=bars.at(-2);
  const ret=n=>bars.length>n?(last.c/bars.at(-1-n).c-1)*100:null;
  const hi20=Math.max(...bars.slice(-20).map(b=>b.h??b.c)),lo20=Math.min(...bars.slice(-20).map(b=>b.l??b.c));
  // 5·20일 등락률과 20일 평균은 다른 화면과 같은 기간 지표 계산(공용 일봉의 periods)을 쓴다.
  const P=root.MYInvestDailySeriesV1?.periods?.(bars.map(b=>[b.day,b.o,b.h,b.l,b.c]));
  const ma20=P?P.avg20:closes.length>=20?closes.slice(-20).reduce((a,b)=>a+b,0)/20:null;
- return {bars,closes,last,rate:prev?(last.c/prev.c-1)*100:null,r5:P?P.chg5:ret(5),r20:P?P.chg20:ret(20),hi20,lo20,ma20,
+ return {bars,closes,last,prov:last.prov===true,rate:prev?(last.c/prev.c-1)*100:null,r5:P?P.chg5:ret(5),r20:P?P.chg20:ret(20),hi20,lo20,ma20,
   fromHigh:(last.c/hi20-1)*100,aboveMa:ma20?last.c>=ma20:null};
 }
 const CSS=`.spk-root{position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.45)}
@@ -111,9 +132,11 @@ function create({post,now=()=>Date.now(),doc=root.document}={}){
   const top=doc.createElementNS(ns,'svg');top.setAttribute('viewBox','0 0 320 130');top.setAttribute('class','spk-svg');top.setAttribute('role','img');top.setAttribute('aria-label','일봉 캔들 '+bars.length+'일');
   const bot=doc.createElementNS(ns,'svg');bot.setAttribute('viewBox','0 0 320 '+k.vh);bot.setAttribute('class','spk-svg spk-vol');bot.setAttribute('aria-label','거래대금 막대');
   for(const c of k.candles){const col=c.up===null?'#94a3b8':c.up?'#ef4444':'#3b82f6';
-   if(c.wick)mk('line',{x1:c.x,x2:c.x,y1:c.wick[0],y2:c.wick[1],stroke:col,'stroke-width':1},top);
-   mk('rect',{x:c.x-c.bw/2,y:c.body[0],width:c.bw,height:Math.max(1,c.body[1]-c.body[0]),fill:col},top);
-   if(c.vol)mk('rect',{x:c.x-c.bw/2,y:k.vh-c.vol,width:c.bw,height:c.vol,fill:col,opacity:0.55},bot)}
+   // 오늘(잠정) 봉: 속이 빈 점선 테두리로 확정 봉과 구별한다.
+   const prov=c.prov?{'fill-opacity':0.25,stroke:col,'stroke-dasharray':'2 1.5','stroke-width':1,'data-prov':'1'}:{};
+   if(c.wick)mk('line',{x1:c.x,x2:c.x,y1:c.wick[0],y2:c.wick[1],stroke:col,'stroke-width':1,...(c.prov?{'stroke-dasharray':'2 1.5'}:{})},top);
+   mk('rect',{x:c.x-c.bw/2,y:c.body[0],width:c.bw,height:Math.max(1,c.body[1]-c.body[0]),fill:col,...prov},top);
+   if(c.vol)mk('rect',{x:c.x-c.bw/2,y:k.vh-c.vol,width:c.bw,height:c.vol,fill:col,opacity:c.prov?0.25:0.55},bot)}
   if(k.ma)mk('path',{d:k.ma,class:'m'},top);
   wrap.append(top,bot);return wrap;
  }
@@ -147,22 +170,25 @@ function create({post,now=()=>Date.now(),doc=root.document}={}){
   if(!KR.test(code)){showUs(code,my,{price,chart,grid,note});return true}
   Promise.all([series(code),intraday(code)]).then(([rows,intra])=>{
    if(my!==ticket||!box)return;
-   const s=summarize(rows);
-   if(!s){note.textContent='서버에 저장된 일봉이 아직 없습니다. 종목 분석에서 확인하세요.';return}
+   const saved=summarize(rows);
+   if(!saved){note.textContent='서버에 저장된 일봉이 아직 없습니다. 종목 분석에서 확인하세요.';return}
    const live=intra&&intra.rows.length?intra.rows.at(-1):null,livePrice=live&&Number.isFinite(live[1])?live[1]:null,liveRate=live&&Number.isFinite(live[2])?live[2]:null;
    // 공용 현재가와 맞춘다: 5분 기록을 내놓고, 다른 화면이 더 새로 받은 값이 있으면 그 값을 보여 준다.
    const hub=root.MYInvestQuoteHubV1,hhmm=live?String(live[0]).replace(/^(\d\d)(\d\d)$/,'$1:$2'):'';
    const liveAt=livePrice!==null&&intra?.day?hub?.toMs?.(intra.day+'T'+hhmm+':00'):null;
    if(liveAt&&hub?.offer){try{hub.offer(code,{price:livePrice,rate:liveRate,observedAt:liveAt,source:'S'})}catch{}}
    let h=null;try{h=hub?.read?.(code)||null}catch{h=null}
-   const base=liveAt||Date.parse(s.last.day+'T15:30:00+09:00'),useHub=!!h&&h.observedAt>base&&h.rate!==null;
+   const base=liveAt||Date.parse(saved.last.day+'T15:30:00+09:00'),useHub=!!h&&h.observedAt>base&&h.rate!==null;
+   // 오늘(잠정) 봉을 붙여 차트·5일·20일·고저에 오늘 움직임을 넣는다(저장 일봉이 오늘 것을 아직 갖지 않을 때만).
+   const today=todayBar(intra,h&&h.observedAt>base?h:null,saved.last.day);
+   const s=today?summarize(rows,{today}):saved;
    const shown=useHub?h.price:livePrice??s.last.c,rate=useHub?h.rate:livePrice!==null?liveRate:s.rate,cls=rate>0?'spk-up':rate<0?'spk-down':'';
-   price.append(el('strong',fmt(shown)),el('span',pct(rate),cls),el('small',useHub?h.label:livePrice!==null?'장중 '+hhmm+' (5분 기록)':s.last.day+' 종가'));
+   price.append(el('strong',fmt(shown)),el('span',pct(rate),cls),el('small',useHub?h.label:livePrice!==null?'장중 '+hhmm+' (5분 기록)':s.prov?s.last.day+' 현재가(잠정)':s.last.day+' 종가'));
    chart.append(candles(s.bars.slice(-80)));
    if(live&&intra.rows.length>1){const ip=chartPath(intra.rows.map(r=>Number(r[1])),320,48);if(ip){const t=el('p','오늘 5분 흐름','spk-note');const sv=svg(null,ip);sv.setAttribute('viewBox','0 0 320 48');chart.append(t,sv)}}
    for(const [k,v,c] of [['5일',pct(s.r5),s.r5],['20일',pct(s.r20),s.r20],['20일 고점 대비',pct(s.fromHigh),s.fromHigh],['20일 고가',fmt(s.hi20)],['20일 저가',fmt(s.lo20)],['20일선',s.aboveMa===null?'—':s.aboveMa?'위':'아래']]){
     const cell=el('div');cell.append(el('span',k+' '),el('b',v,c>0?'spk-up':c<0?'spk-down':null));grid.append(cell)}
-   note.textContent='서버 저장 일봉 '+s.bars.length+'일 · 마지막 '+s.last.day+' · 빨강 상승·파랑 하락 캔들, 점선 20일 평균, 아래 막대 거래대금';
+   note.textContent=(s.prov?'서버 저장 일봉 '+(s.bars.length-1)+'일 + 오늘('+s.last.day.slice(5).replace('-','/')+') 잠정 봉('+today.src+' 기준, 맨 오른쪽 점선 · 공식 일봉은 다음 영업일 아침 저장)':'서버 저장 일봉 '+s.bars.length+'일 · 마지막 '+s.last.day)+' · 빨강 상승·파랑 하락 캔들, 점선 20일 평균, 아래 막대 거래대금';
   });
   return true;
  }
@@ -208,7 +234,7 @@ function create({post,now=()=>Date.now(),doc=root.document}={}){
  function stop(){doc?.removeEventListener?.('click',onClick);close()}
  return {open,close,start,stop,series};
 }
-const api=Object.freeze({detect,chartPath,candleShapes,summarize,usRows,create});
+const api=Object.freeze({detect,chartPath,candleShapes,summarize,todayBar,usRows,create});
 if(typeof module==='object'&&module.exports)module.exports=api;
 else{const shared=create();root.MYInvestStockPeekV1=Object.freeze({...api,open:(s,o)=>shared.open(s,o),close:shared.close,shared});
  if(root.document?.readyState==='loading')root.document.addEventListener('DOMContentLoaded',shared.start);else shared.start();}

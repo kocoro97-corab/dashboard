@@ -93,3 +93,26 @@ test('미국 종목 미리보기: 다른 종목·달러 아닌 응답이나 실�
  }
  globalThis.InstrumentNames=prevN;
 });
+test('오늘(잠정) 봉: 5분 기록으로 시가·고가·저가·종가·거래대금, 더 새 공용 현재가 반영, 저장 일봉이 이미 있으면 없음',()=>{
+ const intra={day:'2026-12-21',rows:[['0900',300000,2,1e9,10],['0905',320000,9,5e9,20],['1000',290000,-1,8e9,30],['1535',338000,15.2,9e9,40]]};
+ const b=P.todayBar(intra,null,'2026-12-18');
+ assert.deepEqual([b.day,b.o,b.h,b.l,b.c,b.v,b.prov],['2026-12-21',300000,338000,290000,338000,9e9,true]);
+ assert.equal(P.todayBar(intra,null,'2026-12-21'),null);
+ // 같은 날 더 새 현재가: 종가·고가 갱신
+ const h={price:345000,observedAt:Date.parse('2026-12-21T15:40:00+09:00')};
+ const b2=P.todayBar(intra,h,'2026-12-18');assert.equal(b2.c,345000);assert.equal(b2.h,345000);assert.equal(b2.l,290000);
+ // 5분 기록이 없으면 현재가만 있는 봉(시가·고저 없음), 주말 현재가는 무시
+ const b3=P.todayBar(null,h,'2026-12-18');assert.deepEqual([b3.o,b3.h,b3.l,b3.c],[null,null,null,345000]);
+ assert.equal(P.todayBar(null,{price:1,observedAt:Date.parse('2026-12-20T12:00:00+09:00')},'2026-12-18'),null);
+ assert.equal(P.todayBar({day:'2026-12-21',rows:[]},null,'2026-12-18'),null);
+});
+test('오늘(잠정) 봉을 붙이면 등락·5일·20일 고가에 오늘이 들어가고 잠정 표시가 남는다',()=>{
+ const base=rows(25),last=base.at(-1);
+ const s0=P.summarize(base),s=P.summarize(base,{today:{day:'2026-11-01',o:124,h:160,l:120,c:150,v:5,prov:true}});
+ assert.equal(s.bars.length,26);assert.equal(s.prov,true);assert.equal(s0.prov,false);
+ assert.ok(Math.abs(s.rate-(150/last[4]-1)*100)<1e-9);assert.equal(s.hi20,160);
+ assert.ok(Math.abs(s.r5-(150/base.at(-5)[4]-1)*100)<1e-9);
+ // 저장 일봉보다 앞이거나 같은 날이면 붙이지 않는다
+ assert.equal(P.summarize(base,{today:{day:last[0],c:1}}).bars.length,25);
+ const k=P.candleShapes(s.bars);assert.equal(k.candles.at(-1).prov,true);assert.equal(k.candles.at(-2).prov,false);
+});
