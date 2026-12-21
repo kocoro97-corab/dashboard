@@ -123,6 +123,7 @@ const CSS='.prk-strip{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 8px}.prk-
 '.prk-map{position:relative;height:clamp(230px,30vw,420px);border-radius:6px;overflow:hidden;background:#172238}.prk-tile{position:absolute;box-sizing:border-box;border:1px solid #0b1220;padding:3px 5px;overflow:hidden;color:#fff;font-size:11px;line-height:1.25;text-decoration:none}'+
 '.prk-tile b{display:block;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.prk-tile span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:.9}.prk-tile:hover{outline:2px solid #fff;z-index:1}'+
 '.prk-kv{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;margin-bottom:6px}.prk-kv div{background:#172238;border-radius:6px;padding:4px 7px;font-size:11px;color:#bdcadc}.prk-kv b{display:block;font-size:15px;color:#fff}'+
+'.prk-table td.prk-up{color:#ff8a8a}.prk-table td.prk-down{color:#7fb6ff}'+
 '.prk-split{display:flex;height:12px;border-radius:6px;overflow:hidden;background:#344158;margin:4px 0}.prk-split i{display:block;height:100%}.prk-note{font-size:11px;color:#9fb1c9;margin:3px 0}'+
 '.prk-table{width:max-content;min-width:100%;border-collapse:separate;border-spacing:0;font-size:12px;table-layout:auto}.prk-table th,.prk-table td{padding:4px 6px;border-bottom:1px solid #2c3a52;text-align:right;white-space:nowrap}.prk-table th:first-child,.prk-table td:first-child{text-align:left;position:sticky;left:0;z-index:1;background:var(--panel,#121c2d);box-shadow:1px 0 0 #2c3a52}'+
 '.prk-link,.prk-name{display:block;max-width:11em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.prk-link{min-height:24px;background:none;border:0;padding:0;margin:0;color:inherit;font:inherit;text-align:left;cursor:pointer;text-decoration:underline dotted #6f84a3;text-underline-offset:3px}.prk-link:focus-visible{outline:2px solid #4d94ff;outline-offset:1px}.prk-swipe{display:none}'+
@@ -172,13 +173,35 @@ function priceBasisNote(list){
 // data-stock 표시를 보고 저장된 일봉 차트·현황 창을 연다. 새 조회를 더하지 않고 기존 창을 재사용한다.
 // 코드 모양만으로 국내·미국을 정하지 않는다(해외 6자리 숫자 코드가 같은 번호의 국내 종목 차트로 열리는 것 방지).
 const PEEK_KR=/^[0-9][0-9A-Z]{5}$/,PEEK_US=/^[A-Z]{1,5}(?:[.-][A-Z])?$/,US_COUNTRY=/^(?:미국|USA?|U\.S\.?A?\.?|United States(?: of America)?)$/i;
-function stockLabel(el,r){
- const code=typeof r.code==='string'?r.code.trim().toUpperCase():'';
+// 미리보기를 열 수 있는 종목 코드(없으면 null). 보유종목 목록도 같은 판단을 쓴다. 순수 함수.
+function peekCode(r){
+ const code=typeof r?.code==='string'?r.code.trim().toUpperCase():'';
  // 미국 종목: 검증된 미국 식별자(US:…)이거나, 증권사(NH)가 준 거래 국가가 미국이고 통화가 달러인 경우만.
  // 국가가 비었거나 다른 나라면 추측하지 않고 열지 않는다.
- const us=/^US:/.test(r.identity||'')||r.currency==='USD'&&US_COUNTRY.test(String(r.country||'').trim());
- const ok=r.market==='domestic'&&PEEK_KR.test(code)||r.market==='overseas'&&us&&PEEK_US.test(code);
- if(!ok){const n=el('span','prk-name',r.label);n.title=r.label;return n}
+ const us=/^US:/.test(r?.identity||'')||r?.currency==='USD'&&US_COUNTRY.test(String(r?.country||'').trim());
+ return r?.market==='domestic'&&PEEK_KR.test(code)||r?.market==='overseas'&&us&&PEEK_US.test(code)?code:null;
+}
+// 오늘 등락률: 이미 받아 둔 값만 쓴다(새 조회 없음). 모르면 null(0으로 두지 않음).
+//  - 국내: 공용 현재가(quote hub)에 전일 종가가 있는 값.
+//  - 미국: 공용 현재가에 있으면 그것, 아니면 미국 TOP20 목록(Yahoo 공개 목록)에 그 종목이 있을 때만.
+// day: 그 값의 거래일(국내 한국 시각, 미국 뉴욕 시각). 오늘이 아니면 화면에 날짜를 붙인다.
+function dayIn(t,zone){try{return new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(t))}catch{return null}}
+function todayOf(r,{hub=root.MYInvestQuoteHubV1,us=root.MYInvestUsTopV1,now=Date.now()}={}){
+ const code=peekCode(r);if(!code)return null;
+ const zone=r.market==='domestic'?'Asia/Seoul':'America/New_York',pack=(rate,at,source)=>{const day=finite(at)?dayIn(at,zone):null;return {rate,at:finite(at)?at:null,source,today:!!day&&day===dayIn(now,zone),day}};
+ let v=null;try{v=hub?.read?.(code)}catch{}
+ if(v&&finite(v.rate))return pack(v.rate,v.observedAt??v.receivedAt,v.label||v.sourceName||'');
+ if(r.market!=='overseas')return null;
+ let list=null;try{list=us?.shared?.peek?.()}catch{}
+ const x=list?.ok&&Array.isArray(list.rows)?list.rows.find(y=>y&&y.code===code):null;
+ return x&&finite(x.rate)?pack(x.rate,x.at,'Yahoo 미국 목록'):null;
+}
+function todayText(t){if(!t||!finite(t.rate))return '—';const s=(t.rate>0?'+':'')+t.rate.toFixed(2)+'%';return t.today||!t.day?s:s+' ('+t.day.slice(5).replace('-','/')+')'}
+// 오늘 등락률 칸. 값이 없으면 —, 오늘 값이 아니면 날짜를 붙이고 출처·시각을 title에 둔다.
+function todayCell(el,r){const t=r.pending?null:todayOf(r),c=el('td',t&&t.rate>0?'prk-up':t&&t.rate<0?'prk-down':null,todayText(t));if(t?.source)c.title='오늘 등락률 · '+t.source;return c}
+function stockLabel(el,r){
+ const code=peekCode(r);
+ if(!code){const n=el('span','prk-name',r.label);n.title=r.label;return n}
  const b=el('button','prk-link',r.label);b.type='button';b.setAttribute('data-stock',code+'|'+r.label.replace(/\|/g,' '));b.title=r.label+' · 눌러서 차트·현황 보기';
  return b;
 }
@@ -272,14 +295,14 @@ function render(target,snap,{format=v=>String(v)}={}){
   const sc=el('div','prk-scroll'),table=el('table','prk-table keep-rows'),thead=el('thead'),tbody=el('tbody'),head=el('tr');
   sc.tabIndex=0;sc.setAttribute('role','region');sc.setAttribute('aria-label','종목별 위험 표, 옆으로 밀어 더 보기');
   // 비율만으로는 쓰기 어려워 실제 가격(평단가·현재가·손절가·목표가)을 함께 둔다.
-  for(const h of ['종목','상태','비중','평단가','현재가','평단 대비','손절가','손절선까지','목표가','목표까지'])head.append(el('th',null,h));
+  for(const h of ['종목','상태','비중','평단가','현재가','오늘','평단 대비','손절가','손절선까지','목표가','목표까지'])head.append(el('th',null,h));
   thead.append(head);table.append(thead,tbody);
   // 위험 순 상위 12개 + 시세를 아직 못 받은 종목(평가액 없음·현재가 없음)은 늘 보이게 둔다.
   // 나머지는 '나머지 보기'로 펼친다(펼친 상태는 시세가 들어와 다시 그려도 유지).
   const lead=m.risk.filter(r=>!r.pending&&r.state!=='unknown'),late=m.risk.filter(r=>r.pending||r.state==='unknown');
   const rest=lead.slice(12),shown=SHOW.all?[...lead,...late]:[...lead.slice(0,12),...late];
   const row=r=>{const tr=el('tr'),name=el('td'),state=el('td',r.state,STATE[r.state]);name.append(stockLabel(el,r));
-   tr.append(name,state,el('td',null,pct(r.weight)),el('td',null,money(r.avgPrice,r.currency,r.market)),el('td',null,money(r.currentPrice,r.currency,r.market)),el('td',null,signed(r.pnlPct)),
+   tr.append(name,state,el('td',null,pct(r.weight)),el('td',null,money(r.avgPrice,r.currency,r.market)),el('td',null,money(r.currentPrice,r.currency,r.market)),todayCell(el,r),el('td',null,signed(r.pnlPct)),
     el('td',null,money(r.stopPrice,r.currency,r.market)),el('td',null,r.state==='stop'?'도달':signed(r.toStopPct)),el('td',null,money(r.targetPrice,r.currency,r.market)),el('td',null,r.state==='target'?'도달':signed(r.toTargetPct)));return tr};
   for(const r of shown)tbody.append(row(r));
   sc.append(table);riskBox.append(sc,el('p','prk-note prk-swipe','표를 옆으로 밀면 오른쪽 열이 더 보여요. 종목 이름을 누르면 차트와 현황이 열려요.'));
@@ -302,6 +325,6 @@ function render(target,snap,{format=v=>String(v)}={}){
  target.append(wrap);return wrap;
 }
 
-const api=Object.freeze({DEFAULTS,holdings,position,model,layout,color,priceBasisNote,alertPlan,render});
+const api=Object.freeze({DEFAULTS,holdings,position,model,layout,color,priceBasisNote,alertPlan,render,peekCode,todayOf,todayText});
 if(typeof module==='object'&&module.exports)module.exports=api;else root.MYInvestPortfolioRiskV1=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

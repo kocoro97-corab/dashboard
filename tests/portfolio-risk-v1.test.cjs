@@ -80,10 +80,10 @@ test('위험표: thead·keep-rows, 열을 숨기지 않고 가로 스크롤, 가
  R.render(target,snap,{format:v=>String(v)});
  const all=walk(target),table=all.find(e=>e.tagName==='table');assert.match(table.className,/keep-rows/);
  assert.deepEqual(table.children.map(c=>c.tagName),['thead','tbody']);
- assert.deepEqual(table.children[0].children[0].children.map(c=>c.textContent),['종목','상태','비중','평단가','현재가','평단 대비','손절가','손절선까지','목표가','목표까지']);
+ assert.deepEqual(table.children[0].children[0].children.map(c=>c.textContent),['종목','상태','비중','평단가','현재가','오늘','평단 대비','손절가','손절선까지','목표가','목표까지']);
  assert.ok(all.every(e=>!/prk-hide/.test(e.className)),'좁은 화면에서도 숨기는 열 없음');
  const row=table.children[1].children[0].children.map(c=>c.textContent);
- assert.deepEqual(row.slice(2),['100.0%','100,000','1,000','-99.0%','93,000','도달','115,000','+11400.0%']);
+ assert.deepEqual(row.slice(2),['100.0%','100,000','1,000','—','-99.0%','93,000','도달','115,000','+11400.0%']);
  assert.ok(all.every(e=>e.className!=='prk-flag'&&!/^확인 표시/.test(String(e.textContent))),'실제 큰 손실에 \'확인\'(조회 안 됨처럼 읽힘) 표시를 붙이지 않음');
  assert.equal(row[1],'손절선 도달');
  const style=all.find(e=>e.tagName==='style').textContent;assert.match(style,/\.prk-scroll\{overflow-x:auto/);assert.match(style,/\.prk-table\{width:max-content;min-width:100%/);
@@ -186,4 +186,23 @@ test('위험표: 아직 평가액이 없는 미국 종목도 국가 정보를 �
  const R=require('../js/portfolio-risk-v1.js');
  const m=R.model({complete:false,combined:[{identity:null,name:'합성대기',code:'TSTF',market:'overseas',currency:'USD',country:'미국',valueKrw:null}]});
  assert.equal(m.risk.find(x=>x.code==='TSTF').country,'미국');
+});
+
+test('오늘 등락률: 받아 둔 값만(국내 공용 현재가, 미국은 공용 값 또는 미국 TOP20 목록), 모르면 null',()=>{
+ const R=require('../js/portfolio-risk-v1.js');
+ const now=Date.parse('2026-12-22T02:00:00Z');// 한국 11시, 뉴욕 12/21 21시
+ const hub={read:k=>k==='900010'?{rate:2.345,observedAt:Date.parse('2026-12-22T01:55:00Z'),label:'서버 5분 기록 · 10:55'}:k==='900020'?{rate:-1,observedAt:Date.parse('2026-12-19T06:30:00Z'),label:'KRX 종가'}:k==='900030'?{rate:null}:null};
+ const us={shared:{peek:()=>({ok:true,rows:[{code:'TEST',rate:-3.5,at:Date.parse('2026-12-21T21:00:00Z')}]})}};
+ const kr=R.todayOf({code:'900010',market:'domestic'},{hub,us,now});
+ assert.equal(kr.rate,2.345);assert.equal(kr.today,true);assert.equal(R.todayText(kr),'+2.35%');
+ const old=R.todayOf({code:'900020',market:'domestic'},{hub,us,now});assert.equal(old.today,false);assert.equal(R.todayText(old),'-1.00% (12/19)','오늘 값이 아니면 날짜');
+ assert.equal(R.todayOf({code:'900030',market:'domestic'},{hub,us,now}),null,'전일 종가 없는 값은 등락률 없음');
+ assert.equal(R.todayOf({code:'900040',market:'domestic'},{hub,us,now}),null);
+ const u=R.todayOf({code:'TEST',market:'overseas',identity:'US:XNAS:TEST',currency:'USD'},{hub,us,now});
+ assert.equal(u.rate,-3.5);assert.equal(u.today,true,'뉴욕 날짜로 오늘');assert.equal(u.source,'Yahoo 미국 목록');
+ assert.equal(R.todayOf({code:'OTHER',market:'overseas',identity:'US:XNAS:OTHER',currency:'USD'},{hub,us,now}),null,'목록에 없으면 모름(0 아님)');
+ assert.equal(R.todayOf({code:'ABCD',market:'overseas',identity:'JP:XTKS:9999',currency:'JPY'},{hub,us,now}),null,'미국 아닌 해외는 보지 않음');
+ assert.equal(R.todayText(null),'—');
+ assert.equal(R.peekCode({code:'test',market:'overseas',currency:'USD',country:'미국'}),'TEST');
+ assert.equal(R.peekCode({code:'TEST',market:'overseas',currency:'USD',country:''}),null,'국가 모르면 추측하지 않음');
 });

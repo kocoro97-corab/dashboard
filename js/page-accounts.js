@@ -227,14 +227,14 @@
     if(snap.testRows?.length)box.append(node('p','합성 저장 검증자료 '+snap.testRows.length+'행은 합계에서 뺐어요.','hv-msg'));
     let items;
     if(state.mode==='combined'){
-      items=(snap.combined||[]).map(row=>({key:'c|'+(row.code||row.name||''),name:displayName(row,row.verified),qty:row.quantity,avg:row.avgPrice,price:row.currentPrice,cur:null,value:row.valueKrw,profit:row.profitKrw,ret:row.returnPct,group:'전체 계좌 합산',extra:row.accountCount>1?row.accountCount+'개 계좌에 나눠 있어요':'',warn:!row.verified?'종목 확인 필요':row.partial?'일부 시세 미확인':'',retKey:row.code?'KR:'+row.code:null,code:row.code}));
+      items=(snap.combined||[]).map(row=>({key:'c|'+(row.code||row.name||''),name:displayName(row,row.verified),qty:row.quantity,avg:row.avgPrice,price:row.currentPrice,cur:row.currency&&row.currency!=='KRW'?row.currency:null,value:row.valueKrw,profit:row.profitKrw,ret:row.returnPct,group:'전체 계좌 합산',extra:row.accountCount>1?row.accountCount+'개 계좌에 나눠 있어요':'',warn:!row.verified?'종목 확인 필요':row.partial?'일부 시세 미확인':'',retKey:row.code?'KR:'+row.code:null,code:row.code,peek:{code:row.code,market:row.market,identity:row.identity,currency:row.currency,country:row.country}}));
     }else{
       const chips=node('div',null,'hv-chips');
       for(const [key,title] of HOLD_CHIPS){const b=node('button',title);b.type='button';b.setAttribute('aria-pressed',String(state.filter===key));b.addEventListener('click',()=>onChange({filter:key}));chips.append(b)}
       box.append(chips);
       items=(snap.details||[]).map((row,i)=>({row,a:analysis[i]||{}})).filter(({row})=>state.filter==='all'||holdingKind(row)===state.filter)
         .sort((x,y)=>(x.row.broker||'').localeCompare(y.row.broker||'','ko')||(x.row.accountLabel||'').localeCompare(y.row.accountLabel||'','ko'))
-        .map(({row,a})=>({key:'a|'+(row.accountKey||'')+'|'+(row.code||row.name||''),name:displayName(row,!!a.identity),qty:row.quantity,avg:row.avgPrice,price:row.currentPrice,cur:row.currency&&row.currency!=='KRW'?row.currency:null,value:a.valueKrw,profit:a.profitKrw,ret:a.returnPct,group:(row.broker||'증권사 미지정')+' · '+(row.accountLabel||''),extra:'',code:row.market==='domestic'?row.code:null,warn:row.draft?'저장 전 임시 자료':!row.code&&row.match?.status==='proposal'?'종목코드 없음 · 등록에서 「코드 붙이기」를 누르면 시세가 붙어요':!row.code?'종목코드 확인 필요':!Number.isFinite(row.currentPrice)?'시세 받는 중':'',retKey:row.code&&window.MYInvestCashLedgerV1?.bookOfAccountKey?(window.MYInvestCashLedgerV1.bookOfAccountKey(row.accountKey)||'unknown')+'|KR:'+row.code:null}));
+        .map(({row,a})=>({key:'a|'+(row.accountKey||'')+'|'+(row.code||row.name||''),name:displayName(row,!!a.identity),qty:row.quantity,avg:row.avgPrice,price:row.currentPrice,cur:row.currency&&row.currency!=='KRW'?row.currency:null,value:a.valueKrw,profit:a.profitKrw,ret:a.returnPct,group:(row.broker||'증권사 미지정')+' · '+(row.accountLabel||''),extra:'',code:row.market==='domestic'?row.code:null,peek:{code:row.code,market:row.market,identity:a.identity,currency:row.currency,country:row.country},warn:row.draft?'저장 전 임시 자료':!row.code&&row.match?.status==='proposal'?'종목코드 없음 · 등록에서 「코드 붙이기」를 누르면 시세가 붙어요':!row.code?'종목코드 확인 필요':!Number.isFinite(row.currentPrice)?'시세 받는 중':'',retKey:row.code&&window.MYInvestCashLedgerV1?.bookOfAccountKey?(window.MYInvestCashLedgerV1.bookOfAccountKey(row.accountKey)||'unknown')+'|KR:'+row.code:null}));
     }
     // 종목별 총수익 = 평가손익 + 실현 매매손익 + 배당·분배금(저장된 기록이 있을 때만). 줄을 누르면 보인다.
     const CL=window.MYInvestCashLedgerV1,returns=CL?.current?.()?.returns||null;
@@ -255,7 +255,7 @@
     for(const x of items){const g=groups.get(x.group)||[];g.push(x);groups.set(x.group,g)}
     const pct=v=>Number.isFinite(v)?(v>0?'+':'')+Number(v).toFixed(2)+'%':'—',price=(v,cur)=>Number.isFinite(v)?format(v)+(cur?' '+cur:''):'—';
     const cols=[{key:'name',label:'종목',line:1,name:true,width:'minmax(6.5em,1.7fr)'},{key:'value',label:'평가금액',line:1,num:true,width:'minmax(0,1.15fr)'},{key:'ret',label:'손익률',line:1,num:true,width:'minmax(0,.85fr)'},
-      {key:'qty',label:'수량',short:'수량',line:2,num:true},{key:'avg',label:'평균단가',short:'평단',line:2,num:true,width:'minmax(0,1.05fr)'},{key:'price',label:'현재가',short:'현재',line:2,num:true,width:'minmax(0,1.05fr)'},{key:'share',label:'비중',short:'비중',line:2,num:true,width:'minmax(0,.7fr)'}];
+      {key:'qty',label:'수량',short:'수량',line:2,num:true},{key:'avg',label:'평균단가',short:'평단',line:2,num:true,width:'minmax(0,1.05fr)'},{key:'price',label:'현재가',short:'현재',line:2,num:true,width:'minmax(0,1.05fr)'},{key:'today',label:'오늘',short:'오늘',line:2,num:true,width:'minmax(0,.85fr)'},{key:'share',label:'비중',short:'비중',line:2,num:true,width:'minmax(0,.7fr)'}];
     const PAGE=20,wrapGroups=node('div',null,'al-groups');
     for(const [name,list] of groups){
       const gv=sum('value',list),gp=sum('profit',list);for(const x of list)x.share=gv>0&&Number.isFinite(x.value)?x.value/gv*100:null;
@@ -265,16 +265,19 @@
       if(!L){panel.append(node('p','목록 모듈을 불러오지 못했어요.','hv-msg'));wrapGroups.append(panel);continue}
       const {page,pages}=L.clampPage(state.pages?.[name]||1,list.length,PAGE);
       const rows=list.slice((page-1)*PAGE,page*PAGE).map(x=>{
-        // 국내 종목은 이름을 누르면 차트 미리보기(서버 저장 일봉·5분 기록)를 연다. 줄의 나머지를 누르면 상세가 펼쳐진다.
-        const code=/^[0-9][0-9A-Z]{5}$/.test(String(x.code||''))?String(x.code):null,label=node(code?'button':'span',null,code?'al-link':null);
+        // 국내·미국 종목은 이름을 누르면 차트 미리보기(국내: 서버 저장 일봉·5분 기록, 미국: 종목 분석과 같은 일봉)를 연다.
+        // 미국 여부는 위험표와 같은 판단(검증된 US 식별자 또는 증권사가 준 국가 미국·통화 달러)을 쓴다. 줄의 나머지를 누르면 상세가 펼쳐진다.
+        const R=window.MYInvestPortfolioRiskV1,code=R?.peekCode?R.peekCode(x.peek||{}):/^[0-9][0-9A-Z]{5}$/.test(String(x.code||''))?String(x.code):null,label=node(code?'button':'span',null,code?'al-link':null);
+        // 오늘 등락률: 이미 받아 둔 값만(새 조회 없음). 모르면 —.
+        let today=null;try{today=R?.todayOf?R.todayOf(x.peek||{}):null}catch{}
         if(code){label.type='button';label.setAttribute('data-stock',code+'|'+(typeof x.name==='string'?x.name:code));label.title='눌러서 차트 보기'}
         if(x.name&&typeof x.name==='object'&&x.name.nodeType)label.append(x.name);else label.textContent=x.name==null?'':String(x.name);
         if(x.warn)label.append(node('span',x.warn,'al-tag warn'));
         const detail=[x.total,x.extra,Number.isFinite(x.profit)?'평가손익 '+signed(x.profit)+'원':''].filter(Boolean).join(' · ');
-        return {cells:{name:label,value:format(x.value),ret:pct(x.ret),qty:format(x.qty),avg:price(x.avg,x.cur),price:price(x.price,x.cur),share:Number.isFinite(x.share)?x.share.toFixed(1)+'%':'—'},
-          tones:{ret:toneOf(x.profit).replace('hv-','al-')},detail,open:!!state.open?.[x.key],onToggle:on=>{state.open=state.open||{};if(on)state.open[x.key]=true;else delete state.open[x.key]}};
+        return {cells:{name:label,value:format(x.value),ret:pct(x.ret),qty:format(x.qty),avg:price(x.avg,x.cur),price:price(x.price,x.cur),today:R?.todayText?R.todayText(today):'—',share:Number.isFinite(x.share)?x.share.toFixed(1)+'%':'—'},
+          tones:{ret:toneOf(x.profit).replace('hv-','al-'),today:today?toneOf(today.rate).replace('hv-','al-'):''},detail,open:!!state.open?.[x.key],onToggle:on=>{state.open=state.open||{};if(on)state.open[x.key]=true;else delete state.open[x.key]}};
       });
-      panel.append(L.table(cols,rows,{label:name+' 보유종목'}),L.pager(page,pages,p=>onChange({pages:{...(state.pages||{}),[name]:p}}),{label:name}));
+      panel.append(L.table(cols,rows,{label:name+' 보유종목',className:'al-wide8'}),L.pager(page,pages,p=>onChange({pages:{...(state.pages||{}),[name]:p}}),{label:name}));
       wrapGroups.append(panel);
     }
     if(!items.length)box.append(node('p',snap.status==='empty'||snap.complete?'이 조건에 맞는 보유종목이 없어요.':'아직 보유종목을 불러오지 못했어요. 새로고침을 눌러 보세요.','hv-msg'));
