@@ -23,14 +23,30 @@ test('최대 20개',()=>{
  const many=[{name:'C',rows:Array.from({length:30},(_,i)=>row(String(100000+i),i,1e9*(i+1)))}];
  assert.equal(L.rank(many,{},R).rows.length,20);
 });
-test('마지막 설정 저장·복원, 잘못된 값은 기본값',()=>{
+test('마지막 설정 저장·복원, 잘못된 값은 기본값, 예전 저장본은 시장 자동으로',()=>{
  const m=new Map(),s={getItem:k=>m.get(k)??null,setItem:(k,v)=>m.set(k,v)};
  assert.deepEqual(L.loadPrefs(s),L.DEFAULTS);
- L.savePrefs(s,{market:'KR',metric:'rate',filter:'leader',layout:'table'});
- assert.deepEqual(L.loadPrefs(s),{market:'KR',metric:'rate',filter:'leader',layout:'table',basis:'theme'});
- m.set(L.PREF_KEY,JSON.stringify({market:'XX',metric:'bad',filter:'up',layout:'cards'}));
- assert.deepEqual(L.loadPrefs(s),{market:'KR',metric:'turnover',filter:'up',layout:'cards',basis:'theme'});
+ assert.equal(L.DEFAULTS.market,'AUTO');
+ L.savePrefs(s,{market:'KR',metric:'rate',filter:'leader',usFilter:'all',layout:'table'});
+ assert.deepEqual(L.loadPrefs(s),{market:'KR',usFilter:'all',metric:'rate',filter:'leader',layout:'table',basis:'theme'});
+ L.savePrefs(s,{...L.DEFAULTS,market:'US'});assert.equal(L.loadPrefs(s).market,'US');
+ // 시장 자동이 생기기 전 저장본(mv 없음): 한국을 골라 둔 것도 자동으로 옮긴다.
+ m.set(L.PREF_KEY,JSON.stringify({market:'KR',metric:'rate',filter:'up',layout:'cards'}));
+ assert.deepEqual(L.loadPrefs(s),{market:'AUTO',usFilter:'all',metric:'rate',filter:'up',layout:'cards',basis:'theme'});
+ m.set(L.PREF_KEY,JSON.stringify({mv:2,market:'XX',metric:'bad',filter:'up',usFilter:'zz',layout:'cards'}));
+ assert.deepEqual(L.loadPrefs(s),{market:'AUTO',usFilter:'all',metric:'turnover',filter:'up',layout:'cards',basis:'theme'});
  m.set(L.PREF_KEY,'{bad');assert.deepEqual(L.loadPrefs(s),L.DEFAULTS);
+});
+test('시장 자동: 홈과 같은 장 시간 규칙, 직접 고르면 그대로',()=>{
+ const prev=globalThis.HomeMarketPolicy;
+ globalThis.HomeMarketPolicy={regionAt:d=>{const h=(d.getUTCHours()+9)%24;return h>=7&&h<21?'KR':'US'}};
+ try{
+  assert.equal(L.marketOf({market:'AUTO'},new Date('2026-12-22T01:00:00Z')),'KR');
+  assert.equal(L.marketOf({market:'AUTO'},new Date('2026-12-22T14:00:00Z')),'US');
+  assert.equal(L.marketOf({market:'KR'},new Date('2026-12-22T14:00:00Z')),'KR');
+  assert.equal(L.marketOf({market:'US'},new Date('2026-12-22T01:00:00Z')),'US');
+ }finally{globalThis.HomeMarketPolicy=prev}
+ assert.equal(L.marketOf({market:'AUTO'}),'KR');
 });
 test('전 종목 일봉 지표가 있으면 20·60일 신고가 조건으로 거른다',()=>{
  const L=require('../js/page-leaders-v1.js');

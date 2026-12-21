@@ -22,6 +22,17 @@ function loadPrefs(storage){
 }
 function savePrefs(storage,p){try{storage?.setItem(KEY,JSON.stringify(p))}catch{}}
 const rowsOf=d=>{const F=d?.fields;return Array.isArray(F)&&Array.isArray(d.rows)?d.rows.map(r=>Object.fromEntries(F.map((k,i)=>[k,r[i]]))):[]};
+// 선정 방식 설명(순수): 지금 고른 탭·기간과 기준 숫자를 그대로 넣어 보여 준다.
+function methodLines(tab,period,c=DEFAULTS){
+ const n=v=>Number(v).toLocaleString('ko-KR');
+ const common='공통: 보통주만(우선주·스팩 제외), 시가총액 '+n(c.minCapEok)+'억 원 이상, 20일 평균 거래대금 '+n(c.minValueEok)+'억 원 이상. 일봉은 서버가 저장한 KRX 전 종목 일봉(전 영업일까지)입니다.';
+ if(tab==='etf')return ['후보: KRX ETF 일별 자료에서 순자산 '+n(c.minNetEok)+'억 원 이상, 괴리율 ±'+c.maxGap+'% 안의 ETF.','정렬: 수익률·거래대금·KODEX 200 대비 초과 수익·순자산 증가율 중 고른 기준으로 상위부터.','레버리지·인버스는 이름으로 판별해 표시만 하고 빼지 않습니다.'];
+ if(period==='day')return ['단타: 오늘 거래대금이 20일 평균 거래대금의 '+c.dayMult+'배 이상(장 시작 뒤 지난 시간 비율로 환산)이고, 오늘 '+c.dayRate+'% 이상 오르고, 오늘 고가에서 '+c.near+'% 안에 있는 종목.','오늘 값은 서버가 5분마다 쌓는 기록이고, 그 기록에 없는 종목은 오늘 테마 시세로 채웁니다.','정렬: 오늘 테마 대장주 먼저, 그다음 거래대금 순.','시가총액 '+n(c.minCapEok)+'억 원 미만, 우선주·스팩은 뺍니다.'];
+ const rule={'5d':'5일: 종가가 5일선 위, 최근 5일 거래대금이 그 전 5일보다 많고, 20일 고점에서 '+c.near+'% 안(돌파 포함). 저장된 일봉 10일 이상 필요.',
+  '20d':'20일: 20일선이 60일선 위(상승 추세), 60일 고점에서 '+c.near+'% 안, 최근 20일 동안 오른 날 거래대금이 내린 날보다 많음. 일봉 61일 이상 필요.',
+  '60d':'60일: 20·60·120일선이 차례로 위에 있음(정배열), 저장된 일봉(최대 250영업일, 다 차면 52주) 안 최고가의 '+c.hiPct+'% 이상·최저가의 '+c.loPct+'% 이상, 60일 수익률이 같은 조건 종목 중 상위 '+c.rsPct+'% 안. 일봉 121일 이상 필요.'}[period];
+ return [rule,'정렬: 해당 기간 수익률이 높은 순. 이름 옆 이유는 위 조건에서 실제로 계산한 값입니다.',common];
+}
 // 기간 후보 → 화면 행 + 선정 이유(순수).
 function periodRows(data,period,c=DEFAULTS){
  return rowsOf(data).filter(x=>CODE.test(x.code||'')).map(x=>{
@@ -74,7 +85,7 @@ function etfRows(data,period){
 }
 function create(ctx,{post,storage=()=>{try{return root.localStorage}catch{return null}},now=()=>Date.now()}={}){
  const send=()=>post||(typeof extPost==='function'?extPost:root.extPost);
- let prefs=loadPrefs(storage()),host=null,body=null,foot=null,state={key:null,at:0,rows:null,msg:''},progress=null,busy=false;
+ let prefs=loadPrefs(storage()),host=null,body=null,foot=null,methodList=null,state={key:null,at:0,rows:null,msg:''},progress=null,busy=false;
  async function call(a,b){const fn=send();if(typeof fn!=='function')throw Object.assign(Error('NO_TRANSPORT'),{code:'NO_TRANSPORT'});return fn(a,b)}
  const themes=()=>typeof THM!=='undefined'&&Array.isArray(THM)?THM:[];
  const elapsed=()=>{const k=new Date(now()+9*3600000),m=k.getUTCHours()*60+k.getUTCMinutes();return Math.max(0,Math.min(1,(m-540)/390))};
@@ -105,7 +116,7 @@ function create(ctx,{post,storage=()=>{try{return root.localStorage}catch{return
  function drawFoot(){if(!foot)return;const p=progress?.v;
   foot.textContent=prefs.tab==='etf'?'ETF: 순자산·괴리율 기준으로 거른 뒤 정렬 · 레버리지·인버스는 이름으로 표시':p?.success?'과거 일봉 '+p.storedDays+'/'+p.keepDays+'영업일 저장'+(p.oldest?' ('+p.oldest+' ~ '+p.latest+')':'')+(p.storedDays<p.keepDays?' · 장 밖 시간에 하루 약 '+Math.max(1,Math.round((Number(p.rowCap)||45000)/5600))+'일치씩 채우는 중 · 60일 조건은 121일 이상부터':''):''}
  function draw(){
-  if(!body)return;body.replaceChildren();drawFoot();
+  if(!body)return;body.replaceChildren();drawFoot();drawMethod();
   if(state.msg)body.append(el('p',state.msg,'t2p-muted'));
   const rows=state.rows||[];
   if(!rows.length){if(state.rows&&!state.msg.includes('승인')&&!state.msg.includes('받지'))body.append(el('p','조건에 맞는 '+(prefs.tab==='etf'?'ETF가':'종목이')+' 없습니다. 아래 기준 숫자를 조정해 보세요.','t2p-muted'));return}
@@ -130,21 +141,25 @@ function create(ctx,{post,storage=()=>{try{return root.localStorage}catch{return
   form.append(el('p','공통: 보통주만(우선주 제외)·스팩 제외·거래 없는 종목 제외. 관리종목 표시는 지금 받는 KRX 일별 자료에 없어 거르지 못합니다.','t2p-muted'));
   return {bar,det};
  }
+ // 선정 방식(기본 접힘). 탭·기간·기준 숫자가 바뀌면 다시 쓴다.
+ function drawMethod(){if(!methodList)return;methodList.replaceChildren(...methodLines(prefs.tab,prefs.period,prefs.criteria).map(x=>el('li',x)))
+ }
  const CSS='.t2p{margin:0 0 10px;padding:8px 10px;border:1px solid var(--line,#2a3550);border-radius:12px}.t2p h3{margin:0 0 6px;font-size:15px}.t2p-bar{display:flex;flex-wrap:wrap;gap:6px 10px;margin-bottom:6px}.t2p-seg{display:flex;gap:4px}.t2p-seg button[aria-pressed=true]{background:var(--accent,#2563eb);color:#fff}'+
   '.t2p-muted{color:var(--muted,#8a94a6);font-size:12px;margin:4px 0}.t2p-list{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:6px}.t2p-row{padding:6px 8px;border:1px solid var(--line,#2a3550);border-radius:9px}'+
   '.t2p-top{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}.t2p-name{font-weight:600;background:none;border:0;color:inherit;padding:0;cursor:pointer;text-align:left}.t2p-price{margin-left:auto}.t2p-up{color:#ef4444}.t2p-down{color:#3b82f6}.t2p-val{color:var(--muted,#8a94a6);font-size:12px}'+
-  '.t2p-why{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}.t2p-why span{font-size:11px;padding:1px 6px;border-radius:8px;background:rgba(148,163,184,.12)}.t2p-form{display:flex;flex-wrap:wrap;gap:6px 12px;font-size:12px;margin:6px 0}.t2p-form input{width:80px}';
+  '.t2p-why{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}.t2p-why span{font-size:11px;padding:1px 6px;border-radius:8px;background:rgba(148,163,184,.12)}.t2p-form{display:flex;flex-wrap:wrap;gap:6px 12px;font-size:12px;margin:6px 0}.t2p-form input{width:80px}.t2p-how{margin:4px 0;padding-left:18px;font-size:12px;display:grid;gap:3px;color:var(--muted,#8a94a6)}';
  function mount(container){
   host=el('section',null,'t2p');host.dataset.module='top20-period';
   if(!document.getElementById('t2p-style')){const st=el('style');st.id='t2p-style';st.textContent=CSS;document.head.append(st)}
   const {bar,det}=controls();body=el('div');foot=el('p','','t2p-muted');
-  host.append(el('h3','주도주 후보 · 기간별'),bar,body,det,foot);container.prepend(host);void load();
+  const how=el('details',null,'t2p-crit');methodList=el('ul',null,'t2p-how');how.append(el('summary','선정 방식'),methodList);drawMethod();
+  host.append(el('h3','주도주 후보 · 기간별'),bar,body,det,how,foot);container.prepend(host);void load();
   return host;
  }
- function unmount(){host?.remove();host=body=foot=null}
+ function unmount(){host?.remove();host=body=foot=methodList=null}
  return {mount,unmount,refresh:(force)=>load(!!force)};
 }
-const api=Object.freeze({PERIODS,DEFAULTS,LIMITS,loadPrefs,periodRows,dayRows,etfRows,create});
+const api=Object.freeze({PERIODS,DEFAULTS,LIMITS,loadPrefs,periodRows,dayRows,etfRows,methodLines,create});
 if(typeof module==='object'&&module.exports)module.exports=api;
 else root.MYInvestTop20PeriodV1=api;
 })(globalThis);
