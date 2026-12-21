@@ -319,6 +319,7 @@ function securityDoPost_(e) {
     if(['importPatternsRead','importPatternsSave'].includes(action))return typeof handleImportPatterns_==='function'?handleImportPatterns_(action,body):jsonResponse({success:false,code:'PATTERN_DISABLED'});
     if(['cashLedgerState','cashLedgerAll','cashLedgerSave','cashLedgerUndo'].includes(action))return typeof handleCashLedger_==='function'?handleCashLedger_(action,body):jsonResponse({success:false,code:'CASH_DISABLED'});
     if(['tradeLedgerState','tradeLedgerRead','tradeLedgerAll','tradeLedgerSave','tradeLedgerUndo'].includes(action))return typeof handleTradeLedger_==='function'?handleTradeLedger_(action,body):jsonResponse({success:false,code:'LEDGER_DISABLED'});
+    if(['assetDailyRead','assetDailySave'].includes(action))return typeof handleAssetDaily_==='function'?handleAssetDaily_(action,body):jsonResponse({success:false,code:'ASSET_DISABLED'});
     if(action==='externalHoldings')return handleExternalHoldingsV2(body.token);
     if(action==='externalHistory')return handleExternalHistory(body.token);
     if(action==='restoreExternalHoldings')return handleRestoreExternalHoldings(body.token,body.snapshotId,body.expectedRevision,body.confirmReplace);
