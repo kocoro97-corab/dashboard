@@ -28,6 +28,7 @@ test('same ticker without a verified foreign identity never merges across accoun
   const foreign={...account.overseas.holdings[0],instrumentId:null,country:'미국'};
   const out=build({...base,accounts:[{...account,domestic:{holdings:[]},overseas:{holdings:[foreign]}},{...account,domestic:{holdings:[]},overseas:{holdings:[foreign]}}]});
   assert.equal(out.combined.length,2);assert.ok(out.combined.every(x=>x.verified===false));assert.equal(out.byMarket.find(x=>x.key==='해외').valueKrw,12000);
+  assert.ok(out.combined.every(x=>x.country==='미국'),'증권사가 준 거래 국가를 합산 행에 남김(미리보기 판정용)');
 });
 test('same verified identifier with different currencies remains separate',()=>{
   const foreign=account.overseas.holdings[0];const out=build({...base,accounts:[{...account,domestic:{holdings:[]},overseas:{holdings:[foreign,{...foreign,currency:'EUR'}]}}]});

@@ -1,6 +1,8 @@
 /* MY INVEST V2 — 종목 미리보기 창.
  * 어느 화면에서든 종목 이름(코드)을 누르면 화면을 떠나지 않고 작은 차트 창을 띄운다.
- * 차트는 서버(D1)에 저장된 일봉(krxStockSeries)과 오늘 5분 기록(krxIntraday)만 쓴다. 외부 시세 조회는 하지 않는다.
+ * 국내 차트는 서버(D1)에 저장된 일봉(krxStockSeries)과 오늘 5분 기록(krxIntraday)만 쓴다.
+ * 미국 차트는 미국 종목 기준표(InstrumentNames)에 있는 티커만, 종목 분석 화면과 같은 일봉 경로(InvestWorkflow.ensure)로
+ * 받는다. 이미 받은 종목은 캐시·저장본을 다시 쓰고, 처음이면 종목 분석과 같은 공개 일봉 한 번만 조회한다.
  * '종목 분석' 버튼을 눌러야 종목 분석 화면으로 넘어간다. 계좌·주문 정보는 다루지 않는다.
  */
 (function(root){
@@ -27,6 +29,16 @@ function detect(target){
  return null;
 }
 const fmt=n=>Number.isFinite(n)?Math.round(n).toLocaleString('ko-KR'):'—';
+// 미국 종목 가격은 달러 소수 둘째 자리.
+const usd=n=>Number.isFinite(n)?n.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})+' USD':'—';
+// 종목 분석이 받은 미국 일봉(bars [{t,o,h,l,c,v}], 뉴욕 장 기준) → 저장 일봉 행 꼴 [day,o,h,l,c,null,v]. 순수 함수.
+function usRows(bars){
+ if(!Array.isArray(bars))return [];
+ let f=null;try{f=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'})}catch{return []}
+ const day=t=>{const p=Object.fromEntries(f.formatToParts(new Date(t)).map(x=>[x.type,x.value]));return p.year+'-'+p.month+'-'+p.day};
+ const out=[];for(const b of bars){if(!b||!Number.isFinite(b.t)||!(b.c>0))continue;out.push([day(b.t),b.o,b.h,b.l,b.c,null,Number.isFinite(b.v)&&b.v>0?b.v:null])}
+ return out;
+}
 const pct=n=>Number.isFinite(n)?(n>0?'+':'')+n.toFixed(2)+'%':'—';
 // 종가 배열 → SVG 경로(종가선 + 20일 평균). 순수 함수.
 function chartPath(closes,w=320,h=120,pad=4){
@@ -76,7 +88,7 @@ const CSS=`.spk-root{position:fixed;inset:0;z-index:2147483000;display:flex;alig
 @media (max-width:700px){.spk-root{align-items:flex-end}.spk-card{width:100vw;max-width:100vw;border-radius:14px 14px 0 0;padding-bottom:calc(12px + env(safe-area-inset-bottom,0px))}}`;
 function create({post,now=()=>Date.now(),doc=root.document}={}){
  const send=()=>post||(typeof extPost==='function'?extPost:root.extPost);
- const cache=new Map();let box=null,lastFocus=null,ticket=0;
+ const cache=new Map();let box=null,lastFocus=null,ticket=0,usAbort=null;
  async function series(code){
   // 다른 화면과 같은 종목 일봉을 한 번만 읽도록 공용 일봉 저장소를 먼저 쓴다(시험에서 post를 넣으면 직접 읽음).
   const shared=!post&&root.MYInvestDailySeriesV1?.shared;
@@ -115,7 +127,7 @@ function create({post,now=()=>Date.now(),doc=root.document}={}){
    msg.textContent='저장 중…';const r=await A.setLevels(code,name,{target,stop});msg.textContent=r.ok?(target||stop?'저장됨 · 장중 도달 시 텔레그램':'알림 해제됨'):r.message});
   row.append(el('span','알림'),t,st,b,msg);return row;
  }
- function close(){if(!box)return;box.remove();box=null;doc.removeEventListener('keydown',onKey,true);try{lastFocus?.focus?.({preventScroll:true})}catch{}lastFocus=null}
+ function close(){try{usAbort?.abort()}catch{}usAbort=null;if(!box)return;box.remove();box=null;doc.removeEventListener('keydown',onKey,true);try{lastFocus?.focus?.({preventScroll:true})}catch{}lastFocus=null}
  function onKey(e){if(e.key==='Escape'){e.preventDefault();close()}}
  function analyze(stock,options){close();const opts={name:stock.name,source:'search',...(options||{})};
   if(!root.MYInvestStockSelection?.open?.(stock.code,{...opts,peek:false}))root.location.hash='#/stocks'}
@@ -132,7 +144,7 @@ function create({post,now=()=>Date.now(),doc=root.document}={}){
   card.append(head,price,chart,grid,note,alertRow(code,name),actions);box.append(card);
   box.addEventListener('click',e=>{if(e.target===box)close()});doc.addEventListener('keydown',onKey,true);
   doc.body.append(box);go.focus?.({preventScroll:true});
-  if(!KR.test(code)){note.textContent='미국 종목은 서버 저장 일봉이 없어 차트는 종목 분석에서 봅니다.';return true}
+  if(!KR.test(code)){showUs(code,my,{price,chart,grid,note});return true}
   Promise.all([series(code),intraday(code)]).then(([rows,intra])=>{
    if(my!==ticket||!box)return;
    const s=summarize(rows);
@@ -154,6 +166,36 @@ function create({post,now=()=>Date.now(),doc=root.document}={}){
   });
   return true;
  }
+ // 미국 종목: 종목 분석 화면과 같은 일봉 경로(InvestWorkflow.ensure → 같은 캐시·저장본)를 쓴다.
+ // 이미 본 종목이면 다시 묻지 않고, 처음이면 종목 분석과 같은 한 번의 공개 일봉 조회만 한다.
+ // 기준표(나스닥 공시 종목 목록)에 없는 티커는 추측하지 않고 조회하지 않는다. 창을 닫으면 이 창의 조회 참여를 끊는다
+ // (다른 화면이 같은 조회를 기다리면 그 조회는 계속된다).
+ async function usSeries(code,signal){
+  const N=root.InstrumentNames;
+  try{await N?.load?.()}catch{}
+  const listed=N?.lookup?.(code);if(!listed)return {reason:'unlisted'};
+  const W=root.InvestWorkflow;if(typeof W?.ensure!=='function')return {reason:'unavailable',listed};
+  try{const d=await W.ensure({symbol:code},false,{background:true,signal});return d?.symbol===code&&d.currency==='USD'?{d,listed}:{reason:'mismatch',listed}}
+  catch(e){return {reason:e?.message==='READ_CANCELLED'?'cancelled':'unavailable',listed}}
+ }
+ function showUs(code,my,{price,chart,grid,note}){
+  note.textContent='일봉 불러오는 중…';
+  const ctl=typeof AbortController==='function'?new AbortController():null;usAbort=ctl;
+  usSeries(code,ctl?.signal).then(({d,reason})=>{
+   if(my!==ticket||!box)return;
+   const s=d?summarize(usRows(d.bars)):null;
+   if(!s){note.textContent=reason==='unlisted'?'미국 종목 기준표에서 이 티커를 확인하지 못해 차트를 열지 않았어요.':reason==='mismatch'?'받은 일봉의 종목·통화가 맞지 않아 표시하지 않았어요.':'미국 일봉을 아직 받지 못했어요. 종목 분석에서 확인하세요.';return}
+   const cls=s.rate>0?'spk-up':s.rate<0?'spk-down':'';
+   // 마지막 봉이 아직 마감 전(세션 확인상 진행 중)이면 종가라고 하지 않는다. 세션 확인이 없으면 '최근 일봉'.
+   const proof=d.sessionProof,forming=proof?.status==='ready'&&Array.isArray(proof.openDates)&&proof.openDates.includes(s.last.day);
+   const label=forming?' 미국 장중(마감 전)':proof?.status==='ready'?' 미국 종가':' 미국 최근 일봉';
+   price.append(el('strong',usd(s.last.c)),el('span',pct(s.rate),cls),el('small',s.last.day+label));
+   chart.append(candles(s.bars.slice(-80)));
+   for(const [k,v,c] of [['5일',pct(s.r5),s.r5],['20일',pct(s.r20),s.r20],['20일 고점 대비',pct(s.fromHigh),s.fromHigh],['20일 고가',usd(s.hi20)],['20일 저가',usd(s.lo20)],['20일선',s.aboveMa===null?'—':s.aboveMa?'위':'아래']]){
+    const cell=el('div');cell.append(el('span',k+' '),el('b',v,c>0?'spk-up':c<0?'spk-down':null));grid.append(cell)}
+   note.textContent='일봉 '+s.bars.length+'일 · 마지막 '+s.last.day+'(뉴욕) · '+(d.source||'공개 일봉')+' · 빨강 상승·파랑 하락 캔들, 점선 20일 평균, 아래 막대 거래량';
+  });
+ }
  function onClick(e){
   if(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey)return;
   // 종목 분석 화면 안에서는 글자 인식으로 창을 띄우지 않는다(이미 그 화면).
@@ -166,7 +208,7 @@ function create({post,now=()=>Date.now(),doc=root.document}={}){
  function stop(){doc?.removeEventListener?.('click',onClick);close()}
  return {open,close,start,stop,series};
 }
-const api=Object.freeze({detect,chartPath,candleShapes,summarize,create});
+const api=Object.freeze({detect,chartPath,candleShapes,summarize,usRows,create});
 if(typeof module==='object'&&module.exports)module.exports=api;
 else{const shared=create();root.MYInvestStockPeekV1=Object.freeze({...api,open:(s,o)=>shared.open(s,o),close:shared.close,shared});
  if(root.document?.readyState==='loading')root.document.addEventListener('DOMContentLoaded',shared.start);else shared.start();}
