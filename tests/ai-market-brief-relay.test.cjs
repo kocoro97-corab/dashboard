@@ -1,6 +1,9 @@
 // AI 지금 장 요약: 횟수·간격·저장본, 모델 호출(키는 헤더로만), 자료 모으기. 가짜 상대만 쓴다.
-import {test} from 'node:test';import assert from 'node:assert/strict';
-import {aiBriefGateOp,callGemini,createAiMarketBrief,rssTitles,AI_BRIEF} from '../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/ai-market-brief.mjs';
+'use strict';
+const {test}=require('node:test'),assert=require('node:assert/strict'),path=require('node:path');
+const MOD=import(path.join(__dirname,'../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/ai-market-brief.mjs'));
+let aiBriefGateOp,callGemini,createAiMarketBrief,rssTitles,AI_BRIEF;
+test.before(async()=>{({aiBriefGateOp,callGemini,createAiMarketBrief,rssTitles,AI_BRIEF}=await MOD)});
 const store=()=>{const m=new Map();return {get:async k=>structuredClone(m.get(k)),put:async(k,v)=>{m.set(k,structuredClone(v))}}};
 const T0=Date.parse('2026-12-21T10:02:00+09:00');
 const FAKE_KEY='SYNTHETIC-KEY-0123456789abcdef';
