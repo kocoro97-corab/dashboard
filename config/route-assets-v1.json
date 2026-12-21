@@ -33,6 +33,7 @@
     "coach": ["trades", "coach"],
     "news": ["news"],
     "accounts": ["trades", "accounts"],
-    "diagnostics": ["trades", "accounts", "diagnostics"]
+    "diagnostics": ["trades", "accounts", "diagnostics"],
+    "settings": ["trades", "accounts"]
   }
 }

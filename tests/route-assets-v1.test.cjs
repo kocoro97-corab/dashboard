@@ -57,16 +57,28 @@ test('menu files load once, in original order, same origin, with integrity and d
   assert.deepEqual(api.status(),{enabled:true,files:3,groups:{base:'ready',coach:'ready'}});
 });
 
-test('a failed or slow file is removed, reported and retried on the next open',async()=>{
+test('a failed file is removed and retried; a slow file is kept and waited on, never inserted twice',async()=>{
   const doc=fakeDoc(),t=timers();
   const api=assets.create({doc,base:'https://x.example/',manifest:assets.parse(manifest()),timeoutMs:5,later:t.later,cancel:t.cancel});
   const first=api.pending('market');
   doc.appended[0].onerror();t.list[1].fn();
   assert.equal(await first,false);
-  assert.ok(doc.appended[0].removed&&doc.appended[1].removed);
+  assert.ok(doc.appended[0].removed);assert.ok(!doc.appended[1].removed);
   assert.equal(api.status().groups.base,'failed');
-  const retry=api.pending('market');assert.equal(doc.appended.length,4);
-  doc.appended.slice(2).forEach(s=>s.onload());assert.equal(await retry,true);
+  const retry=api.pending('market');
+  // Only the errored file gets a new element; the slow one is reused.
+  assert.equal(doc.appended.length,3);
+  doc.appended[1].onload();doc.appended[2].onload();assert.equal(await retry,true);
+  assert.equal(api.pending('market'),null);
+});
+
+test('a slow file that finishes after its time-out counts as loaded without a retry',async()=>{
+  const doc=fakeDoc(),t=timers();
+  const api=assets.create({doc,base:'https://x.example/',manifest:assets.parse(manifest()),timeoutMs:5,later:t.later,cancel:t.cancel});
+  const first=api.pending('market');
+  t.list.forEach(x=>x.fn());assert.equal(await first,false);
+  doc.appended.forEach(s=>s.onload());
+  assert.equal(api.pending('market'),null);assert.equal(doc.appended.length,2);
 });
 
 test('a script that would leave the page origin is never inserted',async()=>{

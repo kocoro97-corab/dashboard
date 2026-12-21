@@ -40,24 +40,34 @@ function create({doc=root.document,base=null,dev=null,manifest=null,timeoutMs=TI
  function url(file){
   try{const u=new URL(file.src+(dev?'&dev='+dev:''),base);return u.origin===origin?u.href:null}catch{return null}
  }
- function loadFile(file){
-  const known=files.get(file.path);
-  if(known&&known.state!=='failed')return known.promise;
-  const record={state:'loading',promise:null};files.set(file.path,record);
+ // A slow file keeps its element: the browser may still run it later, so a retry waits on the
+ // same element instead of inserting a second copy (no double execution, order kept).
+ // Only a file that reported an error (never executed) is removed and inserted again.
+ function wait(record){
+  record.state='loading';
   record.promise=new Promise(resolve=>{
-   const href=url(file);if(!href||!doc?.createElement){record.state='failed';resolve(false);return}
-   const script=doc.createElement('script');
-   // Dynamic scripts default to async; async=false keeps execution in insertion order.
-   script.async=false;script.src=href;script.integrity=file.integrity;script.crossOrigin='anonymous';
-   for(const [k,v] of Object.entries(file.attrs))script.setAttribute(k,v);
-   let done=false,timer=null;
-   const finish=ok=>{if(done)return;done=true;if(timer!==null)cancel(timer);script.onload=null;script.onerror=null;
-    record.state=ok?'ready':'failed';if(!ok)script.remove?.();resolve(ok)};
-   script.onload=()=>finish(true);script.onerror=()=>finish(false);
-   timer=later(()=>finish(false),timeoutMs);
-   try{(doc.head||doc.documentElement).appendChild(script)}catch{finish(false)}
+   let timer=null;
+   record.settle=ok=>{if(timer!==null)cancel(timer);record.settle=null;resolve(ok)};
+   timer=later(()=>{if(record.settle&&record.state==='loading'){record.settle=null;record.state='stalled';resolve(false)}},timeoutMs);
   });
   return record.promise;
+ }
+ function loadFile(file){
+  const known=files.get(file.path);
+  if(known&&(known.state==='loading'||known.state==='ready'))return known.promise;
+  if(known&&known.state==='stalled')return wait(known);
+  const record={state:'loading',promise:null,settle:null};files.set(file.path,record);
+  const href=url(file);
+  if(!href||!doc?.createElement){record.state='failed';record.promise=Promise.resolve(false);return record.promise}
+  const script=doc.createElement('script');
+  // Dynamic scripts default to async; async=false keeps execution in insertion order.
+  script.async=false;script.src=href;script.integrity=file.integrity;script.crossOrigin='anonymous';
+  for(const [k,v] of Object.entries(file.attrs))script.setAttribute(k,v);
+  const promise=wait(record);
+  script.onload=()=>{script.onload=null;script.onerror=null;record.state='ready';record.settle?.(true)};
+  script.onerror=()=>{script.onload=null;script.onerror=null;record.state='failed';script.remove?.();record.settle?.(false)};
+  try{(doc.head||doc.documentElement).appendChild(script)}catch{script.onerror()}
+  return promise;
  }
  function groupFiles(page){
   if(!manifest)return [];
@@ -78,7 +88,7 @@ function create({doc=root.document,base=null,dev=null,manifest=null,timeoutMs=TI
   const groups={};
   if(manifest)for(const [name,list] of manifest.groups){
    const states=list.map(f=>files.get(f.path)?.state||'idle');
-   groups[name]=states.every(s=>s==='ready')?'ready':states.includes('failed')?'failed':states.includes('loading')?'loading':'idle';
+   groups[name]=states.every(s=>s==='ready')?'ready':states.some(x=>x==='failed'||x==='stalled')?'failed':states.includes('loading')?'loading':'idle';
   }
   return {enabled:!!manifest,files:manifest?[...manifest.groups.values()].reduce((n,l)=>n+l.length,0):0,groups};
  }

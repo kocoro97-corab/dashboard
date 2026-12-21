@@ -170,6 +170,7 @@
   }
   function error(){setStatus('error','이 페이지 처리 실패 · 다른 메뉴는 계속 사용할 수 있습니다.');root.DevelopmentDiagnostics?.pageResult(current?.page,'error')}
   function unmount(name){try{savedPanel?.destroy();savedPanel=null;}catch{}try{instances.get(name)?.unmount()}catch{}}
+  let assetsFailed=null;// route whose menu files could not be fetched (getStatus reports error)
   function change(route){
     if(!started||!ctx.authenticated())return;
     clearDeferredRetry();
@@ -185,12 +186,13 @@
     // Every other build, and every later visit, opens synchronously as before.
     const assets=root.MYInvestRouteAssetsV1?.pending?.(route.page)??null;
     if(assets){
+      assetsFailed=null;
       viewport.replaceChildren(DashboardPages.note('이 메뉴 화면을 불러오는 중입니다.'));setStatus('loading','메뉴 화면 파일 받는 중');
       const releaseAssets=idlePrefetch?.hold?.()??(()=>{});
       Promise.resolve(assets).catch(()=>false).then(ok=>{
         if(epoch!==revision||presentation!==statusVersion||current!==route||!started||!ctx.authenticated())return;
         if(ok){open(route,epoch,presentation);return}
-        root.MYInvestWebPerformance?.finish(navMeasure,'failed');navMeasure=null;
+        root.MYInvestWebPerformance?.finish(navMeasure,'failed');navMeasure=null;assetsFailed=route;
         const retry=DashboardPages.button('다시 시도',()=>{if(current===route)change(route)});
         const reload=DashboardPages.button('새로고침',()=>root.location.reload());
         const box=document.createElement('div');box.className='hr';box.append(retry,reload);
@@ -295,6 +297,6 @@
     unmount(name);instances.delete(name);
     if(active){current=null;change(route)}
   }
-  root.DashboardShell=Object.freeze({start,refresh:(force,options)=>refreshPage(force!==false,options),navigate:path=>router?.go(path),getStatus:()=>({page:current?.page||null,path:current?.path||null,pages:[...[...instances].map(([name,page])=>{try{return {name,...page.getStatus()}}catch{return {name,status:'error'}}}),...(current&&!instances.has(current.page)?[{name:current.page,status:'loading'}]:[])],...ctx.state()}),connect});
+  root.DashboardShell=Object.freeze({start,refresh:(force,options)=>refreshPage(force!==false,options),navigate:path=>router?.go(path),getStatus:()=>({page:current?.page||null,path:current?.path||null,pages:[...[...instances].map(([name,page])=>{try{return {name,...page.getStatus()}}catch{return {name,status:'error'}}}),...(current&&!instances.has(current.page)?[{name:current.page,status:assetsFailed===current?'error':'loading'}]:[])],...ctx.state()}),connect});
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',prepare,{once:true});else prepare();
 })(window);
