@@ -183,8 +183,18 @@ function parseChart(token){
     (own(c,'yAxisMin')&&own(c,'yAxisMax')&&c.yAxisMax<=c.yAxisMin))return null;
  // A bar chart must have a zero baseline; refuse deceptive bounds.
  if(type==='bar'&&((c.yAxisMin??0)>0||(c.yAxisMax??0)<0))return null;
- return {type,series,rows,xkey,xLabel:c.xAxisLabel??xkey,yLabel:c.axisLabel??'',suffix,min:c.yAxisMin,max:c.yAxisMax,linear:c.xAxisScale==='linear'||type==='scatter',horizontal:c.layout==='vertical'};
+ return {type,series,rows,xkey,xLabel:typeof c.xAxisLabel==='string'?c.xAxisLabel:'',yLabel:c.axisLabel??'',suffix,min:c.yAxisMin,max:c.yAxisMax,linear:c.xAxisScale==='linear'||type==='scatter',horizontal:c.layout==='vertical'};
 }
+// 보기 좋은 눈금(순수): 1·2·2.5·5×10^k 간격으로 lo~hi를 감싼다. 원문이 축 범위를 정했으면 그 범위 안 눈금만.
+function niceTicks(lo,hi,{count=4,fixedLo=false,fixedHi=false}={}){
+ const raw=(hi-lo)/count,mag=10**Math.floor(Math.log10(raw)),step=[1,2,2.5,5,10].map(m=>m*mag).find(x=>x>=raw*0.999)||10*mag;
+ const a=fixedLo?lo:Math.floor(lo/step+1e-9)*step,b=fixedHi?hi:Math.ceil(hi/step-1e-9)*step,out=[];
+ for(let v=Math.ceil(a/step-1e-9)*step;v<=b+step*1e-9;v+=step)out.push(Math.abs(v)<step*1e-9?0:Number(v.toPrecision(12)));
+ const dec=Math.max(0,-Math.floor(Math.log10(step)+1e-9)+(String(step/mag).includes('.')?1:0));
+ return {lo:a,hi:b,ticks:out,dec:Math.min(6,dec)};
+}
+// 글자 폭 추정(px): 한글 등 넓은 글자는 1em, 나머지 0.6em.
+const textWidth=(s,size)=>[...String(s)].reduce((w,ch)=>w+(ch.charCodeAt(0)>0x2e80?1:0.6)*size,0);
 const palette=['#60a5fa','#fbbf24','#34d399','#f472b6','#a78bfa','#fb923c','#22d3ee','#e879f9'];
 function visualNote(d,parent){const n=d.createElement('p');n.className='mipr-visual-note';n.textContent='일부 시각화 형식은 안전하게 재현할 수 없습니다. 아래 원문 보기에서 확인하세요.';parent.append(n)}
 function renderChart(d,c){
@@ -192,10 +202,10 @@ function renderChart(d,c){
  const caption=d.createElement('figcaption');caption.textContent=c.series.map(s=>s.label).join(' · ')+(c.yLabel?' ('+c.yLabel+')':'');el.append(caption);
  const svg=d.createElementNS(SVG,'svg');svg.classList.add('mipr-svg','mipr-data-chart');svg.setAttribute('role','img');svg.setAttribute('aria-label',caption.textContent+' 원문 데이터 도표');
  const add=(tag,attrs={},value,parent=svg)=>{const n=d.createElementNS(SVG,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,String(v));if(value!==undefined)n.textContent=String(value);parent.append(n);return n};
- const fmt=(v,i)=>v===null?'미확인':c.series[i].prefix+String(v)+c.suffix;
+ const fmt=(v,i)=>v===null?'미확인':c.series[i].prefix+v.toLocaleString('ko-KR',{maximumFractionDigits:4})+c.suffix;
  const short=s=>String(s).length>12?String(s).slice(0,11)+'…':String(s);
  const tip=(n,row,i)=>add('title',{},String(row.x)+' · '+c.series[i].label+' '+fmt(row.values[i],i),n);
- const W=480,H=c.horizontal?Math.max(220,65+c.rows.length*Math.max(24,c.series.length*11)):248;
+ const W=480;let H=c.horizontal?Math.max(220,65+c.rows.length*Math.max(24,c.series.length*11)):248;
  svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
  if(c.type==='pie'){
   const total=c.rows.reduce((a,r)=>a+r.values[0],0);let angle=-Math.PI/2;
@@ -208,19 +218,31 @@ function renderChart(d,c){
   const vals=c.rows.flatMap(r=>r.values).filter(v=>v!==null);let lo=c.min??Math.min(...vals),hi=c.max??Math.max(...vals);
   if(c.type==='bar'){lo=Math.min(lo,0);hi=Math.max(hi,0)}
   if(lo===hi){const pad=Math.max(1,Math.abs(lo)*.02);lo-=pad;hi+=pad}
-  const left=c.horizontal?114:88,right=W-16,top=16,bottom=H-44,pw=right-left,ph=bottom-top;
+  // 막대 위·아래 값 글자가 막대와 겹치지 않게 여유를 두고(원문이 범위를 정하지 않았을 때만), 눈금은 보기 좋은 간격으로.
+  const showValues=c.type==='bar'&&c.rows.length*c.series.length<=6;
+  if(showValues&&!c.horizontal){const span=hi-lo;if(c.max==null&&hi>0)hi+=span*.14;if(c.min==null&&lo<0)lo-=span*.14}
+  const nt=niceTicks(lo,hi,{fixedLo:c.min!=null,fixedHi:c.max!=null});lo=nt.lo;hi=nt.hi;
+  // 가로 막대가 아니면 아래 이름: 다 들어가면 가로로 전부, 좁으면 기울여 전부(행이 많으면 간격을 두고).
+  const left=c.horizontal?114:88,right=W-16,top=16,pw=right-left;
+  const groupW=pw/c.rows.length,maxLabel=Math.max(...c.rows.map(r=>textWidth(short(r.x),10)));
+  const tilt=!c.horizontal&&c.type==='bar'&&maxLabel>groupW-4;
+  if(tilt){H+=Math.min(56,Math.round(maxLabel*.6));svg.setAttribute('viewBox',`0 0 ${W} ${H}`)}
+  const bottom=H-(tilt?Math.min(56,Math.round(maxLabel*.6))+32:44)+(c.xLabel?0:12),ph=bottom-top;
   const valuePos=v=>c.horizontal?left+(v-lo)/(hi-lo)*pw:bottom-(v-lo)/(hi-lo)*ph;
   const xs=c.rows.map(r=>r.x),xmin=c.linear?Math.min(...xs):0,xmax=c.linear?Math.max(...xs):Math.max(1,c.rows.length-1);
   const group=(c.horizontal?ph:pw)/c.rows.length;
   const xPos=(r,i)=>c.horizontal?top+(i+.5)*group:c.type==='bar'?left+(i+.5)*group:c.rows.length===1||xmin===xmax?(left+right)/2:left+(c.linear?(r.x-xmin)/(xmax-xmin):i/(c.rows.length-1))*pw;
-  for(let i=0;i<=4;i++){
-   const v=lo+(hi-lo)*i/4,p=valuePos(v);const a=c.horizontal?{x1:p,y1:top,x2:p,y2:bottom}:{x1:left,y1:p,x2:right,y2:p};
+  for(const v of nt.ticks){
+   const p=valuePos(v);const a=c.horizontal?{x1:p,y1:top,x2:p,y2:bottom}:{x1:left,y1:p,x2:right,y2:p};
    add('line',{...a,stroke:'currentColor',opacity:.22,'stroke-width':1});
-   add('text',c.horizontal?{x:p,y:bottom+15,'text-anchor':'middle','font-size':10}:{x:left-6,y:p+3,'text-anchor':'end','font-size':10},Number(v.toPrecision(5)).toString()+c.suffix);
+   add('text',c.horizontal?{x:p,y:bottom+15,'text-anchor':'middle','font-size':10}:{x:left-6,y:p+3,'text-anchor':'end','font-size':10},v.toLocaleString('ko-KR',{minimumFractionDigits:nt.dec,maximumFractionDigits:nt.dec})+c.suffix);
   }
   if(c.type==='bar'){const z=valuePos(0);add('line',c.horizontal?{x1:z,y1:top,x2:z,y2:bottom,stroke:'currentColor',opacity:.7}:{x1:left,y1:z,x2:right,y2:z,stroke:'currentColor',opacity:.7})}
-  const stride=Math.max(1,Math.ceil(c.rows.length/(c.horizontal?24:5)));
-  c.rows.forEach((r,i)=>{if(i%stride&&i!==c.rows.length-1)return;const p=xPos(r,i);add('text',c.horizontal?{x:left-6,y:p+3,'text-anchor':'end','font-size':10}:{x:p,y:bottom+16,'text-anchor':'middle','font-size':10},short(r.x))});
+  const stride=c.horizontal?Math.max(1,Math.ceil(c.rows.length/24)):c.type==='bar'?Math.max(1,Math.ceil(c.rows.length/(tilt?24:12))):maxLabel<=pw/Math.max(1,c.rows.length-1)-4?1:Math.max(1,Math.ceil(c.rows.length/Math.max(2,Math.floor(pw/(maxLabel+8)))));
+  c.rows.forEach((r,i)=>{if(i%stride&&i!==c.rows.length-1)return;const p=xPos(r,i);
+   if(c.horizontal)add('text',{x:left-6,y:p+3,'text-anchor':'end','font-size':10},short(r.x));
+   else if(tilt)add('text',{x:p,y:bottom+12,'text-anchor':'end','font-size':10,transform:`rotate(-40 ${p} ${bottom+12})`},short(r.x));
+   else add('text',{x:p,y:bottom+16,'text-anchor':'middle','font-size':10},short(r.x))});
   if(c.xLabel)add('text',{x:(left+right)/2,y:H-5,'text-anchor':'middle','font-size':10},short(c.xLabel));
   for(let j=0;j<c.series.length;j++){
    let prev=null;const color=palette[j];
@@ -231,10 +253,13 @@ function renderChart(d,c){
     }else{if(c.type==='line'&&prev)add('line',{x1:prev.x,y1:prev.y,x2:x,y2:y,stroke:color,'stroke-width':2,fill:'none'});n=add('circle',{cx:x,cy:y,r:3.2,fill:color});prev={x,y};}
     tip(n,r,j);
     // Small comparison charts should show exact values without hover on phones.
-    if(c.type==='bar'&&c.rows.length*c.series.length<=6){
-     const w=Math.max(.6,group*.75/c.series.length),offset=(j-(c.series.length-1)/2)*w;
-     if(c.horizontal){const end=v>=0?Math.min(right-2,y+5):Math.max(left+2,y-5);add('text',{x:end,y:x+offset+4,'text-anchor':v>=0?(y+48>right?'end':'start'):(y-48<left?'start':'end'),'font-size':12},fmt(v,j));}
-     else{const labelY=v>=0?Math.max(top+12,y-6):Math.min(bottom-4,y+14);add('text',{x:x+offset,y:labelY,'text-anchor':'middle','font-size':12},fmt(v,j));}
+    if(showValues){
+     const w=Math.max(.6,group*.75/c.series.length),offset=(j-(c.series.length-1)/2)*w,label=fmt(v,j);
+     if(c.horizontal){const end=v>=0?Math.min(right-2,y+5):Math.max(left+2,y-5);add('text',{x:end,y:x+offset+4,'text-anchor':v>=0?(y+48>right?'end':'start'):(y-48<left?'start':'end'),'font-size':12},label);}
+     else{
+      // 막대 폭보다 글자가 넓으면 작게, 그래도 넓으면 옆 막대 글자와 높이를 엇갈려 겹치지 않게.
+      const size=textWidth(label,12)<=w+group*.25/c.series.length?12:10,stagger=c.series.length>1&&textWidth(label,size)>w+2&&j%2?12:0;
+      const labelY=v>=0?y-6-stagger:y+size+3+stagger;add('text',{x:x+offset,y:labelY,'text-anchor':'middle','font-size':size},label);}
     }
    });
   }
@@ -245,7 +270,7 @@ function renderChart(d,c){
  // Exact values remain accessible even on a narrow screen or with a missing point.
  const details=d.createElement('details'),summary=d.createElement('summary');summary.textContent='차트 원문 데이터 ('+c.rows.length+'행)';details.append(summary);
  const scroll=d.createElement('div');scroll.className='mipr-table-scroll';const table=d.createElement('table'),head=d.createElement('thead'),body=d.createElement('tbody'),tr=d.createElement('tr');
- for(const v of [c.xLabel,...c.series.map(s=>s.label)]){const th=d.createElement('th');th.textContent=v;tr.append(th)}head.append(tr);
+ for(const v of [c.xLabel||'항목',...c.series.map(s=>s.label)]){const th=d.createElement('th');th.textContent=v;tr.append(th)}head.append(tr);
  for(const r of c.rows){const row=d.createElement('tr');[String(r.x),...r.values.map((v,i)=>fmt(v,i))].forEach(v=>{const td=d.createElement('td');td.textContent=v;row.append(td)});body.append(row)}
  table.append(head,body);scroll.append(table);details.append(scroll);el.append(details);return el;
 }
