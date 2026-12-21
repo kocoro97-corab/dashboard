@@ -45,6 +45,7 @@ class Gas(ns['Gas']):
   symbol=unquote(u.path.rsplit('/',1)[-1]);out=json.loads(super().public(url,token));out['chart']['result'][0]['meta'].update(symbol=symbol,regularMarketTime=1794528000,currency='KRW' if symbol=='KRW=X' else 'USD');return json.dumps(out)
 
 # --split-route-assets: the same walk with menu-only scripts fetched when each menu opens.
+# The CI workflow is pinned (tools/dev_ci_gate.py), so the plain run also starts the split run.
 SPLIT='--split-route-assets' in sys.argv[1:]
 with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
  artifact=Path(tmp)/'public';build(artifact,use_public_config=False,split_route_assets=SPLIT);browser=p.chromium.launch(headless=True)
@@ -236,3 +237,6 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
    print(json.dumps({'status':'PASS','scope':'SYNTHETIC_MODULAR_BROWSER','development':development,'width':width,'routes':8,'deepLinkReloadHistory':'PASS','sessionAndDraftPreserved':'PASS','twoImageOcrDedup':'PASS','noDuplicatePageReads':'PASS','scrollRestored':'PASS','logoutAndRelogin':'PASS','saveRestore':'BLOCKED_AS_BEFORE' if development else 'PASS_SYNTHETIC','actualNhCalls':0,'realStorageWrites':0}),flush=True)
    context.close()
  finally:browser.close()
+if not SPLIT:
+ import subprocess
+ subprocess.run([sys.executable,__file__,'--split-route-assets'],check=True)
