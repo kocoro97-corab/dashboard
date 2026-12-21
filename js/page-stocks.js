@@ -201,6 +201,7 @@ function create(){
  if(m.rsi!==null)triggers.push('RSI '+fmt(m.rsi)+(m.rsi>=70?' · 과열 구간 주의':m.rsi<=30?' · 약세/과매도 구간 주의':' · 중립 범위'));
  const ul=el('ul');triggers.forEach(t=>ul.append(el('li',t)));results.append(ul);
  results.append(el('p','판단 근거: '+bars.length+'개 일봉 OHLCV · 이동평균/RSI 단순 계산. 신뢰도 한계: 수정주가·분봉·호가·기관/외국인 수급·실적·뉴스 미검증. AI 예측 확률 또는 매수 추천이 아닙니다.','sva-muted'));
+ {const how=root.MYInvestMethodNoteV1?.make?.(document,'stocks');if(how)results.append(how)}
  const actions=el('div',undefined,'sva-actions');actions.append(strategyButton());
  const watchBtn=btn(watchRead().includes(sym)?'관심종목 해제':'관심종목 등록',()=>{const added=watchToggle(sym);watchBtn.textContent=added?'관심종목 해제':'관심종목 등록'});actions.append(watchBtn);results.append(actions);tech?.measure?.('displayMs',start);tech?.note?.('displays');
  }

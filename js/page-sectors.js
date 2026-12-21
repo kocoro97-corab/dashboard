@@ -2023,6 +2023,8 @@ function create(){
  let moversPanel=null;
  function mount(container,ctx){active=true;ctxRef=ctx;headerView=overviewView=lastNoticeError=null;detailSelection=null;manualMarket=false;market=defaultMarketAt();period='1d';mode='day';category='theme';restoreDisplay();mapPeriod=period;mapMetric='change';mapSelection=null;mapLayout='equal';mapShowAll=false;mapIndustryProof.clear();unsubscribe=ctx.subscribe?.(()=>{if(active)draw()});root.addEventListener?.('myinvest:theme-preview',previewReady);root.addEventListener?.('pageshow',resumeKrDay);document.addEventListener?.('visibilitychange',resumeKrDay);view=make('section',undefined,'stv2');const style=make('style');style.textContent=css+moversCss;view.append(style);summary=make('div');list=make('div');notice=make('p',undefined,'stv2-muted');watchArea=make('div');view.append(summary,notice);
  view.append(list);
+ // 선정·분석 방식 설명(접힌 상태). 문구는 js/method-note-v1.js.
+ {const how=root.MYInvestMethodNoteV1?.make?.(document,'sectors');if(how)view.append(how)}
  const evidenceDetails=make('details');evidenceDetails.className='stv2-event-evidence';evidenceDetails.style.margin='12px 0';
  evidenceDetails.append(make('summary','시장·산업 분석에 활용할 주요 공식 발표일 근거 펼치기'));
  const evidenceBody=make('div',undefined,'stv2-muted');evidenceBody.style.padding='10px';evidenceDetails.append(evidenceBody);view.append(evidenceDetails);

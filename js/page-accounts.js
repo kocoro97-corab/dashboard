@@ -164,6 +164,7 @@
       return box}
     panels.append(panel('계좌별 평가액 비중',result.accounts,'donut'),panel('국내·해외 구성',snap.byMarket,'donut'),panel('계좌별 평가손익',result.accounts,'profit'),panel('종목별 평가액 집중도',result.exposures,'value',names),renderProfitContribution(snap));section.append(panels);
     const risk=result.risk||{};section.append(node('p',risk.unknownExposure?'식별자 미확인 종목이 있어 집중도 확정 불가':risk.incomplete?'조회 범위가 불완전하여 집중도는 부분 자료 기준':risk.concentrated?.length?'단일 종목 25% 이상 집중 경고':'집중도는 조회된 평가액 기준이며 미연결 자산은 제외','pv-muted'));
+    {const how=window.MYInvestMethodNoteV1?.make?.(document,'accountsOverview');if(how)section.append(how)}
     section.append(node('p','표 아래의 원본 계좌별 자료와 평단가는 변경하지 않습니다. 그래프의 비중은 확인된 양의 원화 평가액만을 분모로 계산합니다. 환율 기준시각이 없으면 확인할 수 없습니다.','pv-muted'));
     target.append(section);
   }
@@ -283,6 +284,7 @@
     if(!items.length)box.append(node('p',snap.status==='empty'||snap.complete?'이 조건에 맞는 보유종목이 없어요.':'아직 보유종목을 불러오지 못했어요. 새로고침을 눌러 보세요.','hv-msg'));
     else box.append(wrapGroups);
     if(returns&&items.some(x=>x.total))box.append(node('p','실현손익·배당을 더한 총수익은 종목 줄을 누르면 보여요.','hv-msg'));
+    {const how=window.MYInvestMethodNoteV1?.make?.(document,'accountsHoldings');if(how)box.append(how)}
     const more=node('p',null,'hv-msg'),nhLink=node('a','NH 일반계좌 원본 화면'),spLink=node('a','ISA·연금·IRP 원본 표');nhLink.href='#/accounts/nh';spLink.href='#/accounts/special';more.append(nhLink,node('span',' · '),spLink);box.append(more);
     target.append(box);
     try{window.MYInvestAvgPriceCoachV1?.render(target,snap)}catch{}

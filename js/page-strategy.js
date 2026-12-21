@@ -495,7 +495,7 @@ head=make('div',undefined,'str4-nav');view.append(head);renderHeader();const onS
  legacyScenario.append(make('summary','기존 규칙 기반 시장 참고자료'),make('p','지수 등락과 정형 문구를 조합한 기존 참고 기능입니다. 검증된 종목별 전략·확정봉 분석·AI 브리핑과 다르며 독립적인 진입 신호가 아닙니다.','str4-muted'));
  if(previousView)legacyScenario.append(previousView);
  legacyScenario.addEventListener('toggle',onLegacyScenarioToggle);
- view.append(legacyScenario);container.prepend(view);calculate();unsubscribe=ctx.subscribe?.(()=>{if(active&&!invalidateExpired()){renderHolding();if(latestData&&readSelection())drawConditional(latestData,readSelection())}})}
+ view.append(legacyScenario);{const how=root.MYInvestMethodNoteV1?.make?.(document,'strategy');if(how)view.append(how)}container.prepend(view);calculate();unsubscribe=ctx.subscribe?.(()=>{if(active&&!invalidateExpired()){renderHolding();if(latestData&&readSelection())drawConditional(latestData,readSelection())}})}
  return {mount,resume(){
   const selection=readSelection();drawCandidates();
   if(!active||!selection)return;
