@@ -450,7 +450,9 @@
     if(options.sharedPublic===true&&!sharedPublic||options[sharedSavedKey]===true&&!sharedSaved)throw failure('RELAY_CONFIG_INVALID');
     const batch=queued&&data.action==='publicFetch'&&batchMax(c)>1&&c.mode==='relay'&&c.persistentRelay===true&&c.devSession===true&&endpoint===c.endpoint&&
       typeof root.Response==='function'&&typeof data.url==='string'&&typeof headers.Authorization==='string'&&Object.keys(data).sort().join(',')==='action,url'?
-      {key:endpoint+'\n'+headers.Authorization+'\n'+(headers['X-MyInvest-Dev-Key']||''),url:data.url}:null;
+      // 중계는 허용하지 않는 주소가 하나라도 있으면 묶음 전체를 거절한다. 새 주소(네이버 미국 종목)는 따로 묶어,
+      // 중계가 이전 버전이거나 되돌려져도 다른 시세까지 거절되지 않게 한다.
+      {key:endpoint+'\n'+headers.Authorization+'\n'+(headers['X-MyInvest-Dev-Key']||'')+(String(data.url).startsWith('https://api.stock.naver.com/')?'\nus-spare':''),url:data.url}:null;
     const accountRead=options.sessionAccountRead===true,accountGeneration=accountEpoch,investmentRevision=c.investmentReadRevision;
     const current=()=>(options.sharedTag!==marketTag||marketPage()!==null&&root.document?.hidden!==true)&&(options.sharedTag!==dailyTag||dailyVisible())&&(accountRead?accountGeneration===accountEpoch&&accountSession(c):sharedPublic||sharedSaved?sharedGeneration===sharedEpoch:generation===epoch&&route===root.location?.hash)&&c===root.MYINVEST_TRANSPORT_CONFIG&&c.endpoint===primaryEndpoint&&c.mode==='relay'&&c.devAccessCode===access&&(!investmentAction(data.action)||investmentReadAllowed(c)&&c.investmentReadRevision===investmentRevision)&&(!savedRead||savedReadAllowed(c))&&(!sharedSaved||root.document?.hidden!==true)&&!options.signal?.aborted&&(token==null||token===(typeof LS==='function'?LS('invest_session_token'):null));
     const diagnosticFamily=({publicFetch:'public',nhQuotes:'nh',krxSavedClose:'krx',privateMorningBriefing:'briefing'})[data.action];

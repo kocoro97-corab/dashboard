@@ -154,3 +154,11 @@ test('중계가 저장본으로 대신한 답은 묶음·한 건 모두 stale로
   const [a,b]=await Promise.all([f.api.publicRead(U(1)),f.api.publicRead(U(2))]);assert.equal(f.calls[0].action,'publicFetchBatch');assert.equal(a.stale,true);assert.equal(b.stale,undefined);
   const g=fixture({batch:false,handler:()=>({data:{success:true,text:'T',stale:true}})});assert.equal((await g.api.publicRead(U(3))).stale,true);
 });
+
+test('네이버 미국 종목 주소는 따로 묶어, 이전 중계가 거절해도 다른 시세는 받는다',async()=>{
+  const N=c=>'https://api.stock.naver.com/stock/'+c+'.O/basic',denied=u=>u.startsWith('https://api.stock.naver.com/');
+  const f=fixture({handler:b=>(b.urls||[b.url]).some(denied)?{status:403,data:{success:false,code:'RELAY_PUBLIC_URL_DENIED',layer:'relay'}}:b.action==='publicFetchBatch'?okItems(b):okSingle(b)});
+  const out=await Promise.all([U(1),N('SYNA'),U(2),N('SYNB')].map(u=>read(f,u)));
+  assert.equal(out[0],'T:'+U(1));assert.equal(out[2],'T:'+U(2));assert.equal(out[1].code,'RELAY_PUBLIC_URL_DENIED');assert.equal(out[3].code,'RELAY_PUBLIC_URL_DENIED');
+  assert.deepEqual(f.calls.map(c=>c.urls.length),[2,2]);
+});
