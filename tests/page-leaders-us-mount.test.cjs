@@ -63,6 +63,20 @@ test('한국 선택: 미국 목록을 부르지 않고 기간 후보·목록 기
  assert.equal(all.find(e=>e.textContent==='기간별').hidden,false);
  assert.equal(all.find(e=>e.tagName==='LABEL'&&e.textContent==='목록 기준').hidden,false);
  const filter=all.find(e=>e.tagName==='SELECT'&&e.dataset.pref==='filter');assert.equal(filter.value,'leader');assert.ok(walk(filter).some(o=>o.value==='new60'));
- assert.match(text(all.find(e=>e.className==='ldt-method')),/네이버 상위 테마/);
+ assert.match(text(all.find(e=>e.className==='ldt-method')),/오르는 테마 12개.*상위 6개 테마/);
  page.unmount();
+});
+test('미국: 받은 지 5분 지나면 refresh가 새로 받고, 자동 모드는 1분마다 시장 바뀜을 확인한다',async()=>{
+ const calls=[];const {ctx,factory}=load({mv:2,market:'US',metric:'turnover',filter:'all',usFilter:'all',layout:'cards',basis:'theme'},async a=>{calls.push(a);return payload});
+ const page=factory(),host=ctx.document.createElement('div');page.mount(host,{subscribe:()=>()=>{}});
+ await new Promise(r=>setTimeout(r,10));assert.equal(calls.length,1);
+ await page.refresh({},false);assert.equal(calls.length,1,'5분 안이면 다시 받지 않음');
+ const base=Date.now();ctx.__t=base+6*60000;vm.runInContext('Date.now=()=>globalThis.__t',ctx);
+ await page.refresh({},false);await new Promise(r=>setTimeout(r,10));assert.equal(calls.length,2,'5분 지나면 새로 받음');
+ page.unmount();
+ const timers=[];const b=load({mv:2,market:'AUTO',metric:'turnover',filter:'all',usFilter:'all',layout:'cards',basis:'theme'},async()=>payload);
+ b.ctx.setInterval=(f,ms)=>{timers.push({f,ms});return timers.length};let cleared=0;b.ctx.clearInterval=()=>{cleared++};
+ const p2=b.factory(),h2=b.ctx.document.createElement('div');p2.mount(h2,{subscribe:()=>()=>{}});
+ assert.ok(timers.some(t=>t.ms===60000),'1분 시장 확인 타이머');
+ p2.unmount();assert.ok(cleared>=1,'화면을 떠나면 타이머 정리');
 });

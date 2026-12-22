@@ -226,8 +226,10 @@ function renderChart(d,c){
   const left=c.horizontal?114:88,right=W-16,top=16,pw=right-left;
   const groupW=pw/c.rows.length,maxLabel=Math.max(...c.rows.map(r=>textWidth(short(r.x),10)));
   const tilt=!c.horizontal&&c.type==='bar'&&maxLabel>groupW-4;
-  if(tilt){H+=Math.min(56,Math.round(maxLabel*.6));svg.setAttribute('viewBox',`0 0 ${W} ${H}`)}
-  const bottom=H-(tilt?Math.min(56,Math.round(maxLabel*.6))+32:44)+(c.xLabel?0:12),ph=bottom-top;
+  // 40도 기울인 이름의 세로 길이는 약 0.65배: 그만큼 아래 공간을 늘려 잘리지 않게.
+  const tiltH=tilt?Math.min(72,Math.round(maxLabel*.66)):0;
+  if(tilt){H+=tiltH;svg.setAttribute('viewBox',`0 0 ${W} ${H}`)}
+  const bottom=H-(tilt?tiltH+32:44)+(c.xLabel?0:12),ph=bottom-top;
   const valuePos=v=>c.horizontal?left+(v-lo)/(hi-lo)*pw:bottom-(v-lo)/(hi-lo)*ph;
   const xs=c.rows.map(r=>r.x),xmin=c.linear?Math.min(...xs):0,xmax=c.linear?Math.max(...xs):Math.max(1,c.rows.length-1);
   const group=(c.horizontal?ph:pw)/c.rows.length;
@@ -259,7 +261,7 @@ function renderChart(d,c){
      else{
       // 막대 폭보다 글자가 넓으면 작게, 그래도 넓으면 옆 막대 글자와 높이를 엇갈려 겹치지 않게.
       const size=textWidth(label,12)<=w+group*.25/c.series.length?12:10,stagger=c.series.length>1&&textWidth(label,size)>w+2&&j%2?12:0;
-      const labelY=v>=0?y-6-stagger:y+size+3+stagger;add('text',{x:x+offset,y:labelY,'text-anchor':'middle','font-size':size},label);}
+      const labelY=Math.min(bottom-2,Math.max(top+size-2,v>=0?y-6-stagger:y+size+3+stagger));add('text',{x:x+offset,y:labelY,'text-anchor':'middle','font-size':size},label);}
     }
    });
   }

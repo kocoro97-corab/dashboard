@@ -196,7 +196,7 @@ function todayOf(r,{hub=root.MYInvestQuoteHubV1,us=root.MYInvestUsTopV1,now=Date
  const x=list?.ok&&Array.isArray(list.rows)?list.rows.find(y=>y&&y.code===code):null;
  return x&&finite(x.rate)?pack(x.rate,x.at,'Yahoo 미국 목록'):null;
 }
-function todayText(t){if(!t||!finite(t.rate))return '—';const s=(t.rate>0?'+':'')+t.rate.toFixed(2)+'%';return t.today||!t.day?s:s+' ('+t.day.slice(5).replace('-','/')+')'}
+function todayText(t){if(!t||!finite(t.rate))return '—';const s=(t.rate>0?'+':'')+t.rate.toFixed(2)+'%';return t.today?s:t.day?s+' ('+t.day.slice(5).replace('-','/')+')':s+' (시각 미확인)'}
 // 오늘 등락률 칸. 값이 없으면 —, 오늘 값이 아니면 날짜를 붙이고 출처·시각을 title에 둔다.
 function todayCell(el,r){const t=r.pending?null:todayOf(r),c=el('td',t&&t.rate>0?'prk-up':t&&t.rate<0?'prk-down':null,todayText(t));if(t?.source)c.title='오늘 등락률 · '+t.source;return c}
 function stockLabel(el,r){

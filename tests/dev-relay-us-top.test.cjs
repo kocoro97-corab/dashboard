@@ -51,3 +51,17 @@ test('다른 키는 막고 허용 꺼짐이면 범위 밖',async()=>{
   const {send}=await harness();const r=await send({action:'usTop',list:'x'});assert.ok(r.http>=400);
   const off=await harness({MYINVEST_KRX_DISPLAY_ENABLED:'false'});const o=await off.send({action:'usTop'});assert.equal(o.http,403);assert.equal(o.code,'RELAY_SCOPE_BLOCKED');
 });
+test('받기 실패 뒤 10분 동안은 원천을 다시 부르지 않고 실패 사유만 준다',async()=>{
+  await withFetch(async calls=>{
+    const {send}=await harness();
+    const a=await send({action:'usTop'});assert.equal(a.status,'failed');assert.equal(a.reason,'HTTP_429');assert.equal(calls(),2);
+    const b=await send({action:'usTop'});assert.equal(b.status,'failed');assert.equal(b.reason,'HTTP_429','쉬는 동안 같은 사유');assert.equal(calls(),2,'다시 부르지 않음');
+  },async()=>new Response('{}',{status:429}));
+});
+test('Content-Length가 너무 크면 본문을 읽지 않는다',async()=>{
+  const {createUsTop,US_TOP}=await import(US);
+  let read=false;
+  const store={s:null};const gateOp=async op=>op.op==='claim'?{ok:true,last:null}:{ok:true};
+  const api=createUsTop({gateOp,fetchImpl:async()=>({status:200,headers:{get:k=>k==='content-length'?String(US_TOP.BYTES_MAX+1):null},body:{cancel:async()=>{}},text:async()=>{read=true;return ''}})});
+  const r=await api.read();assert.equal(r.status,'failed');assert.equal(r.reason,'TOO_LARGE');assert.equal(read,false);
+});

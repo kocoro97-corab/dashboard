@@ -49,7 +49,7 @@ function chartPath(closes,w=320,h=120,pad=4){
  const line=arr=>arr.map((n,i)=>Number.isFinite(n)?(i&&Number.isFinite(arr[i-1])?'L':'M')+x(i).toFixed(1)+' '+y(n).toFixed(1):'').join('');
  return {close:line(closes),ma:line(ma),lo,hi};
 }
-// 캔들 + 아래 거래대금 막대 SVG 도형(순수). bars: [{o,h,l,c,v}], 시가·고가·저가가 없으면 종가만 짧은 가로선.
+// 캔들 + 아래 거래 막대(국내 서버 자료는 거래대금, 미국·종목 분석은 거래량) SVG 도형(순수). bars: [{o,h,l,c,v}], 시가·고가·저가가 없으면 종가만 짧은 가로선.
 function candleShapes(bars,w=320,h=130,vh=34,pad=4){
  const list=bars.filter(b=>Number.isFinite(b.c));if(list.length<2)return null;
  const hiOf=b=>b.h??Math.max(b.o??b.c,b.c),loOf=b=>b.l??Math.min(b.o??b.c,b.c);
@@ -84,7 +84,7 @@ function candleChart(doc,bars,{label}={}){
  const days=bars.filter(b=>Number.isFinite(b.c)).map(b=>b.day),ticks=dateTicks(days,k.candles.map(c=>c.x));
  const top=doc.createElementNS(ns,'svg');top.setAttribute('viewBox','0 0 320 130');top.setAttribute('class','spk-svg');top.setAttribute('role','img');top.setAttribute('aria-label',(label||'일봉 캔들')+' '+days.length+'개 · '+rangeText(days));
  for(const t of ticks)mk('line',{x1:t.x,x2:t.x,y1:0,y2:130,stroke:'#94a3b8','stroke-opacity':0.18,'stroke-width':1},top);
- const bot=doc.createElementNS(ns,'svg');bot.setAttribute('viewBox','0 0 320 '+k.vh);bot.setAttribute('class','spk-svg spk-vol');bot.setAttribute('aria-label','거래대금 막대');
+ const bot=doc.createElementNS(ns,'svg');bot.setAttribute('viewBox','0 0 320 '+k.vh);bot.setAttribute('class','spk-svg spk-vol');bot.setAttribute('aria-label','거래 막대(높을수록 거래가 많음)');
  for(const c of k.candles){const col=c.up===null?'#94a3b8':c.up?'#ef4444':'#3b82f6';
   // 오늘(잠정) 봉: 속이 빈 점선 테두리로 확정 봉과 구별한다.
   const prov=c.prov?{'fill-opacity':0.25,stroke:col,'stroke-dasharray':'2 1.5','stroke-width':1,'data-prov':'1'}:{};

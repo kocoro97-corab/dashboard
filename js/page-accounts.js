@@ -205,7 +205,7 @@
       }
       target.append(breakdown);
       target.append(note(result.risk.unknownExposure?'종목 집중 위험: 식별자 미확인 종목이 있어 확정할 수 없습니다.':result.risk.incomplete?'종목 집중 위험: 조회 범위가 불완전합니다.':result.risk.concentrated.length?'종목 집중 위험: 확인된 평가액의 25% 이상을 차지하는 종목이 있습니다.':'조회된 범위에서 25% 이상 단일 종목 집중 없음'));
-      target.append(note('실현손익·현금 수익은 저장된 매매·입출금 기록으로 계산해요(이동평균 원가). 자산 추이는 계좌를 모두 조회한 평일에 하루 한 번 저장한 평가액으로 그려요.'));
+      target.append(note('실현손익·현금 수익은 저장된 매매·입출금 기록으로 계산해요(이동평균 원가). 자산 추이는 계좌를 모두 조회한 평일의 평가액으로 그려요(같은 날은 마지막 값).'));
     }else if(tab==='holdings'){
       combinedTable(target,snap);
       window.MYInvestAvgPriceCoachV1?.render(target,snap);

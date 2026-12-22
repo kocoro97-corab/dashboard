@@ -42,3 +42,9 @@ test('눈금 소수 자리: 25는 정수, 2.5는 한 자리, 0.25는 두 자리'
  assert.deepEqual(t([0,9]),['0.0','2.5','5.0','7.5','10.0']);
  assert.deepEqual(t([0,0.9]),['0.00','0.25','0.50','0.75','1.00']);
 });
+test('세로축 범위를 원문이 정해도 값 글자는 그림 안에 머문다',()=>{
+ const c={...rates,yAxisMin:-1,yAxisMax:3,data:[{name:'다우',r:0.38},{name:'SOX',r:-1},{name:'코스피',r:3},{name:'코스닥',r:1.65}]};
+ const all=texts(draw(c)),nameY=Math.min(...all.filter(x=>['SOX','코스피'].includes(x.t)).map(x=>Number(x.a.y)));
+ const vals=all.filter(x=>/%$/.test(x.t)&&x.a['text-anchor']==='middle');assert.equal(vals.length,4);
+ for(const x of vals)assert.ok(Number(x.a.y)>=10&&Number(x.a.y)<nameY-10,'이름 줄과 겹치지 않음: '+x.t+' '+x.a.y);
+});

@@ -16,7 +16,7 @@ const DEFAULTS=Object.freeze({market:'AUTO',metric:'turnover',filter:'all',usFil
 const usApi=()=>root.MYInvestUsTopV1||null,US_FILTERS=()=>usApi()?.FILTERS||{all:'전체'};
 // 한국 목록 선정 방식(화면 '선정 방식' 펼침).
 const KR_METHOD=Object.freeze({
- theme:['후보: 네이버 상위 테마(오늘 등락률 순)의 구성종목입니다. 한국 전체 종목 순위가 아닙니다.','대장주: 각 테마 안에서 거래대금이 가장 큰 종목입니다.'],
+ theme:['후보: 네이버 국내 테마 중 오르는 테마 12개를 상승률·거래대금·거래량으로 점수 매긴 상위 6개 테마의 구성종목입니다. 한국 전체 종목 순위가 아닙니다.','대장주: 각 테마 안에서 거래대금이 가장 큰 종목입니다.'],
  krx:['후보: 장중에는 서버가 5분마다 쌓는 거래대금 상위 기록(전 영업일 거래대금 상위 100 + 관심 종목)과 오늘 상위 테마 구성종목, 장 마감 뒤 KRX가 확정치를 공개하면 코스피·코스닥 전 종목입니다.','종합 기준은 거래대금 상위 300 안에서 계산합니다.'],
  common:['거래대금: 원 단위 거래대금(원천이 원 단위를 주지 않으면 원천 단위 그대로)으로 정렬합니다.','종합: 후보 안에서 등락률 순위와 거래대금 순위를 0~1로 바꿔 평균한 점수입니다.','20·60일 신고가: 서버에 저장된 전 종목 일봉으로 전 영업일까지의 고가를 넘었는지 봅니다. 저장된 일봉이 60일보다 적으면 60일 신고가는 판정하지 않습니다.','배지: 거래대금 1천억 원 이상, +10% 이상(장대양봉), +29% 이상(상한가권).']
 });
@@ -101,7 +101,7 @@ const CSS='.ldt{display:grid;gap:8px;min-width:0}.ldt-controls{display:flex;flex
 
 function create(){
  const {node,button}=DashboardPages;
- let view=null,ctxRef=null,off=null,prefs=loadPrefs(root.localStorage),stored=null,asked=false,key=null,moversPanel=null,krx={state:'idle',value:null,sort:null},stats={state:'idle',value:null},intra={key:null,value:null},live={state:'idle',value:null},periodPanel=null,periodHost=null,us={state:'idle',value:null},ctlRef=null;
+ let marketTimer=null,view=null,ctxRef=null,off=null,prefs=loadPrefs(root.localStorage),stored=null,asked=false,key=null,moversPanel=null,krx={state:'idle',value:null,sort:null},stats={state:'idle',value:null},intra={key:null,value:null},live={state:'idle',value:null},periodPanel=null,periodHost=null,us={state:'idle',value:null},ctlRef=null;
  const status=node('p',null,'ldt-status'),output=node('div'),links=node('div',null,'ldt-links');status.setAttribute('role','status');
  // 목록이 어느 시점 자료인지 크게 보여 주는 표시(실시간 HH:MM / MM/DD 확정치).
  const basisTag=node('p',null,'ldt-basis'),head=node('div',null,'ldt-head');basisTag.hidden=true;head.append(basisTag,status);
@@ -342,17 +342,20 @@ function create(){
     {id:'links',label:'바로가기',get:()=>links},{id:'movers',label:'전체 시장 순위',get:()=>holder}],defaults:LEADER_LAYOUTS});
    const dlBtn=dl?.button?.('배치');if(dlBtn)bar.append(dlBtn);dlDetach=dl?.detach||null;
    off=ctx.subscribe?.(()=>draw());root.addEventListener?.('myinvest:theme-preview',onTheme);
+   // 장 시간 자동: 장 밖(21~23시 반, 07~09시)에도 1분마다 시장이 바뀌었는지 본다. 바뀌었을 때만 다시 그림(draw의 비교 키에 시장 포함).
+   root.clearInterval?.(marketTimer);marketTimer=root.setInterval?.(()=>{if(view&&prefs.market==='AUTO')draw()},60000)??null;
    if(!themes().rows.length)readStored(ctx);
   },
   async refresh(ctx,force=false){
-   if(mkt()==='US'){if(force)await usLoad(true);else draw();return}
+   // 미국: 받은 지 5분이 지났으면 새로 받는다(중계가 저장본을 주므로 원천 호출은 늘지 않음).
+   if(mkt()==='US'){const age=Date.now()-(us.value?.receivedAt||0);if(force||!us.value||age>5*60000)await usLoad(force);else draw();return}
    if(wantLive())loadLive(force);
    void periodPanel?.refresh(force);
    if(typeof THM!=='undefined'&&Array.isArray(THM)&&THM.length&&!force){draw();return}
    if(ctx.authenticated?.()===false||ctx.publicConnected?.()===false){draw(true);return}
    try{await ctx.sectors(force)}finally{draw(true)}
   },
-  unmount(){live={state:'idle',value:null};periodPanel?.unmount();periodPanel=null;periodHost=null;ctlRef=null;dlDetach?.();dlDetach=null;off?.();off=null;root.removeEventListener?.('myinvest:theme-preview',onTheme);moversPanel?.dispose?.();moversPanel=null;view?.remove();view=null;ctxRef=null;key=null},
+  unmount(){root.clearInterval?.(marketTimer);marketTimer=null;live={state:'idle',value:null};periodPanel?.unmount();periodPanel=null;periodHost=null;ctlRef=null;dlDetach?.();dlDetach=null;off?.();off=null;root.removeEventListener?.('myinvest:theme-preview',onTheme);moversPanel?.dispose?.();moversPanel=null;view?.remove();view=null;ctxRef=null;key=null},
   getStatus(){return {status:view?'mounted':'unmounted',market:mkt(),setting:prefs.market}}
  };
 }
