@@ -7,11 +7,14 @@ const expected={freshTestEnvironment:true,testEnvironment:'nh-staging',gatewayVe
 async function harness(extra={}){
   const mod=await import(MOD);
   const rows=new Map(),storage={get:async k=>structuredClone(rows.get(k)),put:async(k,v)=>rows.set(k,structuredClone(v)),delete:async k=>rows.delete(k),transaction:async fn=>fn(storage)};
-  const actor=new mod.RelayGate({storage},{}),gate={fetch:async(u,o)=>actor.fetch(new Request(u,o))};
+  // 이름별로 다른 객체. Gemini를 부르는 객체는 키를 자기 env에서 읽는다.
+  const gets=[],sent=[],actors=new Map();
+  const GATE={idFromName:n=>n,get:(n,o)=>{gets.push([n,o]);if(!actors.has(n))actors.set(n,new mod.RelayGate({storage},extra));return {fetch:async(u,i)=>{sent.push([n,u,i?.body]);return actors.get(n).fetch(new Request(u,{method:i.method,body:i.body}))}}}};
   const fetcher=async(url,opts)=>{const b=JSON.parse(opts.body);const v=b.action==='appVersion'?{success:true,...expected}:{success:true,mustChangePassword:false};return new Response(JSON.stringify(v),{status:200,headers:{'Content-Type':'application/json'}})};
   const handler=mod.createHandler({fetcher});
-  const env={MYINVEST_ENABLED:'true',MYINVEST_EXPECTED_METADATA:JSON.stringify(expected),MYINVEST_GAS_URL:GAS,MYINVEST_PUBLIC_HOST:HOST,MYINVEST_PUBLIC_MARKET:'true',MYINVEST_PUBLIC_FUTURES:'true',MYINVEST_ACCOUNT_READS:'false',MYINVEST_EXTERNAL_STORE:'false',MYINVEST_KRX_DISPLAY_ENABLED:'true',GATE:{idFromName:()=>1,get:()=>gate},...extra};
-  return async body=>{const r=await handler(new Request('https://'+HOST+'/api',{method:'POST',headers:{Origin:'https://kocoro97-corab.github.io','X-MyInvest-Dev-Client':'dashboard-v2-dev','Content-Type':'application/json','CF-Connecting-IP':'192.0.2.1',Authorization:'Bearer '+'c'.repeat(64)},body:JSON.stringify(body)}),env);return {...(await r.clone().json()),http:r.status,text:await r.text()}};
+  const env={MYINVEST_ENABLED:'true',MYINVEST_EXPECTED_METADATA:JSON.stringify(expected),MYINVEST_GAS_URL:GAS,MYINVEST_PUBLIC_HOST:HOST,MYINVEST_PUBLIC_MARKET:'true',MYINVEST_PUBLIC_FUTURES:'true',MYINVEST_ACCOUNT_READS:'false',MYINVEST_EXTERNAL_STORE:'false',MYINVEST_KRX_DISPLAY_ENABLED:'true',GATE,...extra};
+  const send=async body=>{const r=await handler(new Request('https://'+HOST+'/api',{method:'POST',headers:{Origin:'https://kocoro97-corab.github.io','X-MyInvest-Dev-Client':'dashboard-v2-dev','Content-Type':'application/json','CF-Connecting-IP':'192.0.2.1',Authorization:'Bearer '+'c'.repeat(64)},body:JSON.stringify(body)}),env);return {...(await r.clone().json()),http:r.status,text:await r.text()}};
+  return Object.assign(send,{gets,sent,handler,env,rows});
 }
 test('키가 없으면 저장본 읽기·생성 모두 꺼짐으로 알린다',async()=>{
   const send=await harness();
@@ -32,4 +35,49 @@ test('다른 키·잘못된 값·허용 꺼짐은 막는다',async()=>{
   const send=await harness();
   for(const body of [{action:'aiMarketBrief',generate:false},{action:'aiMarketBrief',generate:'1'},{action:'aiMarketBrief',prompt:'x'}]){const r=await send(body);assert.ok(r.http>=400,JSON.stringify(body))}
   const off=await harness({MYINVEST_KRX_DISPLAY_ENABLED:'false'});const r=await off({action:'aiMarketBrief'});assert.equal(r.http,403);assert.equal(r.code,'RELAY_SCOPE_BLOCKED');
+});
+
+const news=()=>new Response('<rss><item><title>증시 소식</title></item></rss>',{status:200});
+const blocked=()=>new Response('{"error":{"code":400,"message":"User location is not supported for the API use.","status":"FAILED_PRECONDITION"}}',{status:400});
+const good=()=>new Response(JSON.stringify({candidates:[{content:{parts:[{text:'지금 장 한 줄\n- 합성 요약'}]}}]}),{status:200});
+async function withFetch(f,run){const orig=globalThis.fetch;globalThis.fetch=f;try{return await run()}finally{globalThis.fetch=orig}}
+test('Gemini는 미국 쪽 별도 이름 객체에서만 부르고, 키는 객체 사이 요청에 없다',async()=>{
+  const urls=[];
+  await withFetch(async(url,o)=>{urls.push(String(url));if(String(url).startsWith('https://news'))return news();assert.equal(o.headers['x-goog-api-key'],KEY);return good()},async()=>{
+    const send=await harness({GEMINI_API_KEY:KEY}),g=await send({action:'aiMarketBrief',generate:true});assert.equal(g.status,'ok',g.text);
+    const way=send.sent.filter(x=>x[1]==='https://gate/gemini');assert.equal(way.length,1);assert.equal(way[0][0],'gemini-egress-wnam-v1');
+    assert.deepEqual(Object.keys(JSON.parse(way[0][2])).sort(),['input','leftMs','model']);assert.ok(!JSON.stringify(send.sent).includes(KEY));
+    assert.deepEqual(send.gets.filter(x=>x[0].startsWith('gemini')),[['gemini-egress-wnam-v1',{locationHint:'wnam'}]]);
+    assert.ok(send.sent.filter(x=>x[1]==='https://gate/ai-brief').every(x=>x[0]==='isolated-relay-gate-v1'),'횟수·간격·저장본은 기존 문지기 그대로');
+    assert.equal(urls.filter(u=>u.includes('generativelanguage')).length,1);assert.ok(!urls.some(u=>u.includes('cdn-cgi')),'성공하면 지역을 묻지 않는다');
+  });
+});
+test('위치가 막히면 다른 위치로 한 번 더, 둘 다 막히면 나간 지역을 알리고 하루 횟수는 되돌리되 3분 간격은 지킨다',async()=>{
+  let n=0;
+  await withFetch(async url=>String(url).startsWith('https://news')?news():String(url).includes('cdn-cgi/trace')?new Response('ip=192.0.2.9\ncolo=HKG\nloc=HK\n'):n++?good():blocked(),async()=>{
+    const send=await harness({GEMINI_API_KEY:KEY}),g=await send({action:'aiMarketBrief',generate:true});assert.equal(g.status,'ok',g.text);assert.equal(g.count,1);
+    assert.deepEqual(send.sent.filter(x=>x[1]==='https://gate/gemini').map(x=>x[0]),['gemini-egress-wnam-v1','gemini-egress-enam-v1']);
+  });
+  await withFetch(async url=>String(url).startsWith('https://news')?news():String(url).includes('cdn-cgi/trace')?new Response('ip=192.0.2.9\ncolo=HKG\nloc=HK\n'):blocked(),async()=>{
+    const send=await harness({GEMINI_API_KEY:KEY}),g=await send({action:'aiMarketBrief',generate:true});
+    assert.deepEqual([g.status,g.reason,JSON.parse(g.text).http,g.gstatus,g.egress,g.count],['failed','LOCATION',400,'FAILED_PRECONDITION','HK-HKG,HK-HKG',0]);assert.ok(!g.text.includes('192.0.2.9'),'IP는 응답에 넣지 않는다');
+    const again=await send({action:'aiMarketBrief',generate:true});assert.equal(again.reason,'TOO_SOON');
+  });
+});
+test('다른 실패는 길을 바꾸지 않고 이유를 그대로 돌려주며 횟수를 쓴다',async()=>{
+  await withFetch(async url=>String(url).startsWith('https://news')?news():new Response('{"error":{"status":"PERMISSION_DENIED"}}',{status:403}),async()=>{
+    const send=await harness({GEMINI_API_KEY:KEY}),g=await send({action:'aiMarketBrief',generate:true});
+    assert.deepEqual([g.reason,JSON.parse(g.text).http,g.count,g.egress],['KEY',403,1,undefined]);assert.equal(send.sent.filter(x=>x[1]==='https://gate/gemini').length,1);
+  });
+});
+test('새 길은 밖에서 부를 수 없고, 고정 형식 말고는 받지 않는다',async()=>{
+  const send=await harness({GEMINI_API_KEY:KEY});let called=0;
+  await withFetch(async()=>{called++;return good()},async()=>{
+    for(const p of ['/gemini','/api/gemini']){const r=await send.handler(new Request('https://'+HOST+p,{method:'POST',headers:{Origin:'https://kocoro97-corab.github.io','X-MyInvest-Dev-Client':'dashboard-v2-dev','Content-Type':'application/json','CF-Connecting-IP':'192.0.2.1'},body:JSON.stringify({model:'gemini-3.5-flash-lite',input:'x',leftMs:9000})}),send.env);assert.ok(r.status>=400,p)}
+    assert.equal(send.sent.filter(x=>x[1]==='https://gate/gemini').length,0);
+    const {geminiEgressOp}=await import(path.join(path.dirname(MOD),'myinvest-index-close-worker-local/worker/ai-market-brief.mjs')),env={GEMINI_API_KEY:KEY},ok={model:'gemini-3.5-flash-lite',input:'x',leftMs:9000};
+    for(const bad of [null,{},{...ok,url:'https://x.test'},{...ok,model:'../x'},{...ok,input:''},{...ok,input:'x'.repeat(8001)},{...ok,leftMs:60000},{...ok,leftMs:'9000'}])assert.equal((await geminiEgressOp(env,bad)).reason,'ERROR');
+    assert.equal((await geminiEgressOp({},ok)).reason,'KEY_MISSING');assert.equal(called,0);
+    assert.equal((await geminiEgressOp(env,ok)).status,'ok');
+  });
 });

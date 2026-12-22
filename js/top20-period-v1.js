@@ -85,15 +85,18 @@ function etfRows(data,period){
 }
 function create(ctx,{post,storage=()=>{try{return root.localStorage}catch{return null}},now=()=>Date.now()}={}){
  const send=()=>post||(typeof extPost==='function'?extPost:root.extPost);
- let prefs=loadPrefs(storage()),host=null,body=null,foot=null,methodList=null,state={key:null,at:0,rows:null,msg:''},progress=null,busy=false;
+ let prefs=loadPrefs(storage()),host=null,body=null,foot=null,methodList=null,state={key:null,at:0,rows:null,msg:''},progress=null,busy=false,failures=0,retryTimer=null;
+ // 실패한 결과는 20초만 붙들고, 화면이 떠 있으면 30초 간격으로 두 번까지 스스로 다시 조회한다.
+ const FAIL_HOLD_MS=20000,AUTO_RETRIES=2;
  async function call(a,b){const fn=send();if(typeof fn!=='function')throw Object.assign(Error('NO_TRANSPORT'),{code:'NO_TRANSPORT'});return fn(a,b)}
  const themes=()=>typeof THM!=='undefined'&&Array.isArray(THM)?THM:[];
  const elapsed=()=>{const k=new Date(now()+9*3600000),m=k.getUTCHours()*60+k.getUTCMinutes();return Math.max(0,Math.min(1,(m-540)/390))};
  const el=(t,x,c)=>{const n=document.createElement(t);if(x!=null)n.textContent=x;if(c)n.className=c;return n};
  async function load(force=false){
-  if(!host||busy)return;const key=prefs.tab+'|'+prefs.period+'|'+(prefs.tab==='etf'?prefs.sort:'')+'|'+JSON.stringify(prefs.criteria),ttl=prefs.period==='day'?55000:600000;
+  if(!host||busy)return;const key=prefs.tab+'|'+prefs.period+'|'+(prefs.tab==='etf'?prefs.sort:'')+'|'+JSON.stringify(prefs.criteria),ttl=state.failed?FAIL_HOLD_MS:prefs.period==='day'?55000:600000;
+  if(retryTimer!==null){clearTimeout(retryTimer);retryTimer=null}
   if(!force&&state.key===key&&now()-state.at<ttl){draw();return}
-  busy=true;state={...state,msg:'불러오는 중…'};draw();
+  busy=true;state={...state,failed:false,msg:'불러오는 중…'};draw();
   const c=prefs.criteria;
   try{
    if(prefs.tab==='etf'){
@@ -107,8 +110,11 @@ function create(ctx,{post,storage=()=>{try{return root.localStorage}catch{return
     const d=await call('krxPeriodTop',{period:prefs.period,minCap:c.minCapEok*1e8,minValue:c.minValueEok*1e8,near:c.near/100,hiPct:c.hiPct/100,loPct:c.loPct/100,rsPct:c.rsPct/100,top:20});
     state={key,at:now(),rows:periodRows(d,prefs.period,c),msg:d?.day?'전 종목 일봉 '+d.days+'영업일 · '+d.day+' 기준':''};
    }
-  }catch(e){const code=String(e?.code||e?.diagnostic?.code||e?.message||'');
-   state={key,at:now(),rows:[],msg:prefs.tab==='etf'&&/KRX_KEY_DENIED/.test(code)?'KRX ETF 일별매매정보 이용 승인 전입니다. 승인되면 자동으로 채워집니다.':prefs.tab==='etf'&&/KRX_EMPTY/.test(code)?'ETF 일별 자료를 아직 받지 않았습니다(장 마감 뒤 자동으로 채움).':/KRX_EMPTY/.test(code)?'아직 계산된 자료가 없습니다(과거 일봉 채우는 중).':/SCOPE_BLOCKED|BAD_REQUEST/.test(code)?'서버(중계)에 새 기능이 아직 배포되지 않았습니다.':/AUTH/.test(code)?'로그인 후 표시됩니다.':'불러오지 못했습니다 · 잠시 뒤 다시 시도합니다.'}}
+   failures=0;
+  }catch(e){const code=String(e?.diagnostic?.code||e?.code||e?.message||''),fixed=/KRX_KEY_DENIED|KRX_EMPTY|SCOPE_BLOCKED|BAD_REQUEST|AUTH/.test(code);
+   state={key,at:now(),rows:[],msg:prefs.tab==='etf'&&/KRX_KEY_DENIED/.test(code)?'KRX ETF 일별매매정보 이용 승인 전입니다. 승인되면 자동으로 채워집니다.':prefs.tab==='etf'&&/KRX_EMPTY/.test(code)?'ETF 일별 자료를 아직 받지 않았습니다(장 마감 뒤 자동으로 채움).':/KRX_EMPTY/.test(code)?'아직 계산된 자료가 없습니다(과거 일봉 채우는 중).':/SCOPE_BLOCKED|BAD_REQUEST/.test(code)?'서버(중계)에 새 기능이 아직 배포되지 않았습니다.':/AUTH/.test(code)?'로그인 후 표시됩니다.':(/RELAY_BUSY/.test(code)?'서버가 붐벼 불러오지 못했습니다':'불러오지 못했습니다')+(failures<AUTO_RETRIES?' · 30초 뒤 다시 시도합니다.':' · 아래 버튼으로 다시 조회해 주세요.'),failed:!fixed};
+   // 잠깐 실패한 결과를 10분씩 붙들지 않는다. 화면이 떠 있는 동안 30초 간격으로 두 번까지 스스로 다시 조회한다.
+   if(!fixed&&failures++<AUTO_RETRIES&&host)retryTimer=setTimeout(()=>{retryTimer=null;if(host&&document.hidden!==true)void load(true)},30000)}
   finally{busy=false}
   draw();
   if(prefs.tab!=='etf'&&(!progress||now()-progress.at>600000))call('krxBackfillStatus',{}).then(p=>{progress={at:now(),v:p};drawFoot()},()=>{progress={at:now(),v:null}});
@@ -118,6 +124,7 @@ function create(ctx,{post,storage=()=>{try{return root.localStorage}catch{return
  function draw(){
   if(!body)return;body.replaceChildren();drawFoot();drawMethod();
   if(state.msg)body.append(el('p',state.msg,'t2p-muted'));
+  if(state.failed){const again=el('button','다시 조회','t2p-again');again.type='button';again.addEventListener('click',()=>{failures=0;void load(true)});body.append(again);return}
   const rows=state.rows||[];
   if(!rows.length){if(state.rows&&!state.msg.includes('승인')&&!state.msg.includes('받지'))body.append(el('p','조건에 맞는 '+(prefs.tab==='etf'?'ETF가':'종목이')+' 없습니다. 아래 기준 숫자를 조정해 보세요.','t2p-muted'));return}
   const ol=el('ol',null,'t2p-list');
@@ -156,7 +163,7 @@ function create(ctx,{post,storage=()=>{try{return root.localStorage}catch{return
   host.append(el('h3','주도주 후보 · 기간별'),bar,body,det,how,foot);container.prepend(host);void load();
   return host;
  }
- function unmount(){host?.remove();host=body=foot=methodList=null}
+ function unmount(){if(retryTimer!==null){clearTimeout(retryTimer);retryTimer=null}failures=0;host?.remove();host=body=foot=methodList=null}
  return {mount,unmount,refresh:(force)=>load(!!force)};
 }
 const api=Object.freeze({PERIODS,DEFAULTS,LIMITS,loadPrefs,periodRows,dayRows,etfRows,methodLines,create});

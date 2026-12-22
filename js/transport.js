@@ -1,4 +1,5 @@
-/* One explicit transport; never retry credentials or writes on another backend. */
+/* One explicit transport; never retry credentials or writes on another backend.
+ * 유일한 자동 재전송: 중계 문지기가 자리를 주기 전에 거절한 503 RELAY_BUSY(실행된 적 없음)를 같은 주소·같은 로그인으로 최대 2번. */
 (function(root){
   'use strict';
   function failure(code){const e=new Error(code);e.code=code;e.diagnostic={layer:'relay',code};return e}
@@ -294,7 +295,7 @@
       sharedActive:active.filter(j=>j.sharedPublic).length,sharedPromotions,sharedJoins,
       oldestQueuedMs:queue.length?Math.max(...queue.map(j=>elapsed(j.enqueuedAt))):0,
       oldestActiveMs:active.length?Math.max(...active.map(j=>elapsed(j.startedAt))):0,
-      maxQueueWaitMs,maxPhysicalReadMs,salvageStores,salvageReuses,salvageHeld:salvaged.size};
+      maxQueueWaitMs,maxPhysicalReadMs,busyRetries,busyRecovered,busyGaveUp,directActive:directBusy(),directQueued:directWaiting.length,directQueuedTotal,salvageStores,salvageReuses,salvageHeld:salvaged.size};
   }
   const accountSession=c=>c?.devSession===true&&c?.persistentRelay===true&&c?.accountReads===true&&typeof LS==='function'&&LS('invest_is_admin')==='true'&&LS('invest_password_change')!==true;
   const PRIVATE_ENDPOINT='https://myinvest-v2-private-original-preview.kocoro97.workers.dev/api';
@@ -334,13 +335,92 @@
     if(probe&&(data.action!=='appVersion'||Object.keys(data).length!==1)||!probe&&c.privateBriefings!==true)throw failure('PRIVATE_BRIEFING_UNAVAILABLE');
     return PRIVATE_ENDPOINT;
   }
+  // ---- 중계 혼잡(503 RELAY_BUSY) 다시 보내기 --------------------------------
+  // 문지기(4자리)가 자리를 주지 않고 돌려보낸 요청은 실행되지 않았으므로 저장도 겹치지 않는다.
+  // 결과를 모르는 저장(RELAY_WRITE_OUTCOME_UNKNOWN)·연결 끊김·시간 초과·429·502는 절대 다시 보내지 않는다.
+  // 로그인류, 자체 재시도나 다른 조회처가 있는 조회, 배경 조회는 뺀다.
+  const BUSY_RETRIES=2;
+  const busyExcluded=new Set(['login','logout','register','changePassword','sessionInfo','appVersion','publicFetch','publicFetchBatch','nhQuotes','nhExternalQuotes','krxSavedClose','marketSavedV1','privateMorningBriefing','strategyPerformanceV1','personalCoachV1','aiMarketBrief','publicSnapshot']);
+  let busyRetries=0,busyRecovered=0,busyGaveUp=0,directQueuedTotal=0;
+  // 화면 안내용 신호. 작업 이름·계좌·주소는 넣지 않는다.
+  function announceBusy(phase,attempt){root.dispatchEvent?.(Object.assign(new Event('myinvest:relay-busy'),{phase,attempt}));}
+  async function relayBusy(response){
+    if(response?.status!==503||typeof response.clone!=='function')return false;
+    try{const body=await response.clone().json();return body?.code==='RELAY_BUSY'&&(body.layer==null||body.layer==='relay')}catch{return false}
+  }
+  function pause(ms,signal){
+    return new Promise((resolve,reject)=>{
+      let timer=null;const stop=()=>{root.clearTimeout?.(timer);signal?.removeEventListener('abort',stop);reject(abortError())};
+      if(signal?.aborted){reject(abortError());return}
+      signal?.addEventListener('abort',stop,{once:true});
+      timer=root.setTimeout(()=>{signal?.removeEventListener('abort',stop);resolve()},ms);
+    });
+  }
   function post(payload,options){
+    options=options||{};
+    const c=config(),action=payload?.action;
+    if(c.mode!=='relay'||c.persistentRelay!==true||busyExcluded.has(action)||options.waitForCooldown===false||options.privateBriefingProbe===true||typeof root.setTimeout!=='function')return postOnce(payload,options);
+    const token=payload?.token,endpoint=c.endpoint,access=c.devAccessCode,queued=reads.has(action),at=epoch,account=accountEpoch,route=root.location?.hash;
+    // 같은 연결·같은 로그인일 때만 이어서 보낸다. 줄 서는 조회는 화면을 떠났으면 그만둔다(저장은 떠나도 끝까지).
+    const same=()=>c===root.MYINVEST_TRANSPORT_CONFIG&&c.mode==='relay'&&c.endpoint===endpoint&&c.devAccessCode===access&&!options.signal?.aborted&&
+      (token==null||token===(typeof LS==='function'?LS('invest_session_token'):null))&&(!queued||(options.sessionAccountRead===true?account===accountEpoch:at===epoch&&route===root.location?.hash));
+    const first=postOnce(payload,{...options,busyRetryLeft:BUSY_RETRIES});
+    return (async()=>{
+      let response=await first;
+      for(let attempt=1;attempt<=BUSY_RETRIES&&await relayBusy(response);attempt++){
+        if(!same())return response;
+        busyRetries++;announceBusy('retry',attempt);
+        // 줄 서는 조회는 다시 줄을 서면 대기 시각(pauseUntil)까지 저절로 기다린다. 바로 보내는 요청은 여기서 기다린다.
+        if(!queued){try{await pause(busyDelay(response)+Math.floor(Math.random()*1000)*attempt,options.signal)}catch(error){announceBusy('end',attempt);throw error}}
+        if(!same()){announceBusy('end',attempt);return response}
+        try{response=await postOnce(payload,{...options,busyRetryLeft:BUSY_RETRIES-attempt})}catch(error){announceBusy('end',attempt);throw error}
+        if(!await relayBusy(response)){busyRecovered++;announceBusy('recovered',attempt);return response}
+        if(attempt===BUSY_RETRIES){busyGaveUp++;announceBusy('failed',attempt)}
+      }
+      return response;
+    })();
+  }
+  // Retry-After(초)만 믿는다. 없거나 이상하면 5초, 최대 15초.
+  function busyDelay(response){const hint=response.headers?.get?.('Retry-After')?.trim()??'';return /^\d{1,3}$/.test(hint)?Math.max(1000,Math.min(15000,Number(hint)*1000)):5000}
+  // ---- 줄 서지 않는 조회의 동시 제한 ----------------------------------------
+  // 대기열(2자리) 밖에서 바로 나가던 조회가 한꺼번에 몰리면 문지기 4자리를 넘는다. 바로 나가는 요청이 2개 진행 중이면
+  // 아래 조회만 차례를 기다린다. 저장·로그인·AI 생성은 기다리지 않고, 진행 수에만 들어간다.
+  const DIRECT_LIMIT=2,DIRECT_HOLD_MS=35000;
+  const laneReads=new Set(['userLayoutRead','userLayoutState','assetDailyRead','cashLedgerAll','cashLedgerRead','cashLedgerState','importPatternsRead','nhStockDaily','nhStockQuotes','nhTradeExecutions','tossTradeExecutions','krxPeriodTop','krxDayTop','krxIntradayTop','krxBackfillStatus','krxEtfTop','krxLeaderChange','sectorPreviewRead','usTop','publicSnapshot','protectedHoldings','getPendingUsers','resourceMonitorV1','externalDriveImages']);
+  const directRunning=new Set(),directWaiting=[];let directTimer=null;
+  // 답이 오지 않는 요청 하나가 줄을 계속 막지 않게, 35초가 지난 것은 세지 않는다.
+  const directBusy=()=>{let n=0;const at=readClock();for(const x of directRunning)if(at-x.at<DIRECT_HOLD_MS)n++;return n};
+  function runDirect(fn){
+    const slot={at:readClock()};directRunning.add(slot);
+    const done=()=>{directRunning.delete(slot);pumpDirect()};
+    let work;try{work=fn()}catch(error){done();throw error}
+    work.then(done,done);return work;
+  }
+  function pumpDirect(){
+    while(directWaiting.length&&directBusy()<DIRECT_LIMIT)directWaiting.shift().go();
+    if(directTimer!==null){root.clearTimeout?.(directTimer);directTimer=null}
+    if(directWaiting.length&&root.setTimeout){
+      const oldest=Math.min(...[...directRunning].map(x=>x.at+DIRECT_HOLD_MS).filter(x=>x>readClock()));
+      if(Number.isFinite(oldest))directTimer=root.setTimeout(()=>{directTimer=null;pumpDirect()},Math.max(1,Math.ceil(oldest-readClock())));
+    }
+  }
+  function sendDirect(fn,lane,signal,valid){
+    if(!lane||!directWaiting.length&&directBusy()<DIRECT_LIMIT)return runDirect(fn);
+    directQueuedTotal++;
+    return new Promise((resolve,reject)=>{
+      const entry={go(){signal?.removeEventListener('abort',stop);if(!valid()){reject(failure('SESSION_CHANGED'));return}try{runDirect(fn).then(resolve,reject)}catch(error){reject(error)}}};
+      const stop=()=>{const i=directWaiting.indexOf(entry);if(i>=0)directWaiting.splice(i,1);reject(abortError());pumpDirect()};
+      if(signal?.aborted){reject(abortError());return}
+      signal?.addEventListener('abort',stop,{once:true});directWaiting.push(entry);pumpDirect();
+    });
+  }
+  function postOnce(payload,options){
     const c=config();options=options||{};
     // A login submitted before the private reader probe settles would skip the
     // owner/inspector binding server and leave private originals FORBIDDEN all session.
     if(payload?.action==='login'&&options.privateProbeSettled!==true&&typeof c?.privateProbePending?.then==='function'){
       const pending=c.privateProbePending;
-      return Promise.race([pending.catch(()=>{}),...(typeof root.setTimeout==='function'?[new Promise(resolve=>root.setTimeout(resolve,15000))]:[])]).then(()=>post(payload,{...options,privateProbeSettled:true}));
+      return Promise.race([pending.catch(()=>{}),...(typeof root.setTimeout==='function'?[new Promise(resolve=>root.setTimeout(resolve,15000))]:[])]).then(()=>postOnce(payload,{...options,privateProbeSettled:true}));
     }
     if(options.sessionAccountRead===true&&!(c.mode==='relay'&&payload.action==='nhAccounts'&&accountSession(c)&&typeof payload.token==='string'&&payload.token===LS('invest_session_token')))throw failure('AUTH_REQUIRED');
     if((payload?.action==='privateMorningBriefing'||options.privateBriefingProbe===true)&&(c.mode!=='relay'||options.privateBriefingProbe===true&&payload.token!=null))throw failure('RELAY_CONFIG_INVALID');
@@ -391,8 +471,10 @@
       if(queued&&typeof response.arrayBuffer==='function'&&typeof response.clone==='function'){
         readingBody=true;const bytes=await response.clone().arrayBuffer();readingBody=false;if(observeBriefing)observedBody=bytes;
       }
-      if(queued&&[429,503].includes(response.status)&&typeof response.clone==='function'){
-        try{noteBusyResponse(response,await response.clone().json())}catch{}
+      let retryingBusy=false;
+      if((queued?[429,503].includes(response.status):c.persistentRelay===true&&response.status===503&&!busyExcluded.has(data.action))&&typeof response.clone==='function'){
+        // 바로 보낸 요청이 혼잡을 만나도 줄 서는 조회를 함께 늦춘다(같은 문지기를 쓴다).
+        try{const body=await response.clone().json();noteBusyResponse(response,body);retryingBusy=options.busyRetryLeft>0&&response.status===503&&body?.code==='RELAY_BUSY'}catch{}
       }
       if(queued&&!current()){
         // Route departure only: keep a successful public body for a returning consumer.
@@ -413,6 +495,8 @@
         }else reportBriefing({http:observedHttp,response:'UNOBSERVED'});
       }catch{}
 
+      // 곧 다시 보낼 혼잡 응답은 실패로 적지 않는다(마지막 결과만 적는다).
+      if(retryingBusy)return response;
       if(root.ReadStatus&&['nhAccounts','nhQuotes','nhExternalQuotes','externalHoldings','externalHistory','externalAccounts'].includes(data.action))root.ReadStatus.observeResponse(response,data.action,()=>!queued||current());
       if(c.persistentRelay===true&&['saveExternalHoldings','restoreExternalHoldings','saveExternalAccounts'].includes(data.action)){let result;try{result=await response.clone().json()}catch{throw failure('RELAY_WRITE_OUTCOME_UNKNOWN')}if(!result||typeof result.success!=='boolean')throw failure('RELAY_WRITE_OUTCOME_UNKNOWN')}
       return response;
@@ -437,7 +521,8 @@
     const metricKind=data.action==='publicFetch'?'public_read':data.action==='nhQuotes'?'nh_quote':data.action==='krxSavedClose'?'krx_saved_close':null;
     const metric=c.devSession===true&&queued&&metricRoute&&metricKind&&(!sharedPublic||options.sharedTag===marketTag)&&!accountRead
       ?root.MYInvestWebPerformance?.marketRead?.(metricRoute,metricKind,options.savedSampleId,futureMeta(data)):null;
-    return queued?enqueueRead(send,current,options.signal,c.persistentRelay===true?2:1,sharedSaved?savedTag:sharedPublic?options.sharedTag:null,accountRead,investmentAction(data.action)?false:['publicFetch','privateMorningBriefing','krxSavedClose','marketSavedV1'].includes(data.action)?options.waitForCooldown!==false:true,data.action==='privateMorningBriefing',metric,data.action==='publicFetch'&&headlineIndexUrls.has(data.url),batch):send();
+    return queued?enqueueRead(send,current,options.signal,c.persistentRelay===true?2:1,sharedSaved?savedTag:sharedPublic?options.sharedTag:null,accountRead,investmentAction(data.action)?false:['publicFetch','privateMorningBriefing','krxSavedClose','marketSavedV1'].includes(data.action)?options.waitForCooldown!==false:true,data.action==='privateMorningBriefing',metric,data.action==='publicFetch'&&headlineIndexUrls.has(data.url),batch):
+      c.persistentRelay===true?sendDirect(send,laneReads.has(data.action),options.signal,()=>c===root.MYINVEST_TRANSPORT_CONFIG&&c.endpoint===primaryEndpoint&&(token==null||token===(typeof LS==='function'?LS('invest_session_token'):null))):send();
   }
 
   // Reuse a physical read only for compatible Home/Market subscribers.

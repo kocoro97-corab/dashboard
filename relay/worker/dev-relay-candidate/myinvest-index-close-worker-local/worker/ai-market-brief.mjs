@@ -23,6 +23,7 @@ export const AI_BRIEF=Object.freeze({DAY_MAX:12,GAP_MS:3*60000,SLOT_MS:30*60000,
 const kstDay=ms=>new Date(ms+9*3600000).toISOString().slice(0,10);
 const slotOf=ms=>{const s=Math.floor(ms/AI_BRIEF.SLOT_MS)*AI_BRIEF.SLOT_MS;return new Date(s+9*3600000).toISOString().slice(0,16).replace('T',' ')};
 // 문지기 저장소 연산(단일 실행이라 순서가 보장된다). input.op: get | claim | put | release.
+// release에 refund:true(위치 막힘: Gemini가 아무것도 만들지 않음)를 주면 이번에 쓴 하루 횟수만 되돌린다. 3분 간격은 그대로라 연달아 두드릴 수는 없다.
 export async function aiBriefGateOp(storage,input,now=Date.now()){
  const day=kstDay(now),slot=slotOf(now);
  let s=await storage.get(AI_BRIEF.KEY)||{};if(s.day!==day)s={day,count:0,lastAt:0,last:s.last||null,running:0};
@@ -41,7 +42,7 @@ export async function aiBriefGateOp(storage,input,now=Date.now()){
   s.last={text:v.text,slot:v.slot,model:String(v.model||'').slice(0,40),generatedAt:Number(v.generatedAt)||now,dataAt:Number(v.dataAt)||null,counts:v.counts&&typeof v.counts==='object'?v.counts:{}};
   s.running=0;await storage.put(AI_BRIEF.KEY,s);return {ok:true,...out()};
  }
- if(input?.op==='release'){s.running=0;await storage.put(AI_BRIEF.KEY,s);return {ok:true,...out()}}
+ if(input?.op==='release'){if(input.refund===true&&s.running>0&&s.count>0)s.count--;s.running=0;await storage.put(AI_BRIEF.KEY,s);return {ok:true,...out()}}
  return {ok:false,reason:'INVALID'};
 }
 const INDEX_NAMES={'^KS11':'코스피','^KQ11':'코스닥','^GSPC':'S&P500','^IXIC':'나스닥','^SOX':'필라델피아 반도체','^VIX':'VIX','KRW=X':'원/달러','^TNX':'미국 10년 금리','NQ=F':'나스닥 선물','ES=F':'S&P 선물','CL=F':'WTI','GC=F':'금'};
@@ -123,8 +124,40 @@ export async function callGemini({key,model,input,fetchImpl=fetch,timeoutMs=AI_B
  }
  return last;
 }
+// Gemini 나가는 길: Worker는 폰과 가까운 곳(홍콩 등 Gemini가 막는 지역 포함)에서 나갈 수 있어, 미국 쪽에 둔 문지기(RelayGate) 별도 객체에서 호출한다.
+// - locationHint는 그 이름을 처음 부를 때만 쓰이고 보장은 아니다. 그래서 막히면(LOCATION) 다른 이름·위치로 한 번 더. 둘 다 막히면 이름 끝 번호를 올려 새로 잡는다.
+// - 객체는 키를 자기 env에서 읽는다(요청·응답·로그에 넣지 않음). 주소는 callGemini 안에 고정돼 있어 일반 중계로 쓸 수 없다.
+export const EGRESS=Object.freeze([Object.freeze({name:'gemini-egress-wnam-v1',hint:'wnam'}),Object.freeze({name:'gemini-egress-enam-v1',hint:'enam'})]);
+const INPUT_MAX=8000;
+// 객체 안에서 실행된다(https://gate/gemini). 막힌 때만 이 객체가 어느 지역에서 나갔는지 Cloudflare 공개 주소로 확인한다.
+export async function geminiEgressOp(env,input,{fetchImpl=fetch,clock=Date.now}={}){
+ const key=env?.GEMINI_API_KEY,ms=input?.leftMs;
+ if(typeof key!=='string'||key.length<20)return {status:'failed',reason:'KEY_MISSING',http:0};
+ if(!input||Object.keys(input).sort().join('|')!=='input|leftMs|model'||typeof input.input!=='string'||!input.input||input.input.length>INPUT_MAX||typeof input.model!=='string'||!/^[a-z0-9.-]{3,60}$/.test(input.model)||!Number.isFinite(ms)||ms<1||ms>30000)return {status:'failed',reason:'ERROR',http:0};
+ const r=await callGemini({key,model:input.model,input:input.input,fetchImpl,clock,deadline:clock()+ms});
+ if(r.reason!=='LOCATION')return r;
+ try{const res=await fetchNoRedirect(fetchImpl,'https://www.cloudflare.com/cdn-cgi/trace',{signal:AbortSignal.timeout(1500)});const t=(await res.text()).slice(0,2000),colo=/^colo=([A-Z]{3})$/m.exec(t)?.[1],loc=/^loc=([A-Z]{2})$/m.exec(t)?.[1];
+  if(colo||loc)return {...r,egress:[loc,colo].filter(Boolean).join('-')}}catch{}
+ return r;
+}
+// Worker 쪽: 길을 차례로 부르고 결과를 그대로 돌려준다. 위치 막힘일 때만 다음 길로 간다(다른 실패는 길을 바꿔도 같다).
+export function egressCaller(namespace,{clock=Date.now}={}){
+ return async({model,input,deadline})=>{
+  const seen=[];let last={status:'failed',reason:'TIMEOUT',http:0};
+  for(const way of EGRESS){
+   const left=Math.min(deadline-clock(),30000);if(left<4000)break;
+   try{const res=await namespace.get(namespace.idFromName(way.name),{locationHint:way.hint}).fetch('https://gate/gemini',{method:'POST',body:JSON.stringify({model,input,leftMs:left}),signal:AbortSignal.timeout(left+1000)});
+    if(!res.ok)throw Error('EGRESS');last=await res.json()}
+   catch(e){last={status:'failed',reason:e?.name==='TimeoutError'||e?.name==='AbortError'?'TIMEOUT':'NETWORK',http:0};break}
+   if(last?.reason!=='LOCATION')break;
+   if(/^[A-Z]{2}(-[A-Z]{3})?$|^[A-Z]{3}$/.test(last.egress||''))seen.push(last.egress);
+  }
+  if(last?.reason==='LOCATION'&&seen.length)last={...last,egress:seen.join(',')};
+  return last;
+ };
+}
 // 중계 동작: generate가 아니면 저장본만 돌려준다(외부 호출 없음).
-export function createAiMarketBrief({db,env,gateOp,fetchImpl=fetch,newsQueries=[],now=Date.now,deadline=Infinity}){
+export function createAiMarketBrief({db,env,gateOp,callModel=null,fetchImpl=fetch,newsQueries=[],now=Date.now,deadline=Infinity}){
  const view=g=>({day:g.day,count:g.count,max:g.max,running:g.running,brief:g.last?{text:g.last.text,slot:g.last.slot,model:g.last.model,generatedAt:g.last.generatedAt,dataAt:g.last.dataAt,counts:g.last.counts}:null});
  async function latest(){const g=await gateOp({op:'get'});return {status:'ok',...view(g)}}
  async function generate(){
@@ -134,8 +167,9 @@ export function createAiMarketBrief({db,env,gateOp,fetchImpl=fetch,newsQueries=[
    const data=await gatherMarket({db,fetchImpl,newsQueries,now});
    if(!data.counts.indices&&!data.counts.movers&&!data.counts.news){await gateOp({op:'release'});return {status:'failed',reason:'NO_DATA',...view(c)}}
    const stamp='자료 기준 '+(data.dataAt?new Date(data.dataAt+9*3600000).toISOString().slice(0,16).replace('T',' '):'미확인')+' KST, 요약 시각 '+new Date(now()+9*3600000).toISOString().slice(0,16).replace('T',' ')+' KST\n';
-   const r=await callGemini({deadline:Math.min(start+20000,deadline),clock:now,key,model:typeof env.GEMINI_MODEL==='string'&&env.GEMINI_MODEL?env.GEMINI_MODEL:AI_DEFAULT_MODEL,input:stamp+data.text,fetchImpl});
-   if(r.status!=='ok'){await gateOp({op:'release'});return {status:'failed',reason:r.reason,http:r.http||0,...(r.gstatus?{gstatus:r.gstatus}:{}),...(r.model?{model:r.model}:{}),...view(c)}}
+   const ask={deadline:Math.min(start+20000,deadline),model:typeof env.GEMINI_MODEL==='string'&&env.GEMINI_MODEL?env.GEMINI_MODEL:AI_DEFAULT_MODEL,input:stamp+data.text};
+   const r=callModel?await callModel(ask):await callGemini({...ask,clock:now,key,fetchImpl});
+   if(r.status!=='ok'){const g=await gateOp(r.reason==='LOCATION'?{op:'release',refund:true}:{op:'release'});return {status:'failed',reason:r.reason,http:r.http||0,...(r.gstatus?{gstatus:r.gstatus}:{}),...(r.model?{model:r.model}:{}),...(r.egress?{egress:r.egress}:{}),...view(g?.ok?g:c)}}
    const p=await gateOp({op:'put',value:{text:r.text,slot:c.slot,model:r.model,generatedAt:now(),dataAt:data.dataAt,counts:data.counts}});
    return {status:'ok',...view(p.ok?p:c),...(p.ok?{}:{brief:{text:r.text,slot:c.slot,model:r.model,generatedAt:now(),dataAt:data.dataAt,counts:data.counts}})};
   }catch(e){await gateOp({op:'release'}).catch(()=>{});return {status:'failed',reason:'ERROR',...view(c)}}

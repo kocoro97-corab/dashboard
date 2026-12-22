@@ -203,6 +203,21 @@ class AddedScriptPublishTest(unittest.TestCase):
         manifest = json.loads(tool.blob(self.pages, cand, tool.MANIFEST))
         self.assertEqual(manifest['js/n.js'], hashlib.sha256(b'n1').hexdigest())
 
+    def test_asset_cache_worker_is_added_once_then_follows_source(self):
+        path = tool.EXTRA_FILES[0]
+        new = self.source('<head>\n%s\n%s\n%s\n</head>\n' % (self.A, self.N, self.B), {'js/n.js': b'n1', path: b'sw1'})
+        p = tool.plan(self.pages, self.src, new, self.base, self.base)
+        self.assertEqual(p['add'], {'js/n.js': b'n1', path: b'sw1'})
+        cand = tool.build(self.pages, p, new, self.base, self.src)
+        self.assertEqual(json.loads(tool.blob(self.pages, cand, tool.MANIFEST))[path], hashlib.sha256(b'sw1').hexdigest())
+        later = commit(self.src, {path: b'sw2'})
+        p2 = tool.plan(self.pages, self.src, later, cand, cand)
+        self.assertEqual((p2['add'], p2['replace']), ({}, {path: b'sw2'}))
+        # A copy that somebody else put on the site is never overwritten.
+        stray = commit(self.pages, {path: b'other'})
+        with self.assertRaisesRegex(tool.Stop, 'EXTRA_FILE_STATE_UNEXPECTED'):
+            tool.plan(self.pages, self.src, new, stray, stray)
+
     def test_other_index_changes_still_require_full_build(self):
         for index in ('<head>\n%s\n%s\n<meta x>\n</head>\n' % (self.A, self.B),        # non-script insert
                       '<head>\n%s\n</head>\n' % self.A,                               # removal

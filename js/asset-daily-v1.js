@@ -99,7 +99,7 @@ function mount(host,{now=()=>Date.now()}={}){
   if(closed)return;box.replaceChildren(style,el('h2','자산 추이'));
   if(!token()){box.append(el('p','로그인하면 볼 수 있어요.','ad-msg'));return}
   if(!ready()){box.append(el('p','평가액 기록은 계좌 저장이 켜진 서버 연결에서만 쌓여요.','ad-msg'));return}
-  if(error){box.append(el('p',error==='not-ready'?'평가액 기록 기능이 아직 서버에 반영되지 않았어요. 반영되면 오늘부터 쌓여요.':'평가액 기록을 불러오지 못했어요. 잠시 뒤 다시 열어 주세요.','ad-msg'));return}
+  if(error){box.append(el('p',error==='not-ready'?'평가액 기록 기능이 아직 서버에 반영되지 않았어요. 반영되면 오늘부터 쌓여요.':'평가액 기록을 불러오지 못했어요.','ad-msg'));if(error!=='not-ready'){const again=el('button','다시 불러오기');again.type='button';again.onclick=()=>{error=null;data=null;paint();void load(true)};box.append(again)}return}
   if(!data){box.append(el('p','평가액 기록 불러오는 중…','ad-msg'));return}
   box.append(chips(PERIODS.map(p=>[p[0],p[1]]),period,k=>{period=k;try{localStorage.setItem('myinvest_ad_period',k)}catch{}}),chips(METRICS,metric,k=>{metric=k;try{localStorage.setItem('myinvest_ad_metric',k)}catch{}}));
   const list=points(data.days,period,metric,now()),all=points(data.days,period,'value',now()),ch=change(all);

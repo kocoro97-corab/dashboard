@@ -28,6 +28,8 @@ META = 'development-only.json'
 MANIFEST = 'asset-manifest.json'
 INDEX = 'index.html'
 DERIVED = {INDEX, META, MANIFEST}
+# Root-level files that may be added to the published site once; afterwards they are ordinary manifest files.
+EXTRA_FILES = ('asset-cache-sw.js',)
 AUTHOR = {'GIT_AUTHOR_NAME': 'MY INVEST development release', 'GIT_AUTHOR_EMAIL': 'development@users.noreply.github.com',
           'GIT_COMMITTER_NAME': 'MY INVEST development release', 'GIT_COMMITTER_EMAIL': 'development@users.noreply.github.com'}
 SHA = re.compile(r'^[0-9a-f]{40}$')
@@ -226,6 +228,13 @@ def plan(pages, source, commit, base, remote_head, multi=False):
     if multi:
         html = multi_preview(html)
     add = {path: blob(source, commit, path) for path in added_paths}
+    for path in EXTRA_FILES:
+        data = blob(source, commit, path)
+        if data is None or path in manifest:
+            continue
+        if path in files or blob(source, old, path) is not None:
+            raise Stop('EXTRA_FILE_STATE_UNEXPECTED: ' + path)
+        add[path] = data
     versioned = version_local_styles(html, commit, {**manifest, **add})
     route_config = blob(source, commit, route_assets.CONFIG)
     if route_config is not None:

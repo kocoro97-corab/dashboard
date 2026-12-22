@@ -13,7 +13,9 @@ function googleApi({clientId,clientSecret,fetchImpl=globalThis.fetch,timeoutMs=1
  const read=async(url,options={})=>{
   const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),timeoutMs);
   try{
-   const response=await fetchImpl(url,{...options,signal:ctrl.signal,redirect:'error',cache:'no-store'});
+   const response=await fetchImpl(url,{...options,signal:ctrl.signal,redirect:'manual',cache:'no-store'});
+   // Workers의 옛 호환 날짜는 redirect 'error'를 전송 전에 거절한다. 따라가지 않고 3xx를 직접 거절한다.
+   if(response.type==='opaqueredirect'||response.status>=300&&response.status<=399)throw failure('GOOGLE_REDIRECT_DENIED');
    if(!response.ok)throw failure('GOOGLE_HTTP_'+(response.status>=400&&response.status<=599?response.status:'ERROR'));
    const text=await response.text();
    if(text.length>2000000)throw failure('GOOGLE_RESPONSE_TOO_LARGE');
@@ -40,7 +42,7 @@ function googleApi({clientId,clientSecret,fetchImpl=globalThis.fetch,timeoutMs=1
   },
   revoke:async(accessToken)=>{
    if(typeof accessToken!=='string'||!accessToken)return;
-   const response=await fetchImpl('https://oauth2.googleapis.com/revoke',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({token:accessToken}).toString(),redirect:'error',cache:'no-store',signal:AbortSignal.timeout(timeoutMs)});
+   const response=await fetchImpl('https://oauth2.googleapis.com/revoke',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({token:accessToken}).toString(),redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(timeoutMs)});
    if(!response.ok)throw failure('GOOGLE_REVOKE_FAILED');
   },
   calendars:async(accessToken)=>{

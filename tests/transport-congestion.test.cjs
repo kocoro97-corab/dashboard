@@ -29,26 +29,81 @@ function fixture(responses,{persistent=true}={}){
     }
   });
   vm.runInContext(source,context,{filename:'transport.js'});
-  return {api:context.DashboardTransport,calls,events,timers,advance:ms=>{clock+=ms},TOKEN};
+  return {context,api:context.DashboardTransport,calls,events,timers,advance:ms=>{clock+=ms},TOKEN};
 }
-test('verified RELAY_BUSY 503 pauses queued reads, reduces concurrency, and recovers',async()=>{
-  const f=fixture([
-    {status:503,data:{success:false,code:'RELAY_BUSY',layer:'relay'},retryAfter:'5'},
-    {status:200,data:{success:true,accounts:[]}}
-  ]);
-  const first=await f.api.post({action:'nhAccounts',token:TOKEN});
-  assert.equal(first.status,503);
+// 가짜 시계에서 예약된 타이머를 시간 순으로 돌린다.
+const settle=async()=>{for(let i=0;i<12;i++)await new Promise(r=>setImmediate(r))};
+async function elapse(f,ms){f.advance(ms);for(const [key,t] of [...f.timers])if(t.ms<=ms){f.timers.delete(key);t.fn()}await settle()}
+const busy={status:503,data:{success:false,code:'RELAY_BUSY',layer:'relay'},retryAfter:'5'};
+test('verified RELAY_BUSY 503 pauses queued reads, reduces concurrency, and recovers by itself',async()=>{
+  const f=fixture([busy,{status:200,data:{success:true,accounts:[]}}]);
+  const first=f.api.post({action:'nhAccounts',token:TOKEN});await settle();
   assert.equal(f.api.readState().limit,1);
   assert.ok(f.api.readState().backpressureMs>=30000);
-  const second=f.api.post({action:'nhAccounts',token:TOKEN});
-  assert.equal(f.calls.length,1,'new requests must not stampede the congested Worker');
+  assert.equal(f.calls.length,1,'the retry must not stampede the congested Worker');
   assert.equal(f.api.readState().queued,1);
-  f.advance(30001);
-  f.api.deferReads(0);
-  assert.equal((await second).status,200);
+  await elapse(f,4000);assert.equal(f.calls.length,1,'Retry-After is respected');
+  await elapse(f,5000);
+  assert.equal((await first).status,200);
   assert.equal(f.calls.length,2);
+  assert.ok(f.events.includes('myinvest:relay-busy'));
+  assert.equal(f.api.readState().busyRecovered,1);
+  await elapse(f,30001);
   assert.equal(f.api.readState().limit,2,'normal budget restored automatically');
   assert.equal(f.api.readState().backpressureMs,0);
+});
+test('a save refused by the gate is sent again at most twice and only with the same login',async()=>{
+  const ok={status:200,data:{success:true,revision:'r1'}};
+  let f=fixture([busy,busy,ok]);
+  let job=f.api.post({action:'cashLedgerSave',token:TOKEN,rows:[1]});await settle();
+  assert.equal(f.calls.length,1);await elapse(f,7000);assert.equal(f.calls.length,2);await elapse(f,8000);
+  assert.equal((await job).status,200);assert.equal(f.calls.length,3);
+  f=fixture([busy]);job=f.api.post({action:'cashLedgerSave',token:TOKEN});await settle();
+  await elapse(f,7000);await elapse(f,8000);
+  assert.equal((await job).status,503,'the last refusal reaches the screen');assert.equal(f.calls.length,3);
+  assert.equal(f.api.readState().busyGaveUp,1);
+  // 기다리는 사이 로그인이 바뀌면 다시 보내지 않는다.
+  f=fixture([busy,ok]);job=f.api.post({action:'cashLedgerSave',token:TOKEN});await settle();
+  f.context.LS=()=>'b'.repeat(64);await elapse(f,7000);
+  assert.equal((await job).status,503);assert.equal(f.calls.length,1);
+});
+test('uncertain saves, network failures, 429 and 502 are never sent again',async()=>{
+  for(const reply of [{status:502,data:{success:false,code:'RELAY_WRITE_OUTCOME_UNKNOWN',layer:'relay'}},{status:429,data:{success:false,code:'RELAY_RATE_LIMIT',layer:'relay'}},{status:503,data:{success:false,code:'RELAY_BAD_RESPONSE',layer:'relay'}},{status:200,data:{success:false,code:'RELAY_BUSY',layer:'relay'}},{status:503,data:{success:false,code:'RELAY_BUSY',layer:'gas'}}]){
+    const f=fixture([reply]);const r=await f.api.post({action:'cashLedgerSave',token:TOKEN});
+    assert.equal(r.status,reply.status);assert.equal(f.calls.length,1);assert.equal(f.timers.size,0);
+  }
+  const f=fixture([busy]);f.context.fetch=async()=>{f.calls.push({action:'x'});throw new TypeError('synthetic')};
+  await assert.rejects(f.api.post({action:'cashLedgerSave',token:TOKEN}));assert.equal(f.calls.length,1);
+});
+test('sign-in and callers with their own retry are not replayed',async()=>{
+  for(const [action,extra] of [['login',{user:'synthetic',pass:'SYNTHETIC_TEST_ONLY'}],['aiMarketBrief',{token:TOKEN,generate:true}],['nhQuotes',{token:TOKEN,items:[]}],['sessionInfo',{token:TOKEN}]]){
+    const f=fixture([busy]);assert.equal((await f.api.post({action,...extra})).status,503);assert.equal(f.calls.length,1,action);
+  }
+});
+test('leaving the screen stops a queued read retry but not a save',async()=>{
+  const ok={status:200,data:{success:true}};
+  let f=fixture([busy,ok]);const read=f.api.post({action:'tradeLedgerAll',token:TOKEN});const failed=assert.rejects(read,{code:'SESSION_CHANGED'});await settle();
+  f.context.location.hash='#/market';f.api.cancelReads({keepSharedPublic:true,destinationPage:'market'});await failed;assert.equal(f.calls.length,1);
+  f=fixture([busy,ok]);const save=f.api.post({action:'tradeLedgerSave',token:TOKEN});await settle();
+  f.context.location.hash='#/market';f.api.cancelReads({keepSharedPublic:true,destinationPage:'market'});await elapse(f,7000);
+  assert.equal((await save).status,200);assert.equal(f.calls.length,2);
+});
+test('reads outside the queue wait while two direct calls run; saves do not wait',async()=>{
+  const f=fixture([]),done=[];
+  f.context.fetch=(url,o)=>{f.calls.push(JSON.parse(o.body).action);return new Promise(r=>done.push(()=>r(new Response('{"success":true}',{status:200,headers:{'Content-Type':'application/json'}}))))};
+  const jobs=['krxPeriodTop','krxEtfTop','cashLedgerAll','usTop'].map(action=>f.api.post({action,token:TOKEN}));
+  assert.deepEqual(f.calls,['krxPeriodTop','krxEtfTop']);
+  const stop=new AbortController(),gone=assert.rejects(f.api.post({action:'krxDayTop',token:TOKEN},{signal:stop.signal}),{code:'READ_CANCELLED'});stop.abort();await gone;
+  const save=f.api.post({action:'cashLedgerSave',token:TOKEN});assert.equal(f.calls.length,3,'a save starts at once');
+  done[0]();await settle();assert.equal(f.calls.length,3,'the save still counts');
+  done[1]();await settle();assert.equal(f.calls[3],'cashLedgerAll');
+  done[2]();await settle();assert.equal(f.calls[4],'usTop');done[3]();done[4]();
+  await Promise.all([...jobs,save]);assert.equal(f.api.readState().directActive,0);
+});
+test('a direct call that never answers stops blocking the lane after 35 seconds',async()=>{
+  const f=fixture([]);f.context.fetch=(url,o)=>{f.calls.push(JSON.parse(o.body).action);return new Promise(()=>{})};
+  for(const action of ['krxPeriodTop','krxEtfTop','usTop'])void f.api.post({action,token:TOKEN});
+  assert.equal(f.calls.length,2);await elapse(f,35001);assert.deepEqual(f.calls,['krxPeriodTop','krxEtfTop','usTop']);
 });
 test('arbitrary 503 and benign 200 do not trigger client congestion mode',async()=>{
   const f=fixture([
@@ -67,7 +122,8 @@ test('login/write never get replayed or queued after read congestion',async()=>{
     {status:200,data:{success:true,session:'synthetic'}},
     {status:403,data:{success:false,code:'STORE_CONFLICT',layer:'storage'}}
   ]);
-  await f.api.post({action:'nhAccounts',token:TOKEN});
+  // 혼잡으로 대기 중인 조회가 있어도 로그인·저장은 줄 서지 않는다.
+  const waiting=f.api.post({action:'nhAccounts',token:TOKEN});waiting.catch(()=>{});await settle();
   const auth=await f.api.post({action:'login',user:'synthetic',pass:'SYNTHETIC_TEST_ONLY'});
   assert.equal(auth.status,200);
   const write=await f.api.post({action:'saveExternalAccounts',token:TOKEN});

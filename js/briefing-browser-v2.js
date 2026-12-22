@@ -129,8 +129,8 @@ function mount(host,ports,{renderOriginal,css,addon}={}){
  button.type='button';dateBtn.type='button';timeBtn.type='button';status.setAttribute('role','status');
  // Small screens: refresh, date and time share one line; long metadata folds to one line.
  title.setAttribute('style','margin:0 0 6px;font-size:1.05em');button.textContent='↻ 최신';button.setAttribute('aria-label','최신 저장 원문 새로고침');button.setAttribute('title','최신 저장 원문 새로고침');
- const chip='min-height:34px;padding:4px 10px;border-radius:7px;white-space:nowrap';button.setAttribute('style',chip+';vertical-align:middle');dateBtn.setAttribute('style',chip);timeBtn.setAttribute('style',chip);
- list.setAttribute('style','display:inline-block;vertical-align:middle;margin-left:6px');status.setAttribute('style','margin:6px 0;font-size:13px');
+ const chip='min-height:34px;padding:4px 10px;border-radius:7px;white-space:nowrap';button.setAttribute('style',chip+';flex:none');dateBtn.setAttribute('style',chip);timeBtn.setAttribute('style',chip);
+ list.setAttribute('style','display:block;flex:0 1 auto;min-width:0');status.setAttribute('style','margin:6px 0;font-size:13px');
  let metaOpen=false;const metaStyle=()=>meta.setAttribute('style','cursor:pointer;margin:2px 0 8px;'+(metaOpen?'':'white-space:nowrap;overflow:hidden;text-overflow:ellipsis'));metaStyle();
  meta.setAttribute('title','눌러서 저장·대조 정보 펼치기/접기');meta.addEventListener('click',()=>{metaOpen=!metaOpen;metaStyle();});
  list.setAttribute('aria-label','브리핑 날짜·작성 시각 선택');
@@ -146,9 +146,9 @@ function mount(host,ports,{renderOriginal,css,addon}={}){
  const onKey=e=>{if(e?.key==='Escape')closePops();};d.addEventListener?.('keydown',onKey);
  const wrapDate=node('span'),wrapTime=node('span');for(const w of [wrapDate,wrapTime])w.setAttribute('style','position:relative;display:inline-block');
  wrapDate.append(dateBtn,datePop);wrapTime.append(timeBtn,timePop);bar.append(wrapDate,wrapTime);list.append(bar);
- // 덧붙임 줄(AI 생성 버튼 밑 안내): 날짜·시간 줄 바로 밑. 덧붙임이 없으면 비어 있다.
- const under=node('div');list.append(under);
- panel.append(title,button,list,status,meta,body);host.replaceChildren(panel);
+ // 최신·날짜·시간·AI 생성은 한 줄(위쪽 맞춤). 안내(AI 생성 결과·오류)는 그 아래 전체 폭 줄이라 문구가 길어도 버튼이 밀리지 않는다.
+ const row=node('div'),under=node('div');row.setAttribute('style','display:flex;gap:6px;align-items:flex-start');row.append(button,list);
+ panel.append(title,row,under,status,meta,body);host.replaceChildren(panel);
  const option=(text,on,pick,hint)=>{const o=node('button',text);o.type='button';o.setAttribute('role','option');o.setAttribute('aria-selected',on?'true':'false');if(hint)o.setAttribute('title',hint);
   o.setAttribute('style','display:block;width:100%;text-align:left;padding:6px 10px;border-radius:6px;border:1px solid '+(on?'#7fb3e6':'transparent')+';background:'+(on?'#24476b':'transparent')+';color:#eaf3fc;cursor:pointer');
   o.addEventListener('click',()=>{if(!busy){leaveAi();pick();}});return o;};

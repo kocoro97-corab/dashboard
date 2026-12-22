@@ -27,7 +27,7 @@ function createCalendarRelayOverlay({legacy,runtimeFactory=calendarRuntimeFromSe
    }catch{return new Response(JSON.stringify({success:false,code:'CALENDAR_RUNTIME_UNAVAILABLE'}),{status:503,headers:{'Content-Type':'application/json','Cache-Control':'no-store','Access-Control-Allow-Origin':ORIGIN,'Vary':'Origin'}})}
   }
  }
- const worker={async fetch(request,env,ctx){
+ const serve=async(request,env,ctx)=>{
   const enabled=env.GOOGLE_CALENDAR_ENABLED==='true';
   const url=new URL(request.url);let body=null;
   if(url.pathname==='/api'&&request.method==='POST'){
@@ -72,7 +72,9 @@ function createCalendarRelayOverlay({legacy,runtimeFactory=calendarRuntimeFromSe
    return await target.fetch(forwarded);
   }catch{return reply('CALENDAR_RUNTIME_UNAVAILABLE',503)}
   finally{if(gate&&lease)await gate.fetch('https://gate/release',{method:'POST',body:JSON.stringify({lease})}).catch(()=>{})}
- }};
+ };
+ // 연결이 먼저 끊겨도(최대 30초) 마저 실행해 자리(lease)를 돌려준다.
+ const worker={fetch(request,env,ctx){const running=serve(request,env,ctx);ctx?.waitUntil?.(running.then(()=>{},()=>{}));return running}};
  return {worker,RelayGate};
 }
 module.exports={createCalendarRelayOverlay,PRIVATE_OBJECT,QUOTA_OBJECT};

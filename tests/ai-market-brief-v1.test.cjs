@@ -25,11 +25,11 @@ test('생성 버튼은 날짜·시간 줄(bar)에 붙고, 성공하면 기존 �
 });
 
 test('실패하면 뉴스 창은 건드리지 않고 버튼 밑에 이유와 코드를 적는다',async()=>{
-  const r=rig(async x=>x.generate?{success:true,status:'failed',reason:'LOCATION',http:400,gstatus:'FAILED_PRECONDITION',brief,count:3,max:12}:{success:true,status:'ok',ai:true,brief});await tick();
+  const r=rig(async x=>x.generate?{success:true,status:'failed',reason:'LOCATION',http:400,gstatus:'FAILED_PRECONDITION',egress:'HK-HKG',brief,count:3,max:12}:{success:true,status:'ok',ai:true,brief});await tick();
   assert.equal(r.view.hidden,false,'오늘 만든 저장본은 보기 버튼');
   r.gen.listeners.click();await tick();
   assert.equal(r.shown.length,0,'실패 때 저장본으로 뉴스를 바꾸지 않는다');
-  assert.equal(r.info.textContent,'요약을 만들지 못했습니다. Gemini가 중계 서버 위치(지역)에서의 사용을 막았습니다. (코드 LOCATION · HTTP 400 · FAILED_PRECONDITION) 오늘 3/12회 사용.');
+  assert.equal(r.info.textContent,'요약을 만들지 못했습니다. Gemini가 중계 서버 위치(지역)에서의 사용을 막았습니다. 하루 횟수는 쓰지 않았습니다. (코드 LOCATION · HTTP 400 · FAILED_PRECONDITION · 나간 지역 HK-HKG) 오늘 3/12회 사용.');
   r.view.listeners.click();assert.equal(r.shown.length,1);
 });
 
@@ -83,6 +83,7 @@ test('잘린 요약(TRUNCATED)은 띄우지 않고 이유를 적는다',async()=
   const r=rig(async x=>x.generate?{status:'failed',reason:'TRUNCATED',http:200,model:'gemini-3.5-flash-lite'}:{status:'ok',ai:true});await tick();
   r.gen.listeners.click();await tick();assert.equal(r.shown.length,0);
   assert.ok(r.info.textContent.includes('출력 한도에서 잘려')&&r.info.textContent.includes('코드 TRUNCATED'));
+  assert.match(r.info.textContent,/3분 뒤 다시/,'생성은 3분 간격이라 바로 누르면 거절된다');
 });
 test('화면 쪽 시간 제한: 응답이 없으면 CLIENT_TIMEOUT으로 끝내고 버튼을 푼다, 늦게 완성되면 보기(검토 8)',async()=>{
   let n=0;const fresh={...brief,generatedAt:NOW-1000};
@@ -103,4 +104,19 @@ test('연결 전에 붙었다가 연결되면 버튼이 켜진다(검토 10), �
 test('버튼 밑 칸은 줄 폭을 밀지 않고 그 안에서 줄바꿈(검토 12)',async()=>{
   const r=rig(async()=>({status:'ok',ai:true}));await tick();
   assert.match(r.under.attrs.style,/width:0;min-width:100%/);assert.match(r.under.attrs.style,/overflow-wrap:anywhere/);
+});
+test('늦은 재확인: 멈추기 전과 같은 저장본이면 늦게 완성됐다고 쓰지 않고, 새것일 때만 쓴다',async()=>{
+  const nap=ms=>new Promise(res=>setTimeout(res,ms));
+  for(const [later,expectLate] of [[brief,false],[{...brief,generatedAt:NOW-1000},true]]){
+   let n=0;const r=rig(async x=>x.generate?new Promise(()=>{}):{status:'ok',ai:true,brief:n++?later:brief},{timeoutMs:10,lateMs:10});await tick();
+   r.gen.listeners.click();await nap(60);
+   assert.equal(r.info.textContent.includes('늦게 완성된 요약'),expectLate);assert.equal(r.view.hidden,false);r.a.destroy();
+  }
+});
+test('늦은 재확인: 그 사이 다시 눌렀으면 생성 중 화면을 덮지 않는다',async()=>{
+  const nap=ms=>new Promise(res=>setTimeout(res,ms));let gen=0,reads=0;
+  const r=rig(async x=>{if(x.generate){gen++;return new Promise(()=>{})}reads++;return {status:'ok',ai:true,brief:{...brief,generatedAt:NOW-1000*reads}}},{timeoutMs:60,lateMs:20});await tick();
+  r.gen.listeners.click();await nap(65);assert.equal(r.gen.disabled,false);r.gen.listeners.click();
+  await nap(35);assert.equal(reads,1,'앞 재확인은 조회도 하지 않는다');assert.equal(r.gen.textContent,'생성 중…');assert.equal(r.view.hidden,true);
+  assert.ok(!r.info.textContent.includes('늦게 완성된'));r.a.destroy();
 });

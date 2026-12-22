@@ -8,7 +8,7 @@
  * - pinTrades(rows): 원장에 저장한 국내 매매의 (매매일, 종목) 장중 기록을 1년 보관하도록 고정.
  * 공개 종목 코드·시세만 보낸다. 계좌번호·수량·금액은 보내지 않는다. */
 const CODE=/^[0-9][0-9A-Z]{5}$/,WATCH_KEY='myinvest_sector_watch_v2',SYNC_KEY='myinvest_stock_store_watch_v1';
-const LEADER_TTL=10*60000,INTRADAY_TTL=2*60000,THEME_GAP=30*60000,KST=9*3600000;
+const LEADER_TTL=10*60000,INTRADAY_TTL=2*60000,FAIL_TTL=20000,THEME_GAP=30*60000,KST=9*3600000;
 const kstDay=t=>new Date(t+KST).toISOString().slice(0,10);
 function create({post,now=()=>Date.now(),storage=()=>{try{return root.localStorage}catch{return null}}}={}){
  const send=()=>post||(typeof extPost==='function'?extPost:root.extPost);
@@ -16,7 +16,7 @@ function create({post,now=()=>Date.now(),storage=()=>{try{return root.localStora
  async function call(action,body){const fn=send();if(typeof fn!=='function')throw Object.assign(Error('NO_TRANSPORT'),{code:'NO_TRANSPORT'});return fn(action,body)}
  // 코드 → {new20,new60,big,value20,days,high20,high60}. 실패하면 빈 Map(화면은 배지 없이 동작).
  async function leaders({force=false}={}){
-  if(!force&&leaderHit&&now()-leaderHit.at<LEADER_TTL)return leaderHit.value;
+  if(!force&&leaderHit&&now()-leaderHit.at<(leaderHit.value.ok?LEADER_TTL:FAIL_TTL))return leaderHit.value;
   if(leaderJob)return leaderJob;
   leaderJob=(async()=>{
    let value={ok:false,map:new Map(),storedDays:0,day:null};
@@ -35,7 +35,7 @@ function create({post,now=()=>Date.now(),storage=()=>{try{return root.localStora
  // 오늘(또는 가장 최근 수집일) 5분 흐름. {day, series:{code:[[t,price,rate,value,volume],...]}}
  async function intraday(codes){
   const list=[...new Set((codes||[]).filter(c=>CODE.test(c)))].slice(0,20);if(!list.length)return {ok:false,series:{}};
-  const key=list.slice().sort().join(','),hit=intra.get(key);if(hit&&now()-hit.at<INTRADAY_TTL)return hit.value;
+  const key=list.slice().sort().join(','),hit=intra.get(key);if(hit&&now()-hit.at<(hit.value.ok?INTRADAY_TTL:FAIL_TTL))return hit.value;
   let value={ok:false,series:{}};
   try{const d=await call('krxIntraday',{codes:list});if(d?.success===true&&d.series&&typeof d.series==='object')value={ok:true,day:d.day,series:d.series}}catch{}
   intra.set(key,{at:now(),value});if(intra.size>30)intra.delete(intra.keys().next().value);return value;

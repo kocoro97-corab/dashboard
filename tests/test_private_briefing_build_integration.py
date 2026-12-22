@@ -33,6 +33,8 @@ class PrivateBriefingBuildIntegrationTests(unittest.TestCase):
             self.assertFalse({'js/briefing-browser-v2.js','js/briefing-host-v2.js'} & set(manifest))
             self.assertFalse(any(p.startswith(('gas/', 'relay/', 'tools/', 'tests/', 'server/')) for p in manifest))
             self.assertFalse(any(p.endswith(('.sqlite', '.db', '.pem')) for p in manifest))
+            self.assertIn('asset-cache-sw.js', manifest)
+            self.assertIn('src="js/asset-cache-v1.js?v=1&dev=' + SHA[:12] + '"', text)
             licenses = {'robots.txt', 'vendor/ocr/tesseract.min.js.LICENSE.txt', 'vendor/ocr/worker.min.js.LICENSE.txt',
                         'vendor/ocr/CORE-LICENSE.txt', 'vendor/ocr/TESSERACT-LICENSE.txt'}
             self.assertTrue({p for p in manifest if p.endswith('.txt')}.issubset(licenses))

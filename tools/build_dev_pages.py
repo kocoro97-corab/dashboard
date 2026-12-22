@@ -253,6 +253,11 @@ def build(output, root=ROOT, relay_endpoint=None, *, use_public_config=True, pub
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
     shutil.copyfile(ocr / 'manifest.json', output / 'vendor/ocr/manifest.json')
+    asset_cache = root / 'asset-cache-sw.js'
+    if asset_cache.is_symlink():
+        raise ValueError('DEV_ASSET_SYMLINK')
+    if asset_cache.is_file():
+        shutil.copyfile(asset_cache, output / asset_cache.name)
     (output / '.nojekyll').write_text('')
     (output / 'robots.txt').write_text('User-agent: *\nDisallow: /\n')
     (output / 'development-only.json').write_text(json.dumps({'myinvestDevelopmentOnly': True, 'authOnly': False, 'publicMarketCapable': True, 'nhAccountQueries': False, 'storageWrites': False, 'screenInspection': True, 'sourceBranch': source_branch, 'sourceCommit': revision}))

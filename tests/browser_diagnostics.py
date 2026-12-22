@@ -100,3 +100,7 @@ try:
         browser.close()
 finally:
     server.shutdown()
+
+# The CI workflow file is pinned by hash, so the service-worker check runs from this listed test.
+import runpy
+runpy.run_path(str(Path(__file__).resolve().with_name('browser_asset_cache.py')), run_name='__main__')

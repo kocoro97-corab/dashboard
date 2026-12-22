@@ -50,7 +50,7 @@ function create({post,now=()=>Date.now()}={}){
  let memo=null,pending=null;
  const send=()=>post||(typeof extPost==='function'?extPost:root.extPost);
  async function load({force=false}={}){
-  if(!force&&memo&&now()-memo.got<60000)return memo.value;
+  if(!force&&memo&&now()-memo.got<(memo.value.ok?60000:10000))return memo.value;
   if(pending)return pending;
   pending=(async()=>{
    const fn=send();let value;

@@ -13,7 +13,7 @@ async function collectStatus(env, history) {
   return out;
 }
 import {createPublicSnap, snapKey} from "./myinvest-index-close-worker-local/worker/public-snap.mjs";
-import {createAiMarketBrief, aiBriefGateOp} from "./myinvest-index-close-worker-local/worker/ai-market-brief.mjs";
+import {createAiMarketBrief, egressCaller, geminiEgressOp, aiBriefGateOp} from "./myinvest-index-close-worker-local/worker/ai-market-brief.mjs";
 import {createUsTop, usTopGateOp} from "./myinvest-index-close-worker-local/worker/us-top.mjs";
 var __create = Object.create;
 var __defProp = Object.defineProperty;
@@ -425,7 +425,8 @@ var require_google_calendar_google_api = __commonJS({
       const read = async (url, options = {}) => {
         const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), timeoutMs);
         try {
-          const response = await fetchImpl(url, { ...options, signal: ctrl.signal, redirect: "error", cache: "no-store" });
+          const response = await fetchImpl(url, { ...options, signal: ctrl.signal, redirect: "manual", cache: "no-store" });
+          if (response.type === "opaqueredirect" || response.status >= 300 && response.status <= 399) throw failure2("GOOGLE_REDIRECT_DENIED");
           if (!response.ok) throw failure2("GOOGLE_HTTP_" + (response.status >= 400 && response.status <= 599 ? response.status : "ERROR"));
           const text = await response.text();
           if (text.length > 2e6) throw failure2("GOOGLE_RESPONSE_TOO_LARGE");
@@ -461,7 +462,7 @@ var require_google_calendar_google_api = __commonJS({
         },
         revoke: async (accessToken) => {
           if (typeof accessToken !== "string" || !accessToken) return;
-          const response = await fetchImpl("https://oauth2.googleapis.com/revoke", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ token: accessToken }).toString(), redirect: "error", cache: "no-store", signal: AbortSignal.timeout(timeoutMs) });
+          const response = await fetchImpl("https://oauth2.googleapis.com/revoke", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ token: accessToken }).toString(), redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(timeoutMs) });
           if (!response.ok) throw failure2("GOOGLE_REVOKE_FAILED");
         },
         calendars: async (accessToken) => {
@@ -708,7 +709,7 @@ var require_google_calendar_relay_overlay = __commonJS({
           }
         }
       }
-      const worker = { async fetch(request, env, ctx) {
+      const serve = async (request, env, ctx) => {
         const enabled = env.GOOGLE_CALENDAR_ENABLED === "true";
         const url = new URL(request.url);
         let body = null;
@@ -785,6 +786,11 @@ var require_google_calendar_relay_overlay = __commonJS({
           if (gate && lease) await gate.fetch("https://gate/release", { method: "POST", body: JSON.stringify({ lease }) }).catch(() => {
           });
         }
+      };
+      const worker = { fetch(request, env, ctx) {
+        const running = serve(request, env, ctx);
+        ctx?.waitUntil?.(running.then(() => {}, () => {}));
+        return running;
       } };
       return { worker, RelayGate: RelayGate3 };
     }
@@ -1204,7 +1210,7 @@ async function readWithin(operation, signal) {
 }
 function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDeadline = () => AbortSignal.timeout(25e3) } = {}) {
   const proof = {};
-  return async function(request, env, ctx) {
+  const run = async function(request, env, ctx) {
     let lease = null, gate = null, attemptedWrite = false;
     const origin = request.headers.get("Origin") === ORIGIN;
     const headers = { "Content-Type": "application/json;charset=utf-8", "Cache-Control": "no-store", "Pragma": "no-cache", "Vary": "Origin", "X-Content-Type-Options": "nosniff", "Strict-Transport-Security": "max-age=31536000" };
@@ -1386,7 +1392,7 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
         // 공개 자료만 모아 Gemini 무료 API로 요약한다. 키는 비밀값(GEMINI_API_KEY)으로만 읽고 응답에 넣지 않는다.
         if (await readWithin(() => publicSessionOk(body.token, gateway.post, marks, gate), readSignal) !== true) throw failure("AUTH_REQUIRED", 401);
         const gateOp = async (op) => { const r = await gate.fetch("https://gate/ai-brief", { method: "POST", body: JSON.stringify(op) }); if (!r.ok) throw Error("AI_GATE"); return r.json(); };
-        const ai = createAiMarketBrief({ db: env.MARKET_D1, env, gateOp, newsQueries: policy.newsQueries, deadline: started + 23e3 });
+        const ai = createAiMarketBrief({ db: env.MARKET_D1, env, gateOp, callModel: egressCaller(env.GATE), newsQueries: policy.newsQueries, deadline: started + 23e3 });
         let v;
         try { v = body.generate === true ? await ai.generate() : await ai.latest(); } catch { v = { status: "failed", reason: "STORE" }; }
         result = { success: true, ...v, ai: typeof env.GEMINI_API_KEY === "string" && env.GEMINI_API_KEY.length >= 20 };
@@ -1431,10 +1437,17 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
       });
     }
   };
+  // 폰이 응답 전에 연결을 끊어도 (최대 30초) 마저 실행해 자리(lease)를 돌려준다. 안 그러면 만료(130초)까지 자리가 묶인다.
+  return function(request, env, ctx) {
+    const running = run(request, env, ctx);
+    ctx?.waitUntil?.(running.then(() => {}, () => {}));
+    return running;
+  };
 }
 var RelayGate = class {
-  constructor(state) {
+  constructor(state, env) {
     this.state = state;
+    this.env = env;
   }
   async fetch(request) {
     let input;
@@ -1447,6 +1460,8 @@ var RelayGate = class {
     // AI 지금 장 요약의 하루 횟수·간격·저장본(한 칸). 이 문지기 안에서 차례대로 처리된다.
     // 미국 TOP20 재료(Yahoo 무료 목록) 저장본 한 칸과 받는 중 잠금.
     if (memoPath === "/us-top") return new Response(JSON.stringify(await usTopGateOp(this.state.storage, input)), { headers: { "Content-Type": "application/json" } });
+    // Gemini만 미국 쪽 별도 이름 객체에서 부른다(고정 주소, 키는 이 객체의 env에서). 문지기 저장소는 쓰지 않는다.
+    if (memoPath === "/gemini") return new Response(JSON.stringify(await geminiEgressOp(this.env, input)), { headers: { "Content-Type": "application/json" } });
     if (memoPath === "/ai-brief") return new Response(JSON.stringify(await aiBriefGateOp(this.state.storage, input)), { headers: { "Content-Type": "application/json" } });
     if (memoPath === "/memo-get" || memoPath === "/memo-put") {
       // Shared short-lived memo for all isolates: GAS identity proof and positive public-read

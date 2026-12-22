@@ -9,6 +9,8 @@ from pathlib import Path
 
 ROOT_FILES = {'.nojekyll', 'index.html', 'robots.txt', 'development-only.json',
               'calendar-data-status.json', 'asset-manifest.json'}
+# Present only in builds whose source has it (changed-files-only cache helper).
+OPTIONAL_ROOT_FILES = {'asset-cache-sw.js'}
 DATA = {'krx-instruments.json', 'us-theme-instruments.json', 'us-instruments.json',
         'account-test-holdings.json', 'economic-events.json', 'bea-events.json',
         'bok-stats-events.json', 'earnings-events.json', 'policy-events.json'}
@@ -45,7 +47,7 @@ def verify(root, revision, expected_manifest):
             if name not in DIRS:
                 raise ValueError('UNEXPECTED_DIRECTORY')
             continue
-        if not file.is_file() or not (name in ROOT_FILES or name in {'data/'+d for d in DATA}
+        if not file.is_file() or not (name in ROOT_FILES|OPTIONAL_ROOT_FILES or name in {'data/'+d for d in DATA}
                                       or any(re.fullmatch(regex, name) for regex in PATTERNS)):
             raise ValueError('UNEXPECTED_ARTIFACT_PATH')
         paths[name] = file

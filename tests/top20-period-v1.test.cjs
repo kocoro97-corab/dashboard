@@ -35,3 +35,19 @@ test('ETF 행: 레버리지·인버스 표시, 수익률·지수 대비·순자�
  assert.equal(rows.length,1);assert.deepEqual(rows[0].why,['레버리지','5일 +6.5%','KODEX 200 대비 +3.2%','순자산 +1.5%','순자산 2.00조','괴리율 +0.12%']);
  assert.equal(T.loadPrefs({getItem:()=>JSON.stringify({tab:'etf',sort:'excess',criteria:{maxGap:50}})}).criteria.maxGap,1,'범위 밖 기준은 기본값');
 });
+test('잠깐 실패는 오래 붙들지 않고 두 번까지 스스로 다시 조회, 고정 사유는 다시 조회하지 않음',async()=>{
+ const real={document:globalThis.document,setTimeout:globalThis.setTimeout,clearTimeout:globalThis.clearTimeout},timers=[];
+ const mk=()=>({dataset:{},style:{},childNodes:[],append(...x){this.childNodes.push(...x)},prepend(...x){this.childNodes.unshift(...x)},replaceChildren(...x){this.childNodes=[...x]},remove(){},setAttribute(){},addEventListener(k,f){this['on'+k]=f},querySelector:()=>null,querySelectorAll:()=>[]});
+ const settle=async()=>{for(let i=0;i<8;i++)await Promise.resolve()};
+ const text=n=>String(n.textContent||'')+(n.childNodes||[]).map(text).join('|');
+ try{
+  globalThis.document={hidden:false,createElement:mk,querySelector:()=>null,getElementById:()=>null,head:mk()};
+  globalThis.setTimeout=(f,ms)=>{timers.push({f,ms});return timers.length};globalThis.clearTimeout=()=>{};
+  let n=0,code='RELAY_BUSY';const p=T.create({},{now:()=>1e12,storage:()=>null,post:async a=>{if(a==='krxPeriodTop'||a==='krxDayTop'){n++;throw Object.assign(Error('x'),{diagnostic:{code}})}return {success:false}}});
+  const root=mk(),host=p.mount(root);await settle();
+  assert.equal(n,1);assert.match(text(host),/서버가 붐벼 불러오지 못했습니다 · 30초 뒤/);assert.equal(timers.length,1);assert.equal(timers[0].ms,30000);
+  timers[0].f();await settle();assert.equal(n,2);timers[1].f();await settle();assert.equal(n,3);assert.equal(timers.length,2,'자동 재조회는 두 번까지');
+  assert.match(text(host),/아래 버튼으로/);assert.match(text(host),/다시 조회/);
+  code='KRX_EMPTY';await p.refresh(true);await settle();assert.equal(timers.length,2);p.unmount();
+ }finally{Object.assign(globalThis,real);if(real.document===undefined)delete globalThis.document}
+});

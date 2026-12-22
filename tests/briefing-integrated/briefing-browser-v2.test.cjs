@@ -107,8 +107,8 @@ test('AI 생성 덧붙임: 버튼은 날짜·시간 줄에, 요약은 원문 자
  const m=mount(host,{scope:()=>'session-a',request:async q=>response(q.id),crypto:webcrypto,TextEncoder,now},{renderOriginal:(_d,body)=>{rendered++;return Object.assign(el('verified'),{textContent:body})},
   addon:s=>{slots=s;s.bar.append(Object.assign(el('button'),{textContent:'AI 생성'}));return {destroy(){destroyed++}}}});
  await m.refresh();
- const panel=host.children[0],[title,refresh,list,status,meta,body]=panel.children;
- const bar=list.children[0];assert.equal(bar.children.at(-1).textContent,'AI 생성','날짜·시간 버튼 다음');assert.equal(list.children[1],slots.under,'버튼 밑 안내 줄');
+ const panel=host.children[0],[title,row,under,status,meta,body]=panel.children,[refresh,list]=row.children;
+ const bar=list.children[0];assert.equal(bar.children.at(-1).textContent,'AI 생성','날짜·시간 버튼 다음');assert.equal(under,slots.under,'안내는 버튼 줄 아래 따로 있는 줄');assert.equal(row.children.length,2);assert.equal(refresh.textContent,'↻ 최신');
  assert.equal(body.children[0].textContent,content);assert.equal(rendered,1);
  slots.show({meta:'AI 요약(Gemini) · 생성 12/9 16:00',text:'지금 장 한 줄\n<b>x</b>',label:'AI 16:00'});
  assert.equal(body.children[0].textContent,'지금 장 한 줄\n<b>x</b>','글자 그대로');assert.equal(meta.textContent,'AI 요약(Gemini) · 생성 12/9 16:00');

@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
-from dev_artifact_recovery_rehearsal import DATA, PATTERNS, ROOT_FILES
+from dev_artifact_recovery_rehearsal import DATA, OPTIONAL_ROOT_FILES, PATTERNS, ROOT_FILES
 
 CALENDARS = frozenset({'data/economic-events.json', 'data/bea-events.json',
                        'data/bok-stats-events.json', 'data/earnings-events.json',
@@ -27,7 +27,7 @@ def file_name(name):
 
 
 def managed_name(name):
-    return (file_name(name) and (name in ROOT_FILES or name in {'data/'+asset for asset in DATA}
+    return (file_name(name) and (name in ROOT_FILES|OPTIONAL_ROOT_FILES or name in {'data/'+asset for asset in DATA}
             or any(re.fullmatch(pattern,name) for pattern in PATTERNS)))
 
 

@@ -34,6 +34,12 @@ async function main(){
  const revocation=requests.find(x=>x.url.includes('/revoke'));
  assert.ok(revocation.opts.signal,'revocation must have a bounded timeout');
  assert.equal(revocation.opts.cache,'no-store');
+ // Workers의 옛 호환 날짜는 redirect 'error'를 전송 전에 거절한다. 'manual'로 보내고 3xx는 따라가지 않고 거절해야 한다.
+ assert.ok(requests.every(x=>x.opts.redirect==='manual'));
+ for(const response of [{ok:false,status:302,type:'default',text:async()=>'{}'},{ok:false,status:0,type:'opaqueredirect',text:async()=>'{}'}]){
+  const moved=googleApi({clientId:'client',clientSecret:'server-secret',fetchImpl:async()=>response});
+  await assert.rejects(moved.refresh('RT'),{code:'GOOGLE_REDIRECT_DENIED'});await assert.rejects(moved.revoke('AT'),{code:'GOOGLE_REVOKE_FAILED'});
+ }
  console.log('Google HTTPS OAuth/Calendar adapter tests PASS');
 }
 main().catch(e=>{console.error(e);process.exitCode=1});
