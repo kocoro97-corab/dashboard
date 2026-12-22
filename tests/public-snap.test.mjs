@@ -27,6 +27,13 @@ test('게이트웨이: 저장본이 60초 안이면 외부 조회 생략, 외부
  const s=await snap.snapshot([DJI,quoteUrl('^SOX')]);assert.equal(s.items.length,1);assert.match(s.items[0].text,/41000/);
  assert.equal((await snap.snapshot(['https://evil.example/'])).status,'invalid');
 });
+test('한 건 조회도 외부가 실패해 저장본을 준 때만 stale을 알린다',async()=>{
+ let t=Date.parse('2026-12-14T03:00:00Z'),upstream=200;const db=sqliteD1(),snap=createPublicSnap({db,now:()=>t});
+ const fetcher=async(url,opts)=>{if(url===GAS){const b=JSON.parse(opts.body);return new Response(JSON.stringify(b.action==='appVersion'?{success:true,...expected}:{success:true,mustChangePassword:false}),{status:200,headers:{'Content-Type':'application/json'}})}
+  return new Response(upstream===200?body(1):'busy',{status:upstream})};
+ const g=createGateway({upstream:GAS,expected},fetcher,{},null,[],null,snap);await g.verify();const one=async()=>{const info={};await g.public(DJI,'a'.repeat(64),info);return info.stale===true};
+ assert.equal(await one(),false);t+=30000;assert.equal(await one(),false,'60초 안의 저장본은 새 값');t+=120000;upstream=503;assert.equal(await one(),true);
+});
 test('예약 저장: 기본 목록을 받고, 1분 안에 받은 건 건너뛰며, 실패는 기존 저장본을 지우지 않는다',async()=>{
  let t=Date.parse('2026-12-14T03:00:00Z');const db=sqliteD1(),snap=createPublicSnap({db,now:()=>t});let n=0,fail=false;
  const f=async url=>{n++;return new Response(fail?'x':JSON.stringify({chart:{result:[]}}),{status:fail?429:200})};

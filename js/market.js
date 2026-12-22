@@ -218,7 +218,7 @@ async function getTxt(targetUrl,options={}){
     const requestOptions={...(signal?{signal}:options.sharedPublic===true?{sharedPublic:true,sharedTag:options.sharedTag}:{}),waitForCooldown:false,...(options.dailyForce===true?{dailyForce:true}:{})};
     const read=typeof DashboardTransport!=='undefined'?(options.marketCore?DashboardTransport.marketPublicRead??DashboardTransport.publicRead:DashboardTransport.publicRead):null;
     const r=await (read?read(targetUrl,requestOptions):fetch(fullUrl,{signal}));
-    if(r.ok){const x=await r.text();if(typeof x==='string'&&x.trim()){NET.ok++;if(Number.isSafeInteger(r.receivedAt))options.onReceipt?.(r.receivedAt);return x}}
+    if(r.ok){const x=await r.text();if(typeof x==='string'&&x.trim()){NET.ok++;if(Number.isSafeInteger(r.receivedAt))options.onReceipt?.(r.receivedAt);if(r.stale===true)options.onStale?.();return x}}
     options.onReadFailure?.(r.ok?'missing_payload':futureLinkFailure(null,r.status));
     NET.fail++;
   }catch(e){
@@ -264,7 +264,9 @@ function rememberIndexClose(symbol,q,source,observedAt,receivedAt){
   }catch{}
 }
 const naverObservedAt=o=>{const t=Date.parse(o?.localTradedAt??'');return Number.isSafeInteger(t)&&/[+-]\d{2}:?\d{2}$|Z$/.test(String(o.localTradedAt))&&!/^OPEN$/i.test(String(o?.marketStatus??''))?t:null};
-async function getJSON(u,options={}){let at;const x=await getTxt(u,{...options,onReceipt:v=>{at=v}});try{const j=JSON.parse(x);if(at!==undefined&&j&&typeof j==='object')RECEIPT_AT.set(j,at);return j}catch(e){options.onReadFailure?.('malformed_response');return null}}
+// Bodies the relay served from its stored copy because the provider did not answer.
+const STALE_BODY=new WeakSet();
+async function getJSON(u,options={}){let at,stale=false;const x=await getTxt(u,{...options,onReceipt:v=>{at=v},onStale:()=>{stale=true}});try{const j=JSON.parse(x);if(j&&typeof j==='object'){if(at!==undefined)RECEIPT_AT.set(j,at);if(stale)STALE_BODY.add(j)}return j}catch(e){options.onReadFailure?.('malformed_response');return null}}
 
 function openDg(){const relay=typeof DashboardTransport!=='undefined'&&DashboardTransport.isRelay();$('dgs').textContent='성공 '+NET.ok+'회 · 실패 '+NET.fail+'회'+(relay?' · 중계 연결':'');$('dgl').textContent=['NH 나무증권: '+NH_STATUS,'출처별 수신: '+srcSummary(Object.keys(Q)),'--- 통신 기록'].concat(NET.log.length?NET.log:['기록 없음']).join('\n');$('dgp').value=relay?window.MYINVEST_TRANSPORT_CONFIG.endpoint:MYP();$('dgp').readOnly=relay;const save=$('saveProxyBtn');if(save)save.disabled=relay;$('dg').classList.add('on')}
 function closeDg(){$('dg').classList.remove('on')}
@@ -311,7 +313,7 @@ const savedQuoteDates=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul',yea
 const srcTag=(k,full)=>{const s=SRC[k],q=Q[k];if(!s||!q)return '';
   if(q.serverSaved===true&&Number.isSafeInteger(q.observedAt)&&q.observedAt>0&&q.observedAt<=8640000000000000)
     return full?(SRC_NAME[s]||s)+' · 저장자료 · '+savedQuoteDates.format(q.observedAt)+' KST'+(QT[k]?' · '+hms(new Date(QT[k])):''):'저장 '+(SRC_SHORT[s]||s);
-  return full?(SRC_NAME[s]||s)+(QT[k]?' · '+hms(new Date(QT[k])):''):(SRC_SHORT[s]||s)};
+  return full?(SRC_NAME[s]||s)+(q.note?' · '+q.note:'')+(QT[k]?' · '+hms(new Date(QT[k])):''):(SRC_SHORT[s]||s)};
 const srcSummary=keys=>{const c={};keys.forEach(k=>{const s=SRC[k];if(Q[k]&&s)c[s]=(c[s]||0)+1});return Object.keys(c).map(s=>(SRC_NAME[s]||s)+' '+c[s]).join(' · ')||'수신 없음'};
 const srcLine=t=>t?`<div class="mini" style="font-size:9px;margin-top:2px;opacity:.75">출처 ${t}</div>`:'';
 
@@ -446,13 +448,109 @@ async function quote(s,signal,report,probe){
   if(String(m.symbol||'').toUpperCase()!==s.toUpperCase()){report?.('identity_mismatch');return null;}
   if(!Number.isFinite(m.regularMarketPrice)||m.regularMarketPrice<=0){report?.('invalid_quote');return null;}
   report?.('validated');
-  return{p:m.regularMarketPrice,prev:m.chartPreviousClose!=null?m.chartPreviousClose:m.previousClose,observedAt:Number.isFinite(m.regularMarketTime)?m.regularMarketTime*1000:null,receivedAt:receiptAt(j)};
+  return{...(STALE_BODY.has(j)?{stale:true}:{}),p:m.regularMarketPrice,prev:m.chartPreviousClose!=null?m.chartPreviousClose:m.previousClose,observedAt:Number.isFinite(m.regularMarketTime)?m.regularMarketTime*1000:null,receivedAt:receiptAt(j)};
 }
 const KY={};
 async function quoteKR(c,signal,current=()=>true,probe){for(const x of['.KS','.KQ']){if(signal?.aborted||!current())return null;const q=await quote(c+x,signal,undefined,probe);if(signal?.aborted||!current())return null;if(q){KY[c]=c+x;return q}}return null}
 
-async function fillQuotes(list,onQuote=null,schedule=fn=>fn(),signal,isCurrent){
-  const current=publicReadScope(isCurrent);let i=0;
+// 미국 개별 종목의 예비 조회처: 관리자 순서(기본 Yahoo → 네이버 → NH)대로, 앞에서 못 받은 종목만 다음으로 넘긴다.
+// 지수·환율·선물은 여기에 들어오지 않는다. 중계가 네이버 주소를 아직 허용하지 않으면 이 탭에서는 끈다.
+let NAVER_US_OFF=false;
+const NH_US_BATCH=5,NH_US_MAX=20,NH_US_MISSING=/^(?:RELAY_SCOPE_BLOCKED|GAS_REJECTED|NH_US_DISABLED|NH_US_OWNER_ONLY)$/;
+let NH_US_OFF=false;
+const usStock=s=>!isKR(s)&&window.MYInvestUsQuoteV1?.isUs(s)===true;
+const usOrder=kind=>{let o=null;try{o=SOURCES()?.order(kind)}catch{}return Array.isArray(o)&&o.length?o:['Y','N','NH']};
+// 후보 코드(거래소 표기)를 차례로 물어 종목이 맞는 답만 쓴다. 표기가 달라 못 찾은 것은 조회처 실패로 여러 번 세지 않는다.
+async function readNaverUs(kind,symbol,url,parse,signal,current){
+  const U=window.MYInvestUsQuoteV1;if(!U||NAVER_US_OFF||window.MYINVEST_TRANSPORT_CONFIG?.publicMarket!==true)return null;
+  let row=null;try{await window.InstrumentNames?.load?.();row=window.InstrumentNames?.lookup?.(symbol)||null}catch{}
+  const p=sourceProbe();
+  for(const x of U.targets(symbol,row)){
+    if(!current()||signal?.aborted)return null;
+    let denied=false;
+    const j=await getJSON(url(x),{...(signal?{signal,marketCore:true}:{}),onReadFailure:p.opts.onReadFailure,onReadError:e=>{if(e?.code==='RELAY_PUBLIC_URL_DENIED')denied=true;p.opts.onReadError(e)}});
+    if(denied){NAVER_US_OFF=true;return null}
+    if(!current()||signal?.aborted)return null;
+    const v=j&&!STALE_BODY.has(j)?parse(j):null;
+    if(v){U.remember(symbol,x);p.done(kind,'N',true,current);return {value:v,receivedAt:receiptAt(j)}}
+  }
+  p.done(kind,'N',false,current);return null;
+}
+function putUs(c,q,source,receivedAt,onQuote){
+  const last=Q[c]?.observedAt;
+  if(Number.isFinite(last)&&(Number.isFinite(q.observedAt)?q.observedAt<last:!(Date.now()-last>600000)))return false;
+  Q[c]=q;SRC[c]=source;QT[c]=receivedAt;if(typeof onQuote==='function')onQuote(c);return true;
+}
+async function fillNhUs(list,onQuote,current){
+  const done=new Set(),U=window.MYInvestUsQuoteV1,codes=list.slice(0,NH_US_MAX);if(!U||NH_US_OFF||!nhStockReady())return done;
+  for(let i=0;i<codes.length&&current();i+=NH_US_BATCH){
+    const batch=codes.slice(i,i+NH_US_BATCH),t0=Date.now();let data=null,code=null;
+    try{data=await extPost('nhUsQuotes',{codes:batch})}catch(e){code=String(e?.diagnostic?.code||e?.code||'NETWORK')}
+    if(!current())return done;
+    // 중계나 TEST GAS에 아직 없는 기능이면 조회처 실패로 세지 않고 이 탭에서는 끈다.
+    if(code&&NH_US_MISSING.test(code)){NH_US_OFF=true;return done}
+    let got=0;for(const c of batch){const q=U.nhQuote(data,c);if(!q)continue;got++;done.add(c);putUs(c,q,'H',Date.now(),onQuote)}
+    try{SOURCES()?.record('usStock','NH',{ok:got>0,ms:Date.now()-t0,reason:got?undefined:code?(SOURCE_NOT_PROVIDER.has(code)?'busy':/TIMEOUT/.test(code)?'timeout':'network'):'invalid'})}catch{}
+  }
+  return done;
+}
+async function fillUsStocks(list,onQuote,schedule,signal,scope){
+  const current=()=>scope()&&!signal?.aborted,order=usOrder('usStock'),nhFirst=order[0]==='NH',saved=new Map();
+  let left=[...new Set(list)];
+  if(nhFirst){const got=await fillNhUs(left,onQuote,current);left=left.filter(c=>!got.has(c))}
+  const missed=[];let i=0;
+  await Promise.all(Array.from({length:4},async()=>{
+    while(i<left.length){
+      if(!current())return;const c=left[i++];
+      const ok=await schedule(async()=>{
+        for(const from of order){
+          if(!current())return true;
+          if(from==='Y'){
+            const p=sourceProbe(),q=await quote(c,signal,undefined,p);if(!current())return true;
+            if(q?.stale){const {receivedAt,stale,...v}=q;saved.set(c,{v:{...v,note:'지난 시세'},receivedAt});try{SOURCES()?.record('usStock','Y',{ok:false,ms:SOURCE_STALE_MS,reason:'network'})}catch{}continue}
+            p.done('usStock','Y',!!q,current);if(!q)continue;
+            const {receivedAt,...v}=q;putUs(c,v,'Y',Number.isSafeInteger(receivedAt)?receivedAt:Date.now(),onQuote);return true;
+          }
+          if(from==='N'){
+            const r=await readNaverUs('usStock',c,x=>window.MYInvestUsQuoteV1.naverQuoteUrl(x),j=>window.MYInvestUsQuoteV1.naverQuote(j,c),signal,current);
+            if(!current())return true;if(!r)continue;putUs(c,r.value,'N',r.receivedAt,onQuote);return true;
+          }
+        }
+        return false;
+      });
+      if(!ok)missed.push(c);
+    }
+  }));
+  if(!current()||!missed.length)return;
+  const got=!nhFirst&&order.includes('NH')?await fillNhUs(missed,onQuote,current):new Set();
+  if(!current())return;
+  // 어디서도 새 값을 못 받으면 중계가 보관한 지난 값을 '지난 시세'로 표시해 쓴다.
+  for(const c of missed){if(got.has(c))continue;const s=saved.get(c);
+    if(!(s&&putUs(c,s.v,'Y',Number.isSafeInteger(s.receivedAt)?s.receivedAt:Date.now(),onQuote))&&Q[c])Q[c].refreshFailed=true}
+}
+const SOURCE_STALE_MS=9000;
+// 미국 종목 일봉 예비(차트 표시 전용): Yahoo가 못 준 뒤에만 불린다. 전략·지표 계산에는 쓰지 않는다.
+async function usDailyFallback(symbol,signal,current=()=>true){
+  if(!usStock(symbol))return null;const U=window.MYInvestUsQuoteV1;
+  for(const from of usOrder('usDaily')){
+    if(!current()||signal?.aborted)return null;
+    if(from==='N'){const r=await readNaverUs('usDaily',symbol,x=>U.naverDailyUrl(x),j=>U.naverDaily(j),signal,current);if(r)return {rows:r.value,name:'네이버'}}
+    if(from==='NH'&&!NH_US_OFF&&nhStockReady()){
+      const t0=Date.now();let data=null,code=null;try{data=await extPost('nhUsDaily',{codes:[symbol],days:260})}catch(e){code=String(e?.diagnostic?.code||e?.code||'NETWORK')}
+      if(!current()||signal?.aborted)return null;const rows=U.nhDaily(data,symbol);
+      if(code&&NH_US_MISSING.test(code))NH_US_OFF=true;else try{SOURCES()?.record('usDaily','NH',{ok:!!rows,ms:Date.now()-t0,reason:rows?undefined:code?(SOURCE_NOT_PROVIDER.has(code)?'busy':/TIMEOUT/.test(code)?'timeout':'network'):'invalid'})}catch{}
+      if(rows)return {rows,name:'NH'};
+    }
+  }
+  return null;
+}
+
+async function fillQuotes(all,onQuote=null,schedule=fn=>fn(),signal,isCurrent){
+  const current=publicReadScope(isCurrent),us=all.filter(usStock),list=us.length?all.filter(c=>!usStock(c)):all;
+  await Promise.all([us.length?fillUsStocks(us,onQuote,schedule,signal,current):null,fillYahoo(list,onQuote,schedule,signal,current)]);
+}
+async function fillYahoo(list,onQuote,schedule,signal,current){
+  let i=0;
   await Promise.all(Array.from({length:4},async()=>{
     while(i<list.length){
       if(!current()||signal?.aborted)return;

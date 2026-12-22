@@ -77,6 +77,7 @@ function read(key){
  const {q,src,qt}=store(),x=q?.[key];if(!x||!num(x.p)||x.p<=0)return null;
  const prev=num(x.prev)&&x.prev>0?x.prev:null,rate=prev?(x.p/prev-1)*100:null,s=src?.[key]||null;
  const v={price:x.p,prev,rate,observedAt:toMs(x.observedAt),receivedAt:num(qt?.[key])?qt[key]:null,source:s,sourceName:NAMES[s]||'출처 미확인'};
+ if(typeof x.note==='string'&&x.note)v.note=x.note;
  v.label=label(v);return v;
 }
 // 다른 화면이 maxAge 안에 받은 값이면 true(다시 조회하지 않아도 됨).
@@ -85,7 +86,7 @@ function hm(t){const d=new Date(t+KST);return String(d.getUTCHours()).padStart(2
 function label(v){
  if(!v)return '';
  const at=v.observedAt??v.receivedAt,today=new Date(Date.now()+KST).toISOString().slice(0,10),day=at?new Date(at+KST).toISOString().slice(0,10):null;
- return (v.sourceName||NAMES[v.source]||'출처 미확인')+(at?' · '+(day!==today?day.slice(5).replace('-','/')+' ':'')+hm(at):'');
+ return (v.sourceName||NAMES[v.source]||'출처 미확인')+(at?' · '+(day!==today?day.slice(5).replace('-','/')+' ':'')+hm(at):'')+(v.note?' · '+v.note:'');
 }
 function subscribe(f){if(typeof f!=='function')return()=>{};listeners.add(f);return()=>listeners.delete(f)}
 root.MYInvestQuoteHubV1=Object.freeze({offer,align,read,fresh,label,subscribe,toMs,NAMES});

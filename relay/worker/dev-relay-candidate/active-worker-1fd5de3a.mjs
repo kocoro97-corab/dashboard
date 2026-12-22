@@ -812,14 +812,14 @@ __export(legacy_worker_exports, {
   default: () => legacy_worker_default
 });
 init_calendar_worker_node_globals();
-var policy = { "auth": ["appVersion", "login", "logout", "sessionInfo"], "newsQueries": ["(\uC0BC\uC131\uC804\uC790 OR SK\uD558\uC774\uB2C9\uC2A4 OR \uD55C\uBBF8\uBC18\uB3C4\uCCB4 OR \uC54C\uD14C\uC624\uC820) when:2d", "\uCF54\uC2A4\uD53C OR \uC99D\uC2DC OR \uB098\uC2A4\uB2E5 when:2d"], "productionDeployment": "AKfycbxySfUKUai418Ar7C8RI6gwBJpjSZXH4y8EX2JhJZG9nGz7RVB0WCZGl3H1wHxOWGVd", "productionSheetHash": "a151f7f6339a9f699aa24cc0d8b968e7c11777c374942250dda33bed11a52c95", "reads": ["assetDailyRead", "cashLedgerAll", "cashLedgerState", "externalAccounts", "externalHistory", "externalHoldings", "nhAccounts", "nhExternalQuotes", "nhStockDaily", "nhTradeExecutions", "importPatternsRead", "tradeLedgerAll", "tradeLedgerRead", "tradeLedgerState", "userLayoutRead", "userLayoutState"], "writes": ["assetDailySave", "cashLedgerSave", "cashLedgerUndo", "importPatternsSave", "restoreExternalHoldings", "saveExternalAccounts", "saveExternalHoldings", "tradeLedgerSave", "tradeLedgerUndo", "userLayoutSave"] };
+var policy = { "auth": ["appVersion", "login", "logout", "sessionInfo"], "newsQueries": ["(\uC0BC\uC131\uC804\uC790 OR SK\uD558\uC774\uB2C9\uC2A4 OR \uD55C\uBBF8\uBC18\uB3C4\uCCB4 OR \uC54C\uD14C\uC624\uC820) when:2d", "\uCF54\uC2A4\uD53C OR \uC99D\uC2DC OR \uB098\uC2A4\uB2E5 when:2d"], "productionDeployment": "AKfycbxySfUKUai418Ar7C8RI6gwBJpjSZXH4y8EX2JhJZG9nGz7RVB0WCZGl3H1wHxOWGVd", "productionSheetHash": "a151f7f6339a9f699aa24cc0d8b968e7c11777c374942250dda33bed11a52c95", "reads": ["assetDailyRead", "cashLedgerAll", "cashLedgerState", "externalAccounts", "externalHistory", "externalHoldings", "nhAccounts", "nhExternalQuotes", "nhStockDaily", "nhUsDaily", "nhUsQuotes", "nhTradeExecutions", "importPatternsRead", "tradeLedgerAll", "tradeLedgerRead", "tradeLedgerState", "userLayoutRead", "userLayoutState"], "writes": ["assetDailySave", "cashLedgerSave", "cashLedgerUndo", "importPatternsSave", "restoreExternalHoldings", "saveExternalAccounts", "saveExternalHoldings", "tradeLedgerSave", "tradeLedgerUndo", "userLayoutSave"] };
 var ORIGIN = "https://kocoro97-corab.github.io";
 var TOKEN = /^[a-fA-F0-9]{64}$/;
 var MAX_RESPONSE = 2 * 1024 * 1024;
 // publicFetchBatch (candidate 2026-12-11): one relay request for up to 12 allow-listed public URLs.
 // One session check, gate units = URL count, per-provider parallelism, total size and deadline caps.
 var PUBLIC_BATCH_MAX = 12, PUBLIC_BATCH_PARALLEL = 6, PUBLIC_BATCH_BYTES = 4 * 1024 * 1024, PUBLIC_BATCH_DEADLINE = 22e3;
-var PUBLIC_BATCH_LANES = { "news.google.com": 2, "query1.finance.yahoo.com": 2, "finance.daum.net": 1, "polling.finance.naver.com": 3, "stock.naver.com": 3, "m.stock.naver.com": 3 };
+var PUBLIC_BATCH_LANES = { "news.google.com": 2, "query1.finance.yahoo.com": 2, "finance.daum.net": 1, "polling.finance.naver.com": 3, "stock.naver.com": 3, "m.stock.naver.com": 3, "api.stock.naver.com": 2 };
 var failure = (code, status = 502) => Object.assign(new Error(code), { code, status });
 var auth = new Set(policy.auth);
 var reads = new Set(policy.reads);
@@ -871,6 +871,11 @@ function allowedMarketUrl(value) {
       if (p === "/api/stocks/industry") return shape({ page: "1", pageSize: "100" });
       if (/^\/api\/(?:stock\/[0-9][0-9A-Z]{5}|index\/(?:KOSPI|KOSDAQ))\/price$/.test(p)) return equalKeys(q, ["pageSize", "page"]) && q.pageSize === "60" && /^(?:[1-9]|1[0-2])$/.test(q.page);
       if (/^\/api\/stocks\/(?:theme|industry)\/[0-9]{1,6}$/.test(p)) return shape({ page: "1", pageSize: "100" });
+    }
+    // 미국 종목 예비 조회처(네이버): 현재가 /stock/AAPL.O/basic, 일봉 /chart/foreign/item/AAPL.O/day?startDateTime=202512230000&endDateTime=202612230000
+    if (host === "api.stock.naver.com") {
+      if (/^\/(?:stock|etf)\/[A-Z][A-Z0-9]{0,6}[a-z]?(?:\.[OKNPAZ])?\/basic$/.test(p)) return !entries.length;
+      return /^\/chart\/foreign\/item\/[A-Z][A-Z0-9]{0,6}[a-z]?(?:\.[OKNPAZ])?\/day$/.test(p) && equalKeys(q, ["startDateTime", "endDateTime"]) && [q.startDateTime, q.endDateTime].every((x) => /^20[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])0000$/.test(x)) && q.startDateTime < q.endDateTime;
     }
     if (host === "query1.finance.yahoo.com") return /^\/v8\/finance\/chart\/[A-Za-z0-9^=.-]{1,32}$/.test(p) && equalKeys(q, ["interval", "range"]) && ["1d", "1wk", "1mo"].includes(q.interval) && ["1d", "3mo", "1y", "2y", "5y", "10y", "max"].includes(q.range);
     if (host === "news.google.com" && p === "/rss/search") return equalKeys(q, ["q", "hl", "gl", "ceid"]) && policy.newsQueries.includes(q.q) && q.hl === "ko" && q.gl === "KR" && q.ceid === "KR:ko";
@@ -976,10 +981,10 @@ function createGateway(config, fetcher = fetch, proof = {}, readSignal = null, m
     } finally {
       proof.pending = null;
     }
-  }, async public(url, token) {
+  }, async public(url, token, info = {}) {
     if (!allowedMarketUrl(url)) throw failure("RELAY_PUBLIC_URL_DENIED", 403);
     if (!await publicSessionOk(token, post, marks, shared)) throw failure("AUTH_REQUIRED", 401);
-    return readPublic(url, token, marks);
+    return readPublic(url, token, marks, info);
   }, async publicBatch(urls, token) {
     if (!Array.isArray(urls) || urls.length < 1 || urls.length > PUBLIC_BATCH_MAX || new Set(urls).size !== urls.length || !urls.every((u) => allowedMarketUrl(u))) throw failure("RELAY_PUBLIC_URL_DENIED", 403);
     if (!await publicSessionOk(token, post, marks, shared)) throw failure("AUTH_REQUIRED", 401);
@@ -1121,6 +1126,13 @@ function validatePayload(body) {
     if ("days" in body) keys.push("days");
     if (!Array.isArray(body.codes) || body.codes.length < 1 || body.codes.length > 5 || body.codes.some((x) => typeof x !== "string" || !/^[0-9][0-9A-Z]{5}$/.test(x))) throw failure("INVALID_CODES", 403);
     if ("days" in body && (!Number.isInteger(body.days) || body.days < 5 || body.days > 260)) throw failure("RELAY_BAD_REQUEST", 400);
+  }
+  // 미국 종목 예비 조회(소유자 NH, 조회만): 현재가 최대 5종목, 일봉 1종목.
+  if (action === "nhUsQuotes" || action === "nhUsDaily") {
+    keys.push("codes");
+    if (action === "nhUsDaily" && "days" in body) keys.push("days");
+    if (!Array.isArray(body.codes) || body.codes.length < 1 || body.codes.length > (action === "nhUsDaily" ? 1 : 5) || new Set(body.codes).size !== body.codes.length || body.codes.some((x) => typeof x !== "string" || !/^[A-Z][A-Z0-9.-]{0,9}$/.test(x))) throw failure("INVALID_CODES", 403);
+    if (action === "nhUsDaily" && "days" in body && (!Number.isInteger(body.days) || body.days < 5 || body.days > 260)) throw failure("RELAY_BAD_REQUEST", 400);
   }
   if (action === "saveExternalAccounts") keys.push("accounts", "brokers", "expectedRevision", "confirmReplace");
   if (action === "saveExternalHoldings") {
@@ -1425,7 +1437,11 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
         if (value.status === "empty") result = { success: false, code: "KRX_EMPTY", layer: "krx" };
         else result = action === "krxIntraday" ? { success: true, day: value.day, fields: value.fields, series: value.series } : action === "krxWatch" ? { success: true, codes: value.codes } : { success: true };
       }
-      else if (action === "publicFetch") result = { success: true, text: await readWithin(() => gateway.public(body.url, body.token), readSignal) };
+      else if (action === "publicFetch") {
+        const info = {}, text = await readWithin(() => gateway.public(body.url, body.token, info), readSignal);
+        // 외부가 실패해 저장본을 대신 준 경우만 표시한다(화면이 예비 조회처로 넘어갈 수 있게).
+        result = { success: true, text, ...(info.stale ? { stale: true } : {}) };
+      }
       else if (action === "publicFetchBatch") result = { success: true, items: await gateway.publicBatch(body.urls, body.token) };
       else {
         attemptedWrite = writes.has(action);

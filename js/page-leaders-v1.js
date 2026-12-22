@@ -161,7 +161,7 @@ function create(){
   const ny=at?at.toLocaleTimeString('en-US',{timeZone:'America/New_York',hour:'2-digit',minute:'2-digit',hour12:false}):'';
   const sess={open:'정규장',pre:'장 전',post:'장 후',closed:'휴장'}[v.session]||'';
   tag((v.stale?'지난 목록 · ':'')+'미국 '+sess+' · '+t+' KST'+(ny?' (뉴욕 '+ny+')':''),v.stale?'final':v.session==='open'?'live':'final');
-  status.textContent=api.METRICS[prefs.metric]+' 순 · '+(api.FILTERS[prefs.usFilter]||'전체')+' · Yahoo 공개 목록(거래 활발·상승 상위) '+v.rows.length+'종목 안의 순위 · 미국 전체 순위 아님'+(v.stale?' · 새 목록을 받지 못해 저장본 표시('+api.reasonText(v.reason)+')':'');
+  status.textContent=api.METRICS[prefs.metric]+' 순 · '+(api.FILTERS[prefs.usFilter]||'전체')+' · '+(api.sourceText?.(v)||'Yahoo 공개 목록(거래 활발·상승 상위)')+' '+v.rows.length+'종목 안의 순위 · 미국 전체 순위 아님'+(v.stale?' · 새 목록을 받지 못해 저장본 표시('+api.reasonText(v.reason)+')':'');
   if(!rows.length){output.append(node('p','선택 조건에 맞는 종목이 없습니다.','ldt-status'));return}
   const open=(x,strategy)=>{const opts={name:x.name,source:'theme',market:'US'};if(strategy){if(root.InvestWorkflow?.select?.(x.code,opts))root.location.hash='#/strategy'}else root.MYInvestStockSelection?.open?.(x.code,opts)};
   if(prefs.layout==='table'){

@@ -11,6 +11,7 @@ function createNhGatewayV2_(io) {
     [api,'/krstock/quote/v1/currentPrice','post','inquiry'],
     [api,'/krstock/quote/v1/period','post','inquiry'],
     [api,'/gbstock/quote/v1/current','post','inquiry'],
+    [api,'/gbstock/quote/v1/period','post','inquiry'],
     [api,'/krfuture/quote/v1/day','post','inquiry'],
     [api,'/krfuture/quote/v1/dayPeriod','post','inquiry'],
     [docs,'/instruments/m_gtsstock.h','get','reference'],

@@ -11,6 +11,7 @@ const BIG_USD=1e9;
 // 선정 방식 설명(화면 '선정 방식' 펼침에 그대로 쓴다).
 const METHOD=Object.freeze([
  '후보: Yahoo Finance의 무료 공개 목록 두 개(거래 활발 상위 50·상승 상위 50)를 합친 종목입니다. 미국 전체 종목 순위가 아닙니다.',
+ '예비 조회처: Yahoo가 두 목록을 모두 주지 않으면 네이버 해외주식 목록(나스닥·뉴욕의 시가총액 상위와 상승 상위)으로 바꿉니다. 두 곳을 섞지 않으며, 네이버로 받을 때는 평균 거래량이 없어 평소 대비를 표시하지 않습니다.',
  '거래대금: 현재가 × 오늘 거래량(달러)으로 계산합니다. 원천이 주는 값이 아니라 추정치입니다.',
  '종합: 후보 안에서 등락률 순위와 거래대금 순위를 0~1로 바꿔 평균한 점수입니다.',
  '평소 대비: 오늘 거래량 ÷ 3개월 평균 거래량. 2배 이상이면 배지로 표시합니다.',
@@ -44,6 +45,8 @@ function why(x,metric){
  return out;
 }
 function usd(n){if(!fin(n))return '—';return n>=1e9?'$'+(n/1e9).toFixed(2)+'B':n>=1e6?'$'+Math.round(n/1e6).toLocaleString('en-US')+'M':'$'+Math.round(n).toLocaleString('en-US')}
+const SOURCES=Object.freeze({Y:'Yahoo 공개 목록(거래 활발·상승 상위)',N:'네이버 해외주식 목록(예비 · 시가총액·상승 상위)'});
+const sourceText=v=>SOURCES[v?.src]||SOURCES.Y;
 const REASON=Object.freeze({BUSY:'다른 요청이 받는 중',EMPTY:'아직 받은 목록 없음',FORMAT:'원천 형식이 바뀜',NETWORK:'원천 연결 실패',TOO_LARGE:'원천 응답이 너무 큼',STORE:'서버 저장소 오류'});
 function reasonText(r){const s=String(r||'');return REASON[s]||(/^HTTP_/.test(s)?'원천이 거절함('+s.slice(5)+')':'알 수 없음')}
 function create({post,now=()=>Date.now()}={}){
@@ -56,7 +59,7 @@ function create({post,now=()=>Date.now()}={}){
    const fn=send();let value;
    if(typeof fn!=='function')value={ok:false,message:'연결 준비 전'};
    else try{const d=await fn('usTop',{});
-    value=d?.status==='ok'?{ok:true,rows:rows(d),at:d.at,session:d.session,stale:!!d.stale,reason:d.reason||null,lists:d.lists||[]}:{ok:false,message:'미국 목록을 받지 못했어요 · '+reasonText(d?.reason)};
+    value=d?.status==='ok'?{ok:true,rows:rows(d),at:d.at,session:d.session,stale:!!d.stale,reason:d.reason||null,lists:d.lists||[],src:d.src==='N'?'N':'Y'}:{ok:false,message:'미국 목록을 받지 못했어요 · '+reasonText(d?.reason)};
    }catch(e){const code=String(e?.code||e?.diagnostic?.code||e?.message||'');
     value={ok:false,message:/SCOPE_BLOCKED|BAD_REQUEST/.test(code)?'서버(중계)에 미국 목록 기능이 아직 배포되지 않았어요.':/AUTH/.test(code)?'로그인 후 표시돼요.':'미국 목록을 받지 못했어요 · 잠시 뒤 다시 시도해요.'}}
    value.receivedAt=now();memo={got:now(),value};return value;
@@ -66,6 +69,6 @@ function create({post,now=()=>Date.now()}={}){
  return {load,peek:()=>memo?.value||null};
 }
 const shared=create();
-const api=Object.freeze({METRICS,FILTERS,METHOD,BIG_USD,rows,rank,why,usd,reasonText,create,shared});
+const api=Object.freeze({METRICS,FILTERS,METHOD,BIG_USD,rows,rank,why,usd,reasonText,sourceText,create,shared});
 if(typeof module==='object'&&module.exports)module.exports=api;else root.MYInvestUsTopV1=api;
 })(globalThis);

@@ -31,3 +31,7 @@ test('1분 안 재요청은 다시 쓰고, 중계 미배포·실패는 안내 �
  assert.match((await U.create({post:async()=>{throw e}}).load()).message,/아직 배포되지/);
  assert.match((await U.create({post:async()=>({status:'failed',reason:'EMPTY'})}).load()).message,/미국 목록을 받지 못했어요 · 아직 받은 목록 없음/);
 });
+test('네이버 예비 목록이면 출처를 다르게 말한다',async()=>{
+ const svc=U.create({post:async()=>({...d,src:'N'}),now:()=>0}),v=await svc.load();assert.equal(v.src,'N');assert.match(U.sourceText(v),/^네이버 해외주식 목록\(예비/);
+ assert.match(U.sourceText({src:'Y'}),/^Yahoo/);assert.match(U.sourceText(null),/^Yahoo/);
+});

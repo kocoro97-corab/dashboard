@@ -57,6 +57,17 @@ test('NH daily bars are an account read with codes and days only',async()=>{
   }
   const off=await harness({reads:'false',store:'false'});const r=await off.send({action:'nhStockDaily',codes:['005930']});assert.equal(r.status,403);
 });
+test('NH 미국 종목 예비 시세는 계좌 읽기 범위에서 정해진 키·종목 수로만 통과한다',async()=>{
+  const h=await harness({reads:'true',store:'false'});
+  for(const body of [{action:'nhUsQuotes',codes:['AAPL','BRK-B','T','MSFT','NVDA']},{action:'nhUsDaily',codes:['AAPL']},{action:'nhUsDaily',codes:['AAPL'],days:260}]){
+    const ok=await h.send(body);assert.equal(ok.status,200,JSON.stringify(ok));assert.equal(ok.echo,body.action);assert.deepEqual(h.calls.at(-1).codes,body.codes);assert.equal(h.calls.at(-1).days,body.days);
+  }
+  for(const body of [{action:'nhUsQuotes',codes:[]},{action:'nhUsQuotes'},{action:'nhUsQuotes',codes:'AAPL'},{action:'nhUsQuotes',codes:['A','B','C','D','E','F']},{action:'nhUsQuotes',codes:['AAPL','AAPL']},{action:'nhUsQuotes',codes:['aapl']},{action:'nhUsQuotes',codes:['005930']},{action:'nhUsQuotes',codes:['AAPL/x']},
+    {action:'nhUsQuotes',codes:['AAPL'],days:5},{action:'nhUsQuotes',codes:['AAPL'],act_no:'1'},{action:'nhUsDaily',codes:['AAPL','MSFT']},{action:'nhUsDaily',codes:['AAPL'],days:4},{action:'nhUsDaily',codes:['AAPL'],days:261},{action:'nhUsDaily',codes:['AAPL'],days:'130'}]){
+    const before=h.calls.length;const r=await h.send(body);assert.ok(r.status>=400,JSON.stringify(body));assert.equal(h.calls.length,before,'GAS로 보내지 않음');
+  }
+  const off=await harness({reads:'false',store:'false'});for(const action of ['nhUsQuotes','nhUsDaily']){const r=await off.send({action,codes:['AAPL']});assert.equal(r.status,403);assert.equal(r.code,'RELAY_SCOPE_BLOCKED')}
+});
 test('krxStockDaily: 세션 확인 후 D1·KRX 읽기, 허용 키만, 표시 허용이 꺼지면 차단',async()=>{
   const {fakeD1,fakeKrx}=await import('./krx-stock-daily-read.test.mjs');
   const mod=await import(MOD);

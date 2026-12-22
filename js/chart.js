@@ -113,7 +113,12 @@ async function loadChartGeneration(i,force,current,signal){
   }
   if(!res&&i>0){let dr=null;try{dr=await nvChart(QX.y,0,12,readOptions)}catch(e){}if(!current())return;
   if(dr&&dr.length>1){QD=qAgg(dr,i);if(QR[i][4])QD=QD.slice(-QR[i][4]);finishQ(i,null,'네이버증권(일봉 합산)');rememberChart(i,'네이버증권(일봉 합산)',scope);return}}
-  if(!res){$('qi').textContent='차트 수신 실패';return}
+  if(!res){
+    // 미국 종목의 일·주 차트만 예비 조회처로 그린다. 한 차트에 두 조회처를 섞지 않는다(월·년은 기간이 짧아 제외).
+    const spare=i<=1&&typeof usDailyFallback==='function'?await usDailyFallback(QX.y,signal,current):null;if(!current())return;
+    if(spare){QD=i===1?qAgg(spare.rows,1):spare.rows.map(({t,o,h,l,c})=>({t,o,h,l,c}));if(QR[i][4])QD=QD.slice(-QR[i][4]);
+      const label=spare.name+'(예비 · 수정주가 여부 미확인'+(i===1?' · 최근 약 1년 일봉 합산':'')+')';finishQ(i,null,label);rememberChart(i,label,scope);return}
+    $('qi').textContent='차트 수신 실패';return}
   const q=res.indicators.quote[0];QD=res.timestamp.map((t,k)=>({t:t*1000,o:q.open[k],h:q.high[k],l:q.low[k],c:q.close[k]})).filter(d=>d.c!=null);
   if(i===3)QD=qAgg(QD,3);else if(QR[i][4])QD=QD.slice(-QR[i][4]);
   if(!QD.length){$('qi').textContent='데이터 없음';return}

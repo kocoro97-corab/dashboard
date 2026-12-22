@@ -149,3 +149,8 @@ test('dev_connect enables batching only for the advertised v1 contract',()=>{
   assert.match(src,/config\.publicBatch=config\.publicMarket&&data\.developmentPublicBatchVersion===1&&Number\.isInteger\(data\.developmentPublicBatchMax\)&&data\.developmentPublicBatchMax>=2;/);
   assert.match(src,/config\.publicBatchMax=config\.publicBatch\?Math\.min\(12,data\.developmentPublicBatchMax\):0;/);
 });
+test('중계가 저장본으로 대신한 답은 묶음·한 건 모두 stale로 알리고 보통 답에는 없다',async()=>{
+  const f=fixture({handler:b=>b.action==='publicFetchBatch'?{data:{success:true,items:b.urls.map((url,i)=>({url,ok:true,text:'T',source:'snap',receivedAt:1,...(i===0?{stale:true}:{})}))}}:{data:{success:true,text:'T',stale:true}}});
+  const [a,b]=await Promise.all([f.api.publicRead(U(1)),f.api.publicRead(U(2))]);assert.equal(f.calls[0].action,'publicFetchBatch');assert.equal(a.stale,true);assert.equal(b.stale,undefined);
+  const g=fixture({batch:false,handler:()=>({data:{success:true,text:'T',stale:true}})});assert.equal((await g.api.publicRead(U(3))).stale,true);
+});

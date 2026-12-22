@@ -255,7 +255,7 @@
   }
   function itemResponse(item){
     if(item?.ok===true&&typeof item.text==='string')
-      return jsonResponse(200,{success:true,text:item.text,...(['gas','direct'].includes(item.source)?{source:item.source}:{}),...(Number.isFinite(item.receivedAt)?{receivedAt:item.receivedAt}:{})});
+      return jsonResponse(200,{success:true,text:item.text,...(['gas','direct'].includes(item.source)?{source:item.source}:{}),...(Number.isFinite(item.receivedAt)?{receivedAt:item.receivedAt}:{}),...(item.stale===true?{stale:true}:{})});
     const code=typeof item?.code==='string'&&/^[A-Z][A-Z0-9_]{2,63}$/.test(item.code)?item.code:'RELAY_PUBLIC_FAILED';
     const upstream=code==='RELAY_PUBLIC_FAILED'&&Number.isInteger(item?.upstreamHttp)&&item.upstreamHttp>=100&&item.upstreamHttp<=599?{upstreamHttp:item.upstreamHttp}:{};
     return jsonResponse(code==='AUTH_REQUIRED'?401:code==='RELAY_PUBLIC_URL_DENIED'?403:502,{success:false,code,layer:'relay',...upstream});
@@ -386,7 +386,7 @@
   // 대기열(2자리) 밖에서 바로 나가던 조회가 한꺼번에 몰리면 문지기 4자리를 넘는다. 바로 나가는 요청이 2개 진행 중이면
   // 아래 조회만 차례를 기다린다. 저장·로그인·AI 생성은 기다리지 않고, 진행 수에만 들어간다.
   const DIRECT_LIMIT=2,DIRECT_HOLD_MS=35000;
-  const laneReads=new Set(['userLayoutRead','userLayoutState','assetDailyRead','cashLedgerAll','cashLedgerRead','cashLedgerState','importPatternsRead','nhStockDaily','nhStockQuotes','nhTradeExecutions','tossTradeExecutions','krxPeriodTop','krxDayTop','krxIntradayTop','krxBackfillStatus','krxEtfTop','krxLeaderChange','sectorPreviewRead','usTop','publicSnapshot','protectedHoldings','getPendingUsers','resourceMonitorV1','externalDriveImages']);
+  const laneReads=new Set(['userLayoutRead','userLayoutState','assetDailyRead','cashLedgerAll','cashLedgerRead','cashLedgerState','importPatternsRead','nhStockDaily','nhUsDaily','nhUsQuotes','nhStockQuotes','nhTradeExecutions','tossTradeExecutions','krxPeriodTop','krxDayTop','krxIntradayTop','krxBackfillStatus','krxEtfTop','krxLeaderChange','sectorPreviewRead','usTop','publicSnapshot','protectedHoldings','getPendingUsers','resourceMonitorV1','externalDriveImages']);
   const directRunning=new Set(),directWaiting=[];let directTimer=null;
   // 답이 오지 않는 요청 하나가 줄을 계속 막지 않게, 35초가 지난 것은 세지 않는다.
   const directBusy=()=>{let n=0;const at=readClock();for(const x of directRunning)if(at-x.at<DIRECT_HOLD_MS)n++;return n};
@@ -480,7 +480,7 @@
         // Route departure only: keep a successful public body for a returning consumer.
         if(data.action==='publicFetch'&&response.ok&&typeof response.clone==='function'&&scopeAt===scopeEpoch)try{
           const body=await response.clone().json();
-          if(body?.success===true&&typeof body.text==='string')storeSalvage(data.url,body.text,response.status,c,token,scopeAt);
+          if(body?.success===true&&body.stale!==true&&typeof body.text==='string')storeSalvage(data.url,body.text,response.status,c,token,scopeAt);
         }catch{}
         throw failure('SESSION_CHANGED');
       }
@@ -623,7 +623,7 @@
       if(!response.ok||!data||data.success!==true||typeof data.text!=='string'){
         const safe=new Set(['AUTH_REQUIRED','RELAY_PUBLIC_URL_DENIED','RELAY_PUBLIC_FAILED','RELAY_RATE_LIMIT','RELAY_BUSY','RELAY_UPSTREAM_NETWORK','RELAY_REDIRECT_DENIED','RELAY_GAS_ACCESS_REQUIRED','RELAY_TARGET_MISMATCH','RELAY_ACCESS_CLOSED','RELAY_RESPONSE_TOO_LARGE']);const e=failure(safe.has(data?.code)?data.code:'RELAY_PUBLIC_FAILED');e.http=response.status;const hint=response.headers?.get?.('Retry-After');if(hint!=null)e.retryAfter=String(hint).slice(0,128);if(['relay','gas','nh'].includes(data?.layer))e.verifiedLayer=data.layer;if(e.code==='RELAY_PUBLIC_FAILED'&&Number.isInteger(data?.upstreamHttp)&&data.upstreamHttp>=100&&data.upstreamHttp<=599)e.upstreamHttp=data.upstreamHttp;throw e;
       }
-      return {ok:true,status:response.status,text:async()=>data.text};
+      return {ok:true,status:response.status,...(data.stale===true?{stale:true}:{}),text:async()=>data.text};
     };
     // Shared public reads are single-attempt: navigation must not abort the retry
     // timer, and transient relay errors still reach the existing visible diagnostics.

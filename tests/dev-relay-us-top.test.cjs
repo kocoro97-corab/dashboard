@@ -54,8 +54,8 @@ test('다른 키는 막고 허용 꺼짐이면 범위 밖',async()=>{
 test('받기 실패 뒤 10분 동안은 원천을 다시 부르지 않고 실패 사유만 준다',async()=>{
   await withFetch(async calls=>{
     const {send}=await harness();
-    const a=await send({action:'usTop'});assert.equal(a.status,'failed');assert.equal(a.reason,'HTTP_429');assert.equal(calls(),2);
-    const b=await send({action:'usTop'});assert.equal(b.status,'failed');assert.equal(b.reason,'HTTP_429','쉬는 동안 같은 사유');assert.equal(calls(),2,'다시 부르지 않음');
+    const a=await send({action:'usTop'});assert.equal(a.status,'failed');assert.equal(a.reason,'HTTP_429');assert.equal(calls(),6,'Yahoo 2 + 네이버 4');
+    const b=await send({action:'usTop'});assert.equal(b.status,'failed');assert.equal(b.reason,'HTTP_429','쉬는 동안 같은 사유');assert.equal(calls(),6,'다시 부르지 않음');
   },async()=>new Response('{}',{status:429}));
 });
 test('Content-Length가 너무 크면 본문을 읽지 않는다',async()=>{
@@ -64,4 +64,23 @@ test('Content-Length가 너무 크면 본문을 읽지 않는다',async()=>{
   const store={s:null};const gateOp=async op=>op.op==='claim'?{ok:true,last:null}:{ok:true};
   const api=createUsTop({gateOp,fetchImpl:async()=>({status:200,headers:{get:k=>k==='content-length'?String(US_TOP.BYTES_MAX+1):null},body:{cancel:async()=>{}},text:async()=>{read=true;return ''}})});
   const r=await api.read();assert.equal(r.status,'failed');assert.equal(r.reason,'TOO_LARGE');assert.equal(read,false);
+});
+const nq=(s,o={})=>({symbolCode:s,stockName:s+' 합성',closePrice:'1,010.50',compareToPreviousPrice:{code:'2'},fluctuationsRatio:'1.05',accumulatedTradingVolume:'9,000,000',stockExchangeType:{nationCode:'USA',name:'NASDAQ'},currencyType:{code:'USD'},stockEndType:'stock',localTradedAt:'2026-12-22T10:00:00-05:00',...o});
+test('네이버 목록 해석: 하락 방향·숫자 형식·나라·통화·거래량을 확인한다',async()=>{
+  const {slimNaverRank}=await import(US),now=Date.UTC(2026,11,22,15,30);
+  const rows=slimNaverRank(JSON.stringify({stocks:[nq('AAA'),nq('BBB',{compareToPreviousPrice:{code:'5'}}),nq('KRX',{stockExchangeType:{nationCode:'KOR'}}),nq('EUR',{currencyType:{code:'EUR'}}),nq('NOV',{accumulatedTradingVolume:null}),nq('NOP',{closePrice:'-'}),nq('x y'),nq('EEE',{stockEndType:'etf'})]}),now);
+  assert.deepEqual(rows.map(r=>[r.s,r.p,r.c,r.v,r.av,r.mc,r.t]),[['AAA',1010.5,1.05,9e6,null,null,'EQ'],['BBB',1010.5,-1.05,9e6,null,null,'EQ'],['EEE',1010.5,1.05,9e6,null,null,'ETF']]);
+  assert.equal(slimNaverRank('{"stocks":[]}',now),null);assert.equal(slimNaverRank('<html>',now),null);assert.equal(slimNaverRank('{"x":1}',now),null);
+});
+test('Yahoo 두 목록이 모두 실패할 때만 네이버로 바꾸고, 10분 동안 Yahoo를 쉬게 하며, 원천을 섞지 않는다',async()=>{
+  const us=await import(US);const rows=new Map(),storage={get:async k=>structuredClone(rows.get(k)),put:async(k,v)=>rows.set(k,structuredClone(v))};
+  let t=Date.UTC(2026,11,22,15,0),yahoo='down',naver=true;const urls=[],gateOp=op=>us.usTopGateOp(storage,op,t);
+  const fetchImpl=async url=>{urls.push(url);if(/yahoo/.test(url))return yahoo==='up'||yahoo==='one'&&url.includes('day_gainers')?new Response(body([quote('YYY',10,1,1e6)]),{status:200}):new Response('x',{status:429});
+    return naver?new Response(JSON.stringify({stocks:[nq('NNN')]}),{status:200}):new Response('x',{status:500})};
+  const read=()=>{urls.length=0;return us.createUsTop({gateOp,fetchImpl,now:()=>t}).read()};
+  yahoo='one';const one=await read();assert.equal(one.src,'Y');assert.equal(urls.filter(u=>/naver/.test(u)).length,0,'한 목록이라도 있으면 네이버를 부르지 않음');
+  t+=6*60000;yahoo='down';const a=await read();assert.equal(a.status,'ok');assert.equal(a.src,'N');assert.deepEqual(a.rows.map(r=>r.s),['NNN']);assert.equal(urls.filter(u=>/yahoo/.test(u)).length,2);assert.equal(urls.filter(u=>/api\.stock\.naver\.com/.test(u)).length,4);
+  t+=6*60000;const b=await read();assert.equal(b.src,'N');assert.equal(urls.filter(u=>/yahoo/.test(u)).length,0,'10분 동안 Yahoo 쉼');
+  t+=6*60000;yahoo='up';const c=await read();assert.equal(c.src,'Y');assert.deepEqual(c.rows.map(r=>r.s),['YYY']);
+  t+=6*60000;yahoo='down';naver=false;const d=await read();assert.equal(d.stale,true);assert.equal(d.reason,'HTTP_429','사유는 Yahoo 기준');assert.equal(d.src,'Y');
 });

@@ -13,7 +13,9 @@ const KINDS=Object.freeze({
  worldIndex:{label:'해외 지수',providers:['N','Y']},
  macro:{label:'환율·금리·원자재',providers:['N','Y']},
  krClose:{label:'국내 지수 마감',providers:['KRX','N','Y']},
- krDaily:{label:'국내 종목 일별',providers:['KRX','Y','NH','N','D']}
+ krDaily:{label:'국내 종목 일별',providers:['KRX','Y','NH','N','D']},
+ usStock:{label:'미국 종목',providers:['Y','N','NH']},
+ usDaily:{label:'미국 종목 일별',providers:['Y','N','NH']}
 });
 const NAMES=Object.freeze({N:'네이버',Y:'Yahoo',D:'다음',NH:'NH',KRX:'KRX'});
 const REASONS=Object.freeze({timeout:'시간 초과',format:'형식 오류',invalid:'값 검증 실패',empty:'값 없음',network:'통신 실패',busy:'중계 대기',unavailable:'호출 조건 미충족'});
@@ -37,7 +39,7 @@ function create({now=()=>Date.now(),persist=true}={}){
   if(!KINDS[kind]?.providers.includes(provider)||reason==='busy')return;
   const t=now(),e=entry(kind,provider),dur=Number.isFinite(ms)&&ms>=0?Math.min(Math.round(ms),120000):null;
   let good=ok===true;
-  e.samples.push({ms:dur??SLOW_MS*2,ok:good,at:t,stale:good&&kind!=='krClose'&&kind!=='krDaily'&&Number.isFinite(observedAt)&&isSession(t)&&t-observedAt>FRESH_MS});if(e.samples.length>WINDOW)e.samples.splice(0,e.samples.length-WINDOW);
+  e.samples.push({ms:dur??SLOW_MS*2,ok:good,at:t,stale:good&&kind!=='krClose'&&kind!=='krDaily'&&kind!=='usDaily'&&kind!=='usStock'&&Number.isFinite(observedAt)&&isSession(t)&&t-observedAt>FRESH_MS});if(e.samples.length>WINDOW)e.samples.splice(0,e.samples.length-WINDOW);
   if(good){e.fails=0;e.lastOk=t;e.restUntil=0}else{e.fails++;e.lastFail=t;e.lastReason=Object.hasOwn(REASONS,reason)?reason:'network';if(e.fails>=FAILS_TO_REST)e.restUntil=t+REST_MS}
   persistSoon();notify();
  }

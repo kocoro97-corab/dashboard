@@ -158,3 +158,13 @@ test('다음 국내 종목 현재가 주소만 허용(쿼리·다른 경로 거�
     const r=await h.send({action:'publicFetch',url});assert.equal(r.status,403,url);assert.equal(r.code,'RELAY_PUBLIC_URL_DENIED');
   }
 });
+test('네이버 미국 종목 예비 주소는 현재가·일봉 두 모양만 허용하고 화면이 만드는 주소와 맞는다',async()=>{
+  const h=await harness({upstream:url=>({status:200,body:'{}'})}),Q=require('../js/us-quote-v1.js');
+  const made=[['AAPL',{exchange:'NASDAQ'}],['BRK-B',{exchange:'NYSE'}],['QQQ',{exchange:'NASDAQ',type:'ETF'}],['ABCD']].flatMap(([s,r])=>Q.naverCodes(s,r)).flatMap(x=>[Q.naverQuoteUrl(x),Q.naverDailyUrl(x)]);
+  assert.ok(made.length>=12);for(const url of made)assert.equal((await h.send({action:'publicFetch',url})).status,200,url);
+  const B='https://api.stock.naver.com',D=B+'/chart/foreign/item/AAPL.O/day';
+  for(const url of [B+'/stock/AAPL.O/basic?x=1',B+'/stock/AAPL.O',B+'/stock/aapl.O/basic',B+'/stock/AAPL.T/basic',B+'/stock/AAPL.O/finance',B+'/index/AAPL.O/basic',B+'/stock/../x/basic',D,D+'?startDateTime=202512220000',D+'?startDateTime=202612220000&endDateTime=202512220000',
+    D+'?startDateTime=202512220000&endDateTime=202612230000&x=1',D+'?startDateTime=202512229999&endDateTime=202612230000',B+'/chart/foreign/item/AAPL.O/minute?startDateTime=202512220000&endDateTime=202612230000','http://api.stock.naver.com/stock/AAPL.O/basic','https://api.stock.naver.com.evil.example/stock/AAPL.O/basic']){
+    const r=await h.send({action:'publicFetch',url});assert.equal(r.status,403,url);assert.equal(r.code,'RELAY_PUBLIC_URL_DENIED');
+  }
+});
