@@ -127,3 +127,9 @@ test('날짜 축: 첫·마지막 봉 포함 약 5개, 붙은 눈금은 빼고 �
  const near=P.dateTicks(['2026-12-17','2026-12-18'],[150,170]);assert.deepEqual(near.map(x=>x.day),['2026-12-18']);
  assert.equal(P.rangeText(days),'2026.10.20 ~ 12.18');assert.equal(P.rangeText(['2026-12-30','2027-01-05']),'2026.12.30 ~ 2027.01.05');
 });
+test('오늘 날짜를 주면 수집일이 오늘인지 표시(주말·장 전엔 지난 영업일 봉을 오늘이라 부르지 않음)',()=>{
+ const intra={day:'2026-12-18',rows:[['1530',300000,2,1e9,10]]};
+ assert.equal(P.todayBar(intra,null,'2026-12-17',{today:'2026-12-19'}).today,false);
+ assert.equal(P.todayBar(intra,null,'2026-12-17',{today:'2026-12-18'}).today,true);
+ assert.equal(P.todayBar(intra,null,'2026-12-17').today,undefined);
+});

@@ -96,7 +96,9 @@ function candleChart(doc,bars,{label}={}){
  ticks.forEach((t,i)=>{const e=mk('text',{x:t.x,y:10,'font-size':9,fill:'#94a3b8','text-anchor':i===0&&t.x<24?'start':i===ticks.length-1&&t.x>296?'end':'middle'},axis);e.textContent=t.label});
  wrap.append(top,bot,axis);return wrap;
 }
-function todayBar(intra,hub,lastDay){
+// opts.today(KST 오늘 YYYY-MM-DD)를 주면 봉에 today:true/false를 단다. 5분 기록이 없는 날(주말·장 전)은 가장 최근 수집일이 오므로
+// 그 봉을 '오늘'이라 부르지 않게 한다(날짜 값은 맞음).
+function todayBar(intra,hub,lastDay,{today}={}){
  const ok=v=>Number.isFinite(v)&&v>0,rows=Array.isArray(intra?.rows)?intra.rows.filter(r=>Array.isArray(r)&&ok(Number(r[1]))):[];
  let bar=null;
  if(rows.length&&typeof intra.day==='string'&&/^\d{4}-\d\d-\d\d$/.test(intra.day)){
@@ -110,6 +112,7 @@ function todayBar(intra,hub,lastDay){
   else if(!bar){const w=new Date(hub.observedAt+9*3600000).getUTCDay();if(w>0&&w<6)bar={day:hd,o:null,h:null,l:null,c:hub.price,v:null,prov:true,src:'현재가',at:hub.observedAt}}
  }
  if(!bar||typeof lastDay==='string'&&bar.day<=lastDay)return null;
+ if(typeof today==='string')bar.today=bar.day===today;
  return bar;
 }
 // 저장 일봉 행 [day,o,h,l,c,rate,value,src] → 요약. today(잠정 봉)가 있으면 맨 뒤에 붙여 등락·고저·평균에 포함한다.
@@ -198,7 +201,7 @@ function create({post,now=()=>Date.now(),doc=root.document}={}){
    let h=null;try{h=hub?.read?.(code)||null}catch{h=null}
    const base=liveAt||Date.parse(saved.last.day+'T15:30:00+09:00'),useHub=!!h&&h.observedAt>base&&h.rate!==null;
    // 오늘(잠정) 봉을 붙여 차트·5일·20일·고저에 오늘 움직임을 넣는다(저장 일봉이 오늘 것을 아직 갖지 않을 때만).
-   const today=todayBar(intra,h&&h.observedAt>base?h:null,saved.last.day);
+   const today=todayBar(intra,h&&h.observedAt>base?h:null,saved.last.day,{today:kstDay(Date.now())});
    const s=today?summarize(rows,{today}):saved;
    const shown=useHub?h.price:livePrice??s.last.c,rate=useHub?h.rate:livePrice!==null?liveRate:s.rate,cls=rate>0?'spk-up':rate<0?'spk-down':'';
    price.append(el('strong',fmt(shown)),el('span',pct(rate),cls),el('small',useHub?h.label:livePrice!==null?'장중 '+hhmm+' (5분 기록)':s.prov?s.last.day+' 현재가(잠정)':s.last.day+' 종가'));
@@ -206,7 +209,7 @@ function create({post,now=()=>Date.now(),doc=root.document}={}){
    if(live&&intra.rows.length>1){const ip=chartPath(intra.rows.map(r=>Number(r[1])),320,48);if(ip){const hm=x=>String(x??'').replace(/^(\d\d)(\d\d)$/,'$1:$2'),t=el('p','오늘 5분 흐름 · '+hm(intra.rows[0][0])+' ~ '+hm(intra.rows.at(-1)[0]),'spk-note');const sv=svg(null,ip);sv.setAttribute('viewBox','0 0 320 48');chart.append(t,sv)}}
    for(const [k,v,c] of [['5일',pct(s.r5),s.r5],['20일',pct(s.r20),s.r20],['20일 고점 대비',pct(s.fromHigh),s.fromHigh],['20일 고가',fmt(s.hi20)],['20일 저가',fmt(s.lo20)],['20일선',s.aboveMa===null?'—':s.aboveMa?'위':'아래']]){
     const cell=el('div');cell.append(el('span',k+' '),el('b',v,c>0?'spk-up':c<0?'spk-down':null));grid.append(cell)}
-   note.textContent=(s.prov?'서버 저장 일봉 '+(s.bars.length-1)+'일 + 오늘('+s.last.day.slice(5).replace('-','/')+') 잠정 봉('+today.src+' 기준, 맨 오른쪽 점선 · 공식 일봉은 다음 영업일 아침 저장)':'서버 저장 일봉 '+s.bars.length+'일 · 마지막 '+s.last.day)+' · 빨강 상승·파랑 하락 캔들, 점선 20일 평균, 아래 막대 거래대금';
+   note.textContent=(s.prov?'서버 저장 일봉 '+(s.bars.length-1)+'일 + '+(today.today===false?'':'오늘')+'('+s.last.day.slice(5).replace('-','/')+') 잠정 봉('+today.src+' 기준, 맨 오른쪽 점선 · 공식 일봉은 다음 영업일 아침 저장)':'서버 저장 일봉 '+s.bars.length+'일 · 마지막 '+s.last.day)+' · 빨강 상승·파랑 하락 캔들, 점선 20일 평균, 아래 막대 거래대금';
   });
   return true;
  }

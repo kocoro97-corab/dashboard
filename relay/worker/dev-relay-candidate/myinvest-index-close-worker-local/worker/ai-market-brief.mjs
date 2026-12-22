@@ -19,7 +19,7 @@ export function thinkingFor(m){if(m.startsWith('gemini-2.5'))return {thinkingBud
 // Gemini 오류 본문(작게 읽음)에서 상태 이름과 위치 제한 여부만 본다. 문장은 응답에 넣지 않는다.
 async function errorInfo(res){let t='';try{t=(await res.text()).slice(0,4000)}catch{}let j=null;try{j=JSON.parse(t)}catch{}const st=String(j?.error?.status||'');const msg=String(j?.error?.message||'');
  return {status:/^[A-Z_]{3,40}$/.test(st)?st:'',location:/location is not supported/i.test(msg),keyBad:/API_KEY_INVALID|API key not valid|API key expired/i.test(t)}}
-export const AI_BRIEF=Object.freeze({DAY_MAX:12,GAP_MS:3*60000,SLOT_MS:30*60000,TEXT_MAX:6000,KEY:'ai-brief-v1',TIMEOUT_MS:15000});
+export const AI_BRIEF=Object.freeze({DAY_MAX:12,GAP_MS:3*60000,SLOT_MS:30*60000,TEXT_MAX:6000,KEY:'ai-brief-v1',TIMEOUT_MS:15000,OUT_TOKENS:3072});
 const kstDay=ms=>new Date(ms+9*3600000).toISOString().slice(0,10);
 const slotOf=ms=>{const s=Math.floor(ms/AI_BRIEF.SLOT_MS)*AI_BRIEF.SLOT_MS;return new Date(s+9*3600000).toISOString().slice(0,16).replace('T',' ')};
 // 문지기 저장소 연산(단일 실행이라 순서가 보장된다). input.op: get | claim | put | release.
@@ -50,6 +50,17 @@ function quoteLine(sym,body){
   const r=Number.isFinite(c)&&c?((p/c-1)*100):null;return {line:INDEX_NAMES[sym]+' '+(+p.toFixed(2))+(r==null?'':' ('+(r>=0?'+':'')+r.toFixed(2)+'%)'),at:Number.isFinite(m.regularMarketTime)?m.regularMarketTime*1000:null}}catch{return null}
 }
 const clean=t=>String(t||'').replace(/<!\[CDATA\[|\]\]>/g,'').replace(/<[^>]*>/g,'').replace(/&amp;/g,'&').replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/[\u0000-\u001f]/g,' ').trim().slice(0,140);
+// RSS 본문은 기사 12개가 모이거나 400KB가 되면 그만 읽고 나머지는 버린다(전체를 글자로 바꾸지 않아 처리시간 절약).
+export async function readRss(res,{maxBytes=400000,items=12}={}){
+ const reader=res?.body?.getReader?.();if(!reader)return String(await res.text()).slice(0,maxBytes);
+ const dec=new TextDecoder();let s='',n=0,count=0,from=0;
+ try{for(;;){const {done,value}=await reader.read();if(done){s+=dec.decode();break}
+  n+=value.byteLength;s+=dec.decode(value,{stream:true});
+  for(let k=s.indexOf('</item>',from);k>=0;k=s.indexOf('</item>',from)){count++;from=k+7}
+  if(count>=items||n>=maxBytes){try{await reader.cancel()}catch{}break}}}
+ finally{try{reader.releaseLock?.()}catch{}}
+ return s.slice(0,maxBytes);
+}
 export function rssTitles(xml,max=12){
  const out=[];for(const m of String(xml||'').matchAll(/<item>([\s\S]*?)<\/item>/g)){const t=clean(/<title>([\s\S]*?)<\/title>/.exec(m[1])?.[1]),d=Date.parse(/<pubDate>([\s\S]*?)<\/pubDate>/.exec(m[1])?.[1]||'');if(t)out.push({t,at:Number.isFinite(d)?d:null});if(out.length>=max)break}
  return out;
@@ -76,7 +87,7 @@ export async function gatherMarket({db,fetchImpl=fetch,newsQueries=[],now=Date.n
  const lists=await Promise.all(newsQueries.slice(0,2).map(async q=>{
   try{const u='https://news.google.com/rss/search?q='+encodeURIComponent(q)+'&hl=ko&gl=KR&ceid=KR:ko';
    const res=await fetchNoRedirect(fetchImpl,u,{signal:AbortSignal.timeout(5000)});if(!res.ok)return [];
-   return rssTitles((await res.text()).slice(0,400000),12).filter(x=>!x.at||now()-x.at<36*3600000);
+   return rssTitles(await readRss(res),12).filter(x=>!x.at||now()-x.at<36*3600000);
   }catch{return []}
  }));
  const seen=new Set();
@@ -95,10 +106,14 @@ export async function callGemini({key,model,input,fetchImpl=fetch,timeoutMs=AI_B
   const left=Math.min(timeoutMs,deadline-clock());if(left<4000)break;
   const think=thinkingFor(m);
   // temperature는 3.x에서 무시·폐지 예정이라 보내지 않는다. 출력 한도는 생각 토큰까지 포함이라 넉넉히.
-  const body={systemInstruction:{parts:[{text:SYSTEM_PROMPT}]},contents:[{role:'user',parts:[{text:input}]}],generationConfig:{maxOutputTokens:2048,...(think?{thinkingConfig:think}:{})}};
+  const body={systemInstruction:{parts:[{text:SYSTEM_PROMPT}]},contents:[{role:'user',parts:[{text:input}]}],generationConfig:{maxOutputTokens:AI_BRIEF.OUT_TOKENS||3072,...(think?{thinkingConfig:think}:{})}};
   let res;try{res=await fetchNoRedirect(fetchImpl,'https://generativelanguage.googleapis.com/v1beta/models/'+m+':generateContent',{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':key},body:JSON.stringify(body),signal:AbortSignal.timeout(left)})}
   catch(e){last=e?.code==='REDIRECT'?{status:'failed',reason:'REDIRECT',http:e.http||0}:{status:'failed',reason:e?.name==='TimeoutError'||e?.name==='AbortError'?'TIMEOUT':'NETWORK',http:0};if(last.reason==='REDIRECT')break;continue}
-  if(res.ok){let j;try{j=await res.json()}catch{return {status:'failed',reason:'FORMAT',http:200,model:m}}
+  if(res.ok){let j;try{j=await res.json()}catch(e){
+    // 본문을 받는 중에 시간이 끝나면 형식 오류가 아니라 시간 초과.
+    last={status:'failed',reason:e?.name==='TimeoutError'||e?.name==='AbortError'?'TIMEOUT':'FORMAT',http:200,model:m};if(last.reason==='TIMEOUT')continue;return last}
+   // 출력 한도(생각 토큰 포함)에 걸려 잘린 글은 완성본처럼 보이지 않게 실패로 돌리고 다른 모델로 한 번 더.
+   if(j?.candidates?.[0]?.finishReason==='MAX_TOKENS'){last={status:'failed',reason:'TRUNCATED',http:200,model:m};continue}
    const text=(j?.candidates?.[0]?.content?.parts||[]).filter(p=>p?.thought!==true).map(p=>typeof p?.text==='string'?p.text:'').join('').replace(/\r/g,'').replace(/[*#`]/g,'').trim().slice(0,AI_BRIEF.TEXT_MAX);
    return text?{status:'ok',text,model:m}:{status:'failed',reason:j?.promptFeedback?.blockReason?'BLOCKED':'EMPTY',http:200,model:m}}
   const info=await errorInfo(res);

@@ -81,7 +81,8 @@ async function todayProvisional(code,lastDay){
  const liveAt=last&&Number.isFinite(last[1])&&intra?.day?hub?.toMs?.(intra.day+'T'+String(last[0]).replace(/^(\d\d)(\d\d)$/,'$1:$2')+':00'):null;
  let h=null;try{h=hub?.read?.(code)||null}catch{h=null}
  const base=liveAt||Date.parse(lastDay+'T15:30:00+09:00');
- try{return peek.todayBar(intra,h&&h.observedAt>base?h:null,lastDay)}catch{return null}
+ const today=new Date(Date.now()+9*3600000).toISOString().slice(0,10);
+ try{return peek.todayBar(intra,h&&h.observedAt>base?h:null,lastDay,{today})}catch{return null}
 }
 function priceTracePanel(bars,currency,stale,code){
  const p=priceTrace(bars);if(!p||!['KRW','USD'].includes(currency)||typeof document.createElementNS!=='function')return null;
@@ -95,14 +96,14 @@ function priceTracePanel(bars,currency,stale,code){
   let chart=peek.candleChart(document,rows,{label:'최근 일봉 캔들'});
   const note=el('p','빨강 상승·파랑 하락 · 점선 20일 평균 · 아래 막대 거래량 · 마지막 봉 '+days.at(-1)+' · 표시 범위 저가 '+fmt(Math.min(...points.map(b=>b.l)))+' ~ 고가 '+fmt(Math.max(...points.map(b=>b.h)))+' '+currency,'sva-muted');
   panel.append(chart,note);
-  if(currency==='KRW'&&typeof code==='string'&&/^\d{6}$/.test(code)){
+  if(currency==='KRW'&&typeof code==='string'&&isKrCode(code)){
    panel.ready=todayProvisional(code,days.at(-1)).then(t=>{
     if(!t||!Number.isFinite(t.c))return false;
-    const all=rows.slice(-59).concat([{day:t.day,o:t.o,h:t.h,l:t.l,c:t.c,v:t.v,prov:true}]),next=peek.candleChart(document,all,{label:'최근 일봉 캔들(오늘 잠정 포함)'});
+    const all=rows.slice(-59).concat([{day:t.day,o:t.o,h:t.h,l:t.l,c:t.c,v:t.v,prov:true}]),next=peek.candleChart(document,all,{label:'최근 일봉 캔들('+(t.today===false?t.day.slice(5).replace('-','/'):'오늘')+' 잠정 포함)'});
     if(typeof chart.replaceWith==='function')chart.replaceWith(next);else{const k=panel.children.indexOf?.(chart);if(k>=0)panel.children[k]=next}
     chart=next;
     const lo=Math.min(...all.map(b=>Number.isFinite(b.l)?b.l:b.c)),hi=Math.max(...all.map(b=>Number.isFinite(b.h)?b.h:b.c));
-    note.textContent='빨강 상승·파랑 하락 · 점선 20일 평균 · 아래 막대 거래량 · 마지막 봉 '+t.day+' 오늘(잠정, 점선 빈 봉: '+t.src+' 기준, 시가는 첫 5분 기록 값이라 실제와 다를 수 있고 장 마감 뒤 확정 일봉으로 바뀜) · 표시 범위 저가 '+fmt(lo)+' ~ 고가 '+fmt(hi)+' '+currency;
+    note.textContent='빨강 상승·파랑 하락 · 점선 20일 평균 · 아래 막대 거래량 · 마지막 봉 '+t.day+(t.today===false?' 잠정(저장 일봉이 아직 없어 5분 기록으로 만든':' 오늘(잠정')+', 점선 빈 봉: '+t.src+' 기준, 시가는 첫 5분 기록 값이라 실제와 다를 수 있고 장 마감 뒤 확정 일봉으로 바뀜) · 표시 범위 저가 '+fmt(lo)+' ~ 고가 '+fmt(hi)+' '+currency;
     return true;
    }).catch(()=>false);
   }

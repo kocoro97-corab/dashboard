@@ -2,8 +2,8 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),path=require('node:path');
 const MOD=import(path.join(__dirname,'../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/ai-market-brief.mjs'));
-let aiBriefGateOp,callGemini,createAiMarketBrief,rssTitles,AI_BRIEF;
-test.before(async()=>{({aiBriefGateOp,callGemini,createAiMarketBrief,rssTitles,AI_BRIEF}=await MOD)});
+let aiBriefGateOp,callGemini,createAiMarketBrief,rssTitles,readRss,AI_BRIEF;
+test.before(async()=>{({aiBriefGateOp,callGemini,createAiMarketBrief,rssTitles,readRss,AI_BRIEF}=await MOD)});
 const store=()=>{const m=new Map();return {get:async k=>structuredClone(m.get(k)),put:async(k,v)=>{m.set(k,structuredClone(v))}}};
 const T0=Date.parse('2026-12-21T10:02:00+09:00');
 const FAKE_KEY='SYNTHETIC-KEY-0123456789abcdef';
@@ -102,4 +102,30 @@ test('중계 시간 예산: 남은 시간이 4초 안이면 Gemini를 부르지 
   const ai=createAiMarketBrief({db,env:{GEMINI_API_KEY:FAKE_KEY},gateOp,fetchImpl,newsQueries:['합성'],now:()=>T0,deadline:T0+3000});
   const r=await ai.generate();
   assert.equal(called,0);assert.equal(r.reason,'TIMEOUT',JSON.stringify(r));
+});
+
+test('출력 한도(MAX_TOKENS)로 잘린 글은 완성본으로 내지 않고 다른 모델로, 둘 다 잘리면 TRUNCATED',async()=>{
+  const ok=t=>({ok:true,status:200,json:async()=>({candidates:[{finishReason:'MAX_TOKENS',content:{parts:[{text:t}]}}]})});
+  const seen=[];let r=await callGemini({key:FAKE_KEY,input:'x',fetchImpl:async u=>{seen.push(u);return ok('지금 장 한 줄\n- 반도체가')}});
+  assert.equal(seen.length,2);assert.deepEqual({status:r.status,reason:r.reason,http:r.http},{status:'failed',reason:'TRUNCATED',http:200});
+  let n=0;r=await callGemini({key:FAKE_KEY,input:'x',fetchImpl:async()=>n++?{ok:true,status:200,json:async()=>({candidates:[{finishReason:'STOP',content:{parts:[{text:'완성'}]}}]})}:ok('잘린')});
+  assert.equal(r.status,'ok');assert.equal(r.text,'완성');assert.equal(r.model,'gemini-3.6-flash');
+});
+test('응답 본문을 받다가 시간이 끝나면 FORMAT이 아니라 TIMEOUT, 깨진 JSON은 FORMAT',async()=>{
+  const te=()=>Object.assign(new Error('t'),{name:'TimeoutError'});
+  let r=await callGemini({key:FAKE_KEY,input:'x',fetchImpl:async()=>({ok:true,status:200,json:async()=>{throw te()}})});
+  assert.equal(r.reason,'TIMEOUT');
+  r=await callGemini({key:FAKE_KEY,input:'x',fetchImpl:async()=>({ok:true,status:200,json:async()=>{throw new SyntaxError('bad')}})});
+  assert.equal(r.reason,'FORMAT');
+});
+test('RSS는 기사 12개가 모이면 그만 읽고 나머지를 버린다(처리시간 절약), 제목 결과는 전과 같다',async()=>{
+  const item=i=>'<item><title>제목 '+i+'</title><pubDate>Mon, 21 Dec 2026 01:00:00 GMT</pubDate><description>'+'x'.repeat(2000)+'</description></item>';
+  const xml='<rss><channel>'+Array.from({length:200},(_,i)=>item(i)).join('')+'</channel></rss>',enc=new TextEncoder().encode(xml);
+  let pulled=0,cancelled=false;
+  const res=new Response(new ReadableStream({pull(c){if(pulled*4096>=enc.length){c.close();return}c.enqueue(enc.slice(pulled*4096,++pulled*4096))},cancel(){cancelled=true}},{highWaterMark:0}));
+  const text=await readRss(res);
+  assert.ok(cancelled,'나머지는 취소');assert.ok(pulled*4096<enc.length/4,'본문 일부만 읽음: '+pulled);
+  assert.deepEqual(rssTitles(text,12),rssTitles(xml,12));
+  // 스트림이 없는 상대(text만)도 그대로
+  assert.equal(await readRss({text:async()=>'a'.repeat(500000)}).then(t=>t.length),400000);
 });
