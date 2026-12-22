@@ -106,3 +106,10 @@ test('주말 예약 실행: 일요일에도 과거 일봉을 채우고, 안 나�
    assert.equal(r2.day,'2026-12-16');assert.equal(k.calls.filter(c=>c.day==='20261218').length,before,'2시간 안에는 다시 묻지 않음');
    const ok=db.raw.prepare("SELECT ok_at FROM krx_run_v1 WHERE k='store'").get().ok_at;assert.equal(ok,Date.parse(t2),'성공 시각 갱신');}
 });
+test('주도주 변화 읽기: 저장본만 돌려주고 다른 키는 거절한다',async()=>{
+  const {send,db}=await setup();
+  const none=await send({action:'krxLeaderChange'});assert.equal(none.success,true);assert.equal(none.day,null);assert.deepEqual(none.items,[]);
+  const put=db.raw.prepare('INSERT INTO krx_lead_v1 VALUES (?,?,?,?)');put.run('2026-12-21','5d',250,'[["000010","가"]]');put.run('2026-12-22','5d',250,'[["000020","나"]]');
+  const r=await send({action:'krxLeaderChange'});assert.equal(r.day,'2026-12-22');assert.deepEqual(r.items,[{period:'5d',prev:'2026-12-21',count:1,steady:true,in:[['000020','나']],out:[['000010','가']]}]);
+  assert.ok((await send({action:'krxLeaderChange',top:5})).status>=400);
+});

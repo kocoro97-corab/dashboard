@@ -10,7 +10,7 @@ const KEEP_DAYS=250,STAT_DAYS=60,SERIES_CODES_MAX=20,LIST_MAX=300;
 // 10만 행 안에서 채우기가 거의 다 쓰게 한다). 1년치(250일)가 다 차면 채우기가 멈추고 다른 저장도 정상으로 돌아온다.
 const BACKFILL_ROW_CAP=90000,WRITES_PER_BAR=2,PERIOD_TOP_MAX=60;
 const BAR_SOURCES=['Y','NH','N','D'],BAR_ITEMS_MAX=20,BAR_ROWS_MAX=2000,BAR_DAILY_CAP=12000,BAR_KEEP_DAYS=400,PREVIEW_MAX=9000;
-const RUN_WRITE_GAP=1800000;
+const RUN_WRITE_GAP=1800000,LEAD_TOP=20,LEAD_KEEP=10,LEAD_STEADY=2;
 const PREVIEW_KEY=/^sector-preview:v1:\["(?:KR|US)","(?:industry|theme)","(?:1d|5d|20d|60d)"\]$/;
 const kstNow=t=>new Date(t+9*3600000),kstDay=t=>kstNow(t).toISOString().slice(0,10);
 const dayShift=(d,n)=>new Date(Date.parse(d+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
@@ -34,10 +34,24 @@ const SCHEMA=[
  'CREATE TABLE IF NOT EXISTS sector_preview_v1 (key TEXT PRIMARY KEY, wire TEXT NOT NULL, received INTEGER NOT NULL, saved_at INTEGER NOT NULL)',
  'CREATE TABLE IF NOT EXISTS krx_stat2_v1 (code TEXT PRIMARY KEY, day TEXT NOT NULL, name TEXT, venue TEXT, close INTEGER NOT NULL, rate REAL, value INTEGER, high INTEGER, mcap INTEGER, ma5 REAL, ma20 REAL, ma60 REAL, ma120 REAL, c5 INTEGER, c20 INTEGER, c60 INTEGER, h20p INTEGER, h60p INTEGER, h250 INTEGER, l250 INTEGER, v20 REAL, v5 REAL, v5p REAL, upv20 INTEGER, dnv20 INTEGER, n INTEGER NOT NULL)',
  'CREATE TABLE IF NOT EXISTS krx_stat_meta_v1 (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
+ // 기간별 주도주 상위 20(기본 기준)의 하루 기록. 전날과 견줘 새로 든·빠진 종목을 보여 줄 때만 쓴다(하루 3행, 10일 보관).
+ 'CREATE TABLE IF NOT EXISTS krx_lead_v1 (day TEXT NOT NULL, period TEXT NOT NULL, days INTEGER NOT NULL, rows TEXT NOT NULL, PRIMARY KEY(day, period)) WITHOUT ROWID',
  // 시가총액(최신 공개일): 기간 지표 계산이 종목마다 JSON 전체를 다시 훑지 않게 코드 기본키 표로 둔다(D1 읽기 한도 보호).
  'CREATE TABLE IF NOT EXISTS krx_mcap_v1 (code TEXT PRIMARY KEY, day TEXT NOT NULL, mcap INTEGER)',
  'CREATE TABLE IF NOT EXISTS krx_stat_v1 (code TEXT PRIMARY KEY, day TEXT NOT NULL, close INTEGER NOT NULL, rate REAL NOT NULL, value INTEGER NOT NULL, high20 INTEGER, high60 INTEGER, value20 INTEGER, days INTEGER NOT NULL, new20 INTEGER NOT NULL, new60 INTEGER NOT NULL, big INTEGER NOT NULL)'];
 
+// 기간별 후보 SQL(화면 조회와 하루 기록이 같은 식을 쓴다). 값은 ?1~?8로만 묶는다.
+function periodSql(P){
+ const base=`FROM krx_stat2_v1 WHERE substr(code,6,1)='0' AND COALESCE(name,'') NOT LIKE '%스팩%' AND value>0 AND COALESCE(mcap,0)>=?1 AND COALESCE(v20,0)>=?2`;
+ const cond={'5d':'n>=10 AND c5>0 AND close>ma5 AND v5>v5p AND close>=h20p*(1-?3)',
+  '20d':'n>=61 AND c20>0 AND ma20>ma60 AND close>=h60p*(1-?3) AND upv20>dnv20',
+  '60d':'n>=121 AND c60>0 AND ma20>ma60 AND ma60>ma120 AND close>=h250*?4 AND close>=l250*?5'}[P];
+ const ret={'5d':'close*1.0/c5-1','20d':'close*1.0/c20-1','60d':'close*1.0/c60-1'}[P];
+ // 상대강도: 같은 조건(보통주·시총·거래대금)의 전체 종목 안에서 기간 수익률 백분위와 평균(mret)을 함께 낸다.
+ const past={'5d':'c5','20d':'c20','60d':'c60'}[P];
+ return `SELECT * FROM (SELECT *,${ret} AS ret,CUME_DIST() OVER (ORDER BY ${ret}) AS pr,AVG(${ret}) OVER () AS mret ${base} AND ${past}>0) WHERE ${cond} AND (?7<>'60d' OR pr>1-?6-1e-9) ORDER BY ret DESC LIMIT ?8`;
+}
+const PERIOD_DEFAULT=Object.freeze({minCap:1e11,minValue:5e9,near:0.03,hiPct:0.85,loPct:1.3,rsPct:0.2});
 // 같은 기준일·같은 조건의 목록은 Worker 메모리에 10분 재사용한다(일봉 지표는 하루 1~2번만 바뀜, D1 읽기 한도 보호).
 const MEMO=new Map(),MEMO_MS=600000,MEMO_MAX=40;
 function memo(key,at,make){
@@ -85,7 +99,31 @@ export function createKrxStockHistory({db,now=Date.now}={}){
     WHERE a.d1=?2`).bind(from,latest),
    db.prepare("INSERT INTO krx_stat_meta_v1 (key,value) VALUES ('stat2',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(JSON.stringify({day:latest,days:list.length}))]);
   MEMO.clear();
+  await saveLead(latest,list.length);
   return {status:'ok',day:latest,days:list.length};
+ }
+ // 오늘 자 기간별 상위 목록 남기기. 실패해도 지표 계산은 그대로 둔다(다음 계산 때 다시 남긴다).
+ async function saveLead(day,count){
+  // 조회 횟수를 아끼려고 D1 안에서 고르고 바로 적는다(4문장 한 묶음).
+  const D=PERIOD_DEFAULT;
+  try{
+   await db.batch([...['5d','20d','60d'].map(p=>db.prepare(`INSERT OR REPLACE INTO krx_lead_v1 (day,period,days,rows) SELECT ?9,?7,?10,json_group_array(json_array(code,substr(COALESCE(name,''),1,30))) FROM (${periodSql(p)})`)
+     .bind(D.minCap,D.minValue,D.near,D.hiPct,D.loPct,D.rsPct,p,LEAD_TOP,day,count)),
+    db.prepare('DELETE FROM krx_lead_v1 WHERE day<(SELECT MIN(day) FROM (SELECT DISTINCT day FROM krx_lead_v1 ORDER BY day DESC LIMIT ?))').bind(LEAD_KEEP)]);
+  }catch{}
+ }
+ // 가장 최근 하루와 그 앞 기록의 차이. 앞 기록이 없으면 prev:null.
+ // steady=false: 두 날의 보관 일수가 크게 달라(과거 자료를 채우는 중) 시장 변화가 아닌 이유로도 바뀔 수 있음.
+ async function leaderChange(){
+  await ensure();
+  const r=await db.prepare('SELECT day,period,days,rows FROM krx_lead_v1 WHERE day IN (SELECT DISTINCT day FROM krx_lead_v1 ORDER BY day DESC LIMIT 2) ORDER BY day DESC').all();
+  const all=(r?.results||[]).map(x=>{let rows=[];try{rows=JSON.parse(x.rows)}catch{}return {...x,rows:Array.isArray(rows)?rows:[]}}),day=all[0]?.day||null;
+  const items=['5d','20d','60d'].flatMap(p=>{
+   const now=all.find(x=>x.period===p&&x.day===day),old=all.find(x=>x.period===p&&x.day!==day);if(!now)return [];
+   const a=new Set(now.rows.map(x=>x[0])),b=new Set((old?.rows||[]).map(x=>x[0]));
+   return [{period:p,prev:old?.day||null,count:now.rows.length,steady:!!old&&Math.abs(now.days-old.days)<=LEAD_STEADY,in:old?now.rows.filter(x=>!b.has(x[0])):[],out:old?old.rows.filter(x=>!a.has(x[0])):[]}];
+  });
+  return {status:'ok',day,items};
  }
  async function stat2Meta(){await ensure();try{const r=await db.prepare("SELECT value FROM krx_stat_meta_v1 WHERE key='stat2'").first();return r?.value?JSON.parse(r.value):null}catch{return null}}
  // 과거 채우기 진행 상황(화면 표시용).
@@ -98,19 +136,12 @@ export function createKrxStockHistory({db,now=Date.now}={}){
  // 공통: 보통주만(코드 끝자리 0), 스팩 제외, 거래 없는 종목(거래정지) 제외, 시총·20일 평균 거래대금 하한.
  async function period(o={}){
   const P=o.period,num=(v,lo,hi,d)=>v===undefined?d:(typeof v==='number'&&Number.isFinite(v)&&v>=lo&&v<=hi?v:NaN);
-  const minCap=num(o.minCap,0,1e15,1e11),minValue=num(o.minValue,0,1e14,5e9),near=num(o.near,0,0.5,0.03),hiPct=num(o.hiPct,0.5,1,0.85),loPct=num(o.loPct,1,5,1.3),rsPct=num(o.rsPct,0.01,1,0.2),top=num(o.top,1,PERIOD_TOP_MAX,30);
+  const D=PERIOD_DEFAULT,minCap=num(o.minCap,0,1e15,D.minCap),minValue=num(o.minValue,0,1e14,D.minValue),near=num(o.near,0,0.5,D.near),hiPct=num(o.hiPct,0.5,1,D.hiPct),loPct=num(o.loPct,1,5,D.loPct),rsPct=num(o.rsPct,0.01,1,D.rsPct),top=num(o.top,1,PERIOD_TOP_MAX,30);
   if(!['5d','20d','60d'].includes(P)||[minCap,minValue,near,hiPct,loPct,rsPct,top].some(Number.isNaN)||!Number.isInteger(top))return {status:'invalid'};
   await ensure();
   const m0=await stat2Meta();
   return memo('p|'+(m0?.day||'')+'|'+(m0?.days||0)+'|'+[P,minCap,minValue,near,hiPct,loPct,rsPct,top].join(','),now(),async()=>{
-  const base=`FROM krx_stat2_v1 WHERE substr(code,6,1)='0' AND COALESCE(name,'') NOT LIKE '%스팩%' AND value>0 AND COALESCE(mcap,0)>=?1 AND COALESCE(v20,0)>=?2`;
-  const cond={'5d':'n>=10 AND c5>0 AND close>ma5 AND v5>v5p AND close>=h20p*(1-?3)',
-   '20d':'n>=61 AND c20>0 AND ma20>ma60 AND close>=h60p*(1-?3) AND upv20>dnv20',
-   '60d':'n>=121 AND c60>0 AND ma20>ma60 AND ma60>ma120 AND close>=h250*?4 AND close>=l250*?5'}[P];
-  const ret={'5d':'close*1.0/c5-1','20d':'close*1.0/c20-1','60d':'close*1.0/c60-1'}[P];
-  // 상대강도: 같은 조건(보통주·시총·거래대금)의 전체 종목 안에서 기간 수익률 백분위와 평균(mret)을 함께 낸다.
-  const past={'5d':'c5','20d':'c20','60d':'c60'}[P];
-  const r=await db.prepare(`SELECT * FROM (SELECT *,${ret} AS ret,CUME_DIST() OVER (ORDER BY ${ret}) AS pr,AVG(${ret}) OVER () AS mret ${base} AND ${past}>0) WHERE ${cond} AND (?7<>'60d' OR pr>1-?6-1e-9) ORDER BY ret DESC LIMIT ?8`)
+  const r=await db.prepare(periodSql(P))
    .bind(minCap,minValue,near,hiPct,loPct,rsPct,P,top).all();
   const rows=r?.results||[];const meta=await stat2Meta();
   const F=['code','name','venue','close','rate','value','mcap','ret','mret','pr','ma5','ma20','ma60','ma120','h20p','h60p','h250','l250','v20','v5','v5p','upv20','dnv20','n'];
@@ -258,5 +289,5 @@ export function createKrxStockHistory({db,now=Date.now}={}){
   return {status:'ok',days:list.reverse(),fields:['day','no','name','rate','value','leader','leaderName','leaderValue','members'],
    rows:(r?.results||[]).map(x=>[x.day,x.no,x.name,x.rate,x.value,x.leader,x.leader_name,x.leader_value,x.members])};
  }
- return Object.freeze({ingest,recompute,recompute2,stat2Meta,backfillStatus,period,leaders,series,missing,days,hasDay,takeBackfill,chargeBackfill,runGet,runSet,runs,saveThemes,themes,saveBars,savePreview,readPreview});
+ return Object.freeze({ingest,recompute,recompute2,stat2Meta,backfillStatus,period,leaderChange,leaders,series,missing,days,hasDay,takeBackfill,chargeBackfill,runGet,runSet,runs,saveThemes,themes,saveBars,savePreview,readPreview});
 }

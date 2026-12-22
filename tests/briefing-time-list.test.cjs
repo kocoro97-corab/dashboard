@@ -25,7 +25,7 @@ test('group keeps every briefing of a date, ordered by writing time',()=>{
  assert.deepEqual(g[0].items.map(r=>slot(r).time+' '+slot(r).label),['06:32 정기','15:46 장중','16:30 미국장 전']);
 });
 // panel: title, refresh, picker, status, meta, article; picker > bar > [dateWrap, timeWrap] > [button, popup]
-const parts=host=>{const panel=host.children[0],bar=panel.children[2].children[0],[dw,tw]=bar.children;
+const parts=host=>{const panel=host.children[0],bar=panel.children[1].children[1].children[0],[dw,tw]=bar.children;
  return {panel,meta:panel.children[4],article:panel.children.at(-1),dateBtn:dw.children[0],datePop:dw.children[1],timeBtn:tw.children[0],timePop:tw.children[1]};};
 const setupMount=(request)=>{const host=dom();const asked=[];
  const m=mount(host,{scope:()=>'s',crypto:webcrypto,TextEncoder,now,request:async q=>{asked.push(q);return request?request(q,asked):response(q.id)}},{renderOriginal:(_d,t)=>({textContent:t})});return {host,m,asked};};

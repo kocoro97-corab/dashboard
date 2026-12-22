@@ -84,3 +84,22 @@ test('저장소가 쓰기를 막아도 읽기·연결 확인은 되고, 원인�
  assert.equal((await b.test(env)).status,'ok');assert.equal(sent,1);
  assert.equal(storeProblem(Error('D1_ERROR: Exceeded maximum daily rows written')),'store-limit');assert.equal(storeProblem(TypeError('ALERT_CONFIG')),'store-missing');
 });
+
+test('주도주 변화: 하루 한 번 기간별 상위 20을 남기고 앞 기록과의 차이만 돌려준다',async()=>{
+ const {db,h}=await build(24);
+ const first=await h.leaderChange();assert.equal(first.day,'2026-12-11');assert.deepEqual(first.items.map(x=>[x.period,x.prev]),[['5d',null],['20d',null],['60d',null]]);
+ // 다음 영업일: 000030 거래대금이 끊겨 5일 목록에서 빠지고 000060이 새로 든다.
+ const days=weekdays('2026-12-11',11);
+ for(const [i,d] of days.entries())await put(db,h,d,[row('000010',1240+i,{prev:1239+i}),row('000060',1000+i*30,{rate:3,prev:1000+(i-1)*30,value:i>5?60e9:10e9})],{refresh:false});
+ await put(db,h,'2026-12-14',[row('000010',900,{rate:-20,prev:1250}),row('000030',800,{rate:-30,prev:1400}),row('000060',1400,{rate:5,prev:1300,value:90e9})]);
+ const v=await h.leaderChange();assert.equal(v.day,'2026-12-14');const five=v.items.find(x=>x.period==='5d');
+ assert.equal(five.prev,'2026-12-11');assert.equal(five.steady,true);assert.deepEqual(five.in,[['000060','예시000060']]);assert.ok(five.out.some(x=>x[0]==='000030'));assert.ok(!five.in.some(x=>x[0]==='000030'));
+ // 같은 날 다시 계산해도 앞 기록은 그대로, 과거 채우기로 보관 일수가 크게 다르면 steady=false.
+ await h.recompute2();assert.equal((await h.leaderChange()).items[0].prev,'2026-12-11');
+ db.raw.exec("UPDATE krx_lead_v1 SET days=3 WHERE day='2026-12-11'");assert.equal((await h.leaderChange()).items[0].steady,false);
+ for(let i=1;i<=14;i++)db.raw.exec("INSERT INTO krx_lead_v1 VALUES ('2026-11-"+String(i).padStart(2,'0')+"','5d',1,'[]')");
+ await h.recompute2();assert.equal(db.raw.prepare('SELECT COUNT(DISTINCT day) AS n FROM krx_lead_v1').get().n,10,'10일만 보관');
+});
+test('주도주 기록 저장이 실패해도 지표 계산은 끝난다',async()=>{
+ const {db,h}=await build(12);db.raw.exec('DROP TABLE krx_lead_v1');assert.equal((await h.recompute2()).status,'ok');
+});

@@ -49,3 +49,10 @@ test('서버 저장: 꺼져 있으면 요청하지 않고, 켜지면 버전이 �
  assert.equal(JSON.parse(store.get('myinvest_device_layout_v1')).dirty,false);
  delete globalThis.extPost;delete globalThis.LS;delete globalThis.MYINVEST_TRANSPORT_CONFIG;
 });
+test('저장해 둔 배치에 없는 새 칸은 기본 배치의 앞 칸 뒤에 놓인다',()=>{
+ store.set('myinvest_device_layout_v1',JSON.stringify({pages:{fake:{fold:{lanes:[1],order:['c','a'],place:{},hidden:['c']}}}}));dl._reset();
+ const doc={querySelector:()=>({}),documentElement:{dataset:{}}},container={ownerDocument:doc,dataset:{},classList:{add(){},remove(){}},style:{removeProperty(){}}};
+ const page=dl.attach('fake',{container,blocks:['today','a','b','c'].map(id=>({id,label:id,get:()=>[]})),defaults:{fold:{lanes:[1],order:['today','a','b','c'],place:{}}}});
+ const cfg=dl.config('fake','fold');assert.deepEqual(cfg.order,['today','c','a','b']);assert.deepEqual([...cfg.hidden],['c']);
+ page.detach();store.delete('myinvest_device_layout_v1');dl._reset();
+});

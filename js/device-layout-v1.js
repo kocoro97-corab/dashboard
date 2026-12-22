@@ -56,7 +56,11 @@ function config(page,profile){
  if(!base&&!user)return null;
  const src=user||base,ids=entry.blocks.map(b=>b.id);
  let lanes=(Array.isArray(src.lanes)?src.lanes:[1]).map(Number).filter(x=>x>0&&x<=12).slice(0,4);if(!lanes.length)lanes=[1];
- const order=(Array.isArray(src.order)?src.order:[]).filter(id=>ids.includes(id));for(const id of ids)if(!order.includes(id))order.push(id);
+ const order=(Array.isArray(src.order)?src.order:[]).filter(id=>ids.includes(id));
+ // 저장해 둔 배치에 없는 새 칸은 기본 배치에서 바로 앞에 있던 칸 뒤에 둔다(기본 배치에서 맨 앞이면 맨 앞).
+ const baseOrder=(base?.order||[]).filter(id=>ids.includes(id));
+ baseOrder.forEach((id,i)=>{if(!order.includes(id))order.splice(i?order.indexOf(baseOrder[i-1])+1:0,0,id)});
+ for(const id of ids)if(!order.includes(id))order.push(id);
  const place={};for(const b of entry.blocks)place[b.id]=normPlace(src.place?.[b.id]??base?.place?.[b.id]??b.place??lanes.length-1,lanes.length);
  return {lanes,order,place,hidden:new Set((Array.isArray(src.hidden)?src.hidden:[]).filter(id=>ids.includes(id))),vars:{...(base?.vars||{})},gap:base?.gap};
 }

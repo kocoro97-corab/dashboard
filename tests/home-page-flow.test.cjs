@@ -141,3 +141,11 @@ test('same home market and priority-only edits leave the collection queue alone'
  assert.match(x.find('homev4-coverage').textContent,/수신 유효 \d+ · 마감\/이전 참고 \d+ · 미수신 \d+/);
  x.instance.unmount();
 });
+
+test('home puts today watch above the index cards and keeps the agenda inside it',()=>{
+ const x=setup(),view=descendants(x.container).find(n=>n.className.includes('homev4-today ')||n.className.includes('homev4-today tdw'));
+ assert.ok(view);assert.match(text(view),/오늘 볼 것/);assert.match(text(view),/오늘·내일 일정/);
+ const order=view.parent.children;assert.ok(order.indexOf(view)<order.findIndex(n=>n.className==='homev4-session'));
+ assert.equal(descendants(x.container).filter(n=>n.className.includes('homev4-agenda-list')).length,1);
+ x.instance.unmount();
+});
