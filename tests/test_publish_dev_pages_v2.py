@@ -218,6 +218,20 @@ class AddedScriptPublishTest(unittest.TestCase):
         with self.assertRaisesRegex(tool.Stop, 'EXTRA_FILE_STATE_UNEXPECTED'):
             tool.plan(self.pages, self.src, new, stray, stray)
 
+    def test_new_shared_scripts_follow_a_line_the_published_page_keeps(self):
+        # Menu-only scripts are cut from the published index.html, so a new line placed after one cannot be published.
+        root = os.path.join(os.path.dirname(__file__), '..')
+        with open(os.path.join(root, 'config', 'route-assets-v1.json'), encoding='utf-8') as f:
+            menu_only = {'js/' + name for group in json.load(f)['groups'].values() for name in group}
+        with open(os.path.join(root, 'index.html'), encoding='utf-8') as f:
+            lines = f.read().split('\n')
+        paths = [m.group(1) if (m := tool.SCRIPT_LINE.fullmatch(line)) else None for line in lines]
+        for path in ('js/us-quote-v1.js', 'js/busy-notice-v1.js', 'js/asset-cache-v1.js', 'js/today-watch-v1.js'):
+            before = paths[paths.index(path) - 1]
+            self.assertIsNotNone(before, path)
+            self.assertNotIn(before, menu_only, path)
+            self.assertNotIn(path, menu_only)
+
     def test_other_index_changes_still_require_full_build(self):
         for index in ('<head>\n%s\n%s\n<meta x>\n</head>\n' % (self.A, self.B),        # non-script insert
                       '<head>\n%s\n</head>\n' % self.A,                               # removal
