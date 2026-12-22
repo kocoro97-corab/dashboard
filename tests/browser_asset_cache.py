@@ -4,6 +4,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import threading
+import time
 from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
@@ -57,7 +58,12 @@ def main():
                     page = browser.new_context().new_page()
                     page.goto(base)
                     page.wait_for_function('window.MYInvestAssetCacheV1&&MYInvestAssetCacheV1.state==="installed"', timeout=30000)
-                    page.wait_for_function('async()=>(await (await caches.open("mi-assets-v1")).keys()).length===3', timeout=30000)
+                    # evaluate() awaits the promise; an async wait_for_function predicate may count as true before it settles.
+                    stored, deadline = 0, time.monotonic() + 30
+                    while stored != 3 and time.monotonic() < deadline:
+                        page.wait_for_timeout(100)
+                        stored = page.evaluate('async()=>(await (await caches.open("mi-assets-v1")).keys()).length')
+                    assert stored == 3, (stored, LOG)
                     LOG.clear()
                     page.goto(base + '?again=1')
                     assert page.evaluate('ran') == ['same', 'old']

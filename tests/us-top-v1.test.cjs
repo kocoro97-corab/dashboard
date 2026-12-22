@@ -35,3 +35,11 @@ test('네이버 예비 목록이면 출처를 다르게 말한다',async()=>{
  const svc=U.create({post:async()=>({...d,src:'N'}),now:()=>0}),v=await svc.load();assert.equal(v.src,'N');assert.match(U.sourceText(v),/^네이버 해외주식 목록\(예비/);
  assert.match(U.sourceText({src:'Y'}),/^Yahoo/);assert.match(U.sourceText(null),/^Yahoo/);
 });
+test('직접 연결(GAS)에서는 요청하지 않고, 중계 연결에서는 요청한다',async()=>{
+ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),code=fs.readFileSync(path.join(__dirname,'../js/us-top-v1.js'),'utf8');
+ for(const relay of [false,true]){
+  const calls=[],w={extPost:async action=>{calls.push(action);return d},DashboardTransport:{isRelay:()=>relay}};w.window=w;vm.runInContext(code,vm.createContext(w));
+  const v=await w.MYInvestUsTopV1.shared.load();
+  assert.deepEqual(calls,relay?['usTop']:[]);assert.equal(v.ok,relay);if(!relay)assert.match(v.message,/개발 중계로 연결했을 때만/);
+ }
+});

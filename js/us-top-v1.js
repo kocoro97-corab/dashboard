@@ -56,8 +56,11 @@ function create({post,now=()=>Date.now()}={}){
   if(!force&&memo&&now()-memo.got<(memo.value.ok?60000:10000))return memo.value;
   if(pending)return pending;
   pending=(async()=>{
-   const fn=send();let value;
-   if(typeof fn!=='function')value={ok:false,message:'연결 준비 전'};
+   const fn=send();let value,direct=false;
+   // usTop은 중계에만 있다. 직접 연결(GAS)이면 답할 곳이 없으므로 요청하지 않는다.
+   if(!post)try{direct=root.DashboardTransport?.isRelay?.()===false}catch{}
+   if(direct)value={ok:false,message:'미국 목록은 개발 중계로 연결했을 때만 볼 수 있어요.'};
+   else if(typeof fn!=='function')value={ok:false,message:'연결 준비 전'};
    else try{const d=await fn('usTop',{});
     value=d?.status==='ok'?{ok:true,rows:rows(d),at:d.at,session:d.session,stale:!!d.stale,reason:d.reason||null,lists:d.lists||[],src:d.src==='N'?'N':'Y'}:{ok:false,message:'미국 목록을 받지 못했어요 · '+reasonText(d?.reason)};
    }catch(e){const code=String(e?.code||e?.diagnostic?.code||e?.message||'');
