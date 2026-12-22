@@ -11,11 +11,12 @@ function clear(){bound=null;cache?.clear();for(const f of views)f();}
 root.addEventListener('pagehide',()=>{bound=null;cache?.clear();for(const f of views)f(true);legacy()?.releaseMemory?.();});root.addEventListener('storage',e=>{if([null,'invest_session_token','myinvest_v2_dev:invest_session_token'].includes(e.key))clear();});root.addEventListener('myinvest:development-session',()=>{const state=root.DevelopmentSession?.getStatus?.().state;if(['SIGNED_OUT','ENDED','PASSWORD_CHANGE_REQUIRED'].includes(state)){clear();return;}const previous=bound?.id;if(previous&&scope()!==previous)clear();});
 const safe=new Set(['PRIVATE_BRIEFING_BAD_REQUEST','PRIVATE_BRIEFING_FORBIDDEN','PRIVATE_BRIEFING_NOT_FOUND','PRIVATE_BRIEFING_ARCHIVE_UNAVAILABLE','PRIVATE_BRIEFING_READ_FAILED','PRIVATE_BRIEFING_DUPLICATE_ID','PRIVATE_BRIEFING_INTEGRITY_FAILED','PRIVATE_BRIEFING_ARCHIVE_CHANGED','PRIVATE_BRIEFING_SESSION_CHANGED','PRIVATE_BRIEFING_AUTH_REQUIRED','PRIVATE_BRIEFING_TIMEOUT','PRIVATE_BRIEFING_TOO_LARGE','RELAY_BUSY','RELAY_RATE_LIMIT','RELAY_UPSTREAM_NETWORK']);
 const readError=code=>Object.assign(Error(code),{code});
-function mount(host){let current=null,old=null,kind=null,closed=false;const d=host.ownerDocument;
+function mount(host,{addon,fallback}={}){let current=null,old=null,kind=null,closed=false,side=null;const d=host.ownerDocument;
  function invalidate(memoryOnly=false){current?.invalidate?.();if(!memoryOnly)legacy()?.clearSessionCache?.();}
  views.add(invalidate);
- function ensure(){if(closed)return null;const next=available()?'v2':'v1';if(current&&kind===next)return current;current?.destroy?.();old?.destroy?.();old=null;host.replaceChildren();kind=next;
- if(next==='v1'){current=legacy()?.mount(host)||null;return current;}
+ function ensure(){if(closed)return null;const next=available()?'v2':'v1';if(current&&kind===next)return current;current?.destroy?.();old?.destroy?.();side?.destroy?.();old=null;side=null;host.replaceChildren();kind=next;
+ // 원문 보기(V2)가 없으면 AI 요약은 따로 칸으로(fallback), V2면 날짜·시간 버튼 옆(addon).
+ if(next==='v1'){const top=d.createElement('div'),rest=d.createElement('div');host.append(top,rest);try{side=typeof fallback==='function'?fallback(top)||null:null;}catch{side=null;}current=legacy()?.mount(rest)||null;return current;}
  const main=d.createElement('div'),details=d.createElement('details'),summary=d.createElement('summary'),history=d.createElement('div');summary.textContent='기존 날짜별 원문 보관함 (TXT 포함)';details.append(summary,history);host.append(main,details);details.addEventListener('toggle',()=>{if(details.open&&!old&&!closed){old=legacy()?.mount(history);void old?.refreshIfNeeded();}});
  cache??=api().createSessionCache();current=api().mount(main,{scope,cache,crypto:root.crypto,TextEncoder:root.TextEncoder,sessionLeftMs:()=>typeof root.sessionLeftMs==='function'?root.sessionLeftMs():Infinity,request:async(input,{signal})=>{
   const s=scope();if(!s)throw readError('AUTH_REQUIRED');
@@ -27,8 +28,8 @@ function mount(host){let current=null,old=null,kind=null,closed=false;const d=ho
   let v;try{v=await response.json();}catch{throw readError('INVALID_RESPONSE');}
   if(v?.mustChangePassword===true)throw readError('AUTH_REQUIRED');
   if(!response.ok||v?.success!==true)throw readError(safe.has(v?.code)?v.code:'READ_FAILED');
-  return v;}},{renderOriginal:(doc,body)=>root.MYInvestPrivateBriefingViewer.render(doc,body),css:legacy()?.css});return current;}
- return {refresh:()=>ensure()?.refresh(),refreshIfNeeded:()=>ensure()?.refreshIfNeeded(),destroy(){closed=true;views.delete(invalidate);current?.destroy?.();old?.destroy?.();host.replaceChildren();}};
+  return v;}},{renderOriginal:(doc,body)=>root.MYInvestPrivateBriefingViewer.render(doc,body),css:legacy()?.css,addon});return current;}
+ return {refresh:()=>ensure()?.refresh(),refreshIfNeeded:()=>ensure()?.refreshIfNeeded(),destroy(){closed=true;views.delete(invalidate);current?.destroy?.();old?.destroy?.();side?.destroy?.();host.replaceChildren();}};
 }
 root.MYInvestPrivateBriefingHost=Object.freeze({mount,available,clearSessionCache:clear});
 })(globalThis);

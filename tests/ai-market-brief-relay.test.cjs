@@ -32,16 +32,53 @@ test('뉴스 RSS 제목만 꺼낸다(태그·제어문자 제거)',()=>{
   assert.deepEqual(rssTitles(xml).map(x=>x.t),['코스피 상승 & 반도체','둘째']);
 });
 
-test('Gemini 호출: 키는 헤더로만, 한도 초과면 가벼운 모델로 한 번 더',async()=>{
+test('Gemini 호출: 키는 헤더로만, 한도 초과면 다른 무료 모델로 한 번 더, 3.x는 thinkingLevel',async()=>{
   const calls=[];
   const f=async(url,o)=>{calls.push({url,o});const body=JSON.parse(o.body);assert.ok(!JSON.stringify(body).includes(FAKE_KEY));assert.equal(o.headers['x-goog-api-key'],FAKE_KEY);assert.ok(!url.includes(FAKE_KEY));
-    if(url.includes('gemini-2.5-flash:'))return new Response('{}',{status:429});
-    return new Response(JSON.stringify({candidates:[{content:{parts:[{text:'지금 장 한 줄\n- **좋음**'}]}}]}),{status:200})};
-  const r=await callGemini({key:FAKE_KEY,model:'gemini-2.5-flash',input:'자료',fetchImpl:f});
-  assert.equal(r.status,'ok');assert.equal(r.model,'gemini-2.5-flash-lite');assert.equal(r.text,'지금 장 한 줄\n- 좋음');assert.equal(calls.length,2);
-  const bad=await callGemini({key:FAKE_KEY,model:'gemini-2.5-flash',input:'자료',fetchImpl:async()=>new Response('{}',{status:403})});
-  assert.deepEqual(bad,{status:'failed',reason:'KEY_OR_REQUEST',http:403});
+    assert.equal(o.redirect,'manual');assert.equal('temperature' in body.generationConfig,false);
+    if(url.includes('gemini-3.5-flash-lite:')){assert.deepEqual(body.generationConfig.thinkingConfig,{thinkingLevel:'minimal'});return new Response('{}',{status:429})}
+    assert.deepEqual(body.generationConfig.thinkingConfig,{thinkingLevel:'low'});
+    return new Response(JSON.stringify({candidates:[{content:{parts:[{text:'생각',thought:true},{text:'지금 장 한 줄\n- **좋음**'}]}}]}),{status:200})};
+  const r=await callGemini({key:FAKE_KEY,input:'자료',fetchImpl:f});
+  assert.equal(r.status,'ok');assert.equal(r.model,'gemini-3.6-flash');assert.equal(r.text,'지금 장 한 줄\n- 좋음');assert.equal(calls.length,2);
+  assert.ok(calls[0].url.includes('/models/gemini-3.5-flash-lite:generateContent'));
+  // 2.5를 직접 고르면 thinkingBudget 0, 실패 시 기본 무료 모델로.
+  const old=[];await callGemini({key:FAKE_KEY,model:'gemini-2.5-flash',input:'a',fetchImpl:async(url,o)=>{old.push([url,JSON.parse(o.body).generationConfig.thinkingConfig]);return new Response('{}',{status:404})}});
+  assert.deepEqual(old.map(x=>x[1]),[{thinkingBudget:0},{thinkingLevel:'minimal'}]);assert.ok(old[1][0].includes('gemini-3.5-flash-lite:'));
+  const bad=await callGemini({key:FAKE_KEY,input:'자료',fetchImpl:async()=>new Response('{"error":{"code":403,"status":"PERMISSION_DENIED"}}',{status:403})});
+  assert.deepEqual(bad,{status:'failed',reason:'KEY',http:403,model:'gemini-3.5-flash-lite',gstatus:'PERMISSION_DENIED'});
   assert.equal((await callGemini({key:FAKE_KEY,model:'../x',input:'a',fetchImpl:f})).reason,'MODEL_NAME');
+});
+
+test('Gemini 오류 구분: 지역 제한·키 오류·요청 형식, 넘겨주기(3xx)는 따르지 않음',async()=>{
+  const g=(status,body)=>callGemini({key:FAKE_KEY,input:'a',fetchImpl:async()=>new Response(body,{status})});
+  const loc=await g(400,'{"error":{"code":400,"message":"User location is not supported for the API use.","status":"FAILED_PRECONDITION"}}');
+  assert.equal(loc.reason,'LOCATION');assert.equal(loc.gstatus,'FAILED_PRECONDITION');assert.ok(!JSON.stringify(loc).includes('location is'));
+  assert.equal((await g(400,'{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT","details":[{"reason":"API_KEY_INVALID"}]}}')).reason,'KEY');
+  let n=0;const req=await callGemini({key:FAKE_KEY,input:'a',fetchImpl:async()=>{n++;return new Response('{"error":{"status":"INVALID_ARGUMENT","message":"bad field"}}',{status:400})}});
+  assert.equal(req.reason,'REQUEST');assert.equal(n,2,'요청 형식 거부면 다른 모델로 한 번 더');
+  let hops=0;const red=await callGemini({key:FAKE_KEY,input:'a',fetchImpl:async(url,o)=>{hops++;assert.equal(o.redirect,'manual');return new Response(null,{status:302,headers:{Location:'https://elsewhere.example/'}})}});
+  assert.equal(red.reason,'REDIRECT');assert.equal(red.http,302);assert.equal(hops,1,'넘겨주기면 키를 다시 보내지 않는다');
+});
+
+// Workers는 호환 날짜 2026-12-22 전(플래그 없음)에는 redirect:'error'를 보내기 전에 TypeError로 거절한다.
+// 가짜 fetch가 같은 규칙을 지키게 해서, 이 옵션이 다시 들어오면 시험이 실패한다.
+const workersFetch=(handler)=>async(url,init={})=>{
+  if(!['follow','manual',undefined].includes(init.redirect))throw new TypeError('Invalid redirect value, must be one of "follow" or "manual" ("error" won\'t be implemented since it does not make sense at the edge; use "manual" instead).');
+  return handler(url,init);
+};
+test('Workers 규칙(redirect:error 미지원)에서도 뉴스·Gemini 호출이 실제로 나간다',async()=>{
+  const st=new Map(),gateOp=async x=>aiBriefGateOp({get:async k=>structuredClone(st.get(k)),put:async(k,v)=>{st.set(k,structuredClone(v))}},x,T0);
+  const hit={news:0,gemini:0};
+  const fetchImpl=workersFetch(async url=>{if(String(url).startsWith('https://news.google.com/')){hit.news++;return new Response('<rss><item><title>합성 뉴스 제목</title></item></rss>',{status:200})}
+    hit.gemini++;return new Response(JSON.stringify({candidates:[{content:{parts:[{text:'요약'}]}}]}),{status:200})});
+  const r=await createAiMarketBrief({db:null,env:{GEMINI_API_KEY:FAKE_KEY},gateOp,fetchImpl,newsQueries:['합성1','합성2'],now:()=>T0}).generate();
+  assert.equal(r.status,'ok',JSON.stringify(r));assert.equal(hit.news,2);assert.equal(hit.gemini,1);assert.equal(r.brief.model,'gemini-3.5-flash-lite');
+});
+
+test('중계 모듈 전체에 redirect:\'error\'가 없다(호환 날짜 2026-11-01에서 보내기 전에 실패)',()=>{
+  const fs=require('node:fs'),dir=path.join(__dirname,'../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker');
+  for(const f of fs.readdirSync(dir).filter(x=>x.endsWith('.mjs')))assert.ok(!/redirect\s*:\s*['"]error['"]/.test(fs.readFileSync(path.join(dir,f),'utf8')),f);
 });
 
 test('생성: 키가 없으면 끄고, 있으면 공개 자료로 만들어 저장, 실패하면 저장본 유지',async()=>{

@@ -32,3 +32,36 @@ test('OHLC가 없거나 미리보기 모듈이 없으면 종가 선',()=>{
  assert.equal(walk(run(true).priceTracePanel(noOhlc,'KRW',false)).filter(e=>e.tagName==='polyline').length,1);
  assert.equal(walk(run(false).priceTracePanel(bars,'KRW',false)).filter(e=>e.tagName==='polyline').length,1);
 });
+// 오늘(잠정) 봉: Yahoo 일봉 마지막 날 뒤인 오늘 5분 기록이 있으면 점선 빈 봉을 맨 뒤에 붙이고 60개를 유지한다.
+function runToday(intra,hub){
+ const ctx=run(true);
+ ctx.MYInvestStockStoreV1={shared:{intraday:async codes=>{assert.deepEqual([...codes],['005380']);return intra}}};
+ ctx.MYInvestQuoteHubV1={toMs:v=>Date.parse(v+'+09:00'),read:()=>hub};
+ return ctx;
+}
+test('오늘 5분 기록이 있으면 오늘(잠정) 봉을 붙임',async()=>{
+ const ctx=runToday({ok:true,day:'2026-11-10',series:{'005380':[['0905',1700,1,5e8,1000],['1445',1750,2,9e9,5000]]}},null);
+ const panel=ctx.priceTracePanel(bars,'KRW',false,'005380'),done=await panel.ready,all=walk(panel);
+ assert.equal(done,true);
+ const prov=all.filter(e=>e.attrs['data-prov']==='1');assert.equal(prov.length,1);
+ assert.ok(all.some(e=>/오늘 잠정 포함\) 60개 · 2026\.09\.12 ~ 11\.10/.test(e.attrs['aria-label']||'')));
+ assert.ok(all.some(e=>/마지막 봉 2026-11-10 오늘\(잠정.*5분 기록 14:45 기준/.test(e.textContent)));
+ assert.ok(all.some(e=>/고가 1,?750/.test(e.textContent)));
+});
+test('더 새 공용 현재가는 종가에 반영, 5분 기록이 없으면 현재가만으로 봉',async()=>{
+ const at=Date.parse('2026-11-10T15:10:00+09:00');
+ const ctx=runToday({ok:true,day:'2026-11-10',series:{'005380':[['0905',1700,1,5e8,1000]]}},{price:1800,rate:3,observedAt:at});
+ const all=walk(await (async p=>{await p.ready;return p})(ctx.priceTracePanel(bars,'KRW',false,'005380')));
+ assert.ok(all.some(e=>/고가 1,?800/.test(e.textContent)));
+ const ctx2=runToday({ok:false},{price:1800,rate:3,observedAt:at});
+ const p2=ctx2.priceTracePanel(bars,'KRW',false,'005380');assert.equal(await p2.ready,true);
+ assert.ok(walk(p2).some(e=>/현재가 기준/.test(e.textContent)));
+});
+test('오늘 봉이 이미 있거나 자료가 없거나 미국 종목이면 그대로',async()=>{
+ const same=runToday({ok:true,day:'2026-11-09',series:{'005380':[['1445',1750,2,9e9,5000]]}},null).priceTracePanel(bars,'KRW',false,'005380');
+ assert.equal(await same.ready,false);assert.equal(walk(same).filter(e=>e.attrs['data-prov']==='1').length,0);
+ const none=runToday(null,null).priceTracePanel(bars,'KRW',false,'005380');assert.equal(await none.ready,false);
+ const broken=run(true);broken.MYInvestStockStoreV1={shared:{intraday:async()=>{throw Error('x')}}};
+ assert.equal(await broken.priceTracePanel(bars,'KRW',false,'005380').ready,false);
+ assert.equal(run(true).priceTracePanel(bars,'USD',false,'AAPL').ready,undefined);
+});

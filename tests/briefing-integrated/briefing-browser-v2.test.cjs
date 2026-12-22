@@ -98,3 +98,23 @@ test('v2 exact host keeps previous verified DOM only for confirmed transient exc
  assert.equal(panel().children.at(-1).children[0].textContent,content);
  m.destroy();
 });
+
+test('AI 생성 덧붙임: 버튼은 날짜·시간 줄에, 요약은 원문 자리에 글자로, 날짜·시간·새로고침을 누르면 원문으로 돌아간다',async()=>{
+ const {mount}=require('../../js/briefing-browser-v2.js');
+ const el=tag=>({tag,textContent:'',children:[],hidden:false,disabled:false,listeners:{},append(...x){this.children.push(...x)},replaceChildren(...x){this.children=x},setAttribute(){},addEventListener(t,f){this.listeners[t]=f},removeEventListener(){}});
+ const doc={createElement:tag=>Object.assign(el(tag),{ownerDocument:doc}),addEventListener(){},removeEventListener(){},head:null};const host=el('host');host.ownerDocument=doc;
+ let slots=null,destroyed=0,rendered=0;
+ const m=mount(host,{scope:()=>'session-a',request:async q=>response(q.id),crypto:webcrypto,TextEncoder,now},{renderOriginal:(_d,body)=>{rendered++;return Object.assign(el('verified'),{textContent:body})},
+  addon:s=>{slots=s;s.bar.append(Object.assign(el('button'),{textContent:'AI 생성'}));return {destroy(){destroyed++}}}});
+ await m.refresh();
+ const panel=host.children[0],[title,refresh,list,status,meta,body]=panel.children;
+ const bar=list.children[0];assert.equal(bar.children.at(-1).textContent,'AI 생성','날짜·시간 버튼 다음');assert.equal(list.children[1],slots.under,'버튼 밑 안내 줄');
+ assert.equal(body.children[0].textContent,content);assert.equal(rendered,1);
+ slots.show({meta:'AI 요약(Gemini) · 생성 12/9 16:00',text:'지금 장 한 줄\n<b>x</b>',label:'AI 16:00'});
+ assert.equal(body.children[0].textContent,'지금 장 한 줄\n<b>x</b>','글자 그대로');assert.equal(meta.textContent,'AI 요약(Gemini) · 생성 12/9 16:00');
+ assert.match(status.textContent,/AI 요약 표시 중/);assert.match(bar.children[1].children[0].textContent,/AI 16:00/);
+ await m.observeTime?.();assert.equal(body.children[0].textContent,'지금 장 한 줄\n<b>x</b>','저절로 원문으로 바뀌지 않는다');
+ refresh.listeners.click();await new Promise(r=>setTimeout(r,0));await new Promise(r=>setTimeout(r,0));
+ assert.equal(body.children[0].textContent,content,'새로고침이면 원문으로');assert.equal(rendered,2);assert.doesNotMatch(status.textContent,/AI 요약 표시 중/);
+ m.destroy();assert.equal(destroyed,1);
+});

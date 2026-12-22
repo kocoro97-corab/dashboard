@@ -312,11 +312,13 @@ function create(){
   driversHost=el('div');driversHost.dataset.newsBlock='drivers';driversKey=null;view.append(driversHost);
   // 뉴스 묶음은 전체 폭: 실시간 시장 뉴스(왼쪽)·기본 관심종목 뉴스(오른쪽), 좁은 화면(600px 이하)은 위아래.
   const split=el('div',undefined,'nev5-split'),splitMain=el('div',undefined,'nev5-split-main');split.append(splitMain);view.append(split);
-  const aiHost=el('div');splitMain.append(aiHost);aiBrief=root.MYInvestAiMarketBriefV1?.mount(aiHost)||null;
   const privateHost=el('div');privateHost.dataset.newsBlock='private-original';splitMain.append(privateHost);
   if(typeof root.MutationObserver==='function'){driversObserver=new root.MutationObserver(scheduleDrivers);driversObserver.observe(privateHost,{childList:true,subtree:true})}
   {const hub=root.MYInvestDataHub;for(const id of ['themes.day','calendar.near'])hub?.need?.(id)?.then?.(scheduleDrivers,()=>{})}
-   privateOriginal=(root.MYInvestPrivateBriefingHost||root.MYInvestPrivateOriginalBriefing)?.mount(privateHost)||null;
+   // AI 생성 버튼은 AI 뉴스 원문의 날짜·시간 버튼 옆(V2)에, 원문 보기가 V1이면 원문 위 따로 칸에 붙는다.
+   const AI=root.MYInvestAiMarketBriefV1;
+   if(root.MYInvestPrivateBriefingHost)privateOriginal=root.MYInvestPrivateBriefingHost.mount(privateHost,{addon:AI?.attach,fallback:AI?h=>AI.mount(h):null})||null;
+   else{const aiHost=el('div');privateHost.before(aiHost);aiBrief=AI?.mount(aiHost)||null;privateOriginal=root.MYInvestPrivateOriginalBriefing?.mount(privateHost)||null}
    root.addEventListener('myinvest-private-briefing-capability',refreshPrivateAfterConnection);
    void privateOriginal?.refreshIfNeeded();
    const oldPublic=el('details',undefined,'nev5-legacy-public');oldPublic.append(el('summary','기존 공개 브리핑 파일 보기 (ChatGPT 원문과 별도)'));splitMain.append(oldPublic);

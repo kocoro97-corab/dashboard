@@ -115,13 +115,13 @@ function slot(r){return r.kind==='regular'?{at:r.savedAt,time:timeKst(r.savedAt)
  {at:r.generatedAt,time:timeKst(r.generatedAt),label:r.kind==='intraday'?'장중':'미국장 전',hint:(r.kind==='intraday'?'장중':'미국장 전')+' 브리핑 · 작성 시각'};}
 function groupByDate(records){const days=[];for(const r of records){let g=days.at(-1);if(!g||g.date!==r.date){g={date:r.date,items:[]};days.push(g);}g.items.push(r);}
  for(const g of days)g.items.sort((a,b)=>Date.parse(slot(a).at)-Date.parse(slot(b).at)||a.id.localeCompare(b.id));return days;}
-function mount(host,ports,{renderOriginal,css}={}){
+function mount(host,ports,{renderOriginal,css,addon}={}){
  if(!host?.ownerDocument||typeof renderOriginal!=='function')throw err('PORTS_REQUIRED');
  const d=host.ownerDocument,node=(tag,t)=>{const n=d.createElement(tag);if(t!==undefined)n.textContent=t;return n};
  const panel=node('section'),title=node('h3','AI 뉴스·투자전략 원문'),button=node('button','최신 저장 원문 새로고침'),
   list=node('div'),status=node('p'),meta=node('p'),body=node('article');
  const fmt=t=>new Date(t).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+' KST';
- let rendered=null,listKey=null,busy=false,days=[],openDate=null,state=null;const buttons=new Map();
+ let rendered=null,listKey=null,busy=false,days=[],openDate=null,state=null,aiView=null;const buttons=new Map();
  panel.className='mipr1';status.className='mipr1-status';meta.className='mipr1-meta';body.className='mipr1-reader';
  if(typeof css==='string'&&d.head&&!d.getElementById?.('mipr-reader-css')){const st=d.createElement('style');st.id='mipr-reader-css';st.textContent=css;d.head.append(st);}
  // Compact picker: a date button and a time button, each opening a popup list.
@@ -146,30 +146,38 @@ function mount(host,ports,{renderOriginal,css}={}){
  const onKey=e=>{if(e?.key==='Escape')closePops();};d.addEventListener?.('keydown',onKey);
  const wrapDate=node('span'),wrapTime=node('span');for(const w of [wrapDate,wrapTime])w.setAttribute('style','position:relative;display:inline-block');
  wrapDate.append(dateBtn,datePop);wrapTime.append(timeBtn,timePop);bar.append(wrapDate,wrapTime);list.append(bar);
+ // 덧붙임 줄(AI 생성 버튼 밑 안내): 날짜·시간 줄 바로 밑. 덧붙임이 없으면 비어 있다.
+ const under=node('div');list.append(under);
  panel.append(title,button,list,status,meta,body);host.replaceChildren(panel);
  const option=(text,on,pick,hint)=>{const o=node('button',text);o.type='button';o.setAttribute('role','option');o.setAttribute('aria-selected',on?'true':'false');if(hint)o.setAttribute('title',hint);
   o.setAttribute('style','display:block;width:100%;text-align:left;padding:6px 10px;border-radius:6px;border:1px solid '+(on?'#7fb3e6':'transparent')+';background:'+(on?'#24476b':'transparent')+';color:#eaf3fc;cursor:pointer');
-  o.addEventListener('click',()=>{if(!busy)pick();});return o;};
+  o.addEventListener('click',()=>{if(!busy){leaveAi();pick();}});return o;};
  const shownDate=()=>openDate||state?.report?.date||days[0]?.date||null;
  function draw(){
   const date=shownDate(),g=days.find(x=>x.date===date),cur=state?.report?.id,r=g?.items.find(x=>x.id===cur),sl=r?slot(r):null;
   dateBtn.textContent='날짜 '+(date||'-')+' ▾';dateBtn.disabled=busy||!days.length;
-  timeBtn.textContent='시간 '+(sl?sl.time+' '+sl.label:(g?g.items.length+'건 중 선택':'-'))+' ▾';timeBtn.disabled=busy||!g;
+  timeBtn.textContent='시간 '+(aiView?aiView.label:sl?sl.time+' '+sl.label:(g?g.items.length+'건 중 선택':'-'))+' ▾';timeBtn.disabled=busy||!g;
   datePop.replaceChildren(...days.map(x=>option(x.date+' · '+x.items.length+'건',x.date===date,()=>pickDate(x.date))));
   buttons.clear();
   timePop.replaceChildren(...(g?g.items:[]).map(x=>{const v=slot(x),o=option(v.time+' '+v.label,x.id===cur,()=>{closePops();void controller.refresh(x.id);},v.hint);buttons.set(x.id,o);return o;}));
  }
+ // AI 요약은 기존 뉴스 창(원문 자리)에 글자로만 띄운다. 날짜·시간·새로고침을 누르면 원문으로 돌아간다.
+ function showAi(v){if(!v||typeof v.text!=='string')return;aiView={label:typeof v.label==='string'?v.label.slice(0,20):'AI 요약'};closePops();
+  status.textContent='AI 요약 표시 중 · 날짜나 시간을 누르면 브리핑 원문으로 돌아갑니다';meta.textContent=String(v.meta||'');
+  const pre=node('div',v.text);pre.setAttribute('style','white-space:pre-wrap;line-height:1.6');body.replaceChildren(pre);rendered=null;draw();}
+ function leaveAi(){if(!aiView)return;aiView=null;if(state)paint(state);else{body.replaceChildren();meta.textContent='';draw();}}
  function pickDate(date){
   closePops();const g=days.find(x=>x.date===date);if(!g)return;
   if(g.items.length===1){openDate=null;void controller.refresh(g.items[0].id);return;}
   openDate=date;draw();openPop(timeBtn,timePop);
  }
- const controller=createController({...ports,onChange:s=>{
+ function paint(s){
   state=s;busy=s.loading;
   const lk=s.records.map(r=>r.id+'|'+r.sha256).join(',');if(lk!==listKey){listKey=lk;days=groupByDate(s.records);}
   if(s.report&&openDate===s.report.date)openDate=null;
   draw();
   button.disabled=s.loading;
+  if(aiView)return;
   status.textContent=s.loading?(s.report?'기존 검증본 표시 · 최신 확인 중…':'비공개 원문 확인 중…'):
     s.error==='DISPLAY_EXPIRED'?'원문 표시 시간이 만료됐습니다. 날짜 옆 작성 시각을 누르거나 최신 저장 원문을 새로고침하세요.':
     s.error?(s.report?'최신 조회 실패 · 기존 검증본 표시 · 최신 확인 아님 · ':'원문 조회 실패 · ')+s.error:
@@ -182,10 +190,12 @@ function mount(host,ports,{renderOriginal,css}={}){
    ' · 표시 만료 '+fmt(s.displayUntil)+' (세션 종료 시 즉시 제거)';
   const key=r.id+'|'+r.sha256;
   if(key!==rendered){rendered=key;try{body.replaceChildren(renderOriginal(d,r.content));}catch{body.replaceChildren(node('pre',r.content));}}
- }});
- button.addEventListener('click',()=>void controller.refresh());
+ }
+ const controller=createController({...ports,onChange:paint});
+ button.addEventListener('click',()=>{leaveAi();void controller.refresh();});
+ let extra=null;if(typeof addon==='function'){try{extra=addon({doc:d,bar,under,show:showAi,chip})||null;}catch{extra=null;}}
  root.addEventListener?.('focus',controller.observeTime);d.addEventListener?.('visibilitychange',controller.observeTime);
- return {...controller,destroy(){root.removeEventListener?.('focus',controller.observeTime);d.removeEventListener?.('visibilitychange',controller.observeTime);d.removeEventListener?.('keydown',onKey);controller.destroy();host.replaceChildren();}};
+ return {...controller,destroy(){root.removeEventListener?.('focus',controller.observeTime);d.removeEventListener?.('visibilitychange',controller.observeTime);d.removeEventListener?.('keydown',onKey);try{extra?.destroy?.();}catch{}controller.destroy();host.replaceChildren();}};
 }
 const api={createController,createSessionCache,validate,mount,groupByDate,slot};
 if(typeof module==='object'&&module.exports)module.exports=api;else root.MYInvestPrivateBriefingV2=Object.freeze(api);
