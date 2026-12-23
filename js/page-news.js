@@ -317,8 +317,8 @@ function create(){
   {const hub=root.MYInvestDataHub;for(const id of ['themes.day','calendar.near'])hub?.need?.(id)?.then?.(scheduleDrivers,()=>{})}
    // AI 생성 버튼은 AI 뉴스 원문의 날짜·시간 버튼 옆(V2)에, 원문 보기가 V1이면 원문 위 따로 칸에 붙는다.
    const AI=root.MYInvestAiMarketBriefV1;
-   // 보유 종목은 이 화면에서 글자와 맞춰 보는 데만 쓴다(보내지 않음). 계좌를 아직 못 읽었으면 null.
-   const aiOpts={held:()=>{try{return Array.isArray(ctxRef?.snapshot()?.details)?holdings():null}catch{return null}},openStock:h=>root.MYInvestStockSelection?.open(h.code,{peek:false,name:h.name.replace(/ \([^)]*\)$/,''),source:'news',mode:'swing'})};
+   // 보유 종목은 이 화면에서 글자와 맞춰 보는 데만 쓴다(보내지 않음). 계좌를 아직 못 읽었으면 null, 일부만 읽었으면 partial 표시.
+   const aiOpts={held:()=>{try{const snap=ctxRef?.snapshot();if(!Array.isArray(snap?.details)||snap.status==='unqueried')return null;const h=holdings();if(snap.complete!==true)h.partial=true;return h}catch{return null}},openStock:h=>root.MYInvestStockSelection?.open(h.code,{peek:false,name:h.name.replace(/ \([^)]*\)$/,''),source:'news',mode:'swing'})};
    if(root.MYInvestPrivateBriefingHost)privateOriginal=root.MYInvestPrivateBriefingHost.mount(privateHost,{addon:AI?.attach?o=>AI.attach({...o,...aiOpts}):undefined,fallback:AI?h=>AI.mount(h,aiOpts):null})||null;
    else{const aiHost=el('div');privateHost.before(aiHost);aiBrief=AI?.mount(aiHost,aiOpts)||null;privateOriginal=root.MYInvestPrivateOriginalBriefing?.mount(privateHost)||null}
    root.addEventListener('myinvest-private-briefing-capability',refreshPrivateAfterConnection);

@@ -143,3 +143,58 @@ test('정기 뉴스가 없거나 개인 내용이 섞였거나 못 읽으면 까
  assert.deepEqual(await run(()=>body+'바뀜',{drop:true}),{generate:true,noOutlook:'UNREAD'},'해시가 다르면 쓰지 않는다');
  assert.deepEqual(await run(()=>body,{old:true}),{generate:true});
 });
+
+test('숫자 범위의 물결표는 남는다(퍼센트·시각·억·조·지수), 취소선만 지운다',()=>{
+ const t='엔비디아가 +10~12% 올랐고 마이크론은 -4~5% 밀렸다. 09:50~10:00 확인. 거래대금 3~4조, 수주 1,200~1,500억, 지수 4,000~4,050선.';
+ const p=AI.extractOutlook(report({core:'- '+t+'\n- ~~틀린 말~~ 금리는 안정.'}),DAY).outlook.points;
+ assert.ok(p.includes(t),p.join('\n'));assert.ok(p.includes('틀린 말 금리는 안정.'));
+});
+// 화면과 중계가 같은 답을 내는지 함께 본다. 모두 지어낸 문장.
+const PRIVATE=['들고 있는 가나전기 투자금 3,000만원이 부담이다.','물려 있는 방산주','갖고 있는 반도체','가지고 있는 종목','담아 둔 종목','총자산 1,800만원','취득가 45,678원','평균가 45,678원','매입 평균 45,678원','12% 손실 중','퇴직연금은 채권으로','우리 종목은 버틴다','내가 산 것','My holdings are up','avg price 45,678','account 12345678901','12345678901로 입금','보유'.normalize('NFD')+' 비중','보\u200b유 종목','보 유 종목','평 단 45,678원','내 순매수 3천만원','내 순매도 2천만원','평단 9,900원','120주 추가','계 좌 확인'];
+const FINE=['자사주 매입 발표가 이어질 수 있다.','경쟁력을 갖고 있는 업종이 강하다.','외국인 투자금이 들어올 수 있다.','국채 수익률이 4.1%로 올랐다.','외국인 순매수가 이어질 수 있다.','3주 연속 상승했다.','52주 신고가가 늘었다.','원칙적으로 금리 동결 가능성이 크다.','국내 자산운용사 자금이 돈다.','투자금융 업종이 강하다.','가계대출 증가세가 둔화했다.','올해 +10~12% 성장'];
+test('개인 내용 검사: 흔한 말·띄어 쓴 글자·풀어 쓴 한글·보이지 않는 글자까지 화면과 중계 둘 다 막고, 시장 문장은 둘 다 통과시킨다',async()=>{
+ const W=await relay();
+ for(const t of PRIVATE){assert.deepEqual(AI.extractOutlook(report({core:'- '+t}),DAY),{missing:'PRIVATE'},t);assert.equal(W.checkOutlook({date:DAY,points:[t],themes:[],scenarios:[]},NOW).state,'PRIVATE',t)}
+ for(const t of FINE){const o=AI.extractOutlook(report({core:'- '+t}),DAY).outlook;assert.ok(o?.points.includes(t),t);assert.equal(W.checkOutlook({date:DAY,points:[t],themes:[],scenarios:[]},NOW).state,'USED',t)}
+});
+test('매매 원칙 줄과 링크가 지워진 출처 부스러기는 싣지 않고, 본문 낱말은 자르지 않는다',()=>{
+ const o=AI.extractOutlook(report({core:'- 원칙: 무리하지 않는다. 하루 두 번만 본다.\n- 매매 원칙: 지킨다.\n- 물가가 안정된다. 근거: [가](https://a.example), [](https://b.example)\n- 관심은 실적 자료',themes:'| 원칙 | 세 번 확인 | 가 | 나 |\n| 조선 | 예시중공 | 근거: [](https://c.example), , | 수주 |\n'}),DAY).outlook,all=JSON.stringify(o);
+ assert.doesNotMatch(all,/원칙|하루 두 번|세 번 확인|: *,|, *,/,all);assert.ok(o.points.includes('관심은 실적 자료'),all);assert.ok(o.points.some(p=>p.startsWith('물가가 안정된다.')),all);assert.ok(o.themes.includes('조선 | 예시중공 | 수주'),all);
+});
+test('보유 이름은 띄어쓰기·대소문자·A코드·여러 조사로도 찾고, 우선주나 다른 말은 찾지 않는다',()=>{
+ for(const t of ['가상 전자가 올랐다','A000990 급등','zeta quux 상승','ZetaQuux도','가상전자라서','가상전자까지는','가상전자에도','가상전자였다','가상전자보다는'])assert.equal(AI.heldIn(t,HELD).length,1,t);
+ for(const t of ['가상전자우가 올랐다','가상전자우선주','B000990','0009901','비가상전자','zzqx 상승'])assert.equal(AI.heldIn(t,HELD).length,0,t);
+ const short=[{code:'000880',name:'한화 (000880)',accounts:[]},{code:'ALL',name:'ALL (ALL)',accounts:[]}];
+ assert.equal(AI.heldIn('한화가 올랐다',short).length,1);assert.deepEqual(AI.heldIn('한 화가의 그림, all stocks',short),[]);
+ assert.deepEqual(AI.markHeld('오늘 가상 전자는 올랐다',HELD).filter(p=>p.held).map(p=>p.t),['가상 전자']);
+});
+const once=(x,q)=>x.calls.filter(q);
+test('첫 조회가 실패했거나 아직이면 먼저 물어본 뒤 전망을 실어 만들고, 끝내 모르면 만들지 않는다',async()=>{
+ const good=q=>q.generate?{status:'ok',ai:true,brief,archive,count:1,max:12}:{status:'ok',ai:true,brief:null,archive:[]};
+ // 첫 조회 실패 → 클릭 때 다시 물어 성공
+ let n=0;const a=screen({post:async q=>{if(!q.generate&&!n++)throw Object.assign(new Error('x'),{diagnostic:{code:'RELAY_BUSY',http:503}});return good(q)}});
+ await a.m.refresh();await wait();a.find(/^AI 생성$/).click();await wait(60);
+ assert.equal(once(a,q=>!q.generate).length,2);assert.equal(once(a,q=>q.generate)[0].outlook.date,DAY);a.m.destroy();
+ // 첫 조회가 아직 안 끝남
+ let first=true,free;const b=screen({post:async q=>{if(!q.generate&&first){first=false;return new Promise(r=>{free=r})}return good(q)}});
+ await b.m.refresh();await wait();b.find(/^AI 생성$/).click();await wait(60);assert.equal(once(b,q=>q.generate)[0].outlook.date,DAY);b.m.destroy();free({});
+ // 확인도 실패하면 생성 0번, 횟수를 쓰지 않았다고 알리고 버튼은 다시 켠다
+ const c=screen({post:async()=>{throw Object.assign(new Error('x'),{diagnostic:{code:'RELAY_BUSY',http:503}})}});
+ await c.m.refresh();await wait();c.find(/^AI 생성$/).click();await wait(60);
+ assert.equal(once(c,q=>q.generate).length,0);assert.match(text(c.host),/만들기를 시작하지 않았습니다\. 하루 횟수는 쓰지 않았습니다\. .*코드 RELAY_BUSY/);assert.equal(c.find(/^AI 생성$/).disabled,false);c.m.destroy();
+ // 만드는 동안 늦게 온 첫 조회가 안내를 덮지 않는다
+ let late,made;const d=screen({post:async q=>{if(q.generate)return new Promise(r=>{made=r});if(!late)return new Promise(r=>{late=r});return good(q)}});
+ await d.m.refresh();await wait();d.find(/^AI 생성$/).click();await wait(40);late({status:'ok',ai:true,brief,archive});await wait();assert.match(text(d.host),/요약하는 중입니다/);assert.ok(d.find(/^보기$/).hidden);d.m.destroy();made({});
+});
+test('계좌를 못 읽었거나 일부만 읽었으면 이름을 다 가려내지 못했을 수 있다고 알린다',async()=>{
+ const run=async held=>{const x=screen({held,post:async q=>q.generate?{status:'ok',ai:true,brief,archive,count:1,max:12}:{status:'ok',ai:true,brief:null,archive:[]}});await x.m.refresh();await wait();x.find(/^AI 생성$/).click();await wait();const t=text(x.host);x.m.destroy();return t};
+ assert.match(await run(()=>null),/계좌를 아직 읽지 않아, 보낸 시장 전망에서/);
+ const part=await run(()=>Object.assign([...HELD],{partial:true}));assert.match(part,/계좌를 일부만 읽어, 보낸 시장 전망에/);assert.match(part,/빠진 보유 종목이 있을 수 있습니다/);
+ assert.doesNotMatch(await run(()=>HELD),/일부만 읽어|아직 읽지 않아/);
+});
+test('주인 계정이 아니면 까닭을 알리고 만들기 버튼을 켜지 않는다',async()=>{
+ const x=screen({post:async()=>({success:true,status:'failed',reason:'OWNER_ONLY'})});await x.m.refresh();await wait();
+ assert.match(text(x.host),/주인 계정에서만/);assert.equal(x.find(/^AI 생성$/).disabled,true);x.m.destroy();
+ let hold;const y=screen({post:async()=>hold?{success:true,status:'failed',reason:'OWNER_ONLY'}:(hold=true,Promise.reject(new Error('x')))});await y.m.refresh();await wait();
+ y.find(/^AI 생성$/).click();await wait(40);assert.equal(once(y,q=>q.generate).length,0);assert.match(text(y.host),/주인 계정에서만/);assert.equal(y.find(/^AI 생성$/).disabled,true);y.m.destroy();
+});

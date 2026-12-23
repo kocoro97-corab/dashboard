@@ -11,11 +11,11 @@ async function harness(extra={}){
   // 이름별로 다른 객체. Gemini를 부르는 객체는 키를 자기 env에서 읽는다.
   const gets=[],sent=[],actors=new Map();
   const GATE={idFromName:n=>n,get:(n,o)=>{gets.push([n,o]);if(!actors.has(n))actors.set(n,new mod.RelayGate({storage},extra));return {fetch:async(u,i)=>{sent.push([n,u,i?.body]);return actors.get(n).fetch(new Request(u,{method:i.method,body:i.body}))}}}};
-  const fetcher=async(url,opts)=>{const b=JSON.parse(opts.body);const v=b.action==='appVersion'?{success:true,...expected}:{success:true,mustChangePassword:false};return new Response(JSON.stringify(v),{status:200,headers:{'Content-Type':'application/json'}})};
+  const fetcher=async(url,opts)=>{const b=JSON.parse(opts.body);const v=b.action==='appVersion'?{success:true,...expected}:{success:true,mustChangePassword:false,isAdmin:true,...send.who};if(b.action==='sessionInfo')send.asked++;return new Response(JSON.stringify(v),{status:200,headers:{'Content-Type':'application/json'}})};
   const handler=mod.createHandler({fetcher});
   const env={MYINVEST_ENABLED:'true',MYINVEST_EXPECTED_METADATA:JSON.stringify(expected),MYINVEST_GAS_URL:GAS,MYINVEST_PUBLIC_HOST:HOST,MYINVEST_PUBLIC_MARKET:'true',MYINVEST_PUBLIC_FUTURES:'true',MYINVEST_ACCOUNT_READS:'false',MYINVEST_EXTERNAL_STORE:'false',MYINVEST_KRX_DISPLAY_ENABLED:'true',GATE,...extra};
-  const send=async body=>{const r=await handler(new Request('https://'+HOST+'/api',{method:'POST',headers:{Origin:'https://kocoro97-corab.github.io','X-MyInvest-Dev-Client':'dashboard-v2-dev','Content-Type':'application/json','CF-Connecting-IP':'192.0.2.1',Authorization:'Bearer '+'c'.repeat(64)},body:JSON.stringify(body)}),env);return {...(await r.clone().json()),http:r.status,text:await r.text()}};
-  return Object.assign(send,{gets,sent,handler,env,rows});
+  const send=async(body,who='c')=>{const r=await handler(new Request('https://'+HOST+'/api',{method:'POST',headers:{Origin:'https://kocoro97-corab.github.io','X-MyInvest-Dev-Client':'dashboard-v2-dev','Content-Type':'application/json','CF-Connecting-IP':'192.0.2.1',Authorization:'Bearer '+who.repeat(64)},body:JSON.stringify(body)}),env);return {...(await r.clone().json()),http:r.status,text:await r.text()}};
+  return Object.assign(send,{gets,sent,handler,env,rows,who:{},asked:0});
 }
 test('키가 없으면 저장본 읽기·생성 모두 꺼짐으로 알린다',async()=>{
   const send=await harness();
@@ -69,6 +69,39 @@ test('다른 실패는 길을 바꾸지 않고 이유를 그대로 돌려주며 
   await withFetch(async url=>notGemini(url)?news():new Response('{"error":{"status":"PERMISSION_DENIED"}}',{status:403}),async()=>{
     const send=await harness({GEMINI_API_KEY:KEY}),g=await send({action:'aiMarketBrief',generate:true});
     assert.deepEqual([g.reason,JSON.parse(g.text).http,g.count,g.egress],['KEY',403,1,undefined]);assert.equal(send.sent.filter(x=>x[1]==='https://gate/gemini').length,1);
+  });
+});
+test('뉴스 읽기는 별도 이름 객체에서만 하고(보유·키는 실리지 않음), 그 객체가 막히면 시세만으로 간다',async()=>{
+  const urls=[];
+  await withFetch(async url=>{urls.push(String(url));return notGemini(url)?news():good()},async()=>{
+    const send=await harness({GEMINI_API_KEY:KEY}),g=await send({action:'aiMarketBrief',generate:true});assert.equal(g.status,'ok',g.text);assert.equal(g.brief.counts.events,1);
+    const way=send.sent.filter(x=>x[1]==='https://gate/news');assert.equal(way.length,1);assert.equal(way[0][0],'ai-news-reader-v1');assert.deepEqual(Object.keys(JSON.parse(way[0][2])).sort(),['mode','names']);
+    assert.deepEqual(send.gets.filter(x=>x[0]==='ai-news-reader-v1'),[['ai-news-reader-v1',undefined]],'위치를 정하지 않는다');
+    const n=urls.length,out=await send.handler(new Request('https://'+HOST+'/news',{method:'POST',headers:{Origin:'https://kocoro97-corab.github.io','X-MyInvest-Dev-Client':'dashboard-v2-dev','Content-Type':'application/json','CF-Connecting-IP':'192.0.2.1'},body:'{"mode":"open","names":[]}'}),send.env);
+    assert.ok(out.status>=400);assert.equal(urls.length,n,'밖에서는 부를 수 없다');
+  });
+  await withFetch(async url=>notGemini(url)?news():good(),async()=>{
+    const send=await harness({GEMINI_API_KEY:KEY}),get=send.env.GATE.get;send.env.GATE.get=(n,o)=>n==='ai-news-reader-v1'?{fetch:async()=>{throw Error('끊김')}}:get(n,o);
+    const g=await send({action:'aiMarketBrief',generate:true});assert.equal(g.http,200,g.text);assert.equal(g.reason,'NO_DATA','시세도 뉴스도 없으면 만들지 않는다');
+  });
+});
+test('AI 뉴스는 주인 계정만: 다른 계정에는 최근 글·목록·지난 글·생성·횟수를 모두 주지 않는다',async()=>{
+  let models=0;
+  await withFetch(async url=>{if(notGemini(url))return news();models++;return good()},async()=>{
+    const send=await harness({GEMINI_API_KEY:KEY}),call=(b={},token='c')=>send({action:'aiMarketBrief',...b},token);
+    const g=await call({generate:true});assert.equal(g.status,'ok',g.text);const at=g.brief.generatedAt;assert.equal(models,1);
+    // 주인 확인이 60초 재사용되는 동안에도 다른 계정(다른 세션)은 따로 확인한다.
+    for(const who of [{isAdmin:false},{isAdmin:undefined},{isAdmin:'true'},{isAdmin:true,canReadPrivateBriefing:false}]){send.who=who;const n=send.sent.filter(x=>/ai-brief|news|gemini/.test(x[1])).length;
+      for(const b of [{},{read:at},{generate:true}]){const r=await call(b,'d');assert.equal(r.http,200);assert.deepEqual(JSON.parse(r.text),{success:true,status:'failed',reason:'OWNER_ONLY'},r.text)}
+      assert.equal(send.sent.filter(x=>/ai-brief|news|gemini/.test(x[1])).length,n,'저장소·뉴스·모델에 닿지 않는다')}
+    assert.equal(models,1);
+    // 공개 읽기로 확인된 세션이라도 주인 확인을 건너뛰지 못한다.
+    send.who={isAdmin:false};await send({action:'usTop'},'e');const pub=send.asked;assert.equal((await call({},'e')).reason,'OWNER_ONLY');assert.equal(send.asked,pub+1);
+    send.who={isAdmin:true,canReadPrivateBriefing:true};assert.equal((await call({read:at},'f')).status,'ok');
+    // 로그아웃하면 재사용하던 주인 확인도 바로 끊긴다.
+    const before=send.asked;assert.equal((await call({},'f')).status,'ok');assert.equal(send.asked,before,'60초 안에는 다시 묻지 않는다');
+    await send({action:'logout'},'f');const late=await call({},'f');assert.equal(late.http,401,late.text);
+    send.who={success:false};assert.equal((await call({},'a')).http,401);send.who={mustChangePassword:true,isAdmin:true};assert.equal((await call({},'b')).http,401);
   });
 });
 test('새 길은 밖에서 부를 수 없고, 고정 형식 말고는 받지 않는다',async()=>{

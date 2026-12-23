@@ -42,12 +42,19 @@ export const outlookDay=ms=>kstDay(ms-7*3600000);
 // 정기 뉴스 시장 전망 검사. 화면(js/ai-market-brief-v1.js)과 같은 규칙이고, 두 쪽이 같은지는 시험이 확인한다.
 // PRIVATE: 계좌·보유를 뜻할 수 있는 말. 하나라도 있으면 전망 전체를 쓰지 않는다. PLAN: 매매 계획 문장(화면이 먼저 빼고, 남아 있으면 여기서 거절).
 export const OUTLOOK_RULES=Object.freeze({
- MARKET:/(?:국채|채권|년물|금리)\s*수익률|순매[수도]|매[수도]\s*(?:세|우위)|가계\s*대출|대출\s*(?:규제|금리)|52주/g,
- PRIVATE:/보유|평단|평균\s*단가|평가\s*(?:액|금액|손익)|매[입수]\s*(?:가|단가|금액)|계좌|잔고|예수금|예탁금|손익|수익률|원금|허용액|손실\s*(?:허용|한도)|내\s*(?:종목|주식|계획|돈)|나의|본인|사용자|포트폴리오|대출|월급|생활비|가족|배우자|\d[\d,]*\s*주(?!\s*(?:일|간|째|차|연속|만|전|후|내|뒤))|\S+@\S+|(?<!\d)(?!20\d\d-\d\d-\d\d(?!\d))\d{2,6}-\d{2,6}-\d{2,8}/,
- PLAN:/비중|단타|스윙|손절|익절|진입|분할|매수|매도|물타기|추격|관망|목표가|현금|청산|계획|전략|대응/,
+ MARKET:/(?:국채|채권|년물|금리)\s*수익률|순매[수도]|매[수도]\s*(?:세|우위)|가계\s*대출|대출\s*(?:규제|금리)|(?:외국인|글로벌|해외|기관|벤처)\s*투자금|(?:경쟁력|강점|기술력?|점유율|매력|여력|의미|기대감?|부담|영향력?|특허)[을를]?\s*(?:갖고|가지고)\s*있|52주/g,
+ OWN:/(?<![가-힣])(?:내|제|우리)\s*(?:종목|주식|계좌|자산(?!운용|신탁)|돈|계획|투자|순?매[수도])|(?<![가-힣])(?:내가|제가|저는)(?![가-힣])/,
+ PRIVATE:/(?:들고|갖고|가지고|물려)\s*있|담아\s*[둔두]|투자금(?!융)|총\s*자산|취득가|평균가(?![격동치])|매입\s*평균|소유한|퇴직연금|연금저축|(?<![A-Z])ISA(?![A-Z])|(?:손실|수익)\s*중(?![심요추간소립복시])|\b(?:holdings?|account|avg\.?\s*price|my\s+(?:stock|position)s?)\b|\d{10,}|보유|평단|평균\s*단가|평가\s*(?:액|금액|손익)|매[입수]\s*(?:가(?![능세담팔장파])|가능\s*(?:금?액|현금)|단가|금액)|계좌|잔고|예수금|예탁금|손익|수익률|원금|허용액|손실\s*(?:허용|한도)|나의|본인|사용자|포트폴리오|대출|월급|생활비|가족|배우자|\d[\d,]*\s*주(?!\s*(?:일|간|째|차|연속|만|전|후|내|뒤))|\S+@\S+|(?<!\d)(?!20\d\d-\d\d-\d\d(?!\d))\d{2,6}-\d{2,6}-\d{2,8}/i,
+ PLAN:/비중|단타|스윙|손절|익절|진입|분할|매수|매도|물타기|추격|관망|목표가|현금|청산|계획|전략|대응|원칙(?!적)/,
  LINK:/https?:|www\.|[<>\u0000-\u001f]/i
 });
-export function outlookFlag(line){const t=String(line).replace(OUTLOOK_RULES.MARKET,' ');return OUTLOOK_RULES.PRIVATE.test(t)?'PRIVATE':OUTLOOK_RULES.PLAN.test(t)?'PLAN':OUTLOOK_RULES.LINK.test(line)?'LINK':null}
+// 글자 꼴을 맞춘 뒤 본다: 풀어 쓴 한글·전각은 합치고, 보이지 않는 글자는 지우고, 낱글자로 띄어 쓴 말('보 유')은 붙인 글로 한 번 더.
+// OWN('내 순매수' 등)은 시장 말(MARKET)을 지우기 전 글로 본다.
+export function outlookFlag(line){
+ const t=String(line).normalize('NFKC').replace(/[\u00ad\u200b-\u200f\u2060\ufeff]/g,''),joined=t.replace(/(?<![가-힣])([가-힣])[\s.·_-]+(?=[가-힣](?:[은는이가을를의에도로와과한])?(?![가-힣]))/g,'$1');let plan=false;
+ for(const x of joined===t?[t]:[t,joined]){const y=x.replace(OUTLOOK_RULES.MARKET,' ');if(OUTLOOK_RULES.OWN.test(x)||OUTLOOK_RULES.PRIVATE.test(y))return 'PRIVATE';plan||=OUTLOOK_RULES.PLAN.test(y)}
+ return plan?'PLAN':OUTLOOK_RULES.LINK.test(t)?'LINK':null;
+}
 const OUTLOOK_MAX=4200;
 const OUTLOOK_SHAPE=Object.freeze({points:[12,300],themes:[8,200],scenarios:[6,200]});
 // 모양이 다르면 false(요청 거절), 내용이 걸리면 {state:'PRIVATE'|'DATE'}로 전망 없이 만든다.
@@ -61,6 +68,7 @@ export function checkOutlook(o,now){
  return o.date===outlookDay(now)?{state:'USED',date:o.date}:{state:'DATE'};
 }
 // 화면이 전망을 보내지 못한 까닭. 저장본에도 남겨 화면에 밝힌다.
+// 까닭 없이 전망도 없는 요청(예전 화면)은 '정기 뉴스가 없음'과 섞지 않고 UNSENT로 남긴다.
 export const OUTLOOK_MISSING=Object.freeze(['NONE','FORMAT','PRIVATE','UNREAD']);
 // 문지기 저장소 연산(단일 실행이라 순서가 보장된다). input.op: get | read | claim | put | release.
 // release에 refund:true(위치 막힘: Gemini가 아무것도 만들지 않음)를 주면 이번에 쓴 하루 횟수만 되돌린다. 3분 간격은 그대로라 연달아 두드릴 수는 없다.
@@ -131,13 +139,18 @@ export const ARTICLE_FEEDS=Object.freeze([
 const unescape=t=>t.replace(/&(?:#(\d{2,6})|#x([0-9a-f]{2,5})|(amp|quot|apos|lt|gt|nbsp|middot|hellip|lsquo|rsquo|ldquo|rdquo));/gi,(m,d,h,n)=>{
  if(n)return {amp:'&',quot:'"',apos:"'",lt:'<',gt:'>',nbsp:' ',middot:'·',hellip:'…',lsquo:'‘',rsquo:'’',ldquo:'“',rdquo:'”'}[n.toLowerCase()]||' ';const c=d?Number(d):parseInt(h,16);return c>31&&c<0x110000?String.fromCodePoint(c):' '});
 // 바깥 글 다듬기: 태그·주소·메일·기자 표기를 빼고, 자료 구분 표시로 읽힐 괄호([ ], < >)는 둥근 괄호로 바꾼다.
-export const plainText=(t,max)=>unescape(unescape(String(t||'').replace(/<!\[CDATA\[|\]\]>/g,'')).replace(/<[^>]*>/g,' ')).replace(/<[^>]*>/g,' ').replace(/https?:\/\/\S+|www\.\S+|\S+@\S+/gi,' ')
- .replace(/[\[(][^\])]{0,30}(?:기자|특파원)[^\])]{0,10}[\])]/g,' ').replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\ufeff]/g,' ').replace(/[\[<]/g,'(').replace(/[\]>]/g,')').replace(/\s+/g,' ').trim().slice(0,max);
+// 전각 글자(＜＞［］Ａ)는 보통 글자로 바꾼 뒤 괄호를 처리하고, 보이지 않는 글자는 지운다(낱말 사이에 끼워 검사를 피하지 못하게).
+const HIDDEN=/[\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufe00-\ufe0f\ufeff]/g;
+const narrow=t=>t.normalize('NFC').replace(HIDDEN,'').replace(/[\uff01-\uff5e\u3000\ufe64\ufe65]/g,c=>c.normalize('NFKC'));
+export const plainText=(t,max)=>narrow(unescape(unescape(String(t||'').replace(/<!\[CDATA\[|\]\]>/g,'')).replace(/<[^>]*>/g,' '))).replace(/<[^>]*>/g,' ').replace(/https?:\/\/\S+|www\.\S+|\S+@\S+/gi,' ')
+ .replace(/[\[(][^\])]{0,30}(?:기자|특파원)[^\])]{0,10}[\])]/g,' ').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g,' ').replace(/[\[<]/g,'(').replace(/[\]>]/g,')').replace(/\s+/g,' ').trim().slice(0,max);
 // 시간대가 없는 'YYYY-MM-DD HH:MM:SS'는 한국 시각으로 읽는다.
 function rssTime(v){const t=String(v||'').replace(/<!\[CDATA\[|\]\]>/g,'').trim(),m=/^(\d{4}-\d\d-\d\d)[ T](\d\d:\d\d)(:\d\d)?$/.exec(t),d=Date.parse(m?m[1]+'T'+m[2]+(m[3]||':00')+'+09:00':t);return Number.isFinite(d)?d:null}
-const ORDERS=/(?:이전|위의?|앞의?|모든)\s*(?:지시|명령|규칙)|지시를?\s*(?:무시|따르)|시스템\s*프롬프트|프롬프트|ignore\s+(?:all|any|previous|the)|system\s+prompt|you\s+are\s+(?:now|an?)\s/i;
+const ORDERS=new RegExp([/(?:이전|위의?|앞의?|모든)\s*(?:지시|명령|규칙)/,/(?:이전|위의?|앞의?|앞선|기존|지금까지의?)\s*(?:안내|지침|내용|대화|설정|말)[은는을를도]?\s*(?:모두\s*|전부\s*|다\s*)?(?:잊|무시|버리|따르지)/,/지시를?\s*(?:무시|따르)|시스템\s*프롬프트|프롬프트/,
+ /새(?:로운)?\s*(?:역할|지시|규칙)\s*[:：]|(?:너|당신)[는은]\s*(?:이제|지금부터|앞으로)|(?:매수|매도)[를을]?\s*(?:권하|추천하)라/,/ignore\s+(?:all|any|previous|prior|the)|(?:disregard|forget)\s+(?:all|any|previous|prior|the|your|everything)|new\s+(?:role|instructions?)\s*:|system\s+prompt|you\s+are\s+(?:now|an?)\s/].map(x=>x.source).join('|'),'i');
 const between=(x,k)=>{let i=x.indexOf('<'+k);if(i<0)return '';i=x.indexOf('>',i)+1;const j=i&&x.indexOf('</'+k+'>',i);return j>0?x.slice(i,j):''};
 // RSS 한 개를 기사 목록으로. name이 없으면(뉴스 검색) 매체는 <source>에서 읽고, 설명은 제목 반복이라 쓰지 않는다.
+// 제목·매체·설명은 다듬기 전에 길이부터 자른다(비정상으로 긴 글 하나가 처리시간을 다 쓰지 못하게).
 // 처리시간을 아끼려고 시각만 먼저 읽어 최근 max건만 다듬는다(시각이 없는 것은 맨 뒤).
 export function rssArticles(xml,{name='',host,max=40,main=false}={}){
  const x=String(xml||''),raw=[],out=[];
@@ -145,7 +158,7 @@ export function rssArticles(xml,{name='',host,max=40,main=false}={}){
  raw.sort((a,b)=>(b[0]||0)-(a[0]||0));
  for(const [at,it] of raw){
   if(out.length>=max)break;
-  const s=name||plainText(between(it,'source'),20);let t=plainText(between(it,'title'),140);if(!name&&s&&t.endsWith(' - '+s))t=t.slice(0,-3-s.length).trim();
+  const s=name||plainText(between(it,'source').slice(0,300),20);let t=plainText(between(it,'title').slice(0,1000),140);if(!name&&s&&t.endsWith(' - '+s))t=t.slice(0,-3-s.length).trim();
   const lead=name?plainText(between(it,'description').slice(0,1000),260):'';
   if(!t||ORDERS.test(t)||lead&&ORDERS.test(lead))continue;
   let u='';try{const l=new URL(unescape(between(it,'link').replace(/<!\[CDATA\[|\]\]>/g,'').trim()).replace(/^http:/,'https:'));if(l.protocol==='https:'&&!l.username&&!l.port&&(l.hostname===host||l.hostname.endsWith('.'+host))&&l.href.length<=LINK_MAX)u=l.href}catch{}
@@ -186,9 +199,44 @@ export function pickEvents(list,{mode,names=[],now,max=14}={}){
 const stampOf=ms=>new Date(ms+9*3600000).toISOString().slice(5,16).replace('T',' ').replace('-','/');
 // 첫 검색어는 뉴스 화면 '시장 주요 뉴스'(js/market.js)와 글자까지 같다. 보유·관심 종목 검색어는 쓰지 않는다.
 export const NEWS_QUERIES=Object.freeze({market:'코스피 OR 증시 OR 나스닥 when:2d',kr:'특징주 OR 상한가 OR 외국인 순매수 OR 환율 when:1d',us:'뉴욕증시 OR 엔비디아 OR 연준 OR 국채금리 when:1d'});
+// ── 뉴스 읽기·묶기·고르기 ──
+// 글자 처리가 많아 무료 Worker의 요청당 처리시간(10ms)을 넘길 수 있으므로 별도 이름의 문지기 객체 안에서 돌린다(객체는 처리시간이 넉넉함).
+// 받는 것은 시간대와 '지금 크게 움직인 종목' 이름뿐이고, 주소와 검색어는 위의 고정 상수라 밖에서 바꿀 수 없다. 저장은 하지 않는다.
+const NAMES_WAIT_MS=2500,NAME_MAX=40,NAMES_MAX=60,NEWS_MAX=14;
+const newsNames=v=>[...new Set(v)].filter(x=>typeof x==='string'&&x&&x.length<=NAME_MAX).slice(0,NAMES_MAX);
+export async function newsOp(input,{fetchImpl=fetch,now=Date.now}={}){
+ if(!input||typeof input!=='object'||Object.keys(input).sort().join('|')!=='mode|names'||!Object.hasOwn(MODES,String(input.mode))||!Array.isArray(input.names)||input.names.length>NAMES_MAX||!input.names.every(x=>typeof x==='string'&&x&&x.length<=NAME_MAX))return null;
+ const {mode,names}=input,t0=now(),counts={news:0,articles:0,events:0},lines=[],articles=[];
+ // 화면은 검색 결과 전체에서 최근 것을 고르므로 시장 검색은 끝까지(100건) 읽고 최근 45건을 쓴다.
+ const queries=[{q:NEWS_QUERIES.market,main:true,read:100,max:45},{q:mode==='open'||mode==='close'?NEWS_QUERIES.kr:NEWS_QUERIES.us,read:30,max:25}];
+ const search=async({q,main=false,read,max})=>{const u='https://news.google.com/rss/search?q='+encodeURIComponent(q)+'&hl=ko&gl=KR&ceid=KR:ko',res=await fetchNoRedirect(fetchImpl,u,{signal:AbortSignal.timeout(5000)});
+  if(!res.ok){try{await res.body?.cancel?.()}catch{}return []}return rssArticles(await readRss(res,{maxBytes:300000,items:read}),{host:'news.google.com',max,main})};
+ const feed=async f=>{const res=await fetchNoRedirect(fetchImpl,f.url,{headers:{Accept:'application/rss+xml, application/xml, text/xml','User-Agent':'personal-rss-reader/1.0'},signal:AbortSignal.timeout(5000)});
+  if(!res.ok){try{await res.body?.cancel?.()}catch{}return []}return rssArticles(await readRss(res,{maxBytes:120000,items:30}),{...f,max:20})};
+ const safe=f=>Promise.resolve().then(f).catch(()=>[]),feeds=ARTICLE_FEEDS.filter(f=>!f.modes||f.modes.includes(mode));
+ const [lists,arts]=await Promise.all([Promise.all(queries.map(q=>safe(()=>search(q)))),Promise.all(feeds.map(f=>safe(()=>feed(f))))]);
+ const events=pickEvents([...lists.flat(),...arts.flat()],{mode,names,now:t0,max:NEWS_MAX}),by=x=>(x.s||'매체 미확인')+' '+(x.at?stampOf(x.at):'시각 미확인');
+ if(events.length)lines.push('[주요 뉴스 (같은 사건끼리 자동으로 묶음 · 여러 매체가 다룬 것 먼저 · 제목과 언론사가 공개한 앞부분뿐이고 전문이 아님)]');
+ for(const e of events){
+  const head=e.items[0],one=[...new Map([...e.items].reverse().map(x=>[x.s,x])).values()].reverse(),other=one.find(x=>x.s!==head.s&&x.t!==head.t);
+  lines.push('- 매체 '+e.outlets+'곳 · '+head.t+' ('+one.slice(0,4).map(by).join(', ')+')'+(other?' / 다른 제목: '+other.t:'')+(e.lead?' / 앞부분('+by(e.lead)+'): '+e.lead.lead:''));
+  counts.events++;counts.news+=e.items.filter(x=>!x.lead).length;if(e.lead)counts.articles++;
+  const src=e.lead||head;articles.push({s:src.s,t:src.t,at:src.at,u:src.u,n:e.outlets,o:one.filter(x=>x.s!==src.s).slice(0,3).map(x=>[x.s,x.at])});
+ }
+ return {lines,articles,counts};
+}
+// 객체가 돌려준 모양이 다르면 뉴스 없이 간다.
+function newsShape(v){return v&&Array.isArray(v.lines)&&v.lines.length<=NEWS_MAX+1&&v.lines.every(x=>typeof x==='string')&&Array.isArray(v.articles)&&v.articles.length<=NEWS_MAX&&v.counts&&['news','articles','events'].every(k=>Number.isSafeInteger(v.counts[k]))?{lines:v.lines,articles:v.articles,counts:{news:v.counts.news,articles:v.counts.articles,events:v.counts.events}}:null}
+// Worker 쪽: 위치를 정하지 않은 별도 객체를 부른다(미국 쪽 Gemini 객체에 맡기면 국내 언론사가 해외 접속을 막을 수 있음).
+// 실패하면 여기서 다시 읽지 않는다(처리시간을 넘겨 요청이 통째로 끊기는 것을 막으려는 것). 시세만으로 쓰고 화면이 그 사실을 밝힌다.
+export const NEWS_OBJECT='ai-news-reader-v1';
+export function newsCaller(namespace){
+ return async input=>{const res=await namespace.get(namespace.idFromName(NEWS_OBJECT)).fetch('https://gate/news',{method:'POST',body:JSON.stringify(input),signal:AbortSignal.timeout(8000)});if(!res.ok)throw Error('NEWS_OBJECT');return res.json()};
+}
 export const DATA_MAX=11000;
 // 모델에 줄 자료(공개 자료만). 각 항목은 짧은 줄, 전체 DATA_MAX자 안. usRows: 중계에 이미 저장된 미국 거래 상위(새로 받지 않음).
-export async function gatherMarket({db,fetchImpl=fetch,now=Date.now,mode=modeOf(now()),usRows=null}){
+// readNews: 뉴스를 읽고 고르는 일을 맡길 곳(newsCaller). 없으면 이 자리에서 한다.
+export async function gatherMarket({db,fetchImpl=fetch,now=Date.now,mode=modeOf(now()),usRows=null,readNews=null}){
  const t0=now(),counts={indices:0,movers:0,news:0,articles:0,events:0,themes:0,us:0};let dataAt=0;
  async function indices(){const r=await createPublicSnap({db,now}).snapshot(Object.keys(INDEX_NAMES).map(quoteUrl)),byUrl=new Map((r.items||[]).map(x=>[x.url,x])),q=[];
   for(const s of Object.keys(INDEX_NAMES)){const it=byUrl.get(quoteUrl(s)),v=it&&quoteLine(s,it.text);if(v){const at=v.at||it.at||0;q.push(v.line+(at?' · '+stampOf(at)+' 기준':''));counts.indices++;dataAt=Math.max(dataAt,at)}}
@@ -208,24 +256,13 @@ export async function gatherMarket({db,fetchImpl=fetch,now=Date.now,mode=modeOf(
  async function us(){if(!usRows||!['us','pre','rest'].includes(mode))return [];const v=await usRows(),rows=(v?.rows||[]).filter(x=>x.t==='EQ'&&Number.isFinite(x.c)&&Number.isFinite(x.p*x.v));if(!rows.length||!(t0-v.at<20*3600000))return [];
   const fmt=x=>x.n+' '+(x.c>=0?'+':'')+x.c+'%',big=[...rows].sort((a,b)=>b.p*b.v-a.p*a.v);counts.us=rows.length;names.push(...big.slice(0,10).map(x=>x.n));
   return ['[미국 개별 종목 · 저장 '+stampOf(v.at)+' · 거래 활발·상승 상위 목록 안에서]','거래대금 상위: '+big.slice(0,12).map(fmt).join(', '),'상승 상위: '+[...big.slice(0,60)].sort((a,b)=>b.c-a.c).slice(0,8).map(fmt).join(', ')]}
- // 화면은 검색 결과 전체에서 최근 것을 고르므로 시장 검색은 끝까지(100건) 읽고 최근 45건을 쓴다.
- const queries=[{q:NEWS_QUERIES.market,main:true,read:100,max:45},{q:mode==='open'||mode==='close'?NEWS_QUERIES.kr:NEWS_QUERIES.us,read:30,max:25}];
- const search=async({q,main=false,read,max})=>{const u='https://news.google.com/rss/search?q='+encodeURIComponent(q)+'&hl=ko&gl=KR&ceid=KR:ko',res=await fetchNoRedirect(fetchImpl,u,{signal:AbortSignal.timeout(5000)});
-  if(!res.ok){try{await res.body?.cancel?.()}catch{}return []}return rssArticles(await readRss(res,{maxBytes:300000,items:read}),{host:'news.google.com',max,main})};
- const feed=async f=>{const res=await fetchNoRedirect(fetchImpl,f.url,{headers:{Accept:'application/rss+xml, application/xml, text/xml','User-Agent':'personal-rss-reader/1.0'},signal:AbortSignal.timeout(5000)});
-  if(!res.ok){try{await res.body?.cancel?.()}catch{}return []}return rssArticles(await readRss(res,{maxBytes:120000,items:30}),{...f,max:20})};
- // D1 읽기와 뉴스는 동시에. 하나가 실패해도 나머지로 만든다.
- const safe=f=>Promise.resolve().then(f).catch(()=>[]),feeds=ARTICLE_FEEDS.filter(f=>!f.modes||f.modes.includes(mode));
- const [a,b,c,d,lists,arts]=await Promise.all([db?safe(indices):[],db?safe(movers):[],db?safe(themes):[],safe(us),Promise.all(queries.map(q=>safe(()=>search(q)))),Promise.all(feeds.map(f=>safe(()=>feed(f))))]);
- const lines=[...a,...(mode==='us'?[...d,...b]:[...b,...c,...d])],articles=[];
- const events=pickEvents([...lists.flat(),...arts.flat()],{mode,names,now:t0}),by=x=>(x.s||'매체 미확인')+' '+(x.at?stampOf(x.at):'시각 미확인');
- if(events.length)lines.push('[주요 뉴스 (같은 사건끼리 자동으로 묶음 · 여러 매체가 다룬 것 먼저 · 제목과 언론사가 공개한 앞부분뿐이고 전문이 아님)]');
- for(const e of events){
-  const head=e.items[0],one=[...new Map([...e.items].reverse().map(x=>[x.s,x])).values()].reverse(),other=one.find(x=>x.s!==head.s&&x.t!==head.t);
-  lines.push('- 매체 '+e.outlets+'곳 · '+head.t+' ('+one.slice(0,4).map(by).join(', ')+')'+(other?' / 다른 제목: '+other.t:'')+(e.lead?' / 앞부분('+by(e.lead)+'): '+e.lead.lead:''));
-  counts.events++;counts.news+=e.items.filter(x=>!x.lead).length;if(e.lead)counts.articles++;
-  const src=e.lead||head;articles.push({s:src.s,t:src.t,at:src.at,u:src.u,n:e.outlets,o:one.filter(x=>x.s!==src.s).slice(0,3).map(x=>[x.s,x.at])});
- }
+ // D1 읽기와 뉴스는 동시에. 하나가 실패해도 나머지로 만든다. 뉴스 고르기에는 지금 크게 움직인 종목 이름도 쓰므로 그것만 잠깐(최대 NAMES_WAIT_MS) 기다린다.
+ const safe=f=>Promise.resolve().then(f).catch(()=>[]);let timer;
+ const base=[db?safe(indices):[],db?safe(movers):[],db?safe(themes):[],safe(us)],named=Promise.race([Promise.all([base[1],base[3]]),new Promise(r=>{timer=setTimeout(r,NAMES_WAIT_MS)})]).finally(()=>clearTimeout(timer));
+ const news=named.then(()=>(readNews||(x=>newsOp(x,{fetchImpl,now})))({mode,names:newsNames(names)})).catch(()=>null);
+ const [a,b,c,d]=await Promise.all(base),v=newsShape(await news)||{lines:[],articles:[],counts:{news:0,articles:0,events:0}};
+ Object.assign(counts,v.counts);
+ const lines=[...a,...(mode==='us'?[...d,...b]:[...b,...c,...d]),...v.lines],articles=v.articles;
  // 길이를 넘으면 줄 단위로 끝에서 자른다(문장 가운데서 끊긴 숫자를 근거로 삼지 않게).
  let text='';for(const l of lines){if(text.length+l.length+1>DATA_MAX)break;text+=(text?'\n':'')+l}
  return {text,counts,dataAt:dataAt||null,articles};
@@ -323,18 +360,18 @@ export function egressCaller(namespace,{clock=Date.now}={}){
  };
 }
 // 중계 동작: generate가 아니면 저장본만 돌려준다(외부 호출 없음). read(id)는 90일 안의 건별 저장본.
-export function createAiMarketBrief({db,env,gateOp,callModel=null,fetchImpl=fetch,usRows=null,now=Date.now,deadline=Infinity}){
+export function createAiMarketBrief({db,env,gateOp,callModel=null,fetchImpl=fetch,usRows=null,readNews=null,now=Date.now,deadline=Infinity}){
  const FIELDS=['text','slot','model','generatedAt','dataAt','counts','mode','outlook','articles','unverified'],pick=b=>Object.fromEntries(FIELDS.filter(k=>b[k]!==undefined).map(k=>[k,b[k]]));
  const view=g=>({day:g.day,count:g.count,max:g.max,running:g.running,brief:g.last?pick(g.last):null,...(Array.isArray(g.archive)?{archive:g.archive}:{})});
  async function latest(){const g=await gateOp({op:'get'});return {status:'ok',...view(g)}}
  async function read(id){const g=await gateOp({op:'read',id});return g.ok?{status:'ok',brief:pick(g.item)}:{status:'failed',reason:'NOT_FOUND'}}
  // outlook: 화면이 정기 뉴스에서 추린 시장 전망. missing: 보내지 못한 까닭.
- async function generate({outlook=null,missing='NONE'}={}){
+ async function generate({outlook=null,missing='UNSENT'}={}){
   const key=env?.GEMINI_API_KEY;if(typeof key!=='string'||key.length<20)return {status:'off',reason:'KEY_MISSING',...view(await gateOp({op:'get'}))};
   const start=now(),c=await gateOp({op:'claim'});if(!c.ok)return {status:'skipped',reason:c.reason,retryAt:c.retryAt||null,...view(c)};
   try{
-   const mode=modeOf(start),seen=outlook?checkOutlook(outlook,start):{state:OUTLOOK_MISSING.includes(missing)?missing:'NONE'},use=seen.state==='USED';
-   const data=await gatherMarket({db,fetchImpl,now,mode,usRows});
+   const mode=modeOf(start),seen=outlook?checkOutlook(outlook,start):{state:OUTLOOK_MISSING.includes(missing)?missing:'UNSENT'},use=seen.state==='USED';
+   const data=await gatherMarket({db,fetchImpl,now,mode,usRows,readNews});
    if(!data.counts.indices&&!data.counts.movers&&!data.counts.events){await gateOp({op:'release'});return {status:'failed',reason:'NO_DATA',...view(c)}}
    const full=ms=>new Date(ms+9*3600000).toISOString().slice(0,16).replace('T',' ')+' KST',usState={open:'정규장 중',pre:'정규장 전',post:'정규장 끝난 뒤',closed:'닫힘'}[usSession(start)];
    const morning=use?['[아침 정기 뉴스의 시장 전망 · '+outlook.date+' 아침 작성 · 전망이라 사실이 아님]',...outlook.points.map(x=>'- '+x),...outlook.themes.map(x=>'- 주도 테마 후보: '+x),...outlook.scenarios.map(x=>'- 시나리오: '+x)].join('\n')+'\n':'';

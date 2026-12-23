@@ -46,8 +46,11 @@ function create({post,now=Date.now,ready=()=>true}={}){
  }
  return {load,state:()=>({data,failed,loading:!!busy})};
 }
+// 손절선 줄: 이름만 줄어들고 손절선 값은 잘리지 않는다. 칸이 넓으면 현재가까지, 좁으면(폴드 접은 화면·PC 오른쪽 칸) 손절선 값만, 아주 좁으면 값을 둘째 줄에.
 const CSS='.tdw-cols{display:grid;gap:10px 18px;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr))}.tdw-cols>div{min-width:0}.tdw h4{margin:0 0 4px;font-size:13px;color:#dbe6f5}.tdw ul{margin:0;padding:0;list-style:none;display:grid;gap:4px}.tdw li{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;font-size:13px;line-height:1.5;min-width:0}.tdw p{margin:2px 0;font-size:12px;color:#b6c5d9;overflow-wrap:anywhere}'+
- '.tdw-tag{font-size:12px;font-weight:700;padding:1px 8px;border-radius:999px;background:#4d3a12;color:#ffd98a;white-space:nowrap}.tdw-tag.hit{background:#4f1a1a;color:#ffb0ae}.tdw-tag.plain{background:#1b2740;color:#c9d6e8}.tdw button{min-height:44px;padding:2px 10px;border:1px solid #40516a;border-radius:8px;background:#172238;color:#e9eef7;font:inherit;font-size:13px;cursor:pointer;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tdw .tdw-line{display:grid;grid-template-columns:minmax(0,9.5em) auto minmax(0,1fr);gap:8px;white-space:nowrap}.tdw .tdw-line>*{min-width:0;overflow:hidden;text-overflow:ellipsis}.tdw .tdw-line button{min-height:36px;text-align:left}.tdw summary{cursor:pointer;min-height:36px;display:flex;align-items:center;font-size:13px;color:#c9d6e8}.tdw .tdw-run{flex-wrap:nowrap;overflow-x:auto}.tdw .tdw-run>*{flex:none}.tdw .tdw-run button{min-height:36px}.tdw small{color:#9fb1c9;font-size:12px}';
+ '.tdw-tag{font-size:12px;font-weight:700;padding:1px 8px;border-radius:999px;background:#4d3a12;color:#ffd98a;white-space:nowrap}.tdw-tag.hit{background:#4f1a1a;color:#ffb0ae}.tdw-tag.plain{background:#1b2740;color:#c9d6e8}.tdw button{min-height:44px;padding:2px 10px;border:1px solid #40516a;border-radius:8px;background:#172238;color:#e9eef7;font:inherit;font-size:13px;cursor:pointer;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tdw .tdw-lines{container-type:inline-size}.tdw .tdw-line{display:grid;grid-template-columns:minmax(0,1fr) max-content;gap:2px 8px;white-space:nowrap}.tdw .tdw-line>*{min-width:0;overflow:hidden;text-overflow:ellipsis}.tdw .tdw-line small{grid-column:1/-1}'+
+ '@container (min-width:280px){.tdw .tdw-line{grid-template-columns:minmax(0,1fr) max-content max-content}.tdw .tdw-line small{grid-column:auto}.tdw .tdw-line .tdw-now{display:none}}@container (min-width:430px){.tdw .tdw-line{grid-template-columns:minmax(0,9.5em) max-content minmax(0,1fr)}.tdw .tdw-line .tdw-now{display:inline}}'+
+ '.tdw .tdw-line button{min-height:36px;text-align:left}.tdw summary{cursor:pointer;min-height:36px;display:flex;align-items:center;font-size:13px;color:#c9d6e8}.tdw .tdw-run{flex-wrap:nowrap;overflow-x:auto}.tdw .tdw-run>*{flex:none}.tdw .tdw-run button{min-height:36px}.tdw small{color:#9fb1c9;font-size:12px}';
 const md=d=>d?d.slice(5):'날짜 미확인';
 // hold: 보유 종목 칸(홈은 '조회 자산' 카드 안에 둔다), low: 주도주 변화 칸('오늘 볼 것'). 내용이 같으면 다시 그리지 않는다.
 function render({hold:box,low},{snap=null,lead=null,levels,onPick=()=>{},onAccounts=()=>{}}={}){
@@ -61,14 +64,16 @@ function render({hold:box,low},{snap=null,lead=null,levels,onPick=()=>{},onAccou
   if(w.near.length){
    const line=r=>{
     const li=el('li',null,'tdw-line'),kr=r.market==='domestic'&&KR.test(r.code),us=r.market==='overseas'&&r.currency==='USD'&&US.test(r.code);
-    li.append(kr||us?pick(r.name,{code:r.code,name:r.name,market:us?'US':'KR'}):el('span',r.name),el('span',gapText(r),'tdw-tag'+(r.hit?' hit':'')),el('small',priceText(r.price,r.currency,r.market)+' / 손절선 '+priceText(r.stop,r.currency,r.market)+(r.own?' (알림)':'')));
+    const now='현재 '+priceText(r.price,r.currency,r.market),stop='손절 '+priceText(r.stop,r.currency,r.market)+(r.own?'(알림)':''),price=el('small');
+    price.append(el('span',now+' · ','tdw-now'),el('span',stop));li.title=r.name+' · '+gapText(r)+' · '+now+' · '+stop;
+    li.append(kr||us?pick(r.name,{code:r.code,name:r.name,market:us?'US':'KR'}):el('span',r.name),el('span',gapText(r),'tdw-tag'+(r.hit?' hit':'')),price);
     return li;
    };
    const top=w.near.filter(r=>!r.deep).slice(0,SHOW_HOLD),rest=w.near.filter(r=>!top.includes(r)),deep=rest.filter(r=>r.deep).length;
-   if(top.length){const ul=el('ul');ul.append(...top.map(line));out.push(ul)}else out.push(el('p','손절선 가까이(위로 '+NEAR_PCT+'%, 아래로 '+DEEP_PCT+'%)에 있는 종목은 없습니다.'));
+   if(top.length){const ul=el('ul',null,'tdw-lines');ul.append(...top.map(line));out.push(ul)}else out.push(el('p','손절선 가까이(위로 '+NEAR_PCT+'%, 아래로 '+DEEP_PCT+'%)에 있는 종목은 없습니다.'));
    if(rest.length){
     // 다시 그려도 펼친 상태를 지킨다.
-    const more=el('details'),ul=el('ul');more.open=box.dataset.more==='1';more.addEventListener('toggle',()=>{box.dataset.more=more.open?'1':'0'});
+    const more=el('details'),ul=el('ul',null,'tdw-lines');more.open=box.dataset.more==='1';more.addEventListener('toggle',()=>{box.dataset.more=more.open?'1':'0'});
     ul.append(...rest.map(line));more.append(el('summary',(deep?'손절선보다 '+DEEP_PCT+'% 넘게 내려간 '+deep+'종목':'')+(rest.length>deep?(deep?' 외 ':'')+'손절선 가까운 종목 '+(rest.length-deep)+'개 더':'')+' 보기'),ul);out.push(more);
    }
   }else out.push(el('p',w.unknown===w.count?'시세를 확인한 보유 종목이 아직 없습니다.':'손절선 '+NEAR_PCT+'% 안에 든 종목이 없습니다.'));

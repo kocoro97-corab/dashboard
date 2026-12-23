@@ -66,6 +66,14 @@ test('손절선 점검: 한 종목 한 줄, 가까운 순, 크게 내려간 종�
  W.render({hold,low},{snap:{complete:true,combined:Array.from({length:9},(_,i)=>h('00010'+i,10000,9500+i))}});
  assert.equal(names(hold).length,9);assert.match(text(fold()),/^\s*손절선 가까운 종목 3개 더 보기/);
 });
+test('좁은 화면: 손절 값은 늘 보이고 현재가만 숨기며, 전체 값은 줄 설명에 있다',()=>{
+ const hold=new N('div',doc),low=new N('div',doc);W.render({hold,low},{snap:{complete:true,combined:[h('000010',10000,9600)]}});
+ const li=hold.children.find(x=>x.tagName==='ul').children[0],[now,stop]=li.children[2].children;
+ assert.equal(now.className,'tdw-now');assert.match(now.textContent,/^현재 9,600/);assert.ok(!stop.className);assert.match(stop.textContent,/^손절 9,500/);
+ for(const t of ['예시000010','현재 9,600','손절 9,500'])assert.ok(li.title.includes(t),li.title);
+ const css=fs.readFileSync(path.join(__dirname,'..','js','today-watch-v1.js'),'utf8');
+ assert.match(css,/\.tdw-lines\{container-type:inline-size\}/);assert.match(css,/@container \(min-width:430px\)\{[^@]*\.tdw-now\{display:inline\}/);
+});
 test('계좌 값을 저장하거나 보내지 않는다',()=>{
  const s=fs.readFileSync(path.join(__dirname,'..','js','today-watch-v1.js'),'utf8');
  assert.doesNotMatch(s,/localStorage|sessionStorage|indexedDB|\bfetch\(/);assert.equal((s.match(/fn\('/g)||[]).length,1);

@@ -13,7 +13,7 @@ async function collectStatus(env, history) {
   return out;
 }
 import {createPublicSnap, snapKey} from "./myinvest-index-close-worker-local/worker/public-snap.mjs";
-import {createAiMarketBrief, egressCaller, geminiEgressOp, aiBriefGateOp, outlookShape, OUTLOOK_MISSING} from "./myinvest-index-close-worker-local/worker/ai-market-brief.mjs";
+import {createAiMarketBrief, egressCaller, geminiEgressOp, aiBriefGateOp, newsOp, newsCaller, outlookShape, OUTLOOK_MISSING} from "./myinvest-index-close-worker-local/worker/ai-market-brief.mjs";
 import {createUsTop, usTopGateOp} from "./myinvest-index-close-worker-local/worker/us-top.mjs";
 var __create = Object.create;
 var __defProp = Object.defineProperty;
@@ -83,9 +83,11 @@ const PUBLIC_REVOKED_LOCAL = new Map();
 async function revokePublicSession(token, gate) {
   const { key, skey, rkey } = await publicSessionKeys(token);
   KRX_SESSION_OK.delete(key);
+  KRX_SESSION_OK.delete(key + "|owner");
   let r = await memoPut(gate, rkey, PUBLIC_REVOKE_MS, true, { revoke: true });
   if (r?.revoked !== true) r = await memoPut(gate, rkey, PUBLIC_REVOKE_MS, true, { revoke: true });
-  const forgot = await memoPut(gate, skey, 1, null, { forget: true });
+  const okey = await hex64("owner-session-v1|" + key);
+  const forgot = (await Promise.all([skey, okey].map((k) => memoPut(gate, k, 1, null, { forget: true })))).every(Boolean);
   if (r?.revoked === true) return "ok";
   // Gate unreachable: no isolate can reuse a check without the gate, so only this isolate's own
   // record matters; keep it, and report the residual (a gate that recovers with an old positive).
@@ -93,9 +95,13 @@ async function revokePublicSession(token, gate) {
   PUBLIC_REVOKED_LOCAL.set(key, Date.now() + PUBLIC_REVOKE_MS);
   return forgot ? "forgot" : "fail";
 }
-async function publicSessionOk(token, post, marks = null, shared = null) {
-  const { key, skey, rkey } = await publicSessionKeys(token), now = Date.now();
-  if ((PUBLIC_REVOKED_LOCAL.get(key) || 0) > now) { marks?.push("sess;desc=revoked;dur=0"); return false; }
+// owner: AI 뉴스(정기 뉴스의 전망이 섞임)는 대시보드 주인만. GAS가 소유자 계좌를 보여 주는 조건(관리자)과 같고, GAS가 정기 뉴스
+// 주인 여부를 따로 알려 주면 그것까지 맞아야 한다. 재사용 키가 공개 읽기와 달라, 다른 계정의 확인 결과로는 통과하지 못한다.
+// 세션은 맞지만 주인이 아니면 "NOT_OWNER"를 돌려주므로 부르는 쪽은 반드시 === true로 비교한다.
+async function publicSessionOk(token, post, marks = null, shared = null, owner = false) {
+  const { key: base, skey: pkey, rkey } = await publicSessionKeys(token), now = Date.now();
+  const key = owner ? base + "|owner" : base, skey = owner ? await hex64("owner-session-v1|" + base) : pkey;
+  if ((PUBLIC_REVOKED_LOCAL.get(base) || 0) > now) { marks?.push("sess;desc=revoked;dur=0"); return false; }
   // A request is authorised at one point: a shared positive read without a revoke key, or a GAS
   // check whose positive entry the gate accepted. Requests authorised before a revoke complete;
   // every decision after it is refused.
@@ -107,7 +113,8 @@ async function publicSessionOk(token, post, marks = null, shared = null) {
   } else if ((KRX_SESSION_OK.get(key) || 0) > now) { marks?.push("sess;desc=hit;dur=0"); return true; }
   const t0 = Date.now(), r = await post({ action: "sessionInfo", token });
   marks?.push("sess;desc=gas;dur=" + (Date.now() - t0));
-  const ok = r?.success === true && !r.mustChangePassword;
+  const valid = r?.success === true && !r.mustChangePassword, ok = valid && (!owner || r.isAdmin === true && r.canReadPrivateBriefing !== false);
+  if (valid && !ok) return "NOT_OWNER";
   if (ok) {
     if (shared) {
       // Revoked while GAS was being asked: the gate refuses the entry, and so does this request.
@@ -1419,14 +1426,19 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
       }
       else if (action === "aiMarketBrief") {
         // 공개 자료만 모아 Gemini 무료 API로 요약한다. 키는 비밀값(GEMINI_API_KEY)으로만 읽고 응답에 넣지 않는다.
-        if (await readWithin(() => publicSessionOk(body.token, gateway.post, marks, gate), readSignal) !== true) throw failure("AUTH_REQUIRED", 401);
+        // 최근 것·목록·지난 글·생성 모두 주인 계정만. 다른 계정에는 내용도 목록도 횟수도 주지 않는다.
+        const who = await readWithin(() => publicSessionOk(body.token, gateway.post, marks, gate, true), readSignal);
+        if (who === "NOT_OWNER") result = { success: true, status: "failed", reason: "OWNER_ONLY" };
+        else {
+        if (who !== true) throw failure("AUTH_REQUIRED", 401);
         const gateOp = async (op) => { const r = await gate.fetch("https://gate/ai-brief", { method: "POST", body: JSON.stringify(op) }); if (!r.ok) throw Error("AI_GATE"); return r.json(); };
         // 미국 종목은 미국 TOP20 화면이 받아 둔 저장본만 읽는다(새로 받지 않음).
         const usRows = async () => { const r = await gate.fetch("https://gate/us-top", { method: "POST", body: JSON.stringify({ op: "get" }) }); return r.ok ? (await r.json()).last : null; };
-        const ai = createAiMarketBrief({ db: env.MARKET_D1, env, gateOp, callModel: egressCaller(env.GATE), usRows, deadline: started + 23e3 });
+        const ai = createAiMarketBrief({ db: env.MARKET_D1, env, gateOp, callModel: egressCaller(env.GATE), readNews: newsCaller(env.GATE), usRows, deadline: started + 23e3 });
         let v;
         try { v = body.generate === true ? await ai.generate({ outlook: body.outlook, missing: body.noOutlook }) : body.read ? await ai.read(body.read) : await ai.latest(); } catch { v = { status: "failed", reason: "STORE" }; }
         result = { success: true, ...v, ai: typeof env.GEMINI_API_KEY === "string" && env.GEMINI_API_KEY.length >= 20 };
+        }
       }
       else if (action === "usTop") {
         // 미국 TOP20 재료. 다른 키는 받지 않는다(validatePayload). 실패해도 502 대신 사유만 돌려준다(화면이 안내).
@@ -1497,6 +1509,8 @@ var RelayGate = class {
     if (memoPath === "/us-top") return new Response(JSON.stringify(await usTopGateOp(this.state.storage, input)), { headers: { "Content-Type": "application/json" } });
     // Gemini만 미국 쪽 별도 이름 객체에서 부른다(고정 주소, 키는 이 객체의 env에서). 문지기 저장소는 쓰지 않는다.
     if (memoPath === "/gemini") return new Response(JSON.stringify(await geminiEgressOp(this.env, input)), { headers: { "Content-Type": "application/json" } });
+    // 공개 뉴스 읽기·묶기(고정 주소·고정 검색어). 별도 이름 객체에서 돌려 Worker 처리시간을 아낀다. 저장소는 쓰지 않는다.
+    if (memoPath === "/news") return new Response(JSON.stringify(await newsOp(input)), { headers: { "Content-Type": "application/json" } });
     if (memoPath === "/ai-brief") return new Response(JSON.stringify(await aiBriefGateOp(this.state.storage, input)), { headers: { "Content-Type": "application/json" } });
     if (memoPath === "/memo-get" || memoPath === "/memo-put") {
       // Shared short-lived memo for all isolates: GAS identity proof and positive public-read

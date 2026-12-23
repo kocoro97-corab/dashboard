@@ -18,6 +18,8 @@ function dom(){
  const host=el('host');host.ownerDocument=doc;return host;
 }
 const flush=()=>new Promise(r=>setTimeout(r,20));
+// 해시 계산이 끝나는 때는 컴퓨터가 바쁘면 늦어진다. 정한 시간이 아니라 화면이 바뀔 때까지 기다린다(못 바뀌면 아래 비교가 실패).
+const until=async ok=>{for(let i=0;i<500&&!ok();i++)await new Promise(r=>setTimeout(r,10))};
 test('group keeps every briefing of a date, ordered by writing time',()=>{
  const g=groupByDate(records);
  assert.deepEqual(g.map(x=>x.date),['2026-12-11','2026-12-07']);
@@ -40,21 +42,21 @@ test('compact picker: one date button and one time button, lists live in popups'
  assert.deepEqual(x.timePop.children.map(o=>o.textContent),['06:32 정기','15:46 장중','16:30 미국장 전']);
  assert.equal(x.timePop.children[2].attrs['aria-selected'],'true');
  assert.equal(x.timePop.children[0].attrs.title,'정기 브리핑 · 저장 시각 기준 (생성 시각 기록 없음)');assert.equal(x.timePop.children[2].attrs.title,'미국장 전 브리핑 · 작성 시각');
- x.timePop.children[1].click();await flush();
+ x.timePop.children[1].click();await until(()=>x.article.children[0]?.textContent===body(A));
  assert.equal(x.timePop.hidden,true);assert.deepEqual(asked.at(-1),{schemaVersion:2,mode:'id',id:A});
  assert.equal(x.article.children[0].textContent,body(A));assert.match(x.meta.textContent,/장중 15:46/);assert.equal(x.timeBtn.textContent,'시간 15:46 장중 ▾');
  m.destroy();
 });
 test('picking a date with one briefing opens it; with several, opens the time popup',async()=>{
  const {host,m,asked}=setupMount();await m.refresh();const x=parts(host);
- x.dateBtn.click();x.datePop.children[1].click();await flush();
+ x.dateBtn.click();x.datePop.children[1].click();await until(()=>x.article.children[0]?.textContent===body('regular:2026-12-07'));
  assert.deepEqual(asked.at(-1),{schemaVersion:2,mode:'id',id:'regular:2026-12-07'});
  assert.equal(x.article.children[0].textContent,body('regular:2026-12-07'));assert.equal(x.dateBtn.textContent,'날짜 2026-12-07 ▾');assert.equal(x.timeBtn.textContent,'시간 18:02 정기 ▾');
  const n=asked.length;x.dateBtn.click();x.datePop.children[0].click();await flush();
  assert.equal(asked.length,n,'several briefings: no read until a time is chosen');
  assert.equal(x.timePop.hidden,false);assert.equal(x.dateBtn.textContent,'날짜 2026-12-11 ▾');assert.equal(x.timeBtn.textContent,'시간 3건 중 선택 ▾');
  assert.equal(x.article.children[0].textContent,body('regular:2026-12-07'),'previous briefing stays until a time is picked');
- x.timePop.children[0].click();await flush();assert.equal(x.article.children[0].textContent,body('regular:2026-12-11'));assert.equal(x.dateBtn.textContent,'날짜 2026-12-11 ▾');
+ x.timePop.children[0].click();await until(()=>x.article.children[0]?.textContent===body('regular:2026-12-11'));assert.equal(x.article.children[0].textContent,body('regular:2026-12-11'));assert.equal(x.dateBtn.textContent,'날짜 2026-12-11 ▾');
  m.destroy();
 });
 test('clicks during a read are ignored and pickers disabled',async()=>{
@@ -64,6 +66,6 @@ test('clicks during a read are ignored and pickers disabled',async()=>{
  assert.equal(x.dateBtn.disabled,true);assert.equal(x.timeBtn.disabled,true);
  x.timeBtn.click();assert.equal(x.timePop.hidden,true,'no popup while busy');
  x.timePop.children[2]?.click();await flush();assert.equal(asked.length,2,'no extra read while busy');
- release();await flush();assert.equal(x.article.children[0].textContent,body(A));assert.equal(x.timeBtn.disabled,false);
+ release();await until(()=>x.article.children[0]?.textContent===body(A)&&!x.timeBtn.disabled);assert.equal(x.article.children[0].textContent,body(A));assert.equal(x.timeBtn.disabled,false);
  m.destroy();
 });
