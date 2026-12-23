@@ -55,6 +55,20 @@ function createController({scope,request,crypto,TextEncoder,now=Date.now,deadlin
   if(!displayable(state,now()))publish({...state,report:null,error:state.error||(!state.loading?'DISPLAY_EXPIRED':null)});
   else{armDisplay();onChange(view());}
  }
+ async function verify(r){
+  const bytes=new TextEncoder().encode(r.content),hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+  if(bytes.length!==r.utf8Bytes||hash!==r.sha256)throw err('INTEGRITY_FAILED');
+ }
+ // 화면은 그대로 두고 한 건의 글만 읽는다(같은 검증·같은 세션 확인, 저장하지 않음). 그런 원문이 없으면 null.
+ async function peek(id,{signal=new AbortController().signal}={}){
+  if(closed)throw err('CLOSED');
+  const s=scope();if(!s||typeof s!=='string'||sessionLeftMs()<=0||(bound!==null&&s!==bound))throw err('SESSION_CHANGED');
+  if(state.report?.id===id&&displayable(state,now()))return state.report.content;
+  let data;try{data=await request({schemaVersion:2,mode:'id',id},{signal});}catch(e){if(['PRIVATE_BRIEFING_NOT_FOUND','NOT_FOUND'].includes(e?.code))return null;throw e;}
+  if(closed||scope()!==s||sessionLeftMs()<=0||signal.aborted)throw err('SESSION_CHANGED');
+  const {report}=validate(data,'id',id,now());await verify(report);
+  if(closed||scope()!==s)throw err('SESSION_CHANGED');return report.content;
+ }
  async function refresh(id,{reuse=false}={}){
   if(closed)return {ok:false,code:'CLOSED'};
   const s=checkScope();if(!s)return {ok:false,code:'SESSION_CHANGED'};bound=s;
@@ -80,10 +94,7 @@ function createController({scope,request,crypto,TextEncoder,now=Date.now,deadlin
      const data=await request({schemaVersion:2,mode,...(id===undefined?{}:{id})},{signal:controller.signal});
      if(!current())throw err('SESSION_CHANGED');
      const next=validate(data,mode,id,now());
-     if(next.report){
-      const bytes=new TextEncoder().encode(next.report.content),hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
-      if(bytes.length!==next.report.utf8Bytes||hash!==next.report.sha256)throw err('INTEGRITY_FAILED');
-     }
+     if(next.report)await verify(next.report);
      return next;
     };
     const next=await Promise.race([work(),timeout,cancelled]);if(!current())throw err('SESSION_CHANGED');
@@ -103,7 +114,7 @@ function createController({scope,request,crypto,TextEncoder,now=Date.now,deadlin
   };
   return execute();
  }
- return {refresh,refreshIfNeeded:id=>refresh(id,{reuse:true}),observeTime,snapshot:()=>{
+ return {refresh,peek,refreshIfNeeded:id=>refresh(id,{reuse:true}),observeTime,snapshot:()=>{
   if(bound!==null&&!checkScope())return view();
   if(state.report&&!displayable(state,now()))observeTime();
   return view();
@@ -121,7 +132,7 @@ function mount(host,ports,{renderOriginal,css,addon}={}){
  const panel=node('section'),title=node('h3','AI 뉴스·투자전략 원문'),button=node('button','최신 저장 원문 새로고침'),
   list=node('div'),status=node('p'),meta=node('p'),body=node('article');
  const fmt=t=>new Date(t).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+' KST';
- let rendered=null,listKey=null,busy=false,days=[],openDate=null,state=null,aiView=null;const buttons=new Map();
+ let rendered=null,listKey=null,busy=false,days=[],openDate=null,state=null,aiView=null,aiItems=[],openAi=null,extra=null;const buttons=new Map();
  panel.className='mipr1';status.className='mipr1-status';meta.className='mipr1-meta';body.className='mipr1-reader';
  if(typeof css==='string'&&d.head&&!d.getElementById?.('mipr-reader-css')){const st=d.createElement('style');st.id='mipr-reader-css';st.textContent=css;d.head.append(st);}
  // Compact picker: a date button and a time button, each opening a popup list.
@@ -149,32 +160,45 @@ function mount(host,ports,{renderOriginal,css,addon}={}){
  // 최신·날짜·시간·AI 생성은 한 줄(위쪽 맞춤). 안내(AI 생성 결과·오류)는 그 아래 전체 폭 줄이라 문구가 길어도 버튼이 밀리지 않는다.
  const row=node('div'),under=node('div');row.setAttribute('style','display:flex;gap:6px;align-items:flex-start');row.append(button,list);
  panel.append(title,row,under,status,meta,body);host.replaceChildren(panel);
- const option=(text,on,pick,hint)=>{const o=node('button',text);o.type='button';o.setAttribute('role','option');o.setAttribute('aria-selected',on?'true':'false');if(hint)o.setAttribute('title',hint);
+ const option=(text,on,pick,hint,ai=false)=>{const o=node('button',text);o.type='button';o.setAttribute('role','option');o.setAttribute('aria-selected',on?'true':'false');if(hint)o.setAttribute('title',hint);
   o.setAttribute('style','display:block;width:100%;text-align:left;padding:6px 10px;border-radius:6px;border:1px solid '+(on?'#7fb3e6':'transparent')+';background:'+(on?'#24476b':'transparent')+';color:#eaf3fc;cursor:pointer');
-  o.addEventListener('click',()=>{if(!busy){leaveAi();pick();}});return o;};
- const shownDate=()=>openDate||state?.report?.date||days[0]?.date||null;
+  o.addEventListener('click',()=>{if(!busy){if(!ai){extra?.cancelOpen?.();leaveAi();}pick();}});return o;};
+ // 날짜 목록: 저장된 브리핑 날짜에 만든 AI 뉴스(90일 보관)의 날짜를 더한다. 시간 목록은 둘을 시각 순으로 섞는다.
+ const aiDay=t=>kst(new Date(t).toISOString());
+ const shownDate=()=>openDate||(aiView?.at?aiDay(aiView.at):null)||state?.report?.date||days[0]?.date||aiItems[0]?.date||null;
+ function allDays(){
+  const map=new Map(days.map(g=>[g.date,{date:g.date,items:g.items,ai:[]}]));
+  for(const x of aiItems){if(!map.has(x.date))map.set(x.date,{date:x.date,items:[],ai:[]});map.get(x.date).ai.push(x);}
+  return [...map.values()].sort((a,b)=>b.date.localeCompare(a.date));
+ }
+ function setAiItems(items,open){aiItems=(Array.isArray(items)?items:[]).map(x=>({at:x.at,label:String(x.label||'AI').slice(0,20),date:aiDay(x.at)}));openAi=typeof open==='function'?open:null;draw();}
  function draw(){
-  const date=shownDate(),g=days.find(x=>x.date===date),cur=state?.report?.id,r=g?.items.find(x=>x.id===cur),sl=r?slot(r):null;
-  dateBtn.textContent='날짜 '+(date||'-')+' ▾';dateBtn.disabled=busy||!days.length;
-  timeBtn.textContent='시간 '+(aiView?aiView.label:sl?sl.time+' '+sl.label:(g?g.items.length+'건 중 선택':'-'))+' ▾';timeBtn.disabled=busy||!g;
-  datePop.replaceChildren(...days.map(x=>option(x.date+' · '+x.items.length+'건',x.date===date,()=>pickDate(x.date))));
+  const date=shownDate(),list=allDays(),g=list.find(x=>x.date===date),cur=aiView?null:state?.report?.id,r=g?.items.find(x=>x.id===cur),sl=r?slot(r):null,count=g?g.items.length+g.ai.length:0;
+  dateBtn.textContent='날짜 '+(date||'-')+' ▾';dateBtn.disabled=busy||!list.length;
+  timeBtn.textContent='시간 '+(aiView&&(!aiView.at||aiDay(aiView.at)===date)?aiView.label:sl?sl.time+' '+sl.label:(g?count+'건 중 선택':'-'))+' ▾';timeBtn.disabled=busy||!g;
+  datePop.replaceChildren(...list.map(x=>option(x.date+' · '+(x.items.length?x.items.length+'건':'')+(x.ai.length?(x.items.length?' + ':'')+'AI '+x.ai.length+'건':''),x.date===date,()=>pickDate(x.date),undefined,true)));
   buttons.clear();
-  timePop.replaceChildren(...(g?g.items:[]).map(x=>{const v=slot(x),o=option(v.time+' '+v.label,x.id===cur,()=>{closePops();void controller.refresh(x.id);},v.hint);buttons.set(x.id,o);return o;}));
+  const rows=[...(g?g.items:[]).map(x=>{const v=slot(x),o=option(v.time+' '+v.label,x.id===cur,()=>{closePops();void controller.refresh(x.id);},v.hint);buttons.set(x.id,o);return [Date.parse(v.at),o];}),
+   ...(g?g.ai:[]).map(x=>[x.at,option(timeKst(x.at)+' '+x.label,aiView?.at===x.at,()=>{closePops();void openAi?.(x.at);},'AI가 만든 뉴스 · 생성 시각 (90일 보관)',true)])];
+  timePop.replaceChildren(...rows.sort((a,b)=>a[0]-b[0]).map(x=>x[1]));
  }
  // AI 요약은 기존 뉴스 창(원문 자리)에 글자로만 띄운다. 날짜·시간·새로고침을 누르면 원문으로 돌아간다.
- function showAi(v){if(!v||typeof v.text!=='string')return;aiView={label:typeof v.label==='string'?v.label.slice(0,20):'AI 요약'};closePops();
+ function showAi(v){if(!v||typeof v.text!=='string')return;aiView={label:typeof v.label==='string'?v.label.slice(0,20):'AI 요약',at:Number.isFinite(v.at)?v.at:null};openDate=null;closePops();
   status.textContent='AI 요약 표시 중 · 날짜나 시간을 누르면 브리핑 원문으로 돌아갑니다';meta.textContent=String(v.meta||'');
-  const pre=node('div',v.text);pre.setAttribute('style','white-space:pre-wrap;line-height:1.6');body.replaceChildren(pre);rendered=null;draw();}
+  let shown=null;if(typeof v.render==='function'){try{shown=v.render(d);}catch{shown=null;}}
+  if(!shown){shown=node('div',v.text);shown.setAttribute('style','white-space:pre-wrap;line-height:1.6');}body.replaceChildren(shown);rendered=null;draw();}
  function leaveAi(){if(!aiView)return;aiView=null;if(state)paint(state);else{body.replaceChildren();meta.textContent='';draw();}}
  function pickDate(date){
-  closePops();const g=days.find(x=>x.date===date);if(!g)return;
-  if(g.items.length===1){openDate=null;void controller.refresh(g.items[0].id);return;}
+  closePops();const g=allDays().find(x=>x.date===date);if(!g)return;
+  if(g.items.length+g.ai.length===1){openDate=null;extra?.cancelOpen?.();if(g.ai.length){void openAi?.(g.ai[0].at);return;}leaveAi();void controller.refresh(g.items[0].id);return;}
   openDate=date;draw();openPop(timeBtn,timePop);
  }
  function paint(s){
   state=s;busy=s.loading;
   const lk=s.records.map(r=>r.id+'|'+r.sha256).join(',');if(lk!==listKey){listKey=lk;days=groupByDate(s.records);}
   if(s.report&&openDate===s.report.date)openDate=null;
+  // AI 뉴스 창에는 보유 종목 표시가 있을 수 있어, 세션이 끝나거나 바뀌면 원문과 똑같이 바로 치운다.
+  if(aiView&&!s.report&&['SESSION_CHANGED','AUTH_REQUIRED'].includes(s.error)){extra?.cancelOpen?.();aiView=null;rendered=null;body.replaceChildren();}
   draw();
   button.disabled=s.loading;
   if(aiView)return;
@@ -192,8 +216,8 @@ function mount(host,ports,{renderOriginal,css,addon}={}){
   if(key!==rendered){rendered=key;try{body.replaceChildren(renderOriginal(d,r.content));}catch{body.replaceChildren(node('pre',r.content));}}
  }
  const controller=createController({...ports,onChange:paint});
- button.addEventListener('click',()=>{leaveAi();void controller.refresh();});
- let extra=null;if(typeof addon==='function'){try{extra=addon({doc:d,bar,under,show:showAi,chip})||null;}catch{extra=null;}}
+ button.addEventListener('click',()=>{extra?.cancelOpen?.();openDate=null;leaveAi();void controller.refresh();});
+ if(typeof addon==='function'){try{extra=addon({doc:d,bar,under,show:showAi,chip,archive:setAiItems,regular:(date,o)=>controller.peek('regular:'+date,o)})||null;}catch{extra=null;}}
  root.addEventListener?.('focus',controller.observeTime);d.addEventListener?.('visibilitychange',controller.observeTime);
  return {...controller,destroy(){root.removeEventListener?.('focus',controller.observeTime);d.removeEventListener?.('visibilitychange',controller.observeTime);d.removeEventListener?.('keydown',onKey);try{extra?.destroy?.();}catch{}controller.destroy();host.replaceChildren();}};
 }

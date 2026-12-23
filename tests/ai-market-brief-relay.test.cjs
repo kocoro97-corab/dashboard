@@ -2,9 +2,9 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),path=require('node:path');
 const MOD=import(path.join(__dirname,'../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/ai-market-brief.mjs'));
-let aiBriefGateOp,callGemini,createAiMarketBrief,rssTitles,readRss,AI_BRIEF;
-test.before(async()=>{({aiBriefGateOp,callGemini,createAiMarketBrief,rssTitles,readRss,AI_BRIEF}=await MOD)});
-const store=()=>{const m=new Map();return {get:async k=>structuredClone(m.get(k)),put:async(k,v)=>{m.set(k,structuredClone(v))}}};
+let aiBriefGateOp,callGemini,createAiMarketBrief,readRss,AI_BRIEF,M;
+test.before(async()=>{M=await MOD;({aiBriefGateOp,callGemini,createAiMarketBrief,readRss,AI_BRIEF}=M)});
+const store=()=>{const m=new Map();return {get:async k=>structuredClone(m.get(k)),put:async(k,v)=>{m.set(k,structuredClone(v))},delete:async k=>m.delete(k),m}};
 const T0=Date.parse('2026-12-21T10:02:00+09:00');
 const FAKE_KEY='SYNTHETIC-KEY-0123456789abcdef';
 
@@ -27,9 +27,9 @@ test('문지기: 같은 30분 구간은 저장본, 생성 간격·하루 횟수 
   assert.equal((await aiBriefGateOp(s,{op:'put',value:{text:'x'.repeat(AI_BRIEF.TEXT_MAX+1),slot:'a'}},T0)).ok,false);
 });
 
-test('뉴스 RSS 제목만 꺼낸다(태그·제어문자 제거)',()=>{
-  const xml='<rss><channel><item><title><![CDATA[코스피 <b>상승</b> &amp; 반도체]]></title><pubDate>Mon, 21 Dec 2026 01:00:00 GMT</pubDate></item><item><title>둘째</title></item></channel></rss>';
-  assert.deepEqual(rssTitles(xml).map(x=>x.t),['코스피 상승 & 반도체','둘째']);
+test('뉴스 검색 RSS: 제목·매체·시각만, 태그·제어문자 제거, 설명은 쓰지 않음',()=>{
+  const xml='<rss><channel><item><title><![CDATA[코스피 <b>상승</b> &amp; 반도체]]></title><pubDate>Mon, 21 Dec 2026 01:00:00 GMT</pubDate><source url="https://a.example">합성일보</source><description>안 씀</description><link>https://news.google.com/rss/articles/AAA?oc=5</link></item><item><title>둘째 - 가짜뉴스</title><source url="x">가짜뉴스</source><link>https://evil.example/x</link></item></channel></rss>';
+  assert.deepEqual(M.rssArticles(xml,{host:'news.google.com'}),[{s:'합성일보',t:'코스피 상승 & 반도체',lead:'',at:Date.parse('2026-12-21T01:00:00Z'),u:'https://news.google.com/rss/articles/AAA?oc=5',main:false},{s:'가짜뉴스',t:'둘째',lead:'',at:null,u:'',main:false}]);
 });
 
 test('Gemini 호출: 키는 헤더로만, 한도 초과면 다른 무료 모델로 한 번 더, 3.x는 thinkingLevel',async()=>{
@@ -69,11 +69,12 @@ const workersFetch=(handler)=>async(url,init={})=>{
 };
 test('Workers 규칙(redirect:error 미지원)에서도 뉴스·Gemini 호출이 실제로 나간다',async()=>{
   const st=new Map(),gateOp=async x=>aiBriefGateOp({get:async k=>structuredClone(st.get(k)),put:async(k,v)=>{st.set(k,structuredClone(v))}},x,T0);
-  const hit={news:0,gemini:0};
+  const hit={news:0,feeds:0,gemini:0};
   const fetchImpl=workersFetch(async url=>{if(String(url).startsWith('https://news.google.com/')){hit.news++;return new Response('<rss><item><title>합성 뉴스 제목</title></item></rss>',{status:200})}
+    if(!String(url).startsWith('https://generativelanguage.googleapis.com/')){hit.feeds++;return new Response('',{status:404})}
     hit.gemini++;return new Response(JSON.stringify({candidates:[{content:{parts:[{text:'요약'}]}}]}),{status:200})});
-  const r=await createAiMarketBrief({db:null,env:{GEMINI_API_KEY:FAKE_KEY},gateOp,fetchImpl,newsQueries:['합성1','합성2'],now:()=>T0}).generate();
-  assert.equal(r.status,'ok',JSON.stringify(r));assert.equal(hit.news,2);assert.equal(hit.gemini,1);assert.equal(r.brief.model,'gemini-3.5-flash-lite');
+  const r=await createAiMarketBrief({db:null,env:{GEMINI_API_KEY:FAKE_KEY},gateOp,fetchImpl,now:()=>T0}).generate();
+  assert.equal(r.status,'ok',JSON.stringify(r));assert.equal(hit.news,2);assert.equal(hit.gemini,1);assert.equal(hit.feeds,3);assert.equal(r.brief.model,'gemini-3.5-flash-lite');
 });
 
 test('중계 모듈 전체에 redirect:\'error\'가 없다(호환 날짜 2026-11-01에서 보내기 전에 실패)',()=>{
@@ -84,9 +85,9 @@ test('중계 모듈 전체에 redirect:\'error\'가 없다(호환 날짜 2026-11
 test('생성: 키가 없으면 끄고, 있으면 공개 자료로 만들어 저장, 실패하면 저장본 유지',async()=>{
   const s=store();let t=T0;const now=()=>t;const gateOp=op=>aiBriefGateOp(s,op,now());
   const news='<rss><item><title>반도체 강세</title></item></rss>';
-  let model=200;const f=async url=>url.startsWith('https://news.google.com/')?new Response(news,{status:200}):model===200?new Response(JSON.stringify({candidates:[{content:{parts:[{text:'요약 본문'}]}}]}),{status:200}):new Response('{}',{status:model});
-  const off=await createAiMarketBrief({db:null,env:{},gateOp,fetchImpl:f,newsQueries:['q'],now}).generate();assert.equal(off.status,'off');assert.equal(off.reason,'KEY_MISSING');
-  const ai=createAiMarketBrief({db:null,env:{GEMINI_API_KEY:FAKE_KEY},gateOp,fetchImpl:f,newsQueries:['q1','q2'],now});
+  let model=200;const f=async url=>!url.includes('generativelanguage')?new Response(url.startsWith('https://news.google.com/')?news:'',{status:200}):model===200?new Response(JSON.stringify({candidates:[{content:{parts:[{text:'요약 본문'}]}}]}),{status:200}):new Response('{}',{status:model});
+  const off=await createAiMarketBrief({db:null,env:{},gateOp,fetchImpl:f,now}).generate();assert.equal(off.status,'off');assert.equal(off.reason,'KEY_MISSING');
+  const ai=createAiMarketBrief({db:null,env:{GEMINI_API_KEY:FAKE_KEY},gateOp,fetchImpl:f,now});
   const ok=await ai.generate();assert.equal(ok.status,'ok');assert.equal(ok.brief.text,'요약 본문');assert.equal(ok.brief.counts.news,1);assert.equal(ok.count,1);
   assert.ok(!JSON.stringify(ok).includes(FAKE_KEY));
   const again=await ai.generate();assert.equal(again.status,'skipped');assert.equal(again.reason,'CACHED');assert.equal(again.brief.text,'요약 본문');
@@ -99,7 +100,7 @@ test('중계 시간 예산: 남은 시간이 4초 안이면 Gemini를 부르지 
   const st=new Map(),gateOp=async x=>aiBriefGateOp({get:async k=>structuredClone(st.get(k)),put:async(k,v)=>{st.set(k,structuredClone(v))}},x,T0);
   let called=0;const fetchImpl=async url=>{if(String(url).includes('generativelanguage'))called++;return new Response('<rss><item><title>합성 뉴스 제목</title></item></rss>',{status:200})};
   const db={prepare:()=>({bind(){return this},all:async()=>({results:[]}),first:async()=>null})};
-  const ai=createAiMarketBrief({db,env:{GEMINI_API_KEY:FAKE_KEY},gateOp,fetchImpl,newsQueries:['합성'],now:()=>T0,deadline:T0+3000});
+  const ai=createAiMarketBrief({db,env:{GEMINI_API_KEY:FAKE_KEY},gateOp,fetchImpl,now:()=>T0,deadline:T0+3000});
   const r=await ai.generate();
   assert.equal(called,0);assert.equal(r.reason,'TIMEOUT',JSON.stringify(r));
 });
@@ -118,14 +119,14 @@ test('응답 본문을 받다가 시간이 끝나면 FORMAT이 아니라 TIMEOUT
   r=await callGemini({key:FAKE_KEY,input:'x',fetchImpl:async()=>({ok:true,status:200,json:async()=>{throw new SyntaxError('bad')}})});
   assert.equal(r.reason,'FORMAT');
 });
-test('RSS는 기사 12개가 모이면 그만 읽고 나머지를 버린다(처리시간 절약), 제목 결과는 전과 같다',async()=>{
+test('RSS는 정한 건수가 모이면 그만 읽고 나머지를 버린다(처리시간 절약), 제목 결과는 전과 같다',async()=>{
   const item=i=>'<item><title>제목 '+i+'</title><pubDate>Mon, 21 Dec 2026 01:00:00 GMT</pubDate><description>'+'x'.repeat(2000)+'</description></item>';
   const xml='<rss><channel>'+Array.from({length:200},(_,i)=>item(i)).join('')+'</channel></rss>',enc=new TextEncoder().encode(xml);
   let pulled=0,cancelled=false;
   const res=new Response(new ReadableStream({pull(c){if(pulled*4096>=enc.length){c.close();return}c.enqueue(enc.slice(pulled*4096,++pulled*4096))},cancel(){cancelled=true}},{highWaterMark:0}));
   const text=await readRss(res);
   assert.ok(cancelled,'나머지는 취소');assert.ok(pulled*4096<enc.length/4,'본문 일부만 읽음: '+pulled);
-  assert.deepEqual(rssTitles(text,12),rssTitles(xml,12));
+  assert.deepEqual(M.rssArticles(text,{max:12}).map(x=>x.t),M.rssArticles(xml,{max:12}).map(x=>x.t));
   // 스트림이 없는 상대(text만)도 그대로
   assert.equal(await readRss({text:async()=>'a'.repeat(500000)}).then(t=>t.length),400000);
 });

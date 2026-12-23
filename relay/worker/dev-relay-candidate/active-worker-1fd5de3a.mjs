@@ -13,7 +13,7 @@ async function collectStatus(env, history) {
   return out;
 }
 import {createPublicSnap, snapKey} from "./myinvest-index-close-worker-local/worker/public-snap.mjs";
-import {createAiMarketBrief, egressCaller, geminiEgressOp, aiBriefGateOp} from "./myinvest-index-close-worker-local/worker/ai-market-brief.mjs";
+import {createAiMarketBrief, egressCaller, geminiEgressOp, aiBriefGateOp, outlookShape, OUTLOOK_MISSING} from "./myinvest-index-close-worker-local/worker/ai-market-brief.mjs";
 import {createUsTop, usTopGateOp} from "./myinvest-index-close-worker-local/worker/us-top.mjs";
 var __create = Object.create;
 var __defProp = Object.defineProperty;
@@ -1107,10 +1107,21 @@ function validatePayload(body) {
   if (action === "krxDayTop" && "codes" in body) keys.push("codes");
   if (action === "publicSnapshot") { keys.push("urls"); if (!Array.isArray(body.urls) || body.urls.length < 1 || body.urls.length > 40 || !body.urls.every((u) => snapKey(u))) throw failure("RELAY_BAD_REQUEST", 400); }
   if (action === "krxEtfTop") for (const k of ["period", "minNet", "maxGap", "top", "sort"]) if (k in body) keys.push(k);
-  // AI 지금 장 요약: 저장본 읽기(기본) 또는 generate:true 로 새로 만들기. 다른 키는 받지 않는다.
-  if (action === "aiMarketBrief" && "generate" in body) {
+  // AI 지금 장 뉴스: 저장본 읽기(기본), generate:true 로 새로 만들기, read 로 90일 안의 지난 글 하나. 다른 키는 받지 않는다.
+  // 만들 때는 정기 뉴스에서 추린 시장 전망(outlook, 모양 고정)이나 보내지 못한 까닭(noOutlook) 중 하나만 함께 받는다. 내용 검사는 만드는 쪽이 한다.
+  if (action === "aiMarketBrief" && "read" in body) {
+    keys.push("read");
+    if (!Number.isSafeInteger(body.read) || body.read < 1.7e12 || body.read > 4e12) throw failure("RELAY_BAD_REQUEST", 400);
+  } else if (action === "aiMarketBrief" && "generate" in body) {
     keys.push("generate");
     if (body.generate !== true) throw failure("RELAY_BAD_REQUEST", 400);
+    if ("outlook" in body) {
+      keys.push("outlook");
+      if (!outlookShape(body.outlook)) throw failure("RELAY_BAD_REQUEST", 400);
+    } else if ("noOutlook" in body) {
+      keys.push("noOutlook");
+      if (!OUTLOOK_MISSING.includes(body.noOutlook)) throw failure("RELAY_BAD_REQUEST", 400);
+    }
   }
   if (action === "alertRules") { for (const k of ["rules", "cfg"]) if (k in body) keys.push(k); if (JSON.stringify(body.rules ?? null).length > 16e3) throw failure("RELAY_BAD_REQUEST", 400); }
   if (action === "nhQuotes") {
@@ -1410,9 +1421,11 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
         // 공개 자료만 모아 Gemini 무료 API로 요약한다. 키는 비밀값(GEMINI_API_KEY)으로만 읽고 응답에 넣지 않는다.
         if (await readWithin(() => publicSessionOk(body.token, gateway.post, marks, gate), readSignal) !== true) throw failure("AUTH_REQUIRED", 401);
         const gateOp = async (op) => { const r = await gate.fetch("https://gate/ai-brief", { method: "POST", body: JSON.stringify(op) }); if (!r.ok) throw Error("AI_GATE"); return r.json(); };
-        const ai = createAiMarketBrief({ db: env.MARKET_D1, env, gateOp, callModel: egressCaller(env.GATE), newsQueries: policy.newsQueries, deadline: started + 23e3 });
+        // 미국 종목은 미국 TOP20 화면이 받아 둔 저장본만 읽는다(새로 받지 않음).
+        const usRows = async () => { const r = await gate.fetch("https://gate/us-top", { method: "POST", body: JSON.stringify({ op: "get" }) }); return r.ok ? (await r.json()).last : null; };
+        const ai = createAiMarketBrief({ db: env.MARKET_D1, env, gateOp, callModel: egressCaller(env.GATE), usRows, deadline: started + 23e3 });
         let v;
-        try { v = body.generate === true ? await ai.generate() : await ai.latest(); } catch { v = { status: "failed", reason: "STORE" }; }
+        try { v = body.generate === true ? await ai.generate({ outlook: body.outlook, missing: body.noOutlook }) : body.read ? await ai.read(body.read) : await ai.latest(); } catch { v = { status: "failed", reason: "STORE" }; }
         result = { success: true, ...v, ai: typeof env.GEMINI_API_KEY === "string" && env.GEMINI_API_KEY.length >= 20 };
       }
       else if (action === "usTop") {

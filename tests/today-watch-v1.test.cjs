@@ -3,11 +3,11 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const W=require('../js/today-watch-v1.js'),R=require('../js/portfolio-risk-v1.js');
 const h=(code,avgPrice,currentPrice,o={})=>({code,name:'예시'+code,market:'domestic',currency:'KRW',quantity:10,avgPrice,currentPrice,...o});
-test('평단 −5% 기준으로 3% 안과 손절선 아래만 고르고 급한 순서로 놓는다',()=>{
+test('평단 −5% 기준으로 3% 안과 손절선 아래만 고르고 손절선에 가까운 순서로 놓는다',()=>{
  const v=W.watch([h('000010',10000,9500),h('000020',10000,9785),h('000030',10000,9786),h('000040',10000,9000),h('000050',10000,12000)]);
- assert.deepEqual(v.near.map(x=>[x.code,x.hit]),[['000040',true],['000010',true],['000020',false]]);
- assert.equal(v.near[2].gap,3);assert.equal(v.count,5);assert.equal(v.unknown,0);
- assert.equal(W.gapText(v.near[1]),'손절선에 닿음');assert.match(W.gapText(v.near[0]),/손절선 아래 5\.3%/);
+ assert.deepEqual(v.near.map(x=>[x.code,x.hit]),[['000010',true],['000020',false],['000040',true]]);
+ assert.equal(v.near[1].gap,3);assert.deepEqual(v.near.map(x=>x.deep),[false,false,true]);assert.equal(v.count,5);assert.equal(v.unknown,0);
+ assert.equal(W.gapText(v.near[0]),'손절선에 닿음');assert.match(W.gapText(v.near[2]),/손절선 아래 5\.3%/);
 });
 test('위험표 기본 −7%는 그대로이고, −5% 계산은 위험표 함수와 같다',()=>{
  assert.equal(R.DEFAULTS.stopPct,7);assert.equal(W.STOP_PCT,5);
@@ -52,6 +52,19 @@ test('화면: 기준 문구, 종목 열기, 비교 자료 쌓는 중, 채우는 
  W.render({hold,low},{...base,lead:{data:W.change({day:'2026-12-22',items:[{period:'5d',prev:'2026-12-21',steady:false,in:[['000010','가나']],out:[['000020','다라']]},{period:'20d',prev:'2026-12-21',steady:true,in:[],out:[]}]})}});
  assert.match(text(low),/새로 가나 빠짐 다라/);assert.match(text(low),/상위 20 그대로/);assert.match(text(low),/과거 일봉을 채우는 중/);assert.match(text(low),/12-22 종가 · 12-21과 비교/);
  W.render({hold,low},{snap:{complete:false},lead:{failed:true}});assert.match(text(hold),/아직 읽지 않았습니다/);assert.match(text(low),/받지 못했습니다/);
+});
+test('손절선 점검: 한 종목 한 줄, 가까운 순, 크게 내려간 종목은 접고 펼친 상태는 지킨다',()=>{
+ const hold=new N('div',doc),low=new N('div',doc),rows=[h('000010',10000,9000),h('000020',10000,9600),h('000030',10000,5000),h('000040',10000,9300)];
+ W.render({hold,low},{snap:{complete:true,combined:rows}});
+ const names=n=>all(n).filter(x=>x.tagName==='button').map(x=>x.textContent),fold=()=>hold.children.find(x=>x.tagName==='details');
+ const list=hold.children.find(x=>x.tagName==='ul');assert.deepEqual(names(list),['예시000020','예시000040']);
+ for(const li of list.children)assert.deepEqual([li.className,li.children.length],['tdw-line',3]);
+ assert.ok(!fold().open);assert.match(text(fold()),/손절선보다 5% 넘게 내려간 2종목 보기/);assert.deepEqual(names(fold()),['예시000010','예시000030']);
+ fold().open=true;fold().on.toggle();
+ W.render({hold,low},{snap:{complete:true,combined:rows.map(r=>({...r,currentPrice:r.currentPrice+1}))}});assert.equal(fold().open,true);
+ // 가까운 종목이 많으면 6개까지만 보이고 나머지도 접힌 칸에 있다(빠뜨리지 않음).
+ W.render({hold,low},{snap:{complete:true,combined:Array.from({length:9},(_,i)=>h('00010'+i,10000,9500+i))}});
+ assert.equal(names(hold).length,9);assert.match(text(fold()),/^\s*손절선 가까운 종목 3개 더 보기/);
 });
 test('계좌 값을 저장하거나 보내지 않는다',()=>{
  const s=fs.readFileSync(path.join(__dirname,'..','js','today-watch-v1.js'),'utf8');

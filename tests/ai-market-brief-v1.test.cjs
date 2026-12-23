@@ -4,7 +4,7 @@
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const AI=require('../js/ai-market-brief-v1.js');
 function fakeDoc(){const mk=tag=>{const n={tagName:tag,children:[],dataset:{},style:{},attrs:{},textContent:'',disabled:false,hidden:false,className:'',listeners:{},
-  append(...c){this.children.push(...c)},remove(){this.removed=true},setAttribute(k,v){this.attrs[k]=v},addEventListener(t,f){this.listeners[t]=f}};return n};
+  append(...c){this.children.push(...c)},replaceChildren(...c){this.children=c},remove(){this.removed=true},setAttribute(k,v){this.attrs[k]=v},addEventListener(t,f){this.listeners[t]=f}};return n};
  return {createElement:mk}}
 const all=n=>[n,...n.children.flatMap(all)];
 const tick=()=>new Promise(r=>setTimeout(r,0));
@@ -69,7 +69,7 @@ test('키가 없으면 버튼을 끄고 안내, 연결 전에는 부르지 않�
   const host=fakeDoc().createElement('div');host.ownerDocument=fakeDoc();
   AI.mount(host,{usable:()=>true,retryMs:0,now:()=>NOW,post:async x=>x.generate?{status:'ok',brief}:{status:'ok',ai:true}});await tick();
   all(host).find(n=>n.tagName==='button'&&n.textContent==='AI 생성').listeners.click();await tick();
-  assert.ok(all(host).some(n=>n.textContent===brief.text));
+  assert.ok(all(host).some(n=>n.tagName==='h4'&&n.textContent==='지금 장 한 줄')&&all(host).some(n=>n.textContent==='<b>굵게</b>'),'태그도 글자로만');
   assert.equal(AI.cleanBrief({text:'  '}),null);assert.equal(AI.cleanBrief({text:'x'.repeat(7000)}).text.length,6000);
 });
 

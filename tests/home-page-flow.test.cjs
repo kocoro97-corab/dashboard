@@ -147,5 +147,9 @@ test('home puts today watch above the index cards and keeps the agenda inside it
  assert.ok(view);assert.match(text(view),/오늘 볼 것/);assert.match(text(view),/오늘·내일 일정/);
  const order=view.parent.children;assert.ok(order.indexOf(view)<order.findIndex(n=>n.className==='homev4-session'));
  assert.equal(descendants(x.container).filter(n=>n.className.includes('homev4-agenda-list')).length,1);
+ // 손절선 점검은 '오늘 볼 것'이 아니라 '조회 자산' 카드 안, 자산 요약 밑에 있다(사용자 요청 2026-12-23).
+ const assets=descendants(x.container).find(n=>/homev4-assets(?: |$)/.test(n.className));
+ assert.deepEqual(assets.children.map(n=>n.className),['homev4-assets-sum','homev4-today-hold tdw']);assert.match(text(assets.children[0]),/조회 자산/);
+ assert.equal(descendants(view).filter(n=>n.className.includes('homev4-today-hold')).length,0);
  x.instance.unmount();
 });

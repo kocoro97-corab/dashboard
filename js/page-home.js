@@ -8,7 +8,7 @@ const css=`.homev4{display:grid;gap:9px}.homev4-top{display:flex;align-items:cen
 .homev4{gap:7px}.homev4-strip{display:flex;flex-wrap:wrap;gap:5px;align-items:center}.homev4-chip{border:1px solid #35445c;background:#131d30;border-radius:999px;padding:3px 9px;font-size:12px;line-height:1.5;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}.homev4-chip b{font-weight:750;margin-right:4px;color:#b6c5d9}.homev4-chip.risk-high{border-color:#b84a4a}.homev4-chip.risk-mid{border-color:#b08a3a}.homev4-coverage.homev4-chip{color:#b6c5d9;font-size:11px}.homev4-layout{display:grid;gap:7px}.homev4-col,.homev4-side{display:grid;gap:6px;min-width:0;align-content:start}.homev4-main{grid-template-columns:repeat(auto-fill,minmax(124px,1fr));gap:6px}.homev4-support{grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:6px}.homev4-quote{grid-template-columns:auto minmax(0,1fr);grid-template-areas:'n n' 'v v' 'p s';gap:1px 6px;padding:6px 8px;align-items:baseline}.homev4-quote dt{grid-area:n;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.homev4-quote .homev4-percent{grid-area:p;font-size:12px;white-space:nowrap}.homev4-quote .homev4-provenance{text-align:right;align-self:center}.homev4-quote dd{grid-area:v;font-size:clamp(15px,1.35vw,19px);line-height:1.25}.homev4-quote .homev4-provenance{grid-area:s;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:10px;line-height:1.3}.homev4-support>div{display:flex;justify-content:space-between;gap:6px;align-items:baseline;padding:4px 8px}.homev4-support strong{display:inline;white-space:nowrap;flex-shrink:0}.homev4-support small{display:inline;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}.homev4-support small{font-size:11px}.homev4-panel{padding:8px 10px}.homev4-panel h3{font-size:13px;margin:0 0 3px}.homev4-panel p{margin:2px 0;line-height:1.4}.homev4-panel .homev4-major{font-size:15px}.homev4-assets h3,.homev4-assets p{display:inline;margin-right:8px}.homev4-asset{font-size:16px!important}@media(max-width:650px){.homev4-main{grid-template-columns:repeat(auto-fill,minmax(112px,1fr))}.homev4-support{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}.homev4-quote{padding:5px 7px}.homev4-quote dd{font-size:16px}}.homev4-heat{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:4px}.homev4-heat button{border:0;border-radius:6px;padding:5px 7px;text-align:left;color:#f3f7fd;min-height:40px;display:grid;gap:1px;min-width:0}.homev4-heat b{font-size:12px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.homev4-heat span{font-size:12px;font-variant-numeric:tabular-nums}.homev4-leaders{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px}.homev4-leaders button{border:1px solid #35445c;background:#131d30;color:#e7eef9;border-radius:999px;padding:3px 9px;font-size:12px;min-height:30px}.homev4-list{list-style:none;margin:2px 0 0;padding:0;display:grid;gap:2px}.homev4-list li{font-size:12px;line-height:1.4;display:flex;gap:6px;min-width:0}.homev4-list li span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.homev4-list .homev4-tag{flex-shrink:0;color:#b6c5d9;font-variant-numeric:tabular-nums}.homev4-list .critical{color:#ffb4b4}.homev4-chip[hidden]{display:none}.homev4-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}.homev4-strip .homev4-switch{margin-left:auto;display:flex;gap:4px;flex-wrap:wrap}@media(min-width:651px){.homev4-strip .homev4-switch button{min-height:30px;padding:3px 10px;font-size:12px}}.homev4-strip .homev4-switch{width:auto}.homev4-strip .homev4-switch button{flex:0 0 auto}@media(max-width:650px){.homev4-strip .homev4-coverage{display:none}.homev4-strip .homev4-switch{margin-left:0}}.homev4-news-list{grid-template-columns:repeat(auto-fill,minmax(360px,1fr));column-gap:14px}.homev4-news-list li{justify-content:space-between}.homev4-news-list a,.homev4-news-list li>span:first-child{color:#e7eef9;text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}.homev4-news-list a:hover{text-decoration:underline}.homev4-news[hidden]{display:none}
 .homev4-why summary{cursor:pointer;font-size:12px;color:#b6c5d9;margin:2px 0}
 @media(min-width:1000px){.homev4-layout{grid-template-columns:minmax(0,1fr) minmax(300px,30%)}}
-@media(max-width:999px){.homev4-col,.homev4-side{display:contents}.homev4-col>*,.homev4-side>*{order:8}.homev4-col>.homev4-main{order:1}.homev4-col>.homev4-muted{order:2}.homev4-col>.homev4-support{order:3}.homev4-side>.homev4-summary{order:4}.homev4-col>.homev4-themes{order:5}.homev4-side>.homev4-agenda{order:6}.homev4-side>.homev4-assets{order:7}.homev4-side>.homev4-actions{order:9}}`;
+@media(max-width:999px){.homev4-col,.homev4-side{display:contents}.homev4-col>*,.homev4-side>*{order:8}.homev4-col>.homev4-main{order:1}.homev4-col>.homev4-muted{order:2}.homev4-col>.homev4-support{order:3}.homev4-side>.homev4-summary{order:4}.homev4-col>.homev4-themes{order:5}.homev4-side>.homev4-agenda{order:6}.homev4-side>.homev4-assets{order:7}.homev4-side>.homev4-actions{order:9}}.homev4-today-hold{margin-top:8px;padding-top:8px;border-top:1px solid #35445c}.homev4-today .tdw-cols{gap:4px 18px}.homev4-today .homev4-agenda-list{display:flex;flex-wrap:wrap;gap:2px 14px}`;
 // Reuse formatters on every quote card paint; the locale and options are fixed.
 let kstFormat=null;
 const numberFormats=new Map();
@@ -192,7 +192,7 @@ DashboardPages.register('home',()=>{
   const rows=Array.isArray(snap?.details)?snap.details.filter(r=>r&&!r.draft&&Number.isFinite(r.quantity)&&r.quantity>0&&Number.isFinite(r.avgPrice)&&r.avgPrice>0&&Number.isFinite(r.currentPrice)&&r.currentPrice>0):[];
   if(!rows.length)return null;
   const items=rows.map(r=>({name:String(r.name||r.code||'종목명 미확인').slice(0,24),pnl:(r.currentPrice/r.avgPrice-1)*100})).sort((a,b)=>a.pnl-b.pnl);
-  return {count:items.length,losers:items.filter(x=>x.pnl<=-5).length,worst:items.slice(0,3).map(x=>({name:x.name,pnl:Math.round(x.pnl*100)/100}))};
+  return {count:items.length,losers:items.filter(x=>x.pnl<=-5).length};
  }
  function render(view,ctx){
   if(!view)return;
@@ -235,14 +235,9 @@ DashboardPages.register('home',()=>{
   const holdings=holdingRisk(snap);
   if(assetKey+JSON.stringify(holdings)!==lastAssets){
    lastAssets=assetKey+JSON.stringify(holdings);
-   const box=view.querySelector('.homev4-assets');
+   const box=view.querySelector('.homev4-assets-sum');
    box.replaceChildren(node('h3','조회 자산'),node('p',Number.isFinite(subtotal)?num(subtotal,0)+'원':'미조회','homev4-asset'),node('p',complete?'조회 범위 내 집계':'부분 조회 · 미조회 계좌/시세 포함 가능','homev4-muted'));
-   if(holdings){
-    box.append(node('p','보유 '+holdings.count+'종목 · 평균단가 대비 -5% 이하 '+holdings.losers+'종목','homev4-muted'));
-    const list=node('ul',null,'homev4-list');
-    for(const h of holdings.worst){const li=node('li');li.append(node('span',pct(h.pnl),'homev4-tag '+dir(h.pnl)),node('span',h.name));list.append(li)}
-    if(holdings.worst.length)box.append(list);
-   }
+   if(holdings)box.append(node('p','보유 '+holdings.count+'종목 · 평균단가 대비 -5% 이하 '+holdings.losers+'종목','homev4-muted'));
    const chip=view.querySelector('.homev4-assetchip');if(chip)chip.replaceChildren(node('b','자산'),Number.isFinite(subtotal)?num(subtotal,0)+'원'+(complete?'':' (부분)'):'미조회');
   }
   const band=view.querySelector('.homev4-session');if(band)root.MYInvestLeaderRadarV1?.renderSession(band,now);
@@ -300,9 +295,10 @@ DashboardPages.register('home',()=>{
    const flow=node('span',null,'homev4-chip homev4-flow');flow.hidden=true;
    const themes=node('section',null,'homev4-panel homev4-themes'),today=node('section',null,'homev4-panel homev4-agenda homev4-today tdw');
    themes.append(node('h3','테마 히트맵'),node('p','테마 자료 확인 중','homev4-muted homev4-themes-meta'),node('div',null,'homev4-heat'),node('div',null,'homev4-leaders'));
-   // 오늘 볼 것: 손절선 근접 → 일정 → 주도주 변화 순서(사용자 결정). 일정 목록은 이 화면이 직접 채운다.
+   // 오늘 볼 것: 일정 → 주도주 변화만 얇게. 손절선 점검은 '조회 자산' 카드 안, 자산 요약 밑(사용자 결정 2026-12-23).
+   assets.append(node('div',null,'homev4-assets-sum'),node('div',null,'homev4-today-hold tdw'));
    const plan=node('div'),todayCols=node('div',null,'tdw-cols');plan.append(node('h4','오늘·내일 일정'),node('ul',null,'homev4-list homev4-agenda-list'));
-   todayCols.append(node('div',null,'homev4-today-hold'),plan,node('div',null,'homev4-today-lead'));
+   todayCols.append(plan,node('div',null,'homev4-today-lead'));
    today.append(node('style',root.MYInvestTodayWatchV1?.CSS||''),node('h3','오늘 볼 것'),todayCols);
    const news=node('section',null,'homev4-panel homev4-news');news.hidden=true;news.append(node('h3','주요 뉴스'),node('ul',null,'homev4-list homev4-news-list'));
    const strip=node('div',null,'homev4-strip');strip.append(...['homev4-krdir','homev4-usdir','homev4-risk'].map(c=>node('span',null,'homev4-chip '+c)),flow,node('span',null,'homev4-chip homev4-assetchip'),node('span','','homev4-chip homev4-coverage'));

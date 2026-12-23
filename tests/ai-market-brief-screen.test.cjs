@@ -1,0 +1,145 @@
+'use strict';
+// AI 뉴스 화면: 정기 뉴스에서 시장 전망만 추리기, 개인 내용이 섞이면 통째로 안 보내기, 지난 뉴스 골라 보기, 보유 종목은 화면 안에서만 표시.
+// 정기 뉴스 글·종목·계좌 값은 모두 지어낸 것이다.
+const {test}=require('node:test'),assert=require('node:assert/strict'),path=require('node:path'),{pathToFileURL}=require('node:url'),{webcrypto,createHash}=require('node:crypto');
+const AI=require('../js/ai-market-brief-v1.js'),{mount}=require('../js/briefing-browser-v2.js');
+const relay=()=>import(pathToFileURL(path.join(__dirname,'../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/ai-market-brief.mjs')).href);
+const NOW=Date.parse('2026-12-21T10:20:00+09:00'),DAY='2026-12-21';
+const HELD=[{code:'000990',name:'가상전자 (000990)',accounts:['예시계좌']},{code:'ZZQX',name:'Zeta Quux (ZZQX)',accounts:['예시계좌']}];
+function report({core='',themes='',scen='',extra=''}={}){return `# 예시 투자 브리핑
+
+작성 기준 문장. 머리말의 계좌 잔고 777만원 문구는 읽지 않는다.
+
+## 1. 핵심 판단
+
+- **반도체가 지수를 이끌 가능성.** 간밤 나스닥이 올라 외국인 순매수가 이어질 수 있다. [근거](https://example.com/a?b=c)
+- **환율이 부담.** 원달러 환율이 높아 외국인 수급이 흔들릴 수 있다.
+${core}
+**출처**
+- 예시통신 https://example.com/x
+
+## 2. 시장지표
+
+<Chart type="line" data="보유비밀지표" />
+지표장비밀문구
+
+## 3. 미국·글로벌 주요 뉴스
+
+뉴스장비밀문구
+
+## 5. 주도 테마 후보
+
+| 테마 | 대장주 후보 | 근거 | 장초 확인 조건 |
+|---|---|---|---|
+| 반도체 | 예시칩 | 메모리 가격 상승 | 외국인 순매수 확인 |
+${themes}
+## 6. 오늘 단타 계획
+
+내 계좌 보유 수량 123주, 평단 45,678원에서 매도한다.
+
+## 7. 스윙 계획
+
+스윙장비밀문구
+
+## 8. 시나리오
+
+<svg viewBox="0 0 10 10"><rect width="3"/><text x="1">강세 45%: 외국인 순매수 지속</text><text x="1">약세 20%: 환율 급등</text></svg>
+${scen}
+## 9. 일정과 자료 한계
+
+일정장비밀문구
+${extra}`}
+test('시장 전망 장(핵심 판단·주도 테마·시나리오)만 추리고, 다른 장·링크·출처·표 머리는 싣지 않는다. 중계 검사도 통과한다',async()=>{
+ const W=await relay(),x=AI.extractOutlook(report(),DAY,HELD);assert.ok(x.outlook,JSON.stringify(x));const o=x.outlook,all=JSON.stringify(o);
+ assert.equal(o.points.length,2);assert.match(o.points[0],/^반도체가 지수를 이끌 가능성\. 간밤 나스닥이/);
+ assert.deepEqual(o.themes,['반도체 | 예시칩 | 메모리 가격 상승 | 외국인 순매수 확인']);
+ assert.deepEqual(o.scenarios,['강세 45%: 외국인 순매수 지속','약세 20%: 환율 급등']);
+ assert.doesNotMatch(all,/비밀|잔고|777|123주|45,678|http|example|예시통신|대장주 후보|[*<>]/);
+ assert.ok(W.outlookShape(o));assert.deepEqual(W.checkOutlook(o,NOW),{state:'USED',date:DAY});
+});
+test('전망 장 안에 계좌·보유를 뜻하는 말이 하나라도 있으면 그 정기 뉴스는 통째로 보내지 않는다',()=>{
+ for(const t of ['내 계좌에서는 방산을 줄인다.','보유 종목 중 반도체 비중이 크다.','평단 12,300원 부근이다.','평가손익이 −8%다.','예수금 300만원이 있다.','내 포트폴리오는 방어적이다.']){
+  assert.deepEqual(AI.extractOutlook(report({core:'- '+t}),DAY),{missing:'PRIVATE'},t);
+  assert.deepEqual(AI.extractOutlook(report({scen:'- '+t}),DAY),{missing:'PRIVATE'},t);
+  assert.deepEqual(AI.extractOutlook(report({themes:'| 방산 | 예시 | '+t+' | 확인 |\n'}),DAY),{missing:'PRIVATE'},t);
+ }
+});
+test('매매 계획 문장과 보유 종목이 나온 문장은 그 문장만 뺀다',()=>{
+ const x=AI.extractOutlook(report({core:'- 금리는 안정될 수 있다. 가상전자는 실적이 좋다. Zeta Quux도 강하다.\n- 분할 매수로 진입하고 손절가 9,000원을 지킨다.'}),DAY,HELD),all=JSON.stringify(x.outlook);
+ assert.ok(x.outlook.points.includes('금리는 안정될 수 있다.'));assert.doesNotMatch(all,/가상전자|Zeta|손절|분할/);assert.equal(x.left,2);
+});
+test('구조가 다르거나 핵심 판단이 없거나 같은 장이 두 번이면 보내지 않는다, 길어도 상한을 넘지 않는다',async()=>{
+ const W=await relay();
+ for(const bad of ['','제목 없는 글','## 1. 핵심 판단\n- 하나',report().replace('핵심 판단','오늘 할 일'),report({extra:'\n## 10. 핵심 판단 다시\n- 다른 글'})])assert.deepEqual(AI.extractOutlook(bad,DAY),{missing:'FORMAT'});
+ const long=AI.extractOutlook(report({core:Array.from({length:60},(_,i)=>'- 외국인 순매수가 '+i+'번째로 이어질 수 있다. '+'시장 전망 문장이 길다. '.repeat(30)).join('\n')}),DAY).outlook;
+ assert.equal(long.points.length,12);assert.ok(long.points.every(p=>p.length<=300));assert.equal(W.checkOutlook(long,NOW).state,'USED');
+});
+test('화면과 중계의 개인 내용 검사 규칙이 글자까지 같다',async()=>{
+ const W=await relay();
+ assert.deepEqual(Object.keys(AI.OUTLOOK_RULES),Object.keys(W.OUTLOOK_RULES));
+ for(const k of Object.keys(AI.OUTLOOK_RULES))assert.equal(String(AI.OUTLOOK_RULES[k]),String(W.OUTLOOK_RULES[k]),k);
+ assert.equal(AI.outlookDay(Date.parse('2026-12-22T06:59:00+09:00')),DAY);assert.equal(AI.outlookDay(Date.parse('2026-12-22T07:00:00+09:00')),'2026-12-22');
+ assert.equal(AI.outlookDay(NOW),W.outlookDay(NOW));
+});
+function fakeDoc(){const mk=tag=>{const n={tagName:tag,children:[],dataset:{},style:{},attrs:{},textContent:'',disabled:false,hidden:false,className:'',listeners:{},
+  append(...c){this.children.push(...c)},replaceChildren(...c){this.children=c},remove(){},setAttribute(k,v){this.attrs[k]=String(v)},addEventListener(t,f){(this.listeners[t]??=[]).push(f)},removeEventListener(){},click(){for(const f of this.listeners.click||[])f()}};n.ownerDocument=doc;return n};
+ const doc={createElement:mk,addEventListener(){},removeEventListener(){}};return doc}
+const all=n=>[n,...n.children.flatMap(all)],text=n=>all(n).map(x=>x.textContent).join('\n'),wait=(ms=20)=>new Promise(r=>setTimeout(r,ms));
+const brief={text:'지금 장 한 줄\n- 가상전자가 올랐다. 가상전자우는 내렸다.\n- <img src=x onerror=1>',model:'gemini-3.5-flash-lite',generatedAt:Date.parse('2026-12-21T10:05:00+09:00'),dataAt:Date.parse('2026-12-21T10:00:00+09:00'),
+ counts:{indices:5,movers:12,news:40,articles:3,events:9},mode:'open',outlook:{state:'USED',date:DAY},unverified:['12.3%'],
+ articles:[{s:'예시통신',t:'가상전자 새 공장',at:Date.parse('2026-12-21T09:30:00+09:00'),u:'https://news.example.com/1',n:3,o:[['다른신문',Date.parse('2026-12-21T09:40:00+09:00')]]},{s:'x',t:'나쁜 링크',at:1,u:'javascript:alert(1)',n:1}]};
+test('보유 종목은 화면 안에서만 맞춰 보고, 이름이 더 긴 다른 종목은 보유로 보지 않는다',()=>{
+ assert.deepEqual(AI.heldIn('가상전자우와 가상전자서비스가 올랐다',HELD),[]);
+ for(const t of ['가상전자가 올랐다','가상전자, 신고가','(000990)','가상전자에서는','Zeta Quux도'])assert.equal(AI.heldIn(t,HELD).length,1,t);
+ assert.equal(AI.markHeld('오늘 가상전자는 올랐다',HELD).map(p=>p.t).join(''),'오늘 가상전자는 올랐다');
+ const doc=fakeDoc(),opened=[],v=AI.renderBrief(doc,AI.cleanBrief(brief),{held:HELD,openStock:h=>opened.push(h.code)}),nodes=all(v);
+ assert.equal(nodes.filter(n=>n.tagName==='mark').length,2,'본문 1 + 기사 제목 1');
+ const b=nodes.find(n=>n.tagName==='button');assert.equal(b.textContent,'가상전자');b.click();assert.deepEqual(opened,['000990']);
+ const links=nodes.filter(n=>n.tagName==='a');assert.deepEqual(links.map(a=>[a.href,a.rel]),[['https://news.example.com/1','noopener noreferrer']]);
+ const t=text(v);assert.match(t,/· <img src=x onerror=1>/,'태그도 글자로만');assert.match(t,/예시통신 .*09:30.*다른신문 .*09:40.* · 매체 3곳/);assert.match(t,/앞부분까지만/);assert.match(t,/확인되지 않은 숫자: 12\.3%/);assert.match(t,/아침 정기 뉴스의 시장 전망과 비교/);
+ assert.match(text(AI.renderBrief(doc,AI.cleanBrief(brief),{held:null})),/계좌를 아직 불러오지 않아/);
+ assert.match(text(AI.renderBrief(doc,AI.cleanBrief({...brief,text:'다른 이야기',articles:[]}),{held:HELD})),/내 보유 종목은 나오지 않습니다/);
+});
+const id='regular:'+DAY,body=report(),rec={id,date:DAY,kind:'regular',generatedAt:null,status:'VERIFIED',savedAt:'2026-12-20T21:32:29.000Z',utf8Bytes:Buffer.byteLength(body),sha256:createHash('sha256').update(body).digest('hex'),partCount:1};
+const OLD=Date.parse('2026-12-19T22:40:00+09:00');
+function screen({post,reports=()=>body,held=()=>HELD}){
+ const doc=fakeDoc(),host=doc.createElement('host'),asked=[],calls=[];
+ const m=mount(host,{scope:()=>'s',crypto:webcrypto,TextEncoder,now:()=>NOW,request:async q=>{asked.push(q);const content=reports(q);if(content===null)throw Object.assign(Error('x'),{code:'PRIVATE_BRIEFING_NOT_FOUND'});
+   return {success:true,schemaVersion:2,private:true,cacheable:false,records:[rec],latestId:id,report:{...rec,content,format:'verbatim-text',origin:'scheduled-task-archive-unverified'}}}},
+  {renderOriginal:(_d,t)=>Object.assign(doc.createElement('pre'),{textContent:t}),addon:o=>AI.attach({...o,held,openStock(){},usable:()=>true,now:()=>NOW,retryMs:0,post:async x=>{calls.push(x);return post(x)}})});
+ const find=re=>all(host).find(n=>n.tagName==='button'&&re.test(n.textContent));
+ return {m,host,asked,calls,find,article:()=>host.children[0].children.at(-1)};
+}
+const archive=[[brief.generatedAt,'open'],[OLD,'us']];
+test('생성 요청에는 시장 전망만 실리고 보유 종목·계좌는 어디에도 실리지 않는다. 만든 뒤 날짜·시간 목록에 들어간다',async()=>{
+ const x=screen({post:async q=>q.generate?{status:'ok',ai:true,brief,archive,count:1,max:12}:{status:'ok',ai:true,brief:null,archive:[[OLD,'us']]}});
+ await x.m.refresh();await wait();x.find(/^AI 생성$/).click();await wait();
+ const sent=x.calls.find(q=>q.generate);assert.deepEqual(Object.keys(sent).sort(),['generate','outlook']);assert.equal(sent.outlook.date,DAY);
+ assert.doesNotMatch(JSON.stringify([x.calls,x.asked]),/가상전자|000990|Zeta|ZZQX|예시계좌|비밀|잔고/);
+ assert.match(text(x.article()),/내 보유 종목 언급/);assert.ok(x.find(/^날짜 2026-12-21/)&&x.find(/^시간 AI 10:05/));
+ const times=all(x.host).filter(n=>n.tagName==='button').map(n=>n.textContent);assert.ok(times.includes('2026-12-21 · 1건 + AI 1건')&&times.includes('2026-12-19 · AI 1건')&&times.includes('10:05 AI 장중'),times.join('|'));
+ x.m.destroy();
+});
+test('지난 AI 뉴스는 날짜·시간으로 골라 읽고(두 번째는 다시 읽지 않음), 실패하면 보던 글을 두고 이유를 적는다',async()=>{
+ let fail=false;const past={...brief,text:'지난 미국장 글',generatedAt:OLD,mode:'us'};
+ const x=screen({post:async q=>q.read?fail?{status:'failed',reason:'NOT_FOUND'}:{status:'ok',brief:past}:{status:'ok',ai:true,brief,archive:[...archive,[OLD-864e5,'close']]}});
+ await x.m.refresh();await wait();const before=x.article().children[0].textContent;
+ x.find(/^날짜/).click();x.find(/^2026-12-19/).click();await wait();
+ assert.deepEqual(x.calls.at(-1),{read:OLD});assert.match(text(x.article()),/지난 미국장 글/);assert.ok(x.find(/^날짜 2026-12-19/));
+ x.find(/^날짜/).click();x.find(/^2026-12-21/).click();x.find(/^06:32 정기/).click();await wait();assert.equal(x.article().children[0].textContent,before);
+ const n=x.calls.length;x.find(/^날짜/).click();x.find(/^2026-12-19/).click();await wait();assert.equal(x.calls.length,n,'이미 읽은 글은 다시 읽지 않는다');
+ fail=true;x.find(/^날짜/).click();x.find(/^2026-12-18/).click();await wait();
+ assert.match(text(x.article()),/지난 미국장 글/);assert.match(text(x.host),/지난 AI 뉴스를 불러오지 못했습니다\. 보관 기간/);x.m.destroy();
+});
+test('세션이 끝나면 보유 종목 표시가 있는 AI 뉴스도 바로 치운다',async()=>{
+ const x=screen({post:async()=>({status:'ok',ai:true,brief,archive})});await x.m.refresh();await wait();x.find(/^보기$/).click();
+ assert.match(text(x.article()),/내 보유 종목 언급/);x.m.invalidate();assert.doesNotMatch(text(x.host),/가상전자/);assert.equal(x.article().children.length,0);x.m.destroy();
+});
+test('정기 뉴스가 없거나 개인 내용이 섞였거나 못 읽으면 까닭만 보내고, 보관 목록을 주지 않는 예전 중계에는 예전 요청만 보낸다',async()=>{
+ const run=async(reports,extra={})=>{let first=true;const x=screen({reports:q=>first?(first=false,body):reports(q),post:async q=>({status:'ok',ai:true,brief:q.generate?brief:null,...(extra.old?{}:{archive:[]})})});
+  // 보고 있던 정기 뉴스를 다시 쓰지 않도록 다른 날로 본다.
+  await x.m.refresh();await wait();if(extra.drop)x.m.invalidate();x.find(/^AI 생성$/).click();await wait();const q=x.calls.find(c=>c.generate);x.m.destroy();return q};
+ assert.deepEqual(await run(()=>null,{drop:true}),{generate:true,noOutlook:'NONE'});
+ assert.deepEqual(await run(()=>body+'바뀜',{drop:true}),{generate:true,noOutlook:'UNREAD'},'해시가 다르면 쓰지 않는다');
+ assert.deepEqual(await run(()=>body,{old:true}),{generate:true});
+});
