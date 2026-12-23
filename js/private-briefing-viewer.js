@@ -135,6 +135,46 @@ function svgAttributes(el,attrs){
   else if(key==='points'&&value.length<=4000&&/^[-\d.eE+,\s]+$/.test(value))el.setAttribute('points',value);
  }
 }
+// Text in original diagrams often has no colour of its own and inherits the light reader colour, which vanishes on pale boxes.
+// Work only from the accepted attributes: find what is drawn under the text's centre and, when the contrast is below 3:1,
+// use dark or light text instead. The original text, tags and attributes are not changed.
+const INK={light:'#dbeafe',dark:'#182331',paper:'#122034'};
+const NAMED={white:'#fff',black:'#000',red:'#f00',blue:'#00f',green:'#008000',orange:'#ffa500',gray:'#808080',grey:'#808080'};
+function rgba(v){
+ v=String(v).toLowerCase();if(v==='none'||v==='transparent')return null;
+ let h=(v==='currentcolor'?INK.light:NAMED[v]||v).slice(1);if(h.length<5)h=h.replace(/./g,'$&$&');if(h.length!==6&&h.length!==8)return null;
+ const n=[0,2,4,6].map(i=>parseInt(h.slice(i,i+2)||'ff',16));if(n.some(Number.isNaN))return null;n[3]/=255;return n;
+}
+const luminance=c=>c.slice(0,3).map(v=>(v/=255)<=.04045?v/12.92:((v+.055)/1.055)**2.4).reduce((a,v,i)=>a+v*[.2126,.7152,.0722][i],0);
+const contrast=(a,b)=>{const x=luminance(a),y=luminance(b);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05)};
+const over=(top,alpha,under)=>under.map((v,i)=>i<3?top[i]*alpha+v*(1-alpha):1);
+function covers(s,x,y){
+ if(s.tag==='rect')return x>=s.x&&x<=s.x+s.w&&y>=s.y&&y<=s.y+s.h;
+ if(s.tag==='circle')return (x-s.x)**2+(y-s.y)**2<=s.r**2;
+ let inside=false;for(let i=0,j=s.p.length-1;i<s.p.length;j=i++){const [ax,ay]=s.p[i],[bx,by]=s.p[j];if((ay>y)!==(by>y)&&x<(bx-ax)*(y-ay)/(by-ay)+ax)inside=!inside}
+ return inside;
+}
+function svgPaint(el,tag,node,up){
+ const get=k=>el.getAttribute(k),n=(k,v=0)=>{const a=get(k);return a===null||a===undefined?v:Number(a)};
+ const own={...up,fill:get('fill')||up.fill,size:n('font-size',up.size),anchor:get('text-anchor')||up.anchor,alpha:up.alpha*n('opacity',1)};
+ if(['rect','circle','polygon'].includes(tag)){
+  const c=rgba(own.fill);if(!c||!(c[3]*own.alpha>0)||own.shapes.length>=400)return own;
+  const s={tag,c,alpha:c[3]*own.alpha};
+  if(tag==='rect')Object.assign(s,{x:n('x'),y:n('y'),w:n('width'),h:n('height')});
+  else if(tag==='circle')Object.assign(s,{x:n('cx'),y:n('cy'),r:n('r')});
+  else{const v=(get('points')||'').trim().split(/[\s,]+/).map(Number);if(v.length<6||v.length>400||v.some(Number.isNaN))return own;s.p=[];for(let i=0;i+1<v.length;i+=2)s.p.push([v[i],v[i+1]])}
+  own.shapes.push(s);
+ }else if(tag==='text'){
+  const ink=rgba(own.fill);if(!ink)return own;
+  // Rough width: Korean letters are about one font size wide, others a little over half.
+  const words=node.children.filter(c=>typeof c==='string').map(decode).join('').replace(/\s+/g,' ').trim().slice(0,200);
+  const half=[...words].reduce((a,c)=>a+(c>'\u1100'?1:.55),0)*own.size/2;
+  const x=n('x')+(own.anchor==='middle'?0:own.anchor==='end'?-half:half),y=n('y')-own.size*.35;
+  const under=own.shapes.reduce((b,s)=>covers(s,x,y)?over(s.c,s.alpha,b):b,rgba(INK.paper));
+  if(contrast(ink,under)<3)el.setAttribute('fill',contrast(rgba(INK.dark),under)>contrast(rgba(INK.light),under)?INK.dark:INK.light);
+ }
+ return own;
+}
 // Restricted data-only Chart schema. Never evaluate original markup, bindings or functions.
 const own=(v,k)=>Object.prototype.hasOwnProperty.call(v,k);
 const plain=v=>v!==null&&typeof v==='object'&&!Array.isArray(v)&&Object.getPrototypeOf(v)===Object.prototype;
@@ -280,7 +320,7 @@ function render(d,text){
  const real=d;let remaining=8000;d={};
  for(const method of ['createElement','createElementNS','createTextNode','createDocumentFragment'])d[method]=(...args)=>{if(--remaining<0)throw Error('VIEWER_NODES');return real[method](...args)};
  const fragment=d.createDocumentFragment(),tree=parse(text);let count=0;
- function add(node,parent,inSvg=false){
+ function add(node,parent,inSvg=false,paint=null){
   if(++count>8000)throw Error('VIEWER_NODES');
   if(typeof node==='string'){if(inSvg)parent.append(d.createTextNode(decode(node)));else markdown(d,parent,node);return}
   const tag=node.tag;
@@ -288,8 +328,11 @@ function render(d,text){
   if(tag==='visual-unavailable'||(tag==='svg'&&node.dynamic)){if(!inSvg)visualNote(d,parent);return;}
   if(tag==='chart'){if(!inSvg)parent.append(renderChart(d,node.chart));return;}
   if(inSvg&&!svgTags.has(tag))return;
-  const svg=inSvg||tag==='svg';let el;
-  if(svg){el=d.createElementNS(SVG,tag);svgAttributes(el,node.attrs);if(tag==='svg'){el.classList.add('mipr-svg');el.setAttribute('role','img');el.setAttribute('aria-label','원문 도표')}}
+  const svg=inSvg||tag==='svg';let el,inner=null;
+  if(svg){el=d.createElementNS(SVG,tag);svgAttributes(el,node.attrs);
+   // A nested svg has its own coordinates, so its text is left as written.
+   if(tag==='svg')inner=inSvg?null:svgPaint(el,tag,node,{fill:'currentColor',size:16,anchor:'start',alpha:1,shapes:[]});else if(paint)inner=svgPaint(el,tag,node,paint);
+   if(tag==='svg'){el.classList.add('mipr-svg');el.setAttribute('role','img');el.setAttribute('aria-label','원문 도표')}}
   else{
    const map={'grid':'div','grid-item':'div','box':'section','card':'section','title':'h3','row':'div','text':'div','caption':'p','link':'a','citation':'span','icon':'span'};
    el=d.createElement(map[tag]||tag);
@@ -305,7 +348,7 @@ function render(d,text){
    if(tag==='citation'){el.textContent='〔인용〕';el.title='원문에 포함된 ChatGPT 내부 인용 표기';}
    if(tag==='icon'){el.textContent='•';el.setAttribute('aria-hidden','true')}
   }
-  for(const child of node.children){if(!svg&&typeof child==='string'&&['title','caption','link'].includes(tag))inline(d,el,child);else add(child,el,svg)}parent.append(el);
+  for(const child of node.children){if(!svg&&typeof child==='string'&&['title','caption','link'].includes(tag))inline(d,el,child);else add(child,el,svg,inner)}parent.append(el);
  }
  add(tree,fragment);return fragment;
 }

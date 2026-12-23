@@ -66,3 +66,36 @@ test('legacy identical series units are normalized only for presentation',()=>{
  }
  assert.equal(viewer.parseChart(chartMarkup({...base,series:[{...base.series[0],valueSuffix:'x'.repeat(13)}]})),null);
 });
+
+// 원문 그림의 글자색: 밝은 칸 위는 어둡게, 어두운 바탕은 밝게. 자료는 모두 지어낸 것.
+class El{constructor(t){this.tag=t;this.children=[];this.attrs={};this.style={setProperty(){}};this.classList={add(){}}}
+ append(...c){for(const x of c)this.children.push(...(x.tag==='#frag'?x.children:[x]))}setAttribute(k,v){this.attrs[k]=String(v)}getAttribute(k){return this.attrs[k]??null}}
+const page={createElement:t=>new El(t),createElementNS:(ns,t)=>new El(t),createTextNode:t=>Object.assign(new El('#text'),{textContent:t}),createDocumentFragment:()=>new El('#frag')};
+const all=e=>[e,...e.children.flatMap(all)];
+const inks=body=>Object.fromEntries(all(viewer.render(page,'<svg viewBox="0 0 300 100">'+body+'</svg>')).filter(e=>e.tag==='text').map(e=>[e.children.map(c=>c.textContent).join(''),e.attrs.fill]));
+const DARK='#182331',LIGHT='#dbeafe';
+test('밝은 칸 위 글자는 어둡게, 어두운 칸과 칸 밖 글자는 그대로 밝게',()=>{
+ const got=inks('<rect x="0" y="0" width="90" height="60" fill="#e8f5e9"/><rect x="100" y="0" width="90" height="60" fill="#fffde7"/><rect x="200" y="0" width="90" height="60" fill="#0f2a44"/>'
+  +'<text x="45" y="20" text-anchor="middle" font-size="12">초록 칸</text><text x="105" y="40" font-size="12">노랑 칸</text><text x="285" y="20" text-anchor="end" font-size="12">어두운 칸</text><text x="45" y="85" text-anchor="middle" font-size="12">칸 밖</text>');
+ assert.deepEqual(got,{'초록 칸':DARK,'노랑 칸':DARK,'어두운 칸':undefined,'칸 밖':undefined});
+});
+test('원문이 글자색을 정했어도 바탕과 구분되지 않을 때만 바꾼다',()=>{
+ const got=inks('<rect x="0" y="0" width="100" height="100" fill="#ffebee"/><rect x="100" y="0" width="100" height="100" fill="#d97706"/>'
+  +'<text x="10" y="20" font-size="10" fill="#ffffff">흰 글자</text><text x="10" y="40" font-size="10" fill="#b71c1c">빨간 글자</text><text x="10" y="60" font-size="10" fill="currentColor">기본</text><text x="110" y="20" font-size="10" fill="#ffffff">주황 위 흰색</text>'
+  +'<text x="210" y="20" font-size="10" fill="#182331">바탕 위 어두운 글자</text><text x="210" y="40" font-size="10" fill="none">숨김</text>');
+ assert.deepEqual(got,{'흰 글자':DARK,'빨간 글자':'#b71c1c','기본':DARK,'주황 위 흰색':'#ffffff','바탕 위 어두운 글자':LIGHT,'숨김':'none'});
+});
+test('겹친 칸·투명도·묶음·원·다각형과 색 없는 도형도 실제로 보이는 바탕으로 판단한다',()=>{
+ const t=(x,y,s)=>'<text x="'+x+'" y="'+y+'" font-size="10" text-anchor="middle">'+s+'</text>';
+ assert.deepEqual(inks('<rect x="0" y="0" width="300" height="100" fill="#ffffff"/><rect x="0" y="0" width="60" height="40" fill="#123"/>'+t(30,20,'겹침')+t(100,20,'흰 바탕')),{'겹침':undefined,'흰 바탕':DARK});
+ assert.deepEqual(inks('<rect x="0" y="0" width="60" height="40" fill="#ffffff" opacity="0.1"/>'+t(30,20,'옅음')+'<rect x="100" y="0" width="60" height="40" fill="#ffffff10"/>'+t(130,20,'옅음2')+'<rect x="200" y="0" width="60" height="40" fill="none" stroke="white"/>'+t(230,20,'테두리만')),{'옅음':undefined,'옅음2':undefined,'테두리만':undefined});
+ assert.deepEqual(inks('<g fill="#eeeeee"><circle cx="30" cy="30" r="20"/></g>'+t(30,30,'원')+'<polygon points="100,0 160,0 130,60" fill="#ffe"/>'+t(130,20,'세모')+t(103,55,'세모 밖')+'<rect x="200" y="0" width="60" height="40"/>'+t(230,20,'색 없는 칸')),{'원':DARK,'세모':DARK,'세모 밖':undefined,'색 없는 칸':DARK});
+ assert.deepEqual(inks('<g fill="#182331" font-size="10" text-anchor="middle"><text x="30" y="20">묶음 글자</text></g>'),{'묶음 글자':LIGHT});
+});
+test('글자색 보정은 원문 해석 결과와 허용 속성을 바꾸지 않고, 안쪽 svg와 깨진 값에도 안전하다',()=>{
+ const src='<svg viewBox="0 0 90 90"><rect width="90" height="90" fill="#efe"/><text x="9" y="30" style="fill:#fff" onclick="x()" fill="var(--c)">글</text></svg>',before=JSON.stringify(viewer.parse(src));
+ const el=all(viewer.render(page,src)).find(e=>e.tag==='text');assert.deepEqual(el.attrs,{x:'9',y:'30',fill:DARK});assert.equal(JSON.stringify(viewer.parse(src)),before);
+ assert.deepEqual(inks('<rect width="90" height="90" fill="#efe"/><svg viewBox="0 0 9 9"><text x="1" y="5">안쪽</text></svg>'),{'안쪽':undefined});
+ assert.deepEqual(inks('<rect x="a" width="-5" fill="#12345"/><polygon points="1,2"/><circle fill="url(#a)"/><text>빈 자리</text>'),{'빈 자리':undefined});
+ const t0=Date.now();inks('<rect x="0" y="0" width="90" height="90" fill="#efe"/>'.repeat(3900)+'<text x="9" y="30">가</text>'.repeat(2000));assert.ok(Date.now()-t0<4000);
+});
