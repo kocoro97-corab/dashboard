@@ -25,3 +25,11 @@ test('보유한 종목이 제목에 있는 기사만 배지가 붙고, 보유가
  assert.deepEqual([0,1,2,3].map(x.seen),[['[보유]','가나전기 (990010) 분석'],['다라중공 (990020) 분석'],[],['[보유]','가나전기 (990010) 분석','다라중공 (990020) 분석']]);
  x.own.now=[];await x.run();assert.deepEqual(x.seen(0),['가나전기 (990010) 분석'],'보유가 없어지면 배지도 없어진다');assert.deepEqual(x.calls,[]);
 });
+
+test('AI 뉴스에 넘기는 보유 목록: 계좌를 못 읽었으면 없음(null), 일부만 읽었으면 그렇다고 표시한다',()=>{
+ const at=src.indexOf('   const aiOpts={held:'),line=src.slice(at,src.indexOf('\n',at));assert.ok(at>0);
+ const held=(snap,list=[{code:'990010'}])=>new Function('ctxRef','holdings','root',line+';return aiOpts.held();')({snapshot(){if(snap instanceof Error)throw snap;return snap}},()=>list,{});
+ for(const s of [undefined,{},{status:'unqueried',details:[]},new Error('x')])assert.equal(held(s),null);
+ const all=held({status:'ok',complete:true,details:[{}]}),part=held({status:'ok',complete:false,details:[{}]}),unknown=held({status:'ok',details:[{}]});
+ assert.equal(all.length,1);assert.ok(!all.partial);assert.equal(part.partial,true);assert.equal(unknown.partial,true,'다 읽었는지 모르면 일부로 본다');
+});

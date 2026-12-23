@@ -100,7 +100,11 @@ test('AI 뉴스는 주인 계정만: 다른 계정에는 최근 글·목록·지
     send.who={isAdmin:true,canReadPrivateBriefing:true};assert.equal((await call({read:at},'f')).status,'ok');
     // 로그아웃하면 재사용하던 주인 확인도 바로 끊긴다.
     const before=send.asked;assert.equal((await call({},'f')).status,'ok');assert.equal(send.asked,before,'60초 안에는 다시 묻지 않는다');
-    await send({action:'logout'},'f');const late=await call({},'f');assert.equal(late.http,401,late.text);
+    // 취소 표시가 따로 막아 주더라도, 재사용하던 확인(공개 읽기·주인) 두 개를 모두 지운다.
+    const memo=n=>send.sent.slice(n).filter(x=>x[1]==='https://gate/memo-put').map(x=>JSON.parse(x[2])),n=send.sent.length;await send({action:'usTop'},'f');
+    const kept=[...new Set(memo(0).filter(x=>x.value===true&&!x.revoke).map(x=>x.key))];
+    await send({action:'logout'},'f');const gone=memo(n).filter(x=>x.forget).map(x=>x.key);assert.equal(new Set(gone).size,2);for(const k of gone)assert.ok(kept.includes(k),'실제로 쓰던 열쇠를 지운다');
+    const late=await call({},'f');assert.equal(late.http,401,late.text);
     send.who={success:false};assert.equal((await call({},'a')).http,401);send.who={mustChangePassword:true,isAdmin:true};assert.equal((await call({},'b')).http,401);
   });
 });
