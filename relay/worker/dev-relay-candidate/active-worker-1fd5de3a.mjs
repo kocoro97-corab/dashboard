@@ -1132,8 +1132,8 @@ function validatePayload(body) {
     }
   }
   if (action === "moveReasons") {
-    keys.push("symbol", "market", "name", "days");
-    if (!reasonsShape({ symbol: body.symbol, market: body.market, name: body.name, days: body.days })) throw failure("RELAY_BAD_REQUEST", 400);
+    keys.push("symbol", "market", "names", "days");
+    if (!reasonsShape({ symbol: body.symbol, market: body.market, names: body.names, days: body.days })) throw failure("RELAY_BAD_REQUEST", 400);
   }
   if (action === "alertRules") { for (const k of ["rules", "cfg"]) if (k in body) keys.push(k); if (JSON.stringify(body.rules ?? null).length > 16e3) throw failure("RELAY_BAD_REQUEST", 400); }
   if (action === "nhQuotes") {
@@ -1456,7 +1456,7 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
       else if (action === "moveReasons") {
         // 크게 움직인 날의 공시·뉴스. 외부 읽기와 저장은 별도 이름 객체가 맡고, 실패해도 사유만 돌려준다.
         if (await readWithin(() => publicSessionOk(body.token, gateway.post, marks, gate), readSignal) !== true) throw failure("AUTH_REQUIRED", 401);
-        result = { success: true, ...await reasonsCaller(env.GATE)({ symbol: body.symbol, market: body.market, name: body.name, days: body.days }) };
+        result = { success: true, ...await reasonsCaller(env.GATE)({ symbol: body.symbol, market: body.market, names: body.names, days: body.days }) };
       }
       else if (action === "krxIntradayTop") {
         if (await readWithin(() => publicSessionOk(body.token, gateway.post, marks, gate), readSignal) !== true) throw failure("AUTH_REQUIRED", 401);

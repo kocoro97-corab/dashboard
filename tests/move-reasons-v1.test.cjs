@@ -19,10 +19,20 @@ test('크게 움직인 날: 3% 이상이면서 평균의 2배 이상, 큰 순 6�
  const r=flatWith({});assert.equal(M.pickDays(r,{day:'2026-11-01',c:r[0].c/1.1})[0].day,r[0].day,'첫 봉은 직전 봉과 비교');assert.deepEqual(M.pickDays(r,{day:'2026-11-05',c:1}),[],'날짜가 거꾸로면 비교하지 않음');
  r.push({day:dayOf(30),c:r.at(-1).c*1.1,prov:true});assert.equal(M.pickDays(r)[0].prov,true);
 });
-test('뉴스 검색 이름: 미국 꼬리말을 떼고, 쓸 수 없으면 종목코드',()=>{
- assert.equal(M.searchName('Synthetic Motors, Inc. - Common Stock','ZZZZ','US'),'Synthetic Motors');assert.equal(M.searchName('Alpha Beta Corporation Class A Common Stock','AB','US'),'Alpha Beta');
- for(const [n,c,w] of [['가상전자우','000015','가상전자'],['가상증권2우B','000017','가상증권'],['가상건설3우(전환)','00001K','가상건설'],['가상전자우','000010','가상전자우'],['가우','000015','가우']])assert.equal(M.searchName(n,c,'KR'),w,n+' '+c);
- assert.equal(M.searchName('Synthetic Lilly and Company Common Stock','SYN','US'),'Synthetic Lilly');assert.equal(M.searchName('','000010','KR'),'000010');assert.equal(M.searchName('가상"<b>전자','000010','KR'),'가상 b 전자');assert.equal(M.searchName('X','X','US'),null);
+const is=(n,c,m,w)=>assert.deepEqual(M.searchNames(n,c,m),w,n+' '+c);
+test('뉴스에서 찾을 이름: 미국 꼬리말과 우선주 표시를 떼고, 쓸 수 없으면 종목코드',()=>{
+ is('Synthetic Motors, Inc. - Common Stock','ZZZZ','US',['Synthetic Motors']);is('Alpha Beta Corporation Class A Common Stock','AB','US',['Alpha Beta']);is('Synthetic Technology, Inc.','SYN','US',['Synthetic Technology','Synthetic']);
+ for(const [n,c,w] of [['가상전자우','000015','가상전자'],['가상증권2우B','000017','가상증권'],['가상건설3우(전환)','00001K','가상건설'],['가상전자우','000010','가상전자우'],['가우','000015','가우']])is(n,c,'KR',[w]);
+ is('Synthetic Lilly and Company Common Stock','SYN','US',['Synthetic Lilly']);is('','000010','KR',['000010']);is('가상"<b>전자','000010','KR',['가상 b 전자']);is('X','X','US',[]);is('SYN반도체','000010','KR',['SYN반도체','에스와이엔반도체']);
+});
+test('뉴스에서 찾을 이름: 등록된 국내외 이름 전체가 중계 형식을 통과하고, 바꾼 이름이 다른 등록 회사와 겹치지 않는다',async()=>{
+ const R=await import('../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/move-reasons.mjs'),kr=require('../data/krx-instruments.json').instruments.filter(x=>x.type==='STOCK'),us=require('../data/us-instruments.json').instruments;
+ const of={KR:new Map(kr.map(x=>[x.code,M.searchNames(x.name,x.code,'KR')])),US:new Map(us.map(x=>[x.symbol,M.searchNames(x.nameKo||x.nameEn,x.symbol,'US')]))},day=[['2026-12-22','2026-12-23']];
+ for(const m of ['KR','US'])for(const [symbol,names] of of[m])assert.ok(R.reasonsShape({symbol,market:m,names,days:day},NOW),symbol+' '+names);
+ for(const c of M.ALSO_CODES.KR)assert.ok(of.KR.has(c),'국내 이름표의 코드가 목록에 없음: '+c);for(const c of M.ALSO_CODES.US)assert.ok(of.US.has(c),'미국 이름표의 코드가 목록에 없음: '+c);
+ for(const x of kr)if(!x.code.endsWith('0')){const base=of.KR.get(x.code.slice(0,5)+'0');if(base)assert.equal(of.KR.get(x.code)[0],base[0],'우선주는 보통주 이름: '+x.name)}
+ const tests=kr.map(x=>[x,R.titleTest(of.KR.get(x.code),x.code,'KR')]),names=kr.flatMap(x=>of.KR.get(x.code).map(n=>[x,n])),hit=[];
+ for(const [x,t] of tests)for(const [y,n] of names)if(x.code.slice(0,5)!==y.code.slice(0,5)&&t(n+' 주가 급등'))hit.push(x.name+'←'+n);assert.deepEqual(hit,[]);
 });
 test("'확인된 이유 없음'은 공시와 뉴스를 둘 다 확인했는데 없을 때만",()=>{
  assert.equal(M.summary(R('a','b'),'ok').none,true);assert.equal(M.summary(R('a','b'),'NO_COMPANY').none,true);
@@ -45,19 +55,19 @@ const days=()=>M.pickDays(flatWith({10:8,20:-5}));
 test('조회: 거래가 15일 넘게 멈췄던 날은 그날 앞 15일부터로 줄여 보내고, 중계의 실제 형식 검사를 통과한다',async()=>{
  const {reasonsShape}=await import('../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/move-reasons.mjs');
  const sent=[],c=M.create({post:async(a,b)=>{sent.push(b);return res([])},now:()=>NOW});
- await c.read({symbol:'000010',market:'KR',name:'가상전자',days:[{day:'2026-12-01',prev:'2026-11-03',pct:-20},{day:'2026-10-20',prev:'2026-10-19',pct:15}]});
+ await c.read({symbol:'000010',market:'KR',names:['가상전자'],days:[{day:'2026-12-01',prev:'2026-11-03',pct:-20},{day:'2026-10-20',prev:'2026-10-19',pct:15}]});
  assert.deepEqual(sent[0].days,[['2026-11-16','2026-12-01'],['2026-10-19','2026-10-20']]);assert.ok(reasonsShape(sent[0],NOW));
  assert.equal(reasonsShape({...sent[0],days:[['2026-11-03','2026-12-01']]},NOW),null,'줄이지 않으면 요청 전체가 거절됨');
- const bad=M.create({post:async()=>{throw Object.assign(Error('x'),{code:'RELAY_BAD_REQUEST'})},now:()=>NOW}),v=await bad.read({symbol:'000010',market:'KR',name:'가상전자',days:days()});
+ const bad=M.create({post:async()=>{throw Object.assign(Error('x'),{code:'RELAY_BAD_REQUEST'})},now:()=>NOW}),v=await bad.read({symbol:'000010',market:'KR',names:['가상전자'],days:days()});
  assert.equal(v.ok,false);assert.ok(!/배포/.test(v.message));assert.match(v.message,/받아들이지 않아/);
 });
 test('조회: 지난 자료로 온 답은 1분만 기억한다',async()=>{
- let n=0,t=NOW;const c=M.create({post:async()=>{n++;return res(days().map(d=>R(d.day,d.prev)),{state:'ok',stale:true})},now:()=>t}),q={symbol:'000010',market:'KR',name:'가상전자',days:days()};
+ let n=0,t=NOW;const c=M.create({post:async()=>{n++;return res(days().map(d=>R(d.day,d.prev)),{state:'ok',stale:true})},now:()=>t}),q={symbol:'000010',market:'KR',names:['가상전자'],days:days()};
  await c.read(q);t+=61000;await c.read(q);assert.equal(n,2);
 });
 test('조회: 종목코드·시장·이름·날짜만 보내고, 같은 요청은 한 번만, 실패는 1분 뒤 다시',async()=>{
- const sent=[];let t=NOW,answer=()=>res(days().map(d=>R(d.day,d.prev)));const c=M.create({post:async(a,b)=>{sent.push([a,b]);return answer()},now:()=>t}),q={symbol:'000010',market:'KR',name:'가상전자',days:days()};
- await Promise.all([c.read(q),c.read(q)]);await c.read(q);assert.equal(sent.length,1);assert.deepEqual(sent[0],['moveReasons',{symbol:'000010',market:'KR',name:'가상전자',days:days().map(d=>[d.prev,d.day])}]);
+ const sent=[];let t=NOW,answer=()=>res(days().map(d=>R(d.day,d.prev)));const c=M.create({post:async(a,b)=>{sent.push([a,b]);return answer()},now:()=>t}),q={symbol:'000010',market:'KR',names:['가상전자'],days:days()};
+ await Promise.all([c.read(q),c.read(q)]);await c.read(q);assert.equal(sent.length,1);assert.deepEqual(sent[0],['moveReasons',{symbol:'000010',market:'KR',names:['가상전자'],days:days().map(d=>[d.prev,d.day])}]);
  t+=11*60000;answer=()=>{throw Object.assign(Error('x'),{code:'RELAY_SCOPE_BLOCKED'})};const v=await c.read(q);assert.equal(v.ok,false);assert.match(v.message,/아직 배포되지 않았어요/);
  t+=30000;await c.read(q);assert.equal(sent.length,2);t+=40000;await c.read(q);assert.equal(sent.length,3);await c.read(q,{force:true});assert.equal(sent.length,4);
  assert.match((await c.read({...q,days:[{day:'2026-01-05',prev:'2026-01-04',pct:5}]})).message,/오래되어/);assert.equal(sent.length,4);
@@ -88,7 +98,15 @@ test('칸: 새로 받지 못해 지난 자료만 있으면 이유 없음이라�
 test('칸: 공시가 너무 많아 다 읽지 못한 날과 우선주로 찾은 이름을 밝힌다',async()=>{
  const x=await panelWith({ok:true,...M.clean(res([R(dayOf(20),dayOf(19),{disclosures:[disc],discPart:true}),R(dayOf(10),dayOf(9),{discPart:true})],{state:'ok',base:'000010'}))},{symbol:'000015',name:'가상전자우'}),s=x.all();
  assert.ok(s.includes('이 날 것은 일부만 읽었어요'));assert.ok(s.includes('이 날까지 읽지 못했어요'));assert.ok(!s.includes('확인된 이유 없음'));assert.ok(!s.includes('다시 확인'),'다시 눌러도 같으므로 단추 없음');
- assert.equal(x.asked[0][0].name,'가상전자');assert.ok(s.includes('뉴스 (찾은 이름: 보통주 가상전자)'));
+ assert.deepEqual(x.asked[0][0].names,['가상전자']);assert.ok(s.includes('뉴스에서 찾은 이름: 가상전자(보통주 이름).'));
+});
+test('칸: 찾은 이름을 모두 적고, 이름이 너무 짧은 종목은 뉴스를 못 찾는다고 말한다',async()=>{
+ const x=await panelWith(good(),{symbol:'035420',name:'NAVER'});assert.deepEqual(x.asked[0][0].names,['NAVER','네이버']);assert.ok(x.all().includes('뉴스에서 찾은 이름: NAVER, 네이버.'));
+ const y=await panelWith(good(),{symbol:'205500',name:'원'}),s=y.all();assert.ok(!s.includes('찾은 이름'));assert.ok(s.includes('종목 이름이 너무 짧아 뉴스를 찾지 못해요.'));assert.ok(!s.includes('확인된 이유 없음'));
+});
+test('칸: 오래 멈췄다 거래된 날은 앞 15일치만 찾았다고 요약과 펼친 칸에 밝힌다',async()=>{
+ const d=[{day:'2026-12-01',prev:'2026-11-03',pct:-20}],p=M.panel(doc,{symbol:'000010',market:'KR',name:'가상전자',reader:{read:async()=>({ok:true,...M.clean(res([R('2026-12-01','2026-11-16')]))})}});await p.show(d);const s=text(p.element);
+ assert.ok(s.includes('앞 15일치에는 없음'));assert.ok(s.includes('거래가 오래 멈췄던 날이라 앞 15일치(11/16부터)만 찾았어요.'));assert.ok(!s.includes('확인된 이유 없음'));
 });
 test('칸: 크게 움직인 날이 없으면 조회하지 않고 그렇게 적는다. 닫은 뒤 온 답은 그리지 않는다',async()=>{
  const asked=[],p=M.panel(doc,{symbol:'000010',market:'KR',name:'가상전자',reader:{read:async()=>{asked.push(1)}}});await p.show([]);assert.equal(asked.length,0);assert.match(text(p.element),/크게 움직인 날.*없어요/);

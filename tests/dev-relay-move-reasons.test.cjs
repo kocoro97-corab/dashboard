@@ -17,7 +17,7 @@ const dartItem=(d,t,n)=>({corp_name:'가상전자',report_nm:t,rcept_no:d.replac
 const item=(t,at,s='가상일보')=>`<item><title>${t} - ${s}</title><link>https://news.google.com/rss/articles/x${encodeURIComponent(t)}</link><pubDate>${new Date(at).toUTCString()}</pubDate><source url="https://a.example">${s}</source></item>`;
 const rss=items=>`<?xml version="1.0"?><rss version="2.0"><channel><title>q</title>${items.join('')}</channel></rss>`;
 const store=()=>{const rows=new Map(),st={writes:0,rows,get:async k=>structuredClone(rows.get(k)),put:async(k,v)=>{st.writes++;rows.set(k,structuredClone(v))},delete:async k=>{for(const x of [k].flat())rows.delete(x)},list:async({prefix})=>new Map([...rows].filter(([k])=>k.startsWith(prefix)))};return st};
-const input=(x={})=>({symbol:'000010',market:'KR',name:'가상전자',days:[['2026-12-21','2026-12-22'],['2026-12-04','2026-12-07']],...x});
+const input=(x={})=>({symbol:'000010',market:'KR',names:['가상전자'],days:[['2026-12-21','2026-12-22'],['2026-12-04','2026-12-07']],...x});
 const LIST=[dartItem('2026-12-22','임원ㆍ주요주주특정증권등소유상황보고서',1),dartItem('2026-12-22','단일판매ㆍ공급계약체결',2),dartItem('2026-12-21','기업설명회(IR)개최',3),dartItem('2026-12-10','현금ㆍ현물배당결정',4)];
 // 원천별 응답을 바꿔 끼우는 가짜 접속. 부른 주소를 남긴다.
 function net(over={}){
@@ -58,7 +58,7 @@ test('DART 상태 번호를 사유로 바꾸고, 막히면 쉬는 동안 다시 
  const again=net();t+=60000;await op({f:again.f,storage,now:()=>t});assert.ok(!again.hosts().includes('opendart.fss.or.kr'),'한도를 넘으면 한 시간 쉼');
 });
 test('우선주는 보통주 회사로 찾고 표시하며, 없는 회사는 NO_COMPANY, 영문 섞인 코드도 찾는다',async()=>{
- const pref=await op({f:net().f,input:input({symbol:'000015',name:'가상전자우'})});assert.equal(pref.disclosure.base,'000010');
+ const pref=await op({f:net().f,input:input({symbol:'000015',names:['가상전자우']})});assert.equal(pref.disclosure.base,'000010');
  const none=net(),r=await op({f:none.f,input:input({symbol:'999990'})});assert.equal(r.disclosure.state,'NO_COMPANY');assert.ok(!none.seen.some(x=>x.u.includes('list.json')));
  const n=net();await op({f:n.f,input:input({symbol:'0012A0'})});assert.ok(n.seen.some(x=>x.u.includes('corp_code=00765432')));
 });
@@ -93,6 +93,34 @@ test('뉴스 제목: 이름 뒤에 다른 글자가 붙은 회사는 빼고, 조
  for(const t of ['가상전자 급등','가상전자우 급등','가상전자우선주 강세','가상전자2우B 상한가'])assert.equal(titleTest('가상전자','000015','KR')(t),true,t);assert.equal(titleTest('가상전자','000015','KR')('가상전자우체국 급등'),false);
  assert.equal(titleTest('엔비디아','NVDA','US')('엔비디아가 급등'),true);
 });
+test('기사에 쓰는 이름: 등록 이름과 바꾼 이름 가운데 하나만 맞아도 그 회사 뉴스로 본다',async()=>{
+ const {titleTest}=await import(RE),M=require('../js/move-reasons-v1.js'),kr=require('../data/krx-instruments.json').instruments,us=require('../data/us-instruments.json').instruments;
+ const find=code=>{const k=kr.find(x=>x.code===code),u=us.find(x=>x.symbol===code),m=k?'KR':'US',names=M.searchNames(k?k.name:u.nameKo||u.nameEn,code,m);return titleTest(names,code,m)};
+ for(const [code,...titles] of [['035420','네이버 신고가','NAVER, 실적 개선'],['005490','포스코홀딩스 급락','POSCO홀딩스 강세'],['010950','에쓰오일 정제마진 개선','S-Oil 상승'],['007815','코리아써키트 급등'],['008355','남선알미늄 상한가'],
+  ['GOOGL','알파벳 급등','구글, AI 투자 확대'],['AMD','AMD 급등','엔비디아·AMD 하락'],['AMZN','아마존 실적 발표'],['PLTR','팔란티어 급등'],['COIN','코인베이스 급락'],['MU','Micron stock soars','Micron Technology beats estimates'],['COST','Costco shares fall'],['DIS','Disney earnings beat'],['NVO','Novo Nordisk cuts outlook'],['BRK.B','Berkshire Hathaway trims stake'],['JPM','JPMorgan raises guidance']])for(const t of titles)assert.equal(find(code)(t),true,code+' / '+t);
+});
+test('흔한 낱말과 같은 이름은 주식 이야기가 함께 있는 제목만 고른다',async()=>{
+ const {titleTest}=await import(RE),is=(n,c,t,want,m='US')=>assert.equal(titleTest(n,c,m)(t),want,[n].flat()[0]+' / '+t);
+ for(const t of ['Target stock slides','Target shares fall 5%',"Target's Q3 earnings beat",'TARGET STOCK JUMPS','Target Corp. names new CEO','Retailer (TGT) falls','Shares of Target fall'])is('Target','TGT',t,true);
+ for(const t of ['Analysts raise price target','Target price raised to $50','price target stock pick','Target date funds explained','Hackers target stock exchange','Shares of Target Hospitality fall'])is('Target','TGT',t,false);
+ for(const t of ['Mind the Gap stocks to buy','Gap between rich and poor'])is('Gap','GAP',t,false);is('Gap','GAP','Gap shares surge',true);
+ for(const t of ['Visa rules for students change','Visa stocks up on snacks? No'])is('Visa','V',t,false);is('Visa','V','Visa Inc. sued by DOJ',true);
+ is(['ADC Therapeutics','ADC'],'ADCT','New ADC drug approved',false);is(['ADC Therapeutics','ADC'],'ADCT','ADC Therapeutics wins approval',true);
+ is('First Solar','FSLR','Town opens first solar panel plant',false);is('First Solar','FSLR','First Solar opens plant',true);is('NVIDIA','NVDA','Nvidia unveils chip',true);
+ is('대상','001680','청년 대상 교육 실시',false,'KR');is('대상','001680','대상, 3분기 영업이익 증가',true,'KR');is('태양','053620','태양 흑점 폭발',false,'KR');is('태양','053620','태양, 특징주로 부각',true,'KR');
+});
+test("이름 뒤에 '&'나 다른 상장사 이름이 이어지면 빼고, 빠졌던 조사는 받아 준다",async()=>{
+ const {titleTest}=await import(RE),kr=(n,t)=>titleTest(n,'000010','KR')(t);
+ for(const [n,t] of [['KT','KT&G 강세'],['LG','LG CNS 급등'],['CJ','CJ ENM 하락'],['LG','LG 트윈스 우승'],['삼성전자','삼성전자서비스 채용']])assert.equal(kr(n,t),false,t);assert.equal(kr('KT','KT, 배당 확대'),true);assert.equal(kr('KT&G','KT&G 강세'),true);
+ assert.equal(titleTest('Synthetic','SYNT','US')('Synthetic&Sons opens'),false);
+ for(const j of ['와의','로부터','뿐','였다','조차','에서의','로서','라며','라는','에게는','만의','까지도','부터는','보다도','처럼','이고','랑','하고'])assert.equal(kr('삼성전자','삼성전자'+j+' 계약'),true,j);
+});
+test('뉴스 검색말: 이름이 여럿이어도 하루에 한 번만 찾고, 흔한 낱말은 주식 말을 붙인다',async()=>{
+ const {newsUrl}=await import(RE),p=['2026-12-21','2026-12-22'],tail=' after:2026-12-20 before:2026-12-24',q=(...a)=>new URL(newsUrl(...a)).searchParams.get('q');
+ assert.equal(q(['NAVER','네이버'],p,'035420','KR'),'("NAVER" OR "네이버")'+tail);assert.equal(q(['Micron Technology','Micron'],p,'MU','US'),'("Micron" OR "MU stock" OR "MU shares")'+tail);
+ assert.equal(q(['Target'],p,'TGT','US'),'("Target stock" OR "Target shares" OR "Target earnings" OR "TGT stock" OR "TGT shares")'+tail);assert.match(q(['대상'],p,'001680','KR'),/^"대상" \(주가 OR /);
+ const n=net(),v=await op({f:n.f,input:input({names:['가상전자','가상일렉','SYN전자','에스와이엔전자']})});assert.equal(v.days.length,2);assert.equal(n.hosts().filter(h=>h==='news.google.com').length,2,'이름 4개, 이틀이면 두 번');
+});
 test('미국 뉴스는 종목코드로 쓴 제목도 찾되, 코드가 흔한 낱말과 같아도 섞이지 않는다',async()=>{
  const {titleTest,newsUrl}=await import(RE),p=['2026-12-21','2026-12-22'],q=(...a)=>new URL(newsUrl(...a)).searchParams.get('q');
  const meta=titleTest('Meta Platforms','META','US');for(const t of ['Meta shares jump','Why Meta Stock Is Falling','META stock surges',"Meta's stock slides",'Ad giant (META) rallies','Meta Platforms sued'])assert.equal(meta(t),true,t);for(const t of ['A meta stock analysis','Metals jump','Metaverse shares'])assert.equal(meta(t),false,t);
@@ -102,7 +130,7 @@ test('미국 뉴스는 종목코드로 쓴 제목도 찾되, 코드가 흔한 �
  for(const a of [['가상전자',p,'000010','KR'],['엔비디아',p,'NVDA','US'],['LG',p,'003550','KR']])assert.equal(q(...a),'"'+a[0]+'" after:2026-12-20 before:2026-12-24');
 });
 test('미국: 접속 연락처가 없으면 SEC를 부르지 않고, 있으면 공시를 종류 이름으로 바꿔 준다',async()=>{
- const us=input({symbol:'ZZZZ',market:'US',name:'Synthetic Motors',days:[['2026-12-21','2026-12-22']]}),news=()=>new Response(rss([item('Synthetic Motors shares jump',Date.parse('2026-12-22T15:00:00Z')),item('Synthetic Motorsport opens',Date.parse('2026-12-22T15:00:00Z')),item('Synthetic Motors old',Date.parse('2026-12-21T15:00:00Z'))]));
+ const us=input({symbol:'ZZZZ',market:'US',names:['Synthetic Motors'],days:[['2026-12-21','2026-12-22']]}),news=()=>new Response(rss([item('Synthetic Motors shares jump',Date.parse('2026-12-22T15:00:00Z')),item('Synthetic Motorsport opens',Date.parse('2026-12-22T15:00:00Z')),item('Synthetic Motors old',Date.parse('2026-12-21T15:00:00Z'))]));
  const a=net({'news.google.com':news}),r=await op({f:a.f,input:us});assert.equal(r.disclosure.state,'CONTACT_MISSING');assert.deepEqual([...new Set(a.hosts())],['news.google.com']);assert.deepEqual(r.days[0].news.map(x=>x.t),['Synthetic Motors shares jump']);
  const recent={form:['8-K','4','SD','8-K/A'],filingDate:['2026-12-22','2026-12-22','2026-12-22','2026-12-01'],accessionNumber:['0000000001-26-000001','0000000001-26-000002','0000000001-26-000003','0000000001-26-000004'],items:['2.02,9.01','','',''],primaryDocument:['a.htm','../x','','b.htm']};
  const b=net({'news.google.com':news,'company_tickers':()=>Response.json({0:{cik_str:1234,ticker:'ZZZZ',title:'S'}}),'data.sec.gov':()=>Response.json({filings:{recent}})});
@@ -112,7 +140,7 @@ test('미국: 접속 연락처가 없으면 SEC를 부르지 않고, 있으면 �
 });
 test('요청 형식: 종목·이름·날짜 짝만 받고 나머지는 거절한다',async()=>{
  const m=await import(RE),ok=x=>m.reasonsShape(input(x),NOW);assert.ok(ok());
- for(const bad of [{extra:1},{symbol:'../x'},{market:'JP'},{name:'가'},{name:'가상"전자'},{name:' 가상전자'},{name:'가'.repeat(41)},{days:[]},{days:[['2026-12-22','2026-12-21']]},{days:[['2026-02-30','2026-03-02']]},{days:[['2026-12-24','2026-12-26']]},{days:[['2026-01-05','2026-01-06']]},{days:[['2026-12-21','2026-12-22'],['2026-12-18','2026-12-22']]},{days:Array.from({length:7},(_,i)=>['2026-12-0'+(i+1),'2026-12-0'+(i+2)])},{symbol:'AAPL'}])assert.equal(ok(bad),null,JSON.stringify(bad));
+ for(const bad of [{extra:1},{symbol:'../x'},{market:'JP'},{names:[]},{names:'가상전자'},{names:['가']},{names:['가상"전자']},{names:[' 가상전자']},{names:['가'.repeat(41)]},{names:['가상전자','가상전자']},{names:['가1','가2','가3','가4','가5']},{names:['가상전자',null]},{name:'가상전자'},{days:[]},{days:[['2026-12-22','2026-12-21']]},{days:[['2026-02-30','2026-03-02']]},{days:[['2026-12-24','2026-12-26']]},{days:[['2026-01-05','2026-01-06']]},{days:[['2026-12-21','2026-12-22'],['2026-12-18','2026-12-22']]},{days:Array.from({length:7},(_,i)=>['2026-12-0'+(i+1),'2026-12-0'+(i+2)])},{symbol:'AAPL'}])assert.equal(ok(bad),null,JSON.stringify(bad));
 });
 test('뉴욕 자정은 서머타임을 따르고, 뉴스 범위는 직전 마감부터 그날 자정까지',async()=>{
  const m=await import(RE);assert.equal(m.nyMidnight('2026-07-01'),Date.parse('2026-07-01T04:00:00Z'));assert.equal(m.nyMidnight('2026-12-01'),Date.parse('2026-12-01T05:00:00Z'));
