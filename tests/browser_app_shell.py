@@ -128,7 +128,7 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
     page.evaluate('history.back()');page.wait_for_function("()=>!document.getElementById('mo').classList.contains('on')")
     assert page.evaluate('location.hash')==hash0 and page.evaluate('DashboardShell.getStatus().page')=='home'
     tools.locator('summary').click();assert tools.evaluate('e=>e.open')
-    page.evaluate("document.body.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))");assert not tools.evaluate('e=>e.open')
+    page.evaluate("document.body.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,isPrimary:true}))");assert not tools.evaluate('e=>e.open')
     tools.locator('summary').click();page.wait_for_function('()=>history.state&&history.state.myinvestLayer===true')
     page.evaluate('history.back()');page.wait_for_function("()=>!document.querySelector('header .dense-header-tools').open")
     assert page.evaluate('location.hash')==hash0
