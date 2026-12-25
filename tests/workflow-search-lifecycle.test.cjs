@@ -26,7 +26,7 @@ function harness(){
  const runTimers=()=>{const work=[...timers.values()];timers.clear();work.forEach(f=>f())};
  const input=(v,s)=>{v.input.value=s;v.input.events.input()};
  const submit=v=>v.element.children[2].children[0].onsubmit({preventDefault(){}});
- return {api,kr,us,counts,timers,picked,view,runTimers,input,submit,setToken:t=>{token=t},setUsLoad:f=>{usLoad=f}};
+ return {sandbox,api,kr,us,counts,timers,picked,view,runTimers,input,submit,setToken:t=>{token=t},setUsLoad:f=>{usLoad=f}};
 }
 test('blank query starts no master load',async()=>{const h=harness();assert.equal((await h.api.search('  ')).length,0);assert.equal(h.counts.kr+h.counts.us,0)});
 test('independent public catalogs start in parallel; concurrent queries share the in-flight load',async()=>{
@@ -62,4 +62,14 @@ test('rejected master load is retryable and is not a valid search result',async(
  const h=harness(),v=h.view();h.input(v,'AAPL');const p=h.submit(v);await tick();h.kr.resolve();h.us.reject(Error('unavailable'));await p;
  assert.equal(h.picked.length,0);assert.match(v.results.children[0].textContent,/다시 시도/);
  h.setUsLoad(()=>Promise.resolve());await h.submit(v);assert.equal(h.picked[0].symbol,'AAPL');
+});
+test('다른 곳을 누르면 검색 결과를 닫고 글자는 남기며, 입력칸을 다시 누르면 다시 찾는다',async()=>{
+ const h=harness();let entry=null,off=0;h.sandbox.MYInvestOutsideCloseV1={watch:e=>{entry=e;return ()=>{off++}}};
+ const v=h.view();assert.equal(entry.inline,true);assert.equal(entry.isOpen(),false);
+ h.input(v,'AAPL');h.runTimers();await tick();h.kr.resolve();h.us.resolve();await tick();assert.equal(v.results.children.length,1);assert.equal(entry.isOpen(),true);
+ entry.close();assert.equal(v.results.children.length,0);assert.equal(v.input.value,'AAPL');assert.equal(entry.isOpen(),false);
+ v.input.events.click();assert.equal(h.timers.size,1);h.runTimers();await tick();await tick();assert.equal(v.results.children.length,1);
+ v.results.children[0].onclick();assert.equal(h.picked[0].symbol,'AAPL');v.input.events.click();assert.equal(h.timers.size,0,'고른 뒤에는 다시 열지 않음');
+ h.input(v,'MSFT');assert.equal(entry.isOpen(),true,'곧 열릴 목록도 취소');entry.close();assert.equal(h.timers.size,0);
+ v.destroy();assert.equal(off,1);
 });

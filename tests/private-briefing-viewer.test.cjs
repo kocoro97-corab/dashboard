@@ -92,6 +92,10 @@ test('겹친 칸·투명도·묶음·원·다각형과 색 없는 도형도 실�
  assert.deepEqual(inks('<g fill="#eeeeee"><circle cx="30" cy="30" r="20"/></g>'+t(30,30,'원')+'<polygon points="100,0 160,0 130,60" fill="#ffe"/>'+t(130,20,'세모')+t(103,55,'세모 밖')+'<rect x="200" y="0" width="60" height="40"/>'+t(230,20,'색 없는 칸')),{'원':DARK,'세모':DARK,'세모 밖':undefined,'색 없는 칸':DARK});
  assert.deepEqual(inks('<g fill="#182331" font-size="10" text-anchor="middle"><text x="30" y="20">묶음 글자</text></g>'),{'묶음 글자':LIGHT});
 });
+test('그림 맨 바깥에 적힌 fill은 화면 스타일이 덮으므로 글자색 계산에 쓰지 않는다',()=>{
+ for(const fill of ['none','#111111']){const src='<svg viewBox="0 0 300 100" fill="'+fill+'"><rect x="0" y="0" width="90" height="60" fill="#e8f5e9"/><text x="10" y="20" font-size="12">밝은 칸</text><text x="150" y="80" font-size="12">칸 밖</text></svg>';
+  const got=Object.fromEntries(all(viewer.render(page,src)).filter(e=>e.tag==='text').map(e=>[e.children.map(c=>c.textContent).join(''),e.attrs.fill]));assert.deepEqual(got,{'밝은 칸':DARK,'칸 밖':undefined},fill)}
+});
 test('글자색 보정은 원문 해석 결과와 허용 속성을 바꾸지 않고, 안쪽 svg와 깨진 값에도 안전하다',()=>{
  const src='<svg viewBox="0 0 90 90"><rect width="90" height="90" fill="#efe"/><text x="9" y="30" style="fill:#fff" onclick="x()" fill="var(--c)">글</text></svg>',before=JSON.stringify(viewer.parse(src));
  const el=all(viewer.render(page,src)).find(e=>e.tag==='text');assert.deepEqual(el.attrs,{x:'9',y:'30',fill:DARK});assert.equal(JSON.stringify(viewer.parse(src)),before);

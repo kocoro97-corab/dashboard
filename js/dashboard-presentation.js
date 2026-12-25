@@ -54,7 +54,9 @@ function setupLayers(tools){
  });
  tools.addEventListener('toggle',()=>setTimeout(settle,0));
  tools.querySelector('.dense-header-panel')?.addEventListener('click',e=>{if(compact()&&e.target?.closest?.('button'))tools.open=false});
- document.addEventListener('pointerdown',e=>{if(menuOpen()&&!tools.contains(e.target))tools.open=false},true);
+ const outside=root.MYInvestOutsideCloseV1;
+ if(outside)outside.watch({inside:tools,isOpen:menuOpen,close:()=>{tools.open=false}});
+ else document.addEventListener('pointerdown',e=>{if(menuOpen()&&!tools.contains(e.target))tools.open=false},true);
  for(const m of document.querySelectorAll('.mo')){
   new MutationObserver(()=>setTimeout(settle,0)).observe(m,{attributes:true,attributeFilter:['class']});
   if(m.id!=='dg')m.addEventListener('click',e=>{if(e.target===m)closeModalEl(m)});

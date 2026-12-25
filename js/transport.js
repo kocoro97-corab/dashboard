@@ -386,7 +386,7 @@
   // 대기열(2자리) 밖에서 바로 나가던 조회가 한꺼번에 몰리면 문지기 4자리를 넘는다. 바로 나가는 요청이 2개 진행 중이면
   // 아래 조회만 차례를 기다린다. 저장·로그인·AI 생성은 기다리지 않고, 진행 수에만 들어간다.
   const DIRECT_LIMIT=2,DIRECT_HOLD_MS=35000;
-  const laneReads=new Set(['userLayoutRead','userLayoutState','assetDailyRead','cashLedgerAll','cashLedgerRead','cashLedgerState','importPatternsRead','nhStockDaily','nhUsDaily','nhUsQuotes','nhStockQuotes','nhTradeExecutions','tossTradeExecutions','krxPeriodTop','krxDayTop','krxIntradayTop','krxBackfillStatus','krxEtfTop','krxLeaderChange','sectorPreviewRead','usTop','publicSnapshot','protectedHoldings','getPendingUsers','resourceMonitorV1','externalDriveImages']);
+  const laneReads=new Set(['userLayoutRead','userLayoutState','assetDailyRead','cashLedgerAll','cashLedgerRead','cashLedgerState','importPatternsRead','nhStockDaily','nhUsDaily','nhUsQuotes','nhStockQuotes','nhTradeExecutions','tossTradeExecutions','krxPeriodTop','krxDayTop','krxIntradayTop','krxBackfillStatus','krxEtfTop','krxLeaderChange','sectorPreviewRead','usTop','moveReasons','publicSnapshot','protectedHoldings','getPendingUsers','resourceMonitorV1','externalDriveImages']);
   const directRunning=new Set(),directWaiting=[];let directTimer=null;
   // 답이 오지 않는 요청 하나가 줄을 계속 막지 않게, 35초가 지난 것은 세지 않는다.
   const directBusy=()=>{let n=0;const at=readClock();for(const x of directRunning)if(at-x.at<DIRECT_HOLD_MS)n++;return n};

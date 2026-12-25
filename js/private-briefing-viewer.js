@@ -156,7 +156,8 @@ function covers(s,x,y){
 }
 function svgPaint(el,tag,node,up){
  const get=k=>el.getAttribute(k),n=(k,v=0)=>{const a=get(k);return a===null||a===undefined?v:Number(a)};
- const own={...up,fill:get('fill')||up.fill,size:n('font-size',up.size),anchor:get('text-anchor')||up.anchor,alpha:up.alpha*n('opacity',1)};
+ // 바깥 svg에 적힌 fill은 화면 스타일이 덮으므로 계산에 넣지 않는다.
+ const own={...up,fill:tag==='svg'?up.fill:get('fill')||up.fill,size:n('font-size',up.size),anchor:get('text-anchor')||up.anchor,alpha:up.alpha*n('opacity',1)};
  if(['rect','circle','polygon'].includes(tag)){
   const c=rgba(own.fill);if(!c||!(c[3]*own.alpha>0)||own.shapes.length>=400)return own;
   const s={tag,c,alpha:c[3]*own.alpha};

@@ -157,6 +157,8 @@ function mount(host,ports,{renderOriginal,css,addon}={}){
  const onKey=e=>{if(e?.key==='Escape')closePops();};d.addEventListener?.('keydown',onKey);
  const wrapDate=node('span'),wrapTime=node('span');for(const w of [wrapDate,wrapTime])w.setAttribute('style','position:relative;display:inline-block');
  wrapDate.append(dateBtn,datePop);wrapTime.append(timeBtn,timePop);bar.append(wrapDate,wrapTime);list.append(bar);
+ // 다른 곳을 누르면 열린 날짜·시간 목록을 닫는다.
+ const unwatch=root.MYInvestOutsideCloseV1?.watch({inside:[wrapDate,wrapTime],isOpen:()=>!datePop.hidden||!timePop.hidden,close:closePops});
  // 최신·날짜·시간·AI 생성은 한 줄(위쪽 맞춤). 안내(AI 생성 결과·오류)는 그 아래 전체 폭 줄이라 문구가 길어도 버튼이 밀리지 않는다.
  const row=node('div'),under=node('div');row.setAttribute('style','display:flex;gap:6px;align-items:flex-start');row.append(button,list);
  panel.append(title,row,under,status,meta,body);host.replaceChildren(panel);
@@ -219,7 +221,7 @@ function mount(host,ports,{renderOriginal,css,addon}={}){
  button.addEventListener('click',()=>{extra?.cancelOpen?.();openDate=null;leaveAi();void controller.refresh();});
  if(typeof addon==='function'){try{extra=addon({doc:d,bar,under,show:showAi,chip,archive:setAiItems,regular:(date,o)=>controller.peek('regular:'+date,o)})||null;}catch{extra=null;}}
  root.addEventListener?.('focus',controller.observeTime);d.addEventListener?.('visibilitychange',controller.observeTime);
- return {...controller,destroy(){root.removeEventListener?.('focus',controller.observeTime);d.removeEventListener?.('visibilitychange',controller.observeTime);d.removeEventListener?.('keydown',onKey);try{extra?.destroy?.();}catch{}controller.destroy();host.replaceChildren();}};
+ return {...controller,destroy(){root.removeEventListener?.('focus',controller.observeTime);d.removeEventListener?.('visibilitychange',controller.observeTime);d.removeEventListener?.('keydown',onKey);unwatch?.();try{extra?.destroy?.();}catch{}controller.destroy();host.replaceChildren();}};
 }
 const api={createController,createSessionCache,validate,mount,groupByDate,slot};
 if(typeof module==='object'&&module.exports)module.exports=api;else root.MYInvestPrivateBriefingV2=Object.freeze(api);

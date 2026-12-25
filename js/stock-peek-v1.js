@@ -78,7 +78,20 @@ function dateTicks(days,xs,{count=5,minGap=44}={}){
 }
 function rangeText(days){const a=days[0],b=days.at(-1);if(!a||!b)return '';return a.replace(/-/g,'.')+' ~ '+(a.slice(0,4)===b.slice(0,4)?b.slice(5):b).replace(/-/g,'.')}
 // 캔들 + 날짜 축 SVG(브라우저). page-stocks 종목 분석도 같은 그림을 쓴다.
-function candleChart(doc,bars,{label}={}){
+// marks: [{day,pct,text}] — 크게 움직인 날 표시. 누르면 onPick(day). 표시가 붙어 있으면 누르는 칸을 가운데에서 나눈다.
+function candleMarks(mk,top,days,candles,marks,onPick){
+ const list=marks.map(m=>({...m,i:days.indexOf(m.day)})).filter(m=>m.i>=0).sort((a,b)=>a.i-b.i);
+ list.forEach((m,k)=>{const x=candles[m.i].x,up=m.pct>0,col=up?'#ef4444':'#3b82f6',ys=candles[m.i].wick||candles[m.i].body;
+  const y=up?Math.max(9,ys[0]-3):Math.min(121,ys[1]+3),d=up?'M'+(x-4)+' '+(y-7)+'h8l-4 6z':'M'+(x-4)+' '+(y+7)+'h8l-4 -6z';
+  const l=Math.max(0,x-14,k?(list[k-1].x+x)/2:0),next=list[k+1]?candles[list[k+1].i].x:Infinity,r=Math.min(320,x+14,(x+next)/2);m.x=x;
+  const g=mk('g',{class:'spk-mark','data-day':m.day,role:'button',tabindex:0,'aria-label':m.text||m.day,style:'cursor:pointer'},top);
+  mk('rect',{x:l,y:0,width:Math.max(1,r-l),height:130,fill:'#000','fill-opacity':0,'pointer-events':'all'},g);
+  mk('path',{d,fill:col,stroke:'#fff','stroke-width':0.8},g);
+  const go=()=>{try{onPick?.(m.day)}catch{}};
+  g.addEventListener?.('click',go);g.addEventListener?.('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault?.();go()}});
+ });
+}
+function candleChart(doc,bars,{label,marks,onPick}={}){
  const ns='http://www.w3.org/2000/svg',k=candleShapes(bars),wrap=doc.createElement('div');if(!k)return wrap;
  const mk=(tag,attrs,parent)=>{const n=doc.createElementNS(ns,tag);for(const [a,v] of Object.entries(attrs))n.setAttribute(a,String(v));parent.append(n);return n};
  const days=bars.filter(b=>Number.isFinite(b.c)).map(b=>b.day),ticks=dateTicks(days,k.candles.map(c=>c.x));
@@ -92,6 +105,7 @@ function candleChart(doc,bars,{label}={}){
   mk('rect',{x:c.x-c.bw/2,y:c.body[0],width:c.bw,height:Math.max(1,c.body[1]-c.body[0]),fill:col,...prov},top);
   if(c.vol)mk('rect',{x:c.x-c.bw/2,y:k.vh-c.vol,width:c.bw,height:c.vol,fill:col,opacity:c.prov?0.25:0.55},bot)}
  if(k.ma)mk('path',{d:k.ma,class:'m',fill:'none',stroke:'#f59e0b','stroke-width':1,'stroke-dasharray':'3 2'},top);
+ if(Array.isArray(marks)&&marks.length){top.setAttribute('role','group');candleMarks(mk,top,days,k.candles,marks,onPick)}
  const axis=doc.createElementNS(ns,'svg');axis.setAttribute('viewBox','0 0 320 14');axis.setAttribute('class','spk-svg spk-axis');axis.setAttribute('aria-hidden','true');
  ticks.forEach((t,i)=>{const e=mk('text',{x:t.x,y:10,'font-size':9,fill:'#94a3b8','text-anchor':i===0&&t.x<24?'start':i===ticks.length-1&&t.x>296?'end':'middle'},axis);e.textContent=t.label});
  wrap.append(top,bot,axis);return wrap;

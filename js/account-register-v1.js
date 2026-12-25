@@ -732,7 +732,10 @@ function create({host,context}){
   render();
  }
  check();
- return Object.freeze({check,render,destroy(){closed=true;nhPanel?.destroy?.();ledgerPanel?.destroy?.();host.replaceChildren()}});
+ // 자동 조회 계좌 고르는 목록도 다른 곳을 누르면 접는다. 지금 고른 계좌가 그 안에 있으면 펼친 채 둔다.
+ const autoList=()=>chips.querySelector?.('.reg-auto')||null;
+ const unwatch=root.MYInvestOutsideCloseV1?.watch({inline:true,inside:autoList,isOpen:()=>!closed&&!target?.auto&&autoList()?.open===true,close:()=>{autoList().open=false}});
+ return Object.freeze({check,render,destroy(){closed=true;unwatch?.();nhPanel?.destroy?.();ledgerPanel?.destroy?.();host.replaceChildren()}});
 }
 root.MYInvestAccountRegisterV1=Object.freeze({create,accounts,bookFor,resolveStock,tradeErrors,toLedger,minor,rewrite,prefix});
 })(globalThis);
