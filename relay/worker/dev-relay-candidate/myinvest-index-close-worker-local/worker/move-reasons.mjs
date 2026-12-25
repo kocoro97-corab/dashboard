@@ -137,13 +137,12 @@ const KO=/[가-힣]/,LATIN=/^[A-Za-z0-9 .&'()\-+]+$/;
 const strictKo=(name,market)=>(KO.test(name)||market==='KR')&&COMMON_KO.has(name.toLowerCase()),strictEn=(name,market)=>market==='US'&&(COMMON.has(name.toLowerCase())||/^[A-Z]{2,4}$/.test(name)&&!KNOWN.has(name));
 // 영문 이름의 미국 종목은 "AAPL stock"처럼 종목코드로 쓴 기사도 함께 찾는다. 코드만 넣으면 흔한 낱말(NOW, ALL)이 쏟아져 뒤에 낱말을 붙인다.
 const byTicker=(names,symbol,market)=>market==='US'&&names.every(n=>LATIN.test(n))&&symbol.length>=2;
-// 이름이 여럿이어도 검색은 하루에 한 번이다. 다른 이름에 이미 들어 있는 긴 이름과 흔한 낱말은 검색말에서 정리한다.
+// 이름이 여럿이어도 검색은 하루에 한 번이다. 화면이 '찾은 이름'으로 적으므로 받은 이름은 하나도 빼지 않는다.
+// 흔한 영어 낱말은 'Target stock'처럼 주식 말을 붙여 찾고, 국내의 흔한 말(대상, SBS)이 있으면 주식 낱말이 함께 있는 기사로 좁힌다.
 export function newsUrl(names,[prev,day],symbol='',market='KR'){
  names=[names].flat();const ko=names.some(n=>KO.test(n))||market==='KR',tick=byTicker(names,symbol,market);
- const plain=names.filter(n=>!strictKo(n,market)&&!strictEn(n,market)),short=plain.filter(n=>!plain.some(x=>x!==n&&LATIN.test(n)&&(' '+n.toLowerCase()+' ').includes(' '+x.toLowerCase()+' ')));
- const terms=short.map(n=>'"'+n+'"');
- for(const n of names)if(strictEn(n,market))terms.push('"'+n+' stock"','"'+n+' shares"','"'+n+' earnings"');
- const words=terms.length?'':' (주가 OR 특징주 OR 급등 OR 급락 OR 실적 OR 공시 OR 수주)';if(!terms.length)terms.push(...names.map(n=>'"'+n+'"'));
+ const terms=names.flatMap(n=>strictEn(n,market)?['"'+n+' stock"','"'+n+' shares"','"'+n+' earnings"']:['"'+n+'"']);
+ const words=market==='KR'&&names.some(n=>strictKo(n,market))?' (주가 OR 특징주 OR 급등 OR 급락 OR 실적 OR 공시 OR 수주)':'';
  if(tick)terms.push('"'+symbol+' stock"','"'+symbol+' shares"');
  const q=(terms.length>1?'('+terms.join(' OR ')+')':terms[0])+words;
  return 'https://news.google.com/rss/search?q='+encodeURIComponent(q+' after:'+addDays(prev,-1)+' before:'+addDays(day,2))+(ko?'&hl=ko&gl=KR&ceid=KR:ko':'&hl=en-US&gl=US&ceid=US:en');

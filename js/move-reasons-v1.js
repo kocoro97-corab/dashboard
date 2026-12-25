@@ -49,8 +49,8 @@ function shortUs(v){
  return s!==v&&s.replace(/[^A-Za-z0-9]/g,'').length>=3&&!KEEP.has(s.toLowerCase())?s:null;
 }
 const LETTER=Object.freeze({A:'에이',B:'비',C:'씨',D:'디',E:'이',F:'에프',G:'지',H:'에이치',I:'아이',J:'제이',K:'케이',L:'엘',M:'엠',N:'엔',O:'오',P:'피',Q:'큐',R:'알',S:'에스',T:'티',U:'유',V:'브이',W:'더블유',X:'엑스',Y:'와이',Z:'제트','&':'앤'});
-// 영문 대문자로 등록된 국내 회사는 한글로 풀어 쓴 이름도 찾는다(SFA반도체 → 에스에프에이반도체). 숫자·소문자·부호가 섞였거나 영문이 길면 그대로 둔다. 지에스이·디지아이는 다른 상장사라 GS·DGI는 풀어 쓰지 않는다.
-const spell=s=>s!=='GS'&&s!=='DGI'&&(/^[A-Z&]{2,5}[가-힣]*$/.test(s)||/^[가-힣]+[A-Z&]{2,4}$/.test(s))?s.replace(/[A-Z&]/g,c=>LETTER[c]):null;
+// 영문 대문자로 등록된 국내 회사는 한글로 풀어 쓴 이름도 찾는다(SFA반도체 → 에스에프에이반도체). 숫자·소문자·부호가 섞였거나 영문이 길면 그대로 둔다. 지에스이·디지아이는 다른 상장사라 GS·DGI는, '이지'는 흔한 말이라 EG는 풀어 쓰지 않는다.
+const spell=s=>!['GS','DGI','EG'].includes(s)&&(/^[A-Z&]{2,5}[가-힣]*$/.test(s)||/^[가-힣]+[A-Z&]{2,4}$/.test(s))?s.replace(/[A-Z&]/g,c=>LETTER[c]):null;
 // 찾을 이름 1~4개. 맨 앞이 원래 이름이고, 하나도 쓸 수 없으면 종목코드.
 function searchNames(name,symbol,market){
  const code=String(symbol||''),out=[],add=v=>{const s=v?fit(v):'';if(s.length>=2&&out.length<4&&!out.some(x=>x.toLowerCase()===s.toLowerCase()))out.push(s)};

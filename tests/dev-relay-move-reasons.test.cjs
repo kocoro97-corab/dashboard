@@ -117,9 +117,29 @@ test("이름 뒤에 '&'나 다른 상장사 이름이 이어지면 빼고, 빠�
 });
 test('뉴스 검색말: 이름이 여럿이어도 하루에 한 번만 찾고, 흔한 낱말은 주식 말을 붙인다',async()=>{
  const {newsUrl}=await import(RE),p=['2026-12-21','2026-12-22'],tail=' after:2026-12-20 before:2026-12-24',q=(...a)=>new URL(newsUrl(...a)).searchParams.get('q');
- assert.equal(q(['NAVER','네이버'],p,'035420','KR'),'("NAVER" OR "네이버")'+tail);assert.equal(q(['Micron Technology','Micron'],p,'MU','US'),'("Micron" OR "MU stock" OR "MU shares")'+tail);
+ assert.equal(q(['NAVER','네이버'],p,'035420','KR'),'("NAVER" OR "네이버")'+tail);assert.equal(q(['Micron Technology','Micron'],p,'MU','US'),'("Micron Technology" OR "Micron" OR "MU stock" OR "MU shares")'+tail);
  assert.equal(q(['Target'],p,'TGT','US'),'("Target stock" OR "Target shares" OR "Target earnings" OR "TGT stock" OR "TGT shares")'+tail);assert.match(q(['대상'],p,'001680','KR'),/^"대상" \(주가 OR /);
  const n=net(),v=await op({f:n.f,input:input({names:['가상전자','가상일렉','SYN전자','에스와이엔전자']})});assert.equal(v.days.length,2);assert.equal(n.hosts().filter(h=>h==='news.google.com').length,2,'이름 4개, 이틀이면 두 번');
+});
+test("'찾은 이름'으로 적는 이름은 국내외 전체에서 모두 실제 검색말에 들어 있다",async()=>{
+ const {newsUrl}=await import(RE),M=require('../js/move-reasons-v1.js'),p=['2026-12-21','2026-12-22'],gone=[],long=[];
+ const kr=require('../data/krx-instruments.json').instruments.filter(x=>x.type==='STOCK').map(x=>[x.code,x.name,'KR']),us=require('../data/us-instruments.json').instruments.map(x=>[x.symbol,x.nameKo||x.nameEn,'US']);
+ for(const [code,name,m] of [...kr,...us]){
+  const names=M.searchNames(name,code,m),q=new URL(newsUrl(names,p,code,m)).searchParams.get('q'),terms=[...q.matchAll(/"([^"]+)"/g)].map(x=>x[1]);
+  // 흔한 영어 낱말 이름은 낱말만 찾지 않고 'Target stock'처럼 주식 말을 붙여 찾는다. 국내 이름은 언제나 그대로 들어 있어야 한다.
+  for(const n of names)if(!terms.includes(n)&&!(m==='US'&&terms.includes(n+' stock')))gone.push(code+' '+n);if(q.split(/\s+/).length>32)long.push(code);
+ }
+ assert.deepEqual(gone,[]);assert.deepEqual(long,[],'Google 검색말은 32낱말까지');
+ for(const [code,name] of [['GOOG','알파벳 Class C'],['GOOGL','알파벳 Class A']])assert.match(newsUrl(M.searchNames(name,code,'US'),p,code,'US'),new RegExp(encodeURIComponent('"알파벳" OR "구글"')));
+});
+test('흔한 말과 같은 이름(SBS, YTN, NICE, NEW, EG)도 원래 이름으로 찾아 기사를 보여 주고, 상관없는 기사는 섞지 않는다',async()=>{
+ const M=require('../js/move-reasons-v1.js'),kr=require('../data/krx-instruments.json').instruments,at=Date.parse('2026-12-22T03:00:00Z');
+ for(const code of ['034120','040300','034310','160550','037370','036570','004250','004255','007980']){
+  const reg=kr.find(x=>x.code===code),names=M.searchNames(reg.name,code,'KR'),want=reg.name.replace(/우$/,'')+' 주가 9% 급등',titles=[want,'르세라핌 이지 뮤직비디오 공개','남산 티피 캠핑장 개장'];
+  // 검색말의 이름과 주식 낱말이 제목에 있는 기사만 돌려주는 가짜 뉴스
+  const n=net({'news.google.com':u=>{const q=new URL(u).searchParams.get('q'),ns=[...q.matchAll(/"([^"]+)"/g)].map(x=>x[1]),w=/ \((주가[^)]*)\)/.exec(q)?.[1].split(' OR ');return new Response(rss(titles.filter(t=>ns.some(x=>t.includes(x))&&(!w||w.some(x=>t.includes(x)))).map(t=>item(t,at))))}});
+  const v=await op({f:n.f,input:input({symbol:code,names,days:[['2026-12-21','2026-12-22']]})});assert.deepEqual(v.days[0].news.map(x=>x.t),[want],code+' '+names);
+ }
 });
 test('미국 뉴스는 종목코드로 쓴 제목도 찾되, 코드가 흔한 낱말과 같아도 섞이지 않는다',async()=>{
  const {titleTest,newsUrl}=await import(RE),p=['2026-12-21','2026-12-22'],q=(...a)=>new URL(newsUrl(...a)).searchParams.get('q');
