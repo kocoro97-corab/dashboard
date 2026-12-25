@@ -81,8 +81,9 @@ const DART_STATUS={'010':'KEY_INVALID','011':'KEY_INVALID','012':'KEY_BLOCKED','
 const DART_FIRST=/공급계약|유상증자|무상증자|전환사채|신주인수권|교환사채|영업\(?잠정|잠정\)?실적|매출액또는손익|자기주식|자사주|합병|분할|최대주주|소송|조회공시|풍문|거래정지|상장폐지|감자|배당|투자판단|주요경영사항|주요사항|영업정지|횡령|배임|양수|양도|신규시설|임상|품목허가|특허/;
 const DART_LAST=/임원.{0,3}주요주주|주식등의대량보유|의결권대리행사|기업설명회|주주명부|증권발행실적|투자설명서/;
 const rank=(t,a,b)=>a.test(t)?0:b.test(t)?2:1;
+const DART_PAGES=5;
 export function dartRows(j){
- const st=String(j?.status??'');if(st==='013')return {rows:[],pages:1};
+ const st=String(j?.status??'');if(st==='013')return {rows:[],pages:1,cut:false};
  if(st!=='000')throw fail(DART_STATUS[st]||(/^\d{3}$/.test(st)?'SOURCE_'+st:'FORMAT'));
  if(!Array.isArray(j.list))throw fail('FORMAT');
  const rows=[];for(const r of j.list){
@@ -91,23 +92,28 @@ export function dartRows(j){
   rows.push({d:day,t,u:'https://dart.fss.or.kr/dsaf001/main.do?rcpNo='+no,r:rank(t.replace(/\s/g,''),DART_FIRST,DART_LAST)});
  }
  if(j.list.length&&!rows.length)throw fail('FORMAT');
- return {rows,pages:Math.max(1,Math.min(5,Number(j.total_page)||1))};
+ const total=Math.max(1,Number(j.total_page)||1);
+ return {rows,pages:Math.min(DART_PAGES,total),cut:total>DART_PAGES};
 }
+
+const oldest=rows=>rows.reduce((d,r)=>!d||r.d<d?r.d:d,null);
 
 // ── SEC ──
 // 사용자가 정해 넣은 접속 표시. 비어 있으면 부르지 않고, 코드가 대신 만들지 않는다.
 export const secAgent=env=>{const a=typeof env?.SEC_USER_AGENT==='string'?env.SEC_USER_AGENT.trim():'';return a.length>=5&&a.length<=120&&/^[\x20-\x7e]+$/.test(a)?a:null};
 const FORMS=Object.freeze({'8-K':'주요 사건 보고(8-K)','10-Q':'분기 보고서(10-Q)','10-K':'연간 보고서(10-K)','6-K':'해외기업 수시 보고(6-K)','20-F':'해외기업 연간 보고서(20-F)','40-F':'해외기업 연간 보고서(40-F)','S-1':'증권 신고서(S-1)','S-3':'증권 신고서(S-3)','F-3':'증권 신고서(F-3)','S-4':'합병 관련 신고서(S-4)','DEF 14A':'주주총회 안내(DEF 14A)','SC 13D':'대량보유 보고(13D)','SC 13G':'대량보유 보고(13G)','SCHEDULE 13D':'대량보유 보고(13D)','SCHEDULE 13G':'대량보유 보고(13G)','424B5':'증권 발행 설명서(424B5)','4':'내부자 거래 신고(Form 4)'});
 const ITEMS=Object.freeze({'1.01':'중요 계약 체결','1.02':'중요 계약 종료','1.03':'파산·회생','1.05':'사이버 보안 사고','2.01':'인수·매각 완료','2.02':'실적 발표','2.03':'채무 발생','2.05':'구조조정 비용','2.06':'자산 손상','3.01':'상장 유지 기준 통보','3.02':'미등록 증권 발행','4.01':'감사인 변경','4.02':'과거 재무제표 정정','5.01':'지배권 변경','5.02':'임원·이사 변경','5.07':'주주총회 결과','7.01':'공정공시 자료','8.01':'기타 사건'});
+// SEC의 최근 목록은 1,000건까지다. 그보다 많으면 읽은 가장 오래된 날(since)을 함께 준다.
 export function secRows(j,cik){
  const f=j?.filings?.recent;if(!f||!Array.isArray(f.form)||!Array.isArray(f.filingDate)||!Array.isArray(f.accessionNumber))throw fail('FORMAT');
- const rows=[];for(let i=0;i<f.form.length&&rows.length<400;i++){
+ const rows=[];let i=0;for(;i<f.form.length&&rows.length<400;i++){
   const raw=String(f.form[i]||''),base=raw.replace(/\/A$/,''),label=Object.hasOwn(FORMS,base)?FORMS[base]:null,d=String(f.filingDate[i]||''),acc=String(f.accessionNumber[i]||'');
   if(!label||!Number.isFinite(dayMs(d))||!/^\d{10}-\d\d-\d{6}$/.test(acc))continue;
   const items=base==='8-K'?String(f.items?.[i]||'').split(',').map(x=>ITEMS[x.trim()]).filter(Boolean).slice(0,3):[],doc=String(f.primaryDocument?.[i]||'');
   rows.push({d,t:label+(raw!==base?' 정정':'')+(items.length?' · '+items.join(', '):''),u:'https://www.sec.gov/Archives/edgar/data/'+cik+'/'+acc.replace(/-/g,'')+'/'+(/^[A-Za-z0-9._\-]{1,80}$/.test(doc)?doc:''),r:['8-K','6-K','10-Q','10-K','20-F','40-F'].includes(base)?0:base==='4'?2:1});
  }
- return rows;
+ const last=String(f.filingDate[i-1]||'');
+ return {rows,since:(i<f.form.length||i>=1000)&&Number.isFinite(dayMs(last))?last:null};
 }
 
 // ── 뉴스 ──
@@ -118,12 +124,27 @@ export function nyMidnight(day){
 }
 // 직전 거래일 정규장 마감부터 그날 자정까지(현지 시각).
 export const newsWindow=(market,[prev,day])=>market==='KR'?[dayMs(prev)+6.5*3600000,dayMs(day)+15*3600000]:[nyMidnight(prev)+16*3600000,nyMidnight(addDays(day,1))];
-export const newsUrl=(name,[prev,day])=>{const ko=/[가-힣]/.test(name);return 'https://news.google.com/rss/search?q='+encodeURIComponent('"'+name+'" after:'+addDays(prev,-1)+' before:'+addDays(day,2))+(ko?'&hl=ko&gl=KR&ceid=KR:ko':'&hl=en-US&gl=US&ceid=US:en')};
+// 영문 이름의 미국 종목은 "AAPL stock"처럼 종목코드로 쓴 기사도 함께 찾는다. 코드만 넣으면 흔한 낱말(NOW, ALL)이 쏟아져 뒤에 낱말을 붙인다.
+const byTicker=(name,symbol,market)=>market==='US'&&LATIN.test(name)&&symbol.length>=2;
+export const newsUrl=(name,[prev,day],symbol='',market='KR')=>{const ko=/[가-힣]/.test(name),q=byTicker(name,symbol,market)?'("'+name+'" OR "'+symbol+' stock" OR "'+symbol+' shares")':'"'+name+'"';return 'https://news.google.com/rss/search?q='+encodeURIComponent(q+' after:'+addDays(prev,-1)+' before:'+addDays(day,2))+(ko?'&hl=ko&gl=KR&ceid=KR:ko':'&hl=en-US&gl=US&ceid=US:en')};
 const MOVE=/급등|급락|상승|하락|강세|약세|상한가|하한가|신고가|신저가|특징주|폭등|폭락|수주|계약|실적|공시|surge|jump|soar|rall|plunge|drop|fall|slump|tumble|earnings|shares/i;
 const flat=t=>t.toLowerCase().replace(/[^0-9a-z가-힣]/g,'');
-export function pickNews(list,name,[from,to]){
- const key=flat(name),seen=new Set(),latin=/^[A-Za-z0-9 .&'\-]+$/.test(name)?new RegExp('(^|[^A-Za-z0-9])'+name.replace(/[.*+?^${}()|[\]\\\-]/g,'\\$&')+'([^A-Za-z0-9]|$)','i'):null;
- return list.filter(x=>x.u&&x.at!==null&&x.at>=from&&x.at<to&&(latin?latin.test(x.t):flat(x.t).includes(key))).filter(x=>{const k=flat(x.t).slice(0,40);if(seen.has(k))return false;seen.add(k);return true})
+const LATIN=/^[A-Za-z0-9 .&'()\-+]+$/,esc=s=>s.replace(/[.*+?^${}()|[\]\\\-]/g,'\\$&');
+// 이름 바로 뒤에 붙어도 같은 회사로 보는 말. 이 밖의 글자가 붙으면 다른 회사일 수 있어(LG와 LG전자, 한국전력과 한국전력기술) 뺀다.
+const JOSA='(?:은|는|이|가|을|를|의|에|도|로|와|과|만|등|측|주|주가|까지|부터|보다|처럼|마저|으로|에서|에게|서|이나|이며|이라|에는|에도|에서는|에서도|으로는|으로도|로는|로도|와는|과는|까지도|까지는|부터는|보다는|주는|주가는|측은|측이)';
+// 제목이 이 종목을 가리키는지 보는 검사(순수). 이름 안의 띄어쓰기·부호와 영문·한글 사이 띄어쓰기는 달라도 된다.
+export function titleTest(name,symbol='',market='KR'){
+ const parts=name.match(/[0-9A-Za-z]+|[가-힣]+/g)||[],body=parts.map(esc).join('[^0-9A-Za-z가-힣]{0,3}'),pref=market==='KR'&&symbol&&!symbol.endsWith('0')?'(?:\\d?우(?:[BC]|선주)?)?':'';
+ if(market!=='US'||!LATIN.test(name)){const re=new RegExp('(?<![0-9A-Za-z가-힣])'+body+pref+'(?=$|[^0-9A-Za-z가-힣]|'+JOSA+'(?:$|[^0-9A-Za-z가-힣]))','i');return t=>re.test(t)}
+ const full=new RegExp('(?<![A-Za-z0-9])'+body+'(?![A-Za-z0-9])','i');if(!byTicker(name,symbol,market))return t=>full.test(t);
+ // 종목코드는 대문자 그대로이고 주식 이야기임이 드러날 때만. 이름 첫 낱말이 코드와 같으면(Meta Platforms, META) 그 낱말도 같은 조건으로 본다.
+ const word=parts[0].toUpperCase()===symbol?'(?:'+esc(symbol)+'|'+esc(parts[0])+')':esc(symbol);
+ const tick=new RegExp('[(:$]'+esc(symbol)+'(?![A-Za-z0-9])|(?<![A-Za-z0-9])'+word+"(?:['’]s)?\\s+(?:[Ss]tocks?|[Ss]hares?|[Ee]arnings)(?![A-Za-z0-9])");
+ return t=>full.test(t)||tick.test(t);
+}
+export function pickNews(list,name,[from,to],symbol='',market='KR'){
+ const seen=new Set(),about=titleTest(name,symbol,market);
+ return list.filter(x=>x.u&&x.at!==null&&x.at>=from&&x.at<to&&about(x.t)).filter(x=>{const k=flat(x.t).slice(0,40);if(seen.has(k))return false;seen.add(k);return true})
   .sort((a,b)=>MOVE.test(b.t)-MOVE.test(a.t)||b.at-a.at).slice(0,REASONS.NEWS_MAX).map(x=>({t:x.t,s:x.s||'매체 미확인',at:x.at,u:x.u}));
 }
 
@@ -142,10 +163,10 @@ export async function moveReasonsOp({storage,env,input,inflight=new Map(),fetchI
   // 종목 하나의 최근 130일 공시. 새로 받지 못하면 7일 안의 저장본을 '지난 자료'로 준다.
   async function cachedDisc(k,src,load){
    const c=await read(k),age=c?now()-c.at:Infinity;
-   if(c&&age>=0&&age<REASONS.DISC_FRESH_MS)return {state:'ok',rows:c.rows,at:c.at,base:c.base};
+   if(c&&age>=0&&age<REASONS.DISC_FRESH_MS)return {state:'ok',rows:c.rows,at:c.at,base:c.base,since:c.since};
    let why=await resting(src);
-   if(!why)try{const v=await load();await write(k,{at:now(),rows:v.rows,base:v.base||null});return {state:'ok',rows:v.rows,at:now(),base:v.base||null}}catch(e){why=codeOf(e);if(why!=='NO_COMPANY')await restFor(src,why)}
-   return c&&age<REASONS.STALE_MS&&why!=='NO_COMPANY'?{state:'ok',stale:true,why,rows:c.rows,at:c.at,base:c.base}:{state:why,rows:[]};
+   if(!why)try{const v=await load();await write(k,{at:now(),rows:v.rows,base:v.base||null,since:v.since||null});return {state:'ok',rows:v.rows,at:now(),base:v.base||null,since:v.since||null}}catch(e){why=codeOf(e);if(why!=='NO_COMPANY')await restFor(src,why)}
+   return c&&age<REASONS.STALE_MS&&why!=='NO_COMPANY'?{state:'ok',stale:true,why,rows:c.rows,at:c.at,base:c.base,since:c.since}:{state:why,rows:[]};
   }
   async function dart(){
    const k=dartKey(env);if(k===null)return {state:'KEY_MISSING',rows:[]};if(k===false)return {state:'KEY_INVALID',rows:[]};
@@ -159,9 +180,10 @@ export async function moveReasonsOp({storage,env,input,inflight=new Map(),fetchI
     if(!m)await pull();else if(now()-m.at>REASONS.MAP_FRESH_MS)try{await pull()}catch(e){if(/^KEY_|^QUOTA$/.test(codeOf(e)))throw e}
     let hit=find();if(!hit&&now()-m.at>REASONS.MAP_RETRY_MS){await pull();hit=find()}
     if(!hit)throw fail('NO_COMPANY');
-    const end=kstDay(now()),from=addDays(end,-REASONS.BACK_DAYS),page=async n=>dartRows(json(await get(fetchImpl,'https://opendart.fss.or.kr/api/list.json?crtfc_key='+k+'&corp_code='+hit.corp+'&bgn_de='+compact(from)+'&end_de='+compact(end)+'&page_count=100&page_no='+n,{max:REASONS.JSON_MAX,ms:left()})));
+    const end=kstDay(now()),from=addDays(end,-REASONS.BACK_DAYS),page=async n=>dartRows(json(await get(fetchImpl,'https://opendart.fss.or.kr/api/list.json?crtfc_key='+k+'&corp_code='+hit.corp+'&bgn_de='+compact(from)+'&end_de='+compact(end)+'&sort=date&sort_mth=desc&page_count=100&page_no='+n,{max:REASONS.JSON_MAX,ms:left()})));
     const first=await page(1),rows=first.rows;for(let n=2;n<=first.pages;n++)rows.push(...(await page(n)).rows);
-    return {rows,base:hit.base};
+    // 최근 것부터 오므로 다 읽지 못했으면 읽은 가장 오래된 날을 남긴다. 그날과 그 앞은 일부만 본 것이다.
+    return {rows,base:hit.base,since:first.cut?oldest(rows):null};
    });
   }
   async function sec(){
@@ -177,7 +199,8 @@ export async function moveReasonsOp({storage,env,input,inflight=new Map(),fetchI
     let cik=find();if(!cik&&now()-m.at>REASONS.MAP_RETRY_MS){await pull();cik=find()}
     if(!cik)throw fail('NO_COMPANY');
     const from=addDays(kstDay(now()),-REASONS.BACK_DAYS);
-    return {rows:secRows(json(await get(fetchImpl,'https://data.sec.gov/submissions/CIK'+cik.padStart(10,'0')+'.json',{headers,max:REASONS.JSON_MAX,ms:left()})),cik).filter(r=>r.d>=from)};
+    const v=secRows(json(await get(fetchImpl,'https://data.sec.gov/submissions/CIK'+cik.padStart(10,'0')+'.json',{headers,max:REASONS.JSON_MAX,ms:left()})),cik);
+    return {rows:v.rows.filter(r=>r.d>=from),since:v.since&&v.since>=from?v.since:null};
    });
   }
   async function news(p){
@@ -186,10 +209,10 @@ export async function moveReasonsOp({storage,env,input,inflight=new Map(),fetchI
    let why=await resting('news');
    if(!why)try{
     if(!(left()>300))throw fail('TIMEOUT');
-    const res=await fetchNoRedirect(fetchImpl,newsUrl(q.name,p),{signal:AbortSignal.timeout(Math.min(5000,left()))});
+    const res=await fetchNoRedirect(fetchImpl,newsUrl(q.name,p,q.symbol,q.market),{signal:AbortSignal.timeout(Math.min(5000,left()))});
     if(res.status!==200){try{await res.body?.cancel?.()}catch{}throw fail('HTTP_'+(res.status>=100&&res.status<600?res.status:500))}
     const xml=await readRss(res,{maxBytes:400000,items:100});if(!/<(?:rss|channel)[\s>]/.test(xml))throw fail('FORMAT');
-    const rows=pickNews(rssArticles(xml,{host:'news.google.com',max:100}),q.name,newsWindow(q.market,p));
+    const rows=pickNews(rssArticles(xml,{host:'news.google.com',max:100}),q.name,newsWindow(q.market,p),q.symbol,q.market);
     await write(k,{at:now(),name:q.name,rows});return {state:'ok',rows};
    }catch(e){why=codeOf(e);if(/^HTTP_(?:403|429|5\d\d)$|^REDIRECT$/.test(why))await rest('news',why,REASONS.NEWS_REST_MS)}
    return c&&c.name===q.name?{state:'ok',stale:true,rows:c.rows}:{state:why,rows:[]};
@@ -200,7 +223,7 @@ export async function moveReasonsOp({storage,env,input,inflight=new Map(),fetchI
   await prune();
   return {status:'ok',at:now(),disclosure:{state:disc.state,...(disc.at?{at:disc.at}:{}),...(disc.stale?{stale:true}:{}),...(disc.base?{base:disc.base}:{})},
    days:q.days.map(([prev,day],i)=>{const all=disc.rows.filter(r=>r.d>=prev&&r.d<=day).sort((a,b)=>(b.d===day)-(a.d===day)||a.r-b.r||(a.d<b.d?1:-1));
-    return {day,prev,disclosures:all.slice(0,REASONS.DISC_MAX).map(({d,t,u})=>({d,t,u})),more:Math.max(0,all.length-REASONS.DISC_MAX),news:list[i].rows,newsState:list[i].state,...(list[i].stale?{newsStale:true}:{})}})};
+    return {day,prev,disclosures:all.slice(0,REASONS.DISC_MAX).map(({d,t,u})=>({d,t,u})),more:Math.max(0,all.length-REASONS.DISC_MAX),...(disc.since&&prev<=disc.since?{discPart:true}:{}),news:list[i].rows,newsState:list[i].state,...(list[i].stale?{newsStale:true}:{})}})};
  }
  // 하루 한 번만 오래된 저장본을 지운다(뉴스 1,500칸·공시 200종목까지 유지).
  async function prune(){

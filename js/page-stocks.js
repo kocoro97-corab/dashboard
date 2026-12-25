@@ -89,7 +89,8 @@ function reasonsFor(who,currency,bars){
  const M=root.MYInvestMoveReasonsV1,before=bars.length>60?barDays(bars.slice(-61,-60),currency):null;
  if(!M||!who?.symbol||(currency==='KRW')!==isKrCode(who.symbol))return null;
  const first=before?{day:before[0],c:bars.at(-61).c}:null,card=M.panel(document,{symbol:who.symbol,market:currency==='KRW'?'KR':'US',name:who.name,opened:who.opened});
- return {card,pick:rows=>M.pickDays(rows,first),marks:days=>days.map(d=>({day:d.day,pct:d.pct,text:M.markText(d)}))};
+ // before: 넘긴 첫 봉의 바로 앞 봉. 잠정 봉을 붙이며 맨 앞 봉을 뺐으면 그 봉을 넘긴다.
+ return {card,pick:(rows,before=first)=>M.pickDays(rows,before),marks:days=>days.map(d=>({day:d.day,pct:d.pct,text:M.markText(d)}))};
 }
 function priceTracePanel(bars,currency,stale,code,who){
  const p=priceTrace(bars);if(!p||!['KRW','USD'].includes(currency)||typeof document.createElementNS!=='function')return null;
@@ -108,7 +109,7 @@ function priceTracePanel(bars,currency,stale,code,who){
   if(currency==='KRW'&&typeof code==='string'&&isKrCode(code)){
    panel.ready=todayProvisional(code,days.at(-1)).then(t=>{
     if(!t||!Number.isFinite(t.c))return false;
-    const all=rows.slice(-59).concat([{day:t.day,o:t.o,h:t.h,l:t.l,c:t.c,v:t.v,prov:true}]),next=(moved=why?.pick(all)||moved,draw(all,'최근 일봉 캔들('+(t.today===false?t.day.slice(5).replace('-','/'):'오늘')+' 잠정 포함)'));
+    const all=rows.slice(-59).concat([{day:t.day,o:t.o,h:t.h,l:t.l,c:t.c,v:t.v,prov:true}]),next=(moved=why?.pick(all,rows.length>=60?rows.at(-60):undefined)||moved,draw(all,'최근 일봉 캔들('+(t.today===false?t.day.slice(5).replace('-','/'):'오늘')+' 잠정 포함)'));
     if(typeof chart.replaceWith==='function')chart.replaceWith(next);else{const k=panel.children.indexOf?.(chart);if(k>=0)panel.children[k]=next}
     chart=next;
     const lo=Math.min(...all.map(b=>Number.isFinite(b.l)?b.l:b.c)),hi=Math.max(...all.map(b=>Number.isFinite(b.h)?b.h:b.c));

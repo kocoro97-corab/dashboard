@@ -73,6 +73,34 @@ test('뉴스가 429면 나머지 날은 부르지 않고 10분 쉰다',async()=>
  const again=net();await op({f:again.f,storage,input:input({days}),now:()=>NOW+60000});assert.ok(!again.hosts().includes('news.google.com'));
  const later=net();const ok=await op({f:later.f,storage,input:input({days}),now:()=>NOW+11*60000});assert.ok(ok.days.every(d=>d.newsState==='ok'));
 });
+test('공시가 5쪽을 넘는 회사: 읽은 가장 오래된 날과 그 앞은 일부만 읽었다고 알린다',async()=>{
+ const day=n=>['2026-12-22','2026-12-20','2026-12-18','2026-12-15','2026-12-11'][n-1],pages=[];
+ const over=total=>({'list.json':u=>{const n=Number(new URL(u).searchParams.get('page_no'));pages.push(n);return Response.json({status:'000',message:'정상',page_no:n,total_page:total,list:[dartItem(day(n),'단일판매ㆍ공급계약체결',n)]})}});
+ const storage=store(),q=input({days:[['2026-12-21','2026-12-22'],['2026-12-11','2026-12-14'],['2026-12-04','2026-12-07']]}),r=await op({f:net(over(13)).f,storage,input:q});
+ assert.equal(pages.length,5);assert.deepEqual(r.days.map(d=>[d.disclosures.length,d.discPart===true]),[[1,false],[1,true],[0,true]]);
+ const again=await op({f:net().f,storage,input:q});assert.deepEqual(again.days.map(d=>d.discPart===true),[false,true,true],'저장본에서도 알림');
+ const all=await op({f:net(over(5)).f,input:q});assert.ok(all.days.every(d=>!('discPart' in d)),'5쪽까지는 다 읽은 것');
+});
+test('SEC 최근 목록이 1,000건으로 끊기면 같은 방식으로 알린다',async()=>{
+ const m=await import(RE),n=1000,mk=k=>({filings:{recent:{form:Array(k).fill('424B2'),filingDate:Array.from({length:k},(_,i)=>i<k/2?'2026-12-22':'2026-12-10'),accessionNumber:Array(k).fill('0000000001-26-000001')}}});
+ assert.deepEqual(m.secRows(mk(n),'1'),{rows:[],since:'2026-12-10'});assert.equal(m.secRows(mk(999),'1').since,null);
+});
+test('뉴스 제목: 이름 뒤에 다른 글자가 붙은 회사는 빼고, 조사·띄어쓰기·부호는 받아 준다',async()=>{
+ const {titleTest}=await import(RE);
+ const yes=[['LG','LG 급등'],['LG','LG가 급등'],['LG','(주)LG, 배당 확대'],['SK','SK·한화 강세'],['SK','SK는 하락'],['대상','대상, 실적 개선'],['대상','대상이 급등했다'],['SK하이닉스','SK 하이닉스도 상승'],['가상전자','美 규제에 가상전자 주가 급락'],['가상전자','가상전자측 "사실무근"'],['가상전자','[특징주]가상전자, 강세'],['S-Oil','S-OIL 상승'],['가상&전자','가상앤전자 가상&전자 상승']];
+ const no=[['LG','LG전자 급등'],['LG','LG이노텍 급등'],['LG','LG에너지솔루션 급등'],['SK','SK하이닉스 급등'],['SK','SK가스 급등'],['SK','SK이노베이션 급등'],['대상','투자대상 선정 급증'],['대상','대상홀딩스 급등'],['대상','절대 상승'],['가상전자','가상전자우 급등'],['가상전자','비가상전자 급등'],['한국전력','한국전력기술 급등']];
+ for(const [n,t] of yes)assert.equal(titleTest(n,'000010','KR')(t),true,n+' / '+t);for(const [n,t] of no)assert.equal(titleTest(n,'000010','KR')(t),false,n+' / '+t);
+ for(const t of ['가상전자 급등','가상전자우 급등','가상전자우선주 강세','가상전자2우B 상한가'])assert.equal(titleTest('가상전자','000015','KR')(t),true,t);assert.equal(titleTest('가상전자','000015','KR')('가상전자우체국 급등'),false);
+ assert.equal(titleTest('엔비디아','NVDA','US')('엔비디아가 급등'),true);
+});
+test('미국 뉴스는 종목코드로 쓴 제목도 찾되, 코드가 흔한 낱말과 같아도 섞이지 않는다',async()=>{
+ const {titleTest,newsUrl}=await import(RE),p=['2026-12-21','2026-12-22'],q=(...a)=>new URL(newsUrl(...a)).searchParams.get('q');
+ const meta=titleTest('Meta Platforms','META','US');for(const t of ['Meta shares jump','Why Meta Stock Is Falling','META stock surges',"Meta's stock slides",'Ad giant (META) rallies','Meta Platforms sued'])assert.equal(meta(t),true,t);for(const t of ['A meta stock analysis','Metals jump','Metaverse shares'])assert.equal(meta(t),false,t);
+ const now=titleTest('Synthetic Service','NOW','US');for(const t of ['NOW stock jumps','Cloud firm (NOW) falls','$NOW rallies'])assert.equal(now(t),true,t);for(const t of ['Why now? Shares fall','Buy now stock tips','BUY NOW'])assert.equal(now(t),false,t);
+ assert.equal(titleTest('Synthetic Motors','F','US')('F stock jumps'),false,'한 글자 코드는 쓰지 않음');
+ assert.equal(q('Meta Platforms',p,'META','US'),'("Meta Platforms" OR "META stock" OR "META shares") after:2026-12-20 before:2026-12-24');
+ for(const a of [['가상전자',p,'000010','KR'],['엔비디아',p,'NVDA','US'],['LG',p,'003550','KR']])assert.equal(q(...a),'"'+a[0]+'" after:2026-12-20 before:2026-12-24');
+});
 test('미국: 접속 연락처가 없으면 SEC를 부르지 않고, 있으면 공시를 종류 이름으로 바꿔 준다',async()=>{
  const us=input({symbol:'ZZZZ',market:'US',name:'Synthetic Motors',days:[['2026-12-21','2026-12-22']]}),news=()=>new Response(rss([item('Synthetic Motors shares jump',Date.parse('2026-12-22T15:00:00Z')),item('Synthetic Motorsport opens',Date.parse('2026-12-22T15:00:00Z')),item('Synthetic Motors old',Date.parse('2026-12-21T15:00:00Z'))]));
  const a=net({'news.google.com':news}),r=await op({f:a.f,input:us});assert.equal(r.disclosure.state,'CONTACT_MISSING');assert.deepEqual([...new Set(a.hosts())],['news.google.com']);assert.deepEqual(r.days[0].news.map(x=>x.t),['Synthetic Motors shares jump']);

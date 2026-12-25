@@ -73,3 +73,18 @@ test('다른 곳을 누르면 검색 결과를 닫고 글자는 남기며, 입�
  h.input(v,'MSFT');assert.equal(entry.isOpen(),true,'곧 열릴 목록도 취소');entry.close();assert.equal(h.timers.size,0);
  v.destroy();assert.equal(off,1);
 });
+test('테마 종목 목록은 테마마다 등록해 다른 곳을 누르면 접고, 다시 그리거나 없앨 때 등록을 푼다',async()=>{
+ const h=harness(),live=new Set();h.sandbox.MYInvestOutsideCloseV1={watch:e=>{live.add(e);return ()=>live.delete(e)}};
+ // 화면을 연 시각에 따라 한국·미국 중 하나가 먼저 보이므로 둘 다 넣는다.
+ h.sandbox.InstrumentNames.label=(c,n)=>n+' ('+c+')';
+ h.api.registerThemes(['KR','US'].flatMap(market=>['가상테마','지어낸테마'].map(name=>({name,market,stocks:[{symbol:'000010',name:'가상전자'},{symbol:'000020',name:'가상화학'}]}))));
+ const v=h.view();v.element.children[1].children[0].onclick();{
+  const body=v.element.children[2],boxes=()=>body.children.filter(n=>n.tag==='details'),themes=()=>[...live].filter(e=>!Array.isArray(e.inside));
+  assert.equal(boxes().length,2);assert.deepEqual(themes().map(e=>e.inside),boxes());assert.ok(themes().every(e=>e.inline===true&&e.isOpen()===false));
+  const [a,b]=boxes();a.open=true;b.open=true;let seen=0;b.children[0].scrollIntoView=o=>{assert.equal(o.block,'nearest');seen++};
+  const ea=themes()[0];assert.equal(ea.isOpen(),true);ea.close();assert.equal(a.open,false);assert.equal(b.open,true,'방금 연 테마는 그대로');assert.equal(seen,1);
+  v.refresh();assert.equal(live.size,3,'옛 등록은 남지 않음');assert.ok(themes().every(e=>boxes().includes(e.inside)));
+  v.element.children[1].children[2].onclick();assert.equal(live.size,1,'직접 검색 탭에서는 검색 등록만');
+  v.element.children[1].children[0].onclick();assert.equal(live.size,3);v.destroy();assert.equal(live.size,0);
+ }
+});
