@@ -128,7 +128,10 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
     page.evaluate('history.back()');page.wait_for_function("()=>!document.getElementById('mo').classList.contains('on')")
     assert page.evaluate('location.hash')==hash0 and page.evaluate('DashboardShell.getStatus().page')=='home'
     tools.locator('summary').click();assert tools.evaluate('e=>e.open')
-    page.evaluate("document.body.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,isPrimary:true}))");assert not tools.evaluate('e=>e.open')
+    # 지어낸 신호가 아니라 진짜 마우스로, 메뉴 밖의 누를 것이 없는 자리를 누른다.
+    spot=page.evaluate("""()=>{const menu=document.querySelector('header .dense-header-tools');for(let y=innerHeight-12;y>60;y-=16)for(let x=8;x<innerWidth-8;x+=16){const e=document.elementFromPoint(x,y);if(e&&!menu.contains(e)&&!e.closest('button,a,input,select,textarea,label,summary,[role=button],[tabindex],[onclick]'))return [x,y]}return null}""")
+    assert spot,'메뉴 밖 빈자리를 찾지 못함'
+    page.mouse.move(*spot);page.mouse.down();page.mouse.up();assert not tools.evaluate('e=>e.open')
     tools.locator('summary').click();page.wait_for_function('()=>history.state&&history.state.myinvestLayer===true')
     page.evaluate('history.back()');page.wait_for_function("()=>!document.querySelector('header .dense-header-tools').open")
     assert page.evaluate('location.hash')==hash0
