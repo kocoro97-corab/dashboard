@@ -46,14 +46,18 @@ const FIX=/^(?:[\[(](?:기재|첨부|발행조건)?(?:정정|추가|변경|확�
 const same=t=>t.replace(FIX,'').replace(/\s/g,'');
 // 제목 속 금액·비율·수량(순수). '1조2000억'과 '1.2조'는 같은 값으로 읽는다. '7만전자'처럼 단위 없는 '만'은 금액으로 보지 않는다.
 const SCALE={조:1e12,억:1e8,만:1e4,천:1e3,백:100},UNIT='원|달러|유로|엔(?![가-힣])|위안|%p?|퍼센트|주(?!년|간|차|가|주|식)|명(?!품)|척|톤|배(?!당|터|임)|분기|상(?![장승한반위향금])|공장',AMOUNT=new RegExp('(\\d[\\d,]*(?:\\.\\d+)?)((?:조|억|만|천|백)*)\\s?('+UNIT+')?','g');
+// '1천200억', '3백50억'처럼 천·백을 붙여 쓴 수는 먼저 '1200억', '350억'으로 고쳐 읽는다.
+const MIXED=new RegExp('(?<![\\d.,])(?:(\\d)천)?(?:(\\d)백)?(\\d{1,3})?(?=\\s?(?:조|억|만|'+UNIT+'))','g');
+const plainNumber=(m,a,b,c)=>!(a&&(b||c)||b&&c)||b&&c?.length>2?m:String((a||0)*1000+(b||0)*100+Number(c||0));
 export function amountsOf(title){
+ title=String(title).replace(MIXED,plainNumber);
  const out=new Map(),put=(k,v)=>(out.get(k)||out.set(k,[]).get(k)).push(v);let cur=null;
  const flush=()=>{if(cur){const u=cur.unit||(cur.top>=1e8?'원':null);if(u)put(u==='퍼센트'||u==='%p'?'%':u,cur.v)}cur=null};
- for(const m of String(title).matchAll(AMOUNT)){
+ for(const m of title.matchAll(AMOUNT)){
   const scale=[...m[2]].reduce((a,c)=>a*SCALE[c],1),v=Number(m[1].replace(/,/g,''))*scale,unit=m[3]||null,joined=cur&&!cur.unit&&m.index-cur.end<=1&&cur.top>scale&&cur.top>=1e4&&!/^(?:%|퍼센트|분기|상|공장|배)/.test(unit||'');
   if(joined){cur.v+=v;cur.unit=unit}else{flush();cur={v,top:scale,unit}}cur.end=m.index+m[0].length;
  }
- flush();for(const m of String(title).matchAll(/\$\s?(\d[\d,]*(?:\.\d+)?)\s?(trillion|billion|million|bn|[TBMK])?\b/gi))put('달러',Number(m[1].replace(/,/g,''))*({t:1e12,b:1e9,m:1e6,k:1e3}[(m[2]||'')[0]?.toLowerCase()]||1));
+ flush();for(const m of title.matchAll(/\$\s?(\d[\d,]*(?:\.\d+)?)\s?(trillion|billion|million|bn|[TBMK])?\b/gi))put('달러',Number(m[1].replace(/,/g,''))*({t:1e12,b:1e9,m:1e6,k:1e3}[(m[2]||'')[0]?.toLowerCase()]||1));
  return out;
 }
 // 같은 값인지: 어림한 표기(1198억과 1200억, 3.4%와 3%)는 같은 값으로 본다.
@@ -61,23 +65,30 @@ const near=(k,a,b)=>k==='%'?a===b||(Number.isInteger(a)||Number.isInteger(b))&&M
 // 있고 없음이 다르면 다른 소식인 말, 방향이 서로 다르면 다른 소식인 말.
 const TURN=[/해지|취소|철회|무산|파기|백지화|불발|결렬|좌초|포기|cancel|terminat|scrap|withdraw/i,/실패|탈락|부결|기각|반려|거절|거부|불허|불승인|미승인|fail|reject/i,/중단|정지|보류|연기(?!금)|지연|halt|suspend|delay/i,/해제|재개|해소|resum/i,/부인|사실무근|해명|반박|den(?:y|ies|ied)/i];
 const SIDES=[[/급증|급등|상승|상향|증가|흑자|호조|최대(?!주주)|신고가|상한가|강세|늘어|늘었|늘린|확대|올라|올랐|개선|반등|증액|폭등|surge|jump|soar|\brise|gain|rall|raise|upgrade/i,/급감|급락|하락|하향|감소|적자|부진|최저|신저가|하한가|약세|줄어|줄었|줄인|축소|악화|폭락|감액|쇼크|plunge|drop|\bfall|slump|tumble|\bcut|downgrade/i],[/이익/,/손실/],[/매수/,/매도/],[/승소/,/패소/],[/유죄/,/무죄/],[/찬성/,/반대/],[/상회|웃돌|\bbeat/i,/하회|밑돌|\bmiss/i]];
-// 낱말이 많이 겹쳐도 뜻이 갈리거나 금액이 다른 두 제목인지(순수).
-export function clash(a,b){
+// 같은 날 같은 방향의 주가 기사는 쓴 시각에 따라 등락률만 다르다('장중 5% 급등', '7% 급등'). 실적·지분처럼 다른 비율일 수 있는 말이 있으면 비율을 그대로 비교한다.
+const PRICE=[/급등|상승|강세|폭등|반등|오름세|올라|올랐|뛰어|뛰었|상한가|↑|surge|jump|soar|\brise|gain|rall/i,/급락|하락|약세|폭락|내림세|내려|내렸|떨어|하한가|↓|plunge|drop|\bfall|slump|tumble/i];
+const OTHER=/이익|손실|매출|실적|수출|수입|판매|수주|주문|지분|배당|점유|비중|목표|금리|관세|가격|단가|원가|요금|생산|가동|수율|임금|연봉|성장|할인|환율|전년|전분기|올해|연초|분기|한\s?달|개월|일주일|이번\s?주|주간|공모가|earning|profit|revenue|sales|stake|dividend|target|price|tariff|margin|growth|year|month|week|quarter/i;
+const sameMove=(a,b)=>!OTHER.test(a)&&!OTHER.test(b)&&PRICE.some((r,i)=>r.test(a)&&r.test(b)&&!PRICE[1-i].test(a)&&!PRICE[1-i].test(b));
+// 비율을 뺀 낱말이 모두 같은지.
+const onlyRate=(a,b)=>{const f=m=>[...m.keys()].filter(k=>!k.endsWith('%')).sort().join(' ');return f(a)===f(b)};
+// 낱말이 많이 겹쳐도 뜻이 갈리거나 금액이 다른 두 제목인지(순수). sameDay는 두 기사가 한국 날짜로 같은 날 나왔는지.
+export function clash(a,b,sameDay=false){
  if(TURN.some(r=>r.test(a)!==r.test(b)))return true;
  for(const s of SIDES){const [x,y]=[a,b].map(t=>s.map(r=>+r.test(t)).join(''));if(x!=='00'&&y!=='00'&&x!==y)return true}
- const x=amountsOf(a),y=amountsOf(b);for(const [k,v] of x)if(y.has(k)&&!v.some(p=>y.get(k).some(q=>near(k,p,q))))return true;
+ const x=amountsOf(a),y=amountsOf(b),move=sameDay&&sameMove(a,b);for(const [k,v] of x)if(y.has(k)&&!(move&&k==='%')&&!v.some(p=>y.get(k).some(q=>near(k,p,q))))return true;
  return false;
 }
 // 같은 사건 기사 묶기(순수): 제목이 같거나, 이틀 안에 나온 두 제목의 뜻 있는 낱말이 종목 이름을 빼고도 6할 넘게 겹치면 한 줄로 두고 건수만 센다.
+// 낱말이 적은 '장중 5% 급등' 같은 제목은 같은 날 등락률만 다를 때 묶는다.
 // 뜻이 갈리는 말이나 금액이 다르면 묶지 않는다. 그 목록이 다 막지는 못하므로, 묶인 줄에는 가장 나중 기사(l)도 남겨 함께 보여 준다.
 export function mergeNews(old,fresh,names){
  const own=new Set(names.flatMap(n=>[...wordsOf(n).keys()]));
  const words=t=>{const m=wordsOf(t);for(const k of [...m.keys()])if(own.has(k)||names.some(n=>n.toLowerCase()===k))m.delete(k);return m};
- const out=old.map(x=>({...x})),bag=out.map(x=>words(x.t)),keys=new Map(out.map(x=>[flat(x.t).slice(0,40),x]));let changed=false;
+ const out=old.map(x=>({...x})),bag=out.map(x=>words(x.t)),keys=new Map(out.map(x=>[flat(x.t).slice(0,40),x])),apart=(o,x)=>clash(o.t,x.t,kstDay(o.at)===kstDay(x.at));let changed=false;
  for(const x of fresh.slice().sort((a,b)=>a.at-b.at)){
   const k=flat(x.t).slice(0,40),twin=keys.get(k);if(twin&&!clash(twin.t,x.t)||out.some(o=>o.u===x.u||o.l?.u===x.u||(o.k||[]).includes(k)))continue;
   const w=words(x.t),sum=[...w.values()].reduce((a,b)=>a+b,0);let hit=null;
-  for(let i=0;i<out.length&&!hit;i++){if(Math.abs(out[i].at-x.at)>2*86400000)continue;let s=0,o=0;for(const [q,n] of bag[i]){o+=n;if(w.has(q))s+=n}if(s>=2&&s/Math.max(1,Math.min(sum,o))>=.6&&!clash(out[i].t,x.t)&&!(out[i].l&&clash(out[i].l.t,x.t)))hit=out[i]}
+  for(let i=0;i<out.length&&!hit;i++){if(Math.abs(out[i].at-x.at)>2*86400000)continue;let s=0,o=0;for(const [q,n] of bag[i]){o+=n;if(w.has(q))s+=n}if((s>=2&&s/Math.max(1,Math.min(sum,o))>=.6||s>=1&&onlyRate(bag[i],w)&&kstDay(out[i].at)===kstDay(x.at)&&sameMove(out[i].t,x.t))&&!apart(out[i],x)&&!(out[i].l&&apart(out[i].l,x)))hit=out[i]}
   // 묶인 기사는 열쇠만 남겨 다음에 또 세지 않는다. 열쇠가 가득 차면 더 세지 않고 가장 나중 기사만 바꾼다.
   if(hit){
    if((hit.k||[]).length<LIMITS.NEWS_GROUP){hit.n=(hit.n||1)+1;hit.k=[...(hit.k||[]),k];changed=true}

@@ -51,7 +51,7 @@ test("확인하지 못한 것을 '없음'이라고 하지 않는다",()=>{
  for(const state of ['KEY_MISSING','HTTP_500','QUOTA','WAIT'])assert.match(say(D({state})),/^공시 확인 못 함/);
  assert.match(say(D({okAt:null})),/공시 확인 못 함/);assert.match(say(D({okAt:NOW-3*3600000})),/공시 확인 못 함/,'서버가 멈춰 있으면 옛 확인을 없음으로 쓰지 않음');assert.match(say(D({wait:3})),/공시 읽는 중/);assert.match(say({disclosure:{state:'ok',okAt:NOW}}),/공시 읽는 중/,'남은 날 수를 모르면 없음이 아님');
  assert.match(say({}, {news:{at:null,state:'WAIT'}}),/뉴스 찾는 중/);assert.match(say({}, {news:{at:NOW,state:'HTTP_429'}}),/뉴스 확인 못 함/);assert.match(say({}, {news:{at:NOW-9*3600000,state:'ok'}}),/뉴스 확인 못 함/);assert.match(say({}, {news:{at:NOW,state:'ok',stockOnly:true}}),/주식 이야기 제목의 뉴스 없음/);
- assert.match(say({}, {etf:true}),/공시 대상 아님/);assert.match(say({}, {market:'US'}),/미국 공시는 아직 모으지 않음/);assert.equal(say({}, {},'disc'),'12/14부터 공시 없음');assert.equal(say({}, {since:'2026-12-24'},'disc'),'12/10부터 공시 없음','켠 날의 2주 전부터 읽음');assert.equal(say({}, {since:'2026-10-01'},'disc'),'11/28부터 공시 없음','화면은 30일 치만 보임');
+ assert.match(say({}, {etf:true}),/공시 대상 아님/);assert.match(say({}, {market:'US'}),/미국 공시는 아직 모으지 않음/);assert.equal(say({}, {},'disc'),'12/14부터 공시 없음');for(const since of ['2026-12-24','2026-10-01'])assert.equal(say({}, {since}),'12/14부터 공시 없음 · 뉴스 없음','켠 지 오래여도 끝까지 읽었다고 확인한 2주만 적음');assert.equal(say(D({}),{},'disc'),'12/14부터 공시 없음','중계가 첫날을 보내지 않아도 2주를 넘기지 않음');
  const n=N.notices(v(D({state:'KEY_MISSING',okAt:null})),NOW);assert.match(n.bad.join(' '),/인증키를 아직.*위험 공시 알림도 오지 않아요/);assert.match(N.notices(v(D({okAt:NOW-3*3600000})),NOW).bad.join(' '),/뒤로 확인하지 못하고/);
  assert.match(N.notices(v({telegram:false}),NOW).bad.join(' '),/텔레그램이 연결되지 않아/);assert.match(N.notices(v({alerts:{pending:0,failed:2}}),NOW).bad.join(' '),/보내지 못한 알림이 2건/);assert.deepEqual(N.notices(v(),NOW).bad,[]);
 });
@@ -123,7 +123,7 @@ test("차트 표시 설명: 못 받은 것을 '없음'으로 읽히지 않게 �
 });
 test('화면에 적힌 기간과 날 수는 중계가 실제로 쓰는 값과 같다',async()=>{
  const at='../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/',{LIMITS}=await import(at+'my-stock-news.mjs'),{EVENTS}=await import(at+'move-reasons.mjs'),src=require('node:fs').readFileSync(require('node:path').join(__dirname,'../js/my-stock-news-v1.js'),'utf8'),num=k=>Number(new RegExp('\\b'+k+'=(\\d+)').exec(src)[1]);
- assert.equal(M.NEWS_DAY_MAX,EVENTS.NEWS_DAY_MAX);assert.equal(num('READ_BACK'),LIMITS.BACK_DAYS);assert.equal(num('READ_BACK'),LIMITS.NEWS_FIRST_DAYS);assert.equal(num('SHOW_DAYS'),LIMITS.SHOW_DAYS);assert.equal(num('GROUP_MAX'),LIMITS.NEWS_GROUP);
+ assert.equal(M.NEWS_DAY_MAX,EVENTS.NEWS_DAY_MAX);assert.equal(num('READ_BACK'),LIMITS.BACK_DAYS);assert.equal(num('READ_BACK'),LIMITS.NEWS_FIRST_DAYS);assert.equal(num('GROUP_MAX'),LIMITS.NEWS_GROUP);
 });
 test('차트 표시 조회: 종목·이름만 보내고, 같은 종목은 10분 동안 다시 부르지 않는다',async()=>{
  let n=0,t=NOW,body;const r=M.create({now:()=>t,post:async(a,b)=>{assert.equal(a,'moveReasons');n++;body=b;return ev()}}),q={symbol:'000010',market:'KR',names:['가상전자']};

@@ -6,7 +6,7 @@
 (function(root){
 'use strict';
 const KR=/^[0-9][0-9A-Z]{5}$/,US=/^[A-Z][A-Z.]{0,7}$/,DAY=/^\d{4}-\d\d-\d\d$/;
-const MAX=80,LOAD_MS=5*60000,RETRY_MS=60000,SYNC_MS=10*60000,LATE_MS=75*60000,FRESH_DAYS=14,READ_BACK=14,SHOW_DAYS=30,GROUP_MAX=40,SHOW_STOCKS=6,SHOW_ITEMS=2,SORT_KEY='myinvest_mynews_sort_v1';
+const MAX=80,LOAD_MS=5*60000,RETRY_MS=60000,SYNC_MS=10*60000,LATE_MS=75*60000,FRESH_DAYS=14,READ_BACK=14,GROUP_MAX=40,SHOW_STOCKS=6,SHOW_ITEMS=2,SORT_KEY='myinvest_mynews_sort_v1';
 const SORTS=Object.freeze({risk:'중요한 것 먼저',recent:'최신순',disc:'공시만',news:'뉴스만'});
 const fin=v=>typeof v==='number'&&Number.isFinite(v),kstDay=ms=>new Date(ms+9*3600000).toISOString().slice(0,10);
 const str=(v,n)=>typeof v==='string'?v.replace(/[\u0000-\u001f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g,' ').trim().slice(0,n):'';
@@ -43,7 +43,7 @@ function clean(v){
  return {...base,alert:v.alert===true,start:ms(v.start),
   disclosure:{state:str(v.disclosure?.state,20)||'NETWORK',okAt:ms(v.disclosure?.okAt),wait:Number.isSafeInteger(v.disclosure?.wait)?Math.max(0,v.disclosure.wait):null,from:DAY.test(v.disclosure?.from||'')?v.disclosure.from:null},
   news:{state:str(v.news?.state,20)||'NETWORK'},alerts:{pending:Number(v.alerts?.pending)||0,failed:Number(v.alerts?.failed)||0},
-  stocks:v.stocks.filter(x=>x&&(KR.test(x.code||'')||US.test(x.code||''))).slice(0,MAX).map(x=>({code:x.code,name:str(x.name,40)||x.code,market:x.market==='US'?'US':'KR',etf:x.etf===true,names:(Array.isArray(x.names)?x.names:[]).map(n=>str(n,40)).filter(Boolean),since:DAY.test(x.since||'')?x.since:null,
+  stocks:v.stocks.filter(x=>x&&(KR.test(x.code||'')||US.test(x.code||''))).slice(0,MAX).map(x=>({code:x.code,name:str(x.name,40)||x.code,market:x.market==='US'?'US':'KR',etf:x.etf===true,names:(Array.isArray(x.names)?x.names:[]).map(n=>str(n,40)).filter(Boolean),
    news:{at:ms(x.news?.at),state:str(x.news?.state,20)||'WAIT',stockOnly:x.news?.stockOnly===true},more:Number.isSafeInteger(x.more)&&x.more>0?x.more:0,
    d:(Array.isArray(x.d)?x.d:[]).filter(r=>r&&/^\d{14}$/.test(r.no||'')&&DAY.test(r.d||'')&&str(r.t,1)).map(r=>({no:r.no,d:r.d,t:str(r.t,140),r:[0,1,2].includes(r.r)?r.r:1,z:str(r.z,20)||null,a:str(r.a,10)||null})),
    n:(Array.isArray(x.n)?x.n:[]).filter(r=>r&&str(r.t,1)&&fin(r.at)).map(r=>({t:str(r.t,140),s:str(r.s,20),at:r.at,u:newsUrl(r.u),m:r.m===1,n:Number.isSafeInteger(r.n)&&r.n>1?r.n:1,l:r.l&&str(r.l.t,1)&&fin(r.l.at)?{t:str(r.l.t,140),s:str(r.l.s,20),at:r.l.at,u:newsUrl(r.l.u)}:null}))}))};
@@ -63,14 +63,12 @@ function arrange(v,sort,now){
 }
 const WHY=Object.freeze({KEY_MISSING:'DART 인증키를 아직 서버에 넣지 않아 공시를 확인하지 못해요',KEY_INVALID:'DART 인증키가 맞지 않아 공시를 확인하지 못해요',KEY_BLOCKED:'DART가 이 서버의 접속을 허용하지 않아 공시를 확인하지 못해요',QUOTA:'DART 하루 조회 한도를 넘어 공시를 잠시 뒤 다시 확인해요',WAIT:'공시를 처음 읽는 중이에요'});
 const discWhy=s=>Object.hasOwn(WHY,s)?WHY[s]:'지금은 공시를 확인하지 못했어요. 자동으로 다시 확인합니다';
-// 이 종목을 빠짐없이 읽고 화면에 보이는 기간의 첫날(순수): 켠 날(또는 더한 날) 2주 전부터 읽고, 화면에는 30일 치만 보인다.
-function periodFrom(s,v,now){
- const back=(d,n)=>new Date(Date.parse(d)-n*86400000).toISOString().slice(0,10),show=back(kstDay(now),SHOW_DAYS),read=[v.disclosure.from,s.since&&back(s.since,READ_BACK)].filter(Boolean).sort()[0]||null;
- return read&&read>show?read:show;
-}
+// '없음'에 붙일 기간의 첫날(순수): 중계가 끝까지 읽었다고 확인한 최근 2주만 적는다.
+// 켠 날부터 세지 않는다. 인증키가 늦게 통했거나 중간에 오래 막혔으면 그 앞은 읽지 않은 날일 수 있다.
+const periodFrom=(v,now)=>v.disclosure.from||kstDay(now-READ_BACK*86400000);
 // 소식이 없는 종목에 붙일 말(순수). 공시와 뉴스를 모두 끝까지 확인했을 때만, 확인한 기간을 붙여 '없음'이라고 한다.
 function emptyText(s,v,sort,now){
- const out=[],target=s.market==='KR'&&!s.etf,since=dayText(periodFrom(s,v,now))+'부터 ';
+ const out=[],target=s.market==='KR'&&!s.etf,since=dayText(periodFrom(v,now))+'부터 ';
  if(sort!=='news')out.push(target?v.disclosure.state!=='ok'||v.disclosure.okAt===null||now-v.disclosure.okAt>LATE_MS?'공시 확인 못 함':v.disclosure.wait!==0?'공시 읽는 중':since+'공시 없음':s.etf?'공시 대상 아님(ETF)':'미국 공시는 아직 모으지 않음');
  if(sort!=='disc')out.push(s.news.state==='WAIT'||s.news.at===null&&s.news.state==='ok'?'뉴스 찾는 중':s.news.state!=='ok'||now-s.news.at>LATE_MS*4?'뉴스 확인 못 함':s.news.stockOnly?since+'주식 이야기 제목의 뉴스 없음':since+'뉴스 없음');
  return out.join(' · ').replace(since+'공시 없음 · '+since,since+'공시 없음 · ');

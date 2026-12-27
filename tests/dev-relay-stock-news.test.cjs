@@ -55,6 +55,21 @@ test('원천이 막혔다 풀리면 그 사이 공시를 찾아 알린다(며칠
  w.now=Date.parse('2026-12-31T01:00:00Z');w.list['2026-12-29']=[disc('000010','횡령ㆍ배임혐의발생','2026-12-29')];w.dart=null;await w.run(4);
  assert.equal(w.sent.length,1);assert.match(w.sent[0],/횡령·배임.*가상전자\(000010\) · 12\/29 접수/);assert.equal((await w.op({op:'read'})).disclosure.state,'ok');
 });
+test("읽지 않은 날은 '없음'에 넣지 않는다: 인증키가 늦게 통했을 때와 중간에 오래 막혔을 때",async()=>{
+ const N=require('../js/my-stock-news-v1.js'),say=async(w,sort)=>{const now=w.now,v=N.clean(await w.op({op:'read'}));return N.emptyText(v.stocks[0],v,sort,now)},at=d=>Date.parse(d+'T01:00:00Z');
+ // 12/28에 켰지만 키는 1/5에야 통했다. 12/16의 유상증자는 읽을 수 없었으므로 12/22부터만 말한다.
+ const late=world({env:{...TG}});late.list['2026-12-16']=[disc('000010','주요사항보고서(유상증자결정)','2026-12-16')];
+ await late.on([A]);await late.run(2);assert.match(await say(late,'disc'),/공시 확인 못 함/);
+ late.now=at('2027-01-05');late.env.DART_API_KEY=KEY;await late.run();assert.match(await say(late,'disc'),/공시 읽는 중/);await late.run(20);
+ assert.equal((await late.of('000010')).d.length,0);assert.equal(await say(late,'disc'),'12/22부터 공시 없음');
+ // 끝까지 읽은 뒤 20일 막혔다. 막힌 사이의 감자 공시는 놓쳤으므로 1/3부터만 말한다.
+ const gap=world();await gap.on([A]);await gap.run(20);assert.equal(await say(gap,'disc'),'12/14부터 공시 없음');
+ gap.list['2026-12-30']=[disc('000010','감자결정','2026-12-30')];gap.now=at('2027-01-17');await gap.run(20);
+ assert.equal((await gap.of('000010')).d.length,0);assert.equal(await say(gap,'disc'),'1/3부터 공시 없음');
+ // 뉴스도 늦게 통하면 그때부터 2주 전까지만 읽는다.
+ const news=world({news:()=>new Response('',{status:429})});await news.on([A]);await news.run();news.now=at('2027-01-05');news.news=()=>rss();await news.run();
+ assert.ok(news.seen.some(u=>decodeURIComponent(u).includes('after:2026-12-2')));assert.equal(await say(news,'news'),'12/22부터 뉴스 없음');
+});
 test('위험 공시는 한 번만 알리고, 켜기 전 날짜의 것은 카드에만 쌓는다',async()=>{
  const w=world();w.list['2026-12-21']=[disc('000010','주권매매거래정지','2026-12-21')];w.list['2026-12-28']=[disc('000010','주요사항보고서(유상증자결정)'),disc('000010','단일판매ㆍ공급계약체결'),disc('000020','소송등의제기ㆍ신청')];
  await w.on();await w.run(20);assert.equal(w.sent.length,1);assert.match(w.sent[0],/위험 공시 2건/);assert.ok(!w.sent[0].includes('거래정지'));assert.ok(w.sent[0].includes('https://dart.fss.or.kr/dsaf001/main.do?rcpNo='));
@@ -118,14 +133,21 @@ test('뜻이 갈리거나 금액이 다른 기사는 묶지 않고, 묶인 줄�
  const same=go('A사와 1200억 규모 공급계약 체결','A사와 1,198억원 규모 공급계약 체결','A사와 1200억 규모 공급계약 체결 공시');assert.equal(same.length,1);assert.equal(same[0].n,3);assert.equal(same[0].t,'가상전자, A사와 1200억 규모 공급계약 체결');assert.deepEqual(same[0].l,{t:'가상전자, A사와 1200억 규모 공급계약 체결 공시',s:'가',at:at+120000,u:'u2'});
  const three=go('A사와 1200억 규모 공급계약 체결','A사와 1200억 규모 공급계약 해지','A사와 1200억 규모 공급계약 해지 공시');assert.deepEqual(three.map(x=>x.n||1),[2,1],'나중 해지 기사는 해지 줄에 묶임');
  const won=t=>amountsOf(t).get('원');assert.deepEqual(won('1조2000억원 투자'),won('1.2조 투자'));assert.deepEqual(won('300억 500억'),[3e10,5e10]);assert.deepEqual(won('목표가 8만5000원'),[85000]);assert.equal(amountsOf('7만전자 돌파').size,0);
+ for(const [t,v] of [['1천200억 규모',12e10],['1천2백억원 투자',12e10],['3백50억 투자',35e9],['2조1천200억원',212e10],['1조2천억원',12e11],['5천500원 배당',5500],['1만2천500원',12500],['5천만원',5e7],['1천억 투자',1e11]])assert.deepEqual(won(t),[v],t);assert.deepEqual(amountsOf('1천200주 취득').get('주'),[1200]);
+ assert.equal(go('A사와 1200억 규모 공급계약 체결','A사와 1천200억 규모 공급계약 체결 공시').length,1);assert.equal(go('A사와 1천200억 규모 공급계약 체결','A사와 2천200억 규모 공급계약 체결').length,2);
+ // 같은 날 같은 방향의 등락률만 다른 기사는 한 줄. 방향·날짜가 다르거나 주가 이야기가 아니면 그대로 나눈다.
+ const day=go('장중 5% 급등','장중 7% 급등','장중 12%대 급등');assert.equal(day.length,1);assert.equal(day[0].n,3);assert.equal(day[0].l.t,'가상전자, 장중 12%대 급등');
+ assert.equal(go('장중 5% 급등','외국인 매수에 장중 7% 급등').length,2,'까닭이 적힌 제목은 따로 남김');assert.equal(go('로봇 신사업 기대에 장중 5% 급등','로봇 신사업 기대에 장중 7% 급등 출발').length,1);
+ for(const [a,b] of [['장중 5% 급등','장중 5% 급락'],['장중 5% 급등','장중 7% 급락'],['영업이익 30% 증가에 급등','영업이익 50% 증가에 급등'],['목표가 10% 상승','목표가 30% 상승'],['미국 관세 10% 부과','미국 관세 25% 부과'],['8만원 돌파 장중 5% 급등','9만원 돌파 장중 7% 급등']])assert.equal(go(a,b).length,2,a+' / '+b);
+ const two=(gap)=>mergeNews([],[['5',at-gap],['7',at]].map(([p,t],i)=>({t:'가상전자, 반도체 기대에 장중 '+p+'% 급등',s:'가',at:t,u:'d'+i})),['가상전자']).rows.length;assert.equal(two(60000),1);assert.equal(two(86400000),2,'다른 날의 움직임은 다른 소식');
  // 묶음이 가득 차면 같은 기사를 다시 받아도 또 세지 않는다.
  const many=Array.from({length:LIMITS.NEWS_GROUP+5},(_,i)=>({t:'가상전자 미국 반도체 공장 증설 확정 '+'가나다라마바사'[i%7]+'강산들숲별달해'[Math.floor(i/7)],s:'가',at:at+i,u:'m'+i})),m=mergeNews([],many,['가상전자']);assert.equal(m.rows.length,1);assert.equal(mergeNews(m.rows,many.map(x=>({...x,u:x.u+'b'})),['가상전자']).changed,false);assert.equal(m.rows[0].n,LIMITS.NEWS_GROUP+1);assert.equal(m.rows[0].l.u,'m44');
  const w=world({news:()=>rss(item('가상전자 A사 공급계약 새로 체결',NOW-7200000),item('가상전자 A사 공급계약 새로 체결 공시',NOW-3600000))});await w.on([A]);await w.run();const n=(await w.op({op:'read'})).stocks[0].n;assert.equal(n.length,1);assert.equal(n[0].n,2);assert.equal(n[0].l.t,'가상전자 A사 공급계약 새로 체결 공시');assert.equal(n[0].l.k,undefined);
 });
 test('위험 공시 고르기: 이름에 드러난 위험만, 풀린 것·결과·권리 행사는 뺀다',async()=>{
  const {riskOf}=await import(RE);
- for(const [t,z] of [['주요사항보고서(유상증자결정)','유상증자'],['[기재정정]주요사항보고서(전환사채권발행결정)','전환사채 등'],['주권매매거래정지및정지해제(중요내용공시)','거래정지'],['불성실공시법인지정예고','불성실공시'],['최대주주변경을수반하는주식양수도계약체결','최대주주 변경'],['단일판매ㆍ공급계약해지','계약 해지'],['회생절차개시신청','회생·파산'],['영업정지','영업정지'],['감사보고서제출지연공시','감사의견'],['당좌거래정지','회생·파산'],['파산신청','회생·파산'],['회생절차개시신청기각','회생·파산'],['불성실공시법인지정','불성실공시'],['기타시장안내(상장적격성 실질심사 대상 결정)','상장폐지'],['자본잠식50%이상또는매출액50억원미만사실발생','자본잠식·매출 미달'],['자본잠식 50% 이상 또는 매출액 50억원 미만 사실발생','자본잠식·매출 미달'],['회계처리기준위반(검찰고발)','회계처리 위반'],['파생상품거래손실발생','파생상품 손실'],['기한이익상실','기한이익 상실']])assert.equal(riskOf(t),z,t);
- for(const t of ['주권매매거래정지해제','관리종목지정해제','전환청구권행사','전환가액의조정','무상증자결정','단일판매ㆍ공급계약체결','감사보고서제출','유상증자결정취소','유상증자또는주식관련사채등의발행결과(자율공시)','자기주식취득신탁계약해지결정','기타시장안내(상장적격성 실질심사 대상 제외 결정)','불성실공시법인미지정','파산신청기각','회생절차개시신청취하','파생상품거래이익발생','매출액또는손익구조30%(대규모법인은15%)이상변동'])assert.equal(riskOf(t),null,t);
+ for(const [t,z] of [['주요사항보고서(유상증자결정)','유상증자'],['[기재정정]주요사항보고서(전환사채권발행결정)','전환사채 등'],['주권매매거래정지및정지해제(중요내용공시)','거래정지'],['불성실공시법인지정예고','불성실공시'],['최대주주변경을수반하는주식양수도계약체결','최대주주 변경'],['단일판매ㆍ공급계약해지','계약 해지'],['회생절차개시신청','회생·파산'],['영업정지','영업정지'],['감사보고서제출지연공시','감사의견'],['당좌거래정지','회생·파산'],['파산신청','회생·파산'],['회생절차개시신청기각','회생·파산'],['불성실공시법인지정','불성실공시'],['기타시장안내(상장적격성 실질심사 대상 결정)','상장폐지'],['자본잠식50%이상또는매출액50억원미만사실발생','자본잠식·매출 미달'],['자본잠식 50% 이상 또는 매출액 50억원 미만 사실발생','자본잠식·매출 미달'],['회계처리기준위반(검찰고발)','회계처리 위반'],['파생상품거래손실발생','파생상품 손실'],['기한이익상실','기한이익 상실'],['회생절차개시신청각하','회생·파산'],['횡령ㆍ배임사실확인(일부 무혐의)','횡령·배임'],['횡령 무혐의, 배임 혐의 기소','횡령·배임'],['횡령ㆍ배임 혐의 중 배임 무혐의','횡령·배임'],['횡령ㆍ배임혐의 대표이사 무혐의, 전 대표 유죄','횡령·배임'],['횡령 무혐의처분에 대한 항고','횡령·배임'],['전 임원 무혐의, 신규 횡령혐의발생','횡령·배임'],['횡령ㆍ배임혐의(기소유예)','횡령·배임'],['회계처리기준위반 무혐의, 횡령혐의 진행','횡령·배임'],['주권매매거래정지(횡령혐의 무혐의)','거래정지']])assert.equal(riskOf(t),z,t);
+ for(const t of ['주권매매거래정지해제','관리종목지정해제','전환청구권행사','전환가액의조정','무상증자결정','단일판매ㆍ공급계약체결','감사보고서제출','유상증자결정취소','유상증자또는주식관련사채등의발행결과(자율공시)','자기주식취득신탁계약해지결정','기타시장안내(상장적격성 실질심사 대상 제외 결정)','불성실공시법인미지정','파산신청기각','파산신청각하','파산선고신청 각하','횡령ㆍ배임사실확인(무혐의)','횡령ㆍ배임혐의진행사항(혐의없음)','횡령혐의 불기소(혐의없음)','회계처리기준위반 무혐의','회생절차개시신청취하','파생상품거래이익발생','매출액또는손익구조30%(대규모법인은15%)이상변동'])assert.equal(riskOf(t),null,t);
 });
 
 // ── 중계 동작 ──
