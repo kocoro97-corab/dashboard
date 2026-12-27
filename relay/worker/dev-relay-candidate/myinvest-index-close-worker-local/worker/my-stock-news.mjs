@@ -8,7 +8,7 @@ import {DART_STATUS,MOVE,addDays,codeOf,compact,dartKey,dayMs,discRank,fail,flat
 import {createAlerts,sendTelegram,telegramProblem} from './krx-alerts.mjs';
 
 export const NEWS_OBJECT='my-stock-news-v1';
-export const LIMITS=Object.freeze({STOCKS:80,NAMES:4,NAME_LEN:40,BACK_DAYS:14,PAGES_RUN:18,PAGES_AT_ONCE:3,PAGE_BYTES:3e6,DISC_KEEP:120,DISC_DAYS:200,NEWS_KEEP:60,NEWS_DAYS:90,NEWS_PER_RUN:2,NEWS_GAP_MS:45*60000,NEWS_FIRST_DAYS:14,NEWS_BACK_DAYS:3,
+export const LIMITS=Object.freeze({STOCKS:80,NAMES:4,NAME_LEN:40,BACK_DAYS:14,PAGES_RUN:18,PAGES_AT_ONCE:3,PAGE_BYTES:3e6,DISC_KEEP:120,DISC_DAYS:200,NEWS_KEEP:60,NEWS_GROUP:40,NEWS_DAYS:90,NEWS_PER_RUN:2,NEWS_GAP_MS:45*60000,NEWS_FIRST_DAYS:14,NEWS_BACK_DAYS:3,
  REST_MS:10*60000,QUOTA_REST_MS:60*60000,RUN_MS:20000,ALERT_LINES:8,ALERT_DAY:30,ALERT_TRIES:8,ALERT_DAYS:7,OUT_DAYS:60,SHOW_DISC:12,SHOW_NEWS:8,SHOW_DAYS:30,RISK_DAYS:90});
 const KR=/^[0-9][0-9A-Z]{5}$/,US=/^[A-Z][A-Z.]{0,7}$/,NAME=/^[^\u0000-\u001f"<>\\]+$/;
 const text=(v,min,max)=>typeof v==='string'&&v===v.trim()&&v.length>=min&&v.length<=max&&NAME.test(v);
@@ -44,19 +44,46 @@ export function dayRows(j){
 // 글자를 다듬을 때 [기재정정]의 대괄호가 둥근 괄호로 바뀌므로 둘 다 본다.
 const FIX=/^(?:[\[(](?:기재|첨부|발행조건)?(?:정정|추가|변경|확정|연장결정|연장)[^\])]*[\])]\s*)+/;
 const same=t=>t.replace(FIX,'').replace(/\s/g,'');
+// 제목 속 금액·비율·수량(순수). '1조2000억'과 '1.2조'는 같은 값으로 읽는다. '7만전자'처럼 단위 없는 '만'은 금액으로 보지 않는다.
+const SCALE={조:1e12,억:1e8,만:1e4,천:1e3,백:100},UNIT='원|달러|유로|엔(?![가-힣])|위안|%p?|퍼센트|주(?!년|간|차|가|주|식)|명(?!품)|척|톤|배(?!당|터|임)|분기|상(?![장승한반위향금])|공장',AMOUNT=new RegExp('(\\d[\\d,]*(?:\\.\\d+)?)((?:조|억|만|천|백)*)\\s?('+UNIT+')?','g');
+export function amountsOf(title){
+ const out=new Map(),put=(k,v)=>(out.get(k)||out.set(k,[]).get(k)).push(v);let cur=null;
+ const flush=()=>{if(cur){const u=cur.unit||(cur.top>=1e8?'원':null);if(u)put(u==='퍼센트'||u==='%p'?'%':u,cur.v)}cur=null};
+ for(const m of String(title).matchAll(AMOUNT)){
+  const scale=[...m[2]].reduce((a,c)=>a*SCALE[c],1),v=Number(m[1].replace(/,/g,''))*scale,unit=m[3]||null,joined=cur&&!cur.unit&&m.index-cur.end<=1&&cur.top>scale&&cur.top>=1e4&&!/^(?:%|퍼센트|분기|상|공장|배)/.test(unit||'');
+  if(joined){cur.v+=v;cur.unit=unit}else{flush();cur={v,top:scale,unit}}cur.end=m.index+m[0].length;
+ }
+ flush();for(const m of String(title).matchAll(/\$\s?(\d[\d,]*(?:\.\d+)?)\s?(trillion|billion|million|bn|[TBMK])?\b/gi))put('달러',Number(m[1].replace(/,/g,''))*({t:1e12,b:1e9,m:1e6,k:1e3}[(m[2]||'')[0]?.toLowerCase()]||1));
+ return out;
+}
+// 같은 값인지: 어림한 표기(1198억과 1200억, 3.4%와 3%)는 같은 값으로 본다.
+const near=(k,a,b)=>k==='%'?a===b||(Number.isInteger(a)||Number.isInteger(b))&&Math.abs(a-b)<.5:Math.abs(a-b)<=Math.max(a,b)*.01;
+// 있고 없음이 다르면 다른 소식인 말, 방향이 서로 다르면 다른 소식인 말.
+const TURN=[/해지|취소|철회|무산|파기|백지화|불발|결렬|좌초|포기|cancel|terminat|scrap|withdraw/i,/실패|탈락|부결|기각|반려|거절|거부|불허|불승인|미승인|fail|reject/i,/중단|정지|보류|연기(?!금)|지연|halt|suspend|delay/i,/해제|재개|해소|resum/i,/부인|사실무근|해명|반박|den(?:y|ies|ied)/i];
+const SIDES=[[/급증|급등|상승|상향|증가|흑자|호조|최대(?!주주)|신고가|상한가|강세|늘어|늘었|늘린|확대|올라|올랐|개선|반등|증액|폭등|surge|jump|soar|\brise|gain|rall|raise|upgrade/i,/급감|급락|하락|하향|감소|적자|부진|최저|신저가|하한가|약세|줄어|줄었|줄인|축소|악화|폭락|감액|쇼크|plunge|drop|\bfall|slump|tumble|\bcut|downgrade/i],[/이익/,/손실/],[/매수/,/매도/],[/승소/,/패소/],[/유죄/,/무죄/],[/찬성/,/반대/],[/상회|웃돌|\bbeat/i,/하회|밑돌|\bmiss/i]];
+// 낱말이 많이 겹쳐도 뜻이 갈리거나 금액이 다른 두 제목인지(순수).
+export function clash(a,b){
+ if(TURN.some(r=>r.test(a)!==r.test(b)))return true;
+ for(const s of SIDES){const [x,y]=[a,b].map(t=>s.map(r=>+r.test(t)).join(''));if(x!=='00'&&y!=='00'&&x!==y)return true}
+ const x=amountsOf(a),y=amountsOf(b);for(const [k,v] of x)if(y.has(k)&&!v.some(p=>y.get(k).some(q=>near(k,p,q))))return true;
+ return false;
+}
 // 같은 사건 기사 묶기(순수): 제목이 같거나, 이틀 안에 나온 두 제목의 뜻 있는 낱말이 종목 이름을 빼고도 6할 넘게 겹치면 한 줄로 두고 건수만 센다.
+// 뜻이 갈리는 말이나 금액이 다르면 묶지 않는다. 그 목록이 다 막지는 못하므로, 묶인 줄에는 가장 나중 기사(l)도 남겨 함께 보여 준다.
 export function mergeNews(old,fresh,names){
  const own=new Set(names.flatMap(n=>[...wordsOf(n).keys()]));
  const words=t=>{const m=wordsOf(t);for(const k of [...m.keys()])if(own.has(k)||names.some(n=>n.toLowerCase()===k))m.delete(k);return m};
  const out=old.map(x=>({...x})),bag=out.map(x=>words(x.t)),keys=new Map(out.map(x=>[flat(x.t).slice(0,40),x]));let changed=false;
  for(const x of fresh.slice().sort((a,b)=>a.at-b.at)){
-  const k=flat(x.t).slice(0,40);if(keys.has(k)||out.some(o=>o.u===x.u||(o.k||[]).includes(k)))continue;
+  const k=flat(x.t).slice(0,40),twin=keys.get(k);if(twin&&!clash(twin.t,x.t)||out.some(o=>o.u===x.u||o.l?.u===x.u||(o.k||[]).includes(k)))continue;
   const w=words(x.t),sum=[...w.values()].reduce((a,b)=>a+b,0);let hit=null;
-  for(let i=0;i<out.length&&!hit;i++){if(Math.abs(out[i].at-x.at)>2*86400000)continue;let s=0,o=0;for(const [q,n] of bag[i]){o+=n;if(w.has(q))s+=n}if(s>=2&&s/Math.max(1,Math.min(sum,o))>=.6)hit=out[i]}
-  changed=true;
-  // 묶인 기사는 열쇠만 남겨 다음에 또 세지 않는다. 묶음은 처음 나온 기사로 보여 준다.
-  if(hit){hit.n=(hit.n||1)+1;hit.k=[...(hit.k||[]),k].slice(-12);continue}
-  const row={t:x.t,s:x.s,at:x.at,u:x.u};out.push(row);bag.push(w);keys.set(k,row);
+  for(let i=0;i<out.length&&!hit;i++){if(Math.abs(out[i].at-x.at)>2*86400000)continue;let s=0,o=0;for(const [q,n] of bag[i]){o+=n;if(w.has(q))s+=n}if(s>=2&&s/Math.max(1,Math.min(sum,o))>=.6&&!clash(out[i].t,x.t)&&!(out[i].l&&clash(out[i].l.t,x.t)))hit=out[i]}
+  // 묶인 기사는 열쇠만 남겨 다음에 또 세지 않는다. 열쇠가 가득 차면 더 세지 않고 가장 나중 기사만 바꾼다.
+  if(hit){
+   if((hit.k||[]).length<LIMITS.NEWS_GROUP){hit.n=(hit.n||1)+1;hit.k=[...(hit.k||[]),k];changed=true}
+   if(x.at>(hit.l||hit).at){hit.l={t:x.t,s:x.s,at:x.at,u:x.u};changed=true}continue;
+  }
+  changed=true;const row={t:x.t,s:x.s,at:x.at,u:x.u};out.push(row);bag.push(w);keys.set(k,row);
  }
  return {rows:out.sort((a,b)=>b.at-a.at),changed};
 }
@@ -94,7 +121,7 @@ export async function myNewsOp({storage,env={},input,lock={},fetchImpl=fetch,now
   const stocks=h.list.filter(x=>!code||x.code===code).map(x=>{
    const f=feeds.get('feed:'+x.code)||{},d=f.d||[],n=f.n||[],sd=code?d:d.filter(r=>r.d>=from||r.z&&r.d>=risky).slice(0,LIMITS.SHOW_DISC),sn=code?n:n.filter(r=>r.at>=dayMs(from)-9*3600000).slice(0,LIMITS.SHOW_NEWS);
    return {code:x.code,name:x.name,market:x.market,etf:x.etf,names:x.names,since:x.since,news:{at:f.nat||null,state:f.nat&&!f.nw?'ok':f.nw||'WAIT',...(stockOnly(x.names,x.market)?{stockOnly:true}:{})},
-    d:sd.map(r=>({no:r.no,d:r.d,t:r.t,r:r.r,...(r.z?{z:r.z,...(out?.[r.no]?{a:out[r.no].st}:{})}:{})})),n:sn.map(({t,s,at,u,n:c})=>({t,s,at,u,...(MOVE.test(t)?{m:1}:{}),...(c>1?{n:c}:{})})),more:d.length-sd.length+n.length-sn.length};
+    d:sd.map(r=>({no:r.no,d:r.d,t:r.t,r:r.r,...(r.z?{z:r.z,...(out?.[r.no]?{a:out[r.no].st}:{})}:{})})),n:sn.map(({t,s,at,u,l,n:c})=>({t,s,at,u,...(MOVE.test(t)||l&&MOVE.test(l.t)?{m:1}:{}),...(c>1?{n:c}:{}),...(l?{l}:{})})),more:d.length-sd.length+n.length-sn.length};
   });
   return {status:'ok',on:true,at:now(),saved:h.at,start:h.start,alert:h.alert,telegram:telegramProblem(env)===null,
    // 오늘 목록을 끝까지 읽은 적이 있어야 '없음'이라고 할 수 있다. wait: 아직 다 읽지 못한 날 수.

@@ -47,11 +47,11 @@ test('켜기 전에는 무엇을 저장하는지 알리고, 누르기 전에는 
 });
 test("확인하지 못한 것을 '없음'이라고 하지 않는다",()=>{
  const v=(x={},s={})=>N.clean(reply([stock('000010','가상전자',s)],x)),say=(x,s,sort='risk')=>{const c=v(x,s);return N.emptyText(c.stocks[0],c,sort,NOW)},D=x=>({disclosure:{state:'ok',okAt:NOW-300000,wait:0,...x}});
- assert.equal(say(),'공시 없음 · 뉴스 없음');
+ assert.equal(say(),'12/14부터 공시 없음 · 뉴스 없음');assert.match(say({disclosure:{state:'KEY_MISSING',okAt:null}}),/^공시 확인 못 함 · 12\/14부터 뉴스 없음$/);
  for(const state of ['KEY_MISSING','HTTP_500','QUOTA','WAIT'])assert.match(say(D({state})),/^공시 확인 못 함/);
  assert.match(say(D({okAt:null})),/공시 확인 못 함/);assert.match(say(D({okAt:NOW-3*3600000})),/공시 확인 못 함/,'서버가 멈춰 있으면 옛 확인을 없음으로 쓰지 않음');assert.match(say(D({wait:3})),/공시 읽는 중/);assert.match(say({disclosure:{state:'ok',okAt:NOW}}),/공시 읽는 중/,'남은 날 수를 모르면 없음이 아님');
  assert.match(say({}, {news:{at:null,state:'WAIT'}}),/뉴스 찾는 중/);assert.match(say({}, {news:{at:NOW,state:'HTTP_429'}}),/뉴스 확인 못 함/);assert.match(say({}, {news:{at:NOW-9*3600000,state:'ok'}}),/뉴스 확인 못 함/);assert.match(say({}, {news:{at:NOW,state:'ok',stockOnly:true}}),/주식 이야기 제목의 뉴스 없음/);
- assert.match(say({}, {etf:true}),/공시 대상 아님/);assert.match(say({}, {market:'US'}),/미국 공시는 아직 모으지 않음/);assert.equal(say({}, {},'disc'),'공시 없음');
+ assert.match(say({}, {etf:true}),/공시 대상 아님/);assert.match(say({}, {market:'US'}),/미국 공시는 아직 모으지 않음/);assert.equal(say({}, {},'disc'),'12/14부터 공시 없음');assert.equal(say({}, {since:'2026-12-24'},'disc'),'12/10부터 공시 없음','켠 날의 2주 전부터 읽음');assert.equal(say({}, {since:'2026-10-01'},'disc'),'11/28부터 공시 없음','화면은 30일 치만 보임');
  const n=N.notices(v(D({state:'KEY_MISSING',okAt:null})),NOW);assert.match(n.bad.join(' '),/인증키를 아직.*위험 공시 알림도 오지 않아요/);assert.match(N.notices(v(D({okAt:NOW-3*3600000})),NOW).bad.join(' '),/뒤로 확인하지 못하고/);
  assert.match(N.notices(v({telegram:false}),NOW).bad.join(' '),/텔레그램이 연결되지 않아/);assert.match(N.notices(v({alerts:{pending:0,failed:2}}),NOW).bad.join(' '),/보내지 못한 알림이 2건/);assert.deepEqual(N.notices(v(),NOW).bad,[]);
 });
@@ -62,10 +62,22 @@ test('순서: 위험 공시, 중요한 공시, 움직임 뉴스 차례로 두고
 test('카드: 위험 표시·알림 상태·손절선까지 폭을 보이고, 고른 순서와 펼친 칸을 지킨다',async()=>{
  const v=reply([stock('000010','가상전자',{d:[disc('유상증자결정',{z:'유상증자',r:0,a:'sent'}),disc('기업설명회',{no:'20261228000002',r:2}),disc('분기보고서',{no:'20261228000003'})],more:4}),stock('000020','가상화학',{n:[news('가상화학 강세',{n:3})]}),stock('000030','가상제약')]);
  const r=rig(b=>b.op==='one'?reply([stock('000010','가상전자',{d:[disc('아주 예전 공시',{d:'2026-08-01'})]})]):v,{combined:[hold('000010','가상전자',{avgPrice:10000,currentPrice:12000}),hold('000020','가상화학',{avgPrice:10000,currentPrice:9600})]});
- await r.store.load();r.paint();const t=r.box.textContent;assert.match(t,/위험 · 유상증자/);assert.match(t,/12\/28 접수 · 알림 보냄/);assert.match(t,/손절선까지 26\.3%/,'위험 공시가 있으면 여유가 있어도 손절선을 보임');assert.match(t,/손절선까지 1\.1%/);assert.match(t,/비슷한 기사 3건/);assert.match(t,/공시 없음 · 뉴스 없음: 가상제약/);
+ await r.store.load();r.paint();const t=r.box.textContent;assert.match(t,/위험 · 유상증자/);assert.match(t,/12\/28 접수 · 알림 보냄/);assert.match(t,/손절선까지 26\.3%/,'위험 공시가 있으면 여유가 있어도 손절선을 보임');assert.match(t,/손절선까지 1\.1%/);assert.match(t,/비슷한 기사 3건/);assert.match(t,/12\/14부터 공시 없음 · 뉴스 없음: 가상제약/);
  const a=r.box.all(n=>n.tagName==='a')[0];assert.equal(a.href,'https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20261228000001');assert.equal(a.rel,'noopener noreferrer');
  const more=r.box.all(n=>n.tagName==='details')[0];more.open=true;more.fire('toggle');byText(r.box,'이전 소식까지').fire('click');await tick();assert.match(r.box.textContent,/아주 예전 공시/);
  const sel=r.box.all(n=>n.tagName==='select')[0];sel.value='news';sel.fire('change');assert.ok(!r.box.textContent.includes('유상증자결정'));assert.match(r.box.textContent,/가상화학 강세/);assert.equal(r.paint(),false,'내용이 같으면 다시 그리지 않음');
+});
+test('묶인 기사는 처음 것과 가장 나중 것을 함께 보이고, 나중 시각으로 줄을 세운다. 이상한 주소는 잇지 않는다',async()=>{
+ const l={t:'가상전자 공급계약 새 소식',s:'나일보',at:NOW-600000,u:'https://news.google.com/rss/articles/z'},r=rig(reply([stock('000010','가상전자',{n:[news('가상전자 공급계약 추진',{n:2,l}),news('가상전자 다른 소식',{at:NOW-1800000})]})]));await r.store.load();r.paint();
+ assert.match(r.box.textContent,/공급계약 추진.*비슷한 기사 2건가장 나중 기사: 가상전자 공급계약 새 소식 · 나일보 · 12\/28 14:50/);
+ assert.deepEqual(r.box.all(n=>n.tagName==='a').map(a=>a.href.at(-1)),['x','z','x']);const of=x=>N.clean(reply([stock('000010','가',{n:[news('나',x)]})])).stocks[0].n[0].l;
+ assert.equal(of({l:{...l,u:'https://evil.example/'}}).u,null);assert.equal(of({l:{t:'',at:NOW}}),null);assert.equal(of({l:{t:'가',at:'x'}}),null);
+});
+test("화면 기간보다 오래된 소식만 있는 종목에도 '이전 소식' 단추가 있다",async()=>{
+ const r=rig(b=>b.op==='one'?reply([stock('000010','가상전자',{d:[disc('아주 예전 공시',{d:'2026-08-01'})]})]):reply([stock('000010','가상전자',{more:1}),stock('000020','가상화학',{d:[disc('감자결정',{z:'감자',r:0})]}),stock('000030','가상제약')]));
+ await r.store.load();r.paint();assert.match(r.box.textContent,/이전 소식을 볼 수 있는 종목 1개가상전자12\/14부터 공시 없음 · 뉴스 없음모아 둔 이전 소식까지 보기/);assert.match(r.box.textContent,/소식이 없는 종목 1개/);
+ byText(r.box,'이전 소식까지').fire('click');await tick();assert.match(r.box.textContent,/아주 예전 공시/);assert.equal(byText(r.box,'이전 소식까지'),undefined);
+ r.paint({sort:'news'});assert.match(r.box.textContent,/모아 둔 이전 소식에도 뉴스가 없어요/);
 });
 test('끄기는 한 번 더 물은 뒤에만 보낸다',async()=>{
  const r=rig(b=>b.op==='off'?{status:'ok',on:false,telegram:true,dart:'ok'}:reply([stock('000010','가상전자')]));await r.store.load();r.paint();byText(r.box,'소식 끄기').fire('click');await tick();assert.equal(r.seen.length,1);assert.match(r.box.textContent,/모두 지울까요/);byText(r.box,'끄고 지우기').fire('click');await tick();assert.deepEqual(r.seen[1],{op:'off'});assert.match(r.box.textContent,/켜면 보유 종목의/);
@@ -102,9 +114,16 @@ test('차트 표시는 큰 움직임 세모와 다른 줄에 그려 겹치지 �
 const panelOf=async v=>{const got=[],p=M.eventsPanel(doc,{symbol:'000010',market:'KR',name:'가상전자',reader:{events:async()=>v},onReady:x=>got.push(x)});await p.show(DAYS);return {p,got,text:()=>p.element.textContent}};
 test("차트 표시 설명: 못 받은 것을 '없음'으로 읽히지 않게 적고, 누른 날의 내용을 보여 준다",async()=>{
  const a=await panelOf({ok:true,...M.cleanEvents(ev())});assert.equal(a.got[0].length,3);assert.match(a.text(),/마지막 봉 뒤에 나온 것이 1건/);a.p.pick('2026-12-22');assert.match(a.text(),/위험 · 감자 감자결정/);assert.match(a.text(),/가상전자 급락.*그날 관련 기사 4건/);assert.equal(a.got.at(-1)[0].on,true);byText(a.p.element,'다음 날').fire('click');assert.match(a.text(),/배당락 1주에 500원/);a.p.pick('2026-12-24');assert.ok(!a.text().includes('500원'));
- const empty={state:'ok',rows:[]};assert.match((await panelOf({ok:true,...M.cleanEvents(ev({disclosure:empty,news:empty,dividend:empty}))})).text(),/이 기간에 표시할 공시·뉴스·배당락이 없어요/);
+ const empty={state:'ok',rows:[]};assert.match((await panelOf({ok:true,...M.cleanEvents(ev({disclosure:empty,news:empty,dividend:empty}))})).text(),/이 기간에 표시할 중요·위험 공시, 뉴스, 배당락이 없어요/);
  const off=(await panelOf({ok:true,...M.cleanEvents(ev({disclosure:{state:'KEY_MISSING',rows:[]},news:{state:'HTTP_429',rows:[]},dividend:{state:'TIMEOUT',rows:[]}}))})).text();assert.ok(!off.includes('없어요. DART')||/표시할 날이 없어요/.test(off));assert.ok(!/이 기간에 표시할/.test(off));assert.match(off,/인증키를 아직/);assert.match(off,/뉴스는 잠시 막혀/);assert.match(off,/배당락은 시간 안에/);
  assert.match((await panelOf({ok:false})).text(),/확인하지 못해 차트에 표시하지 않았어요/);assert.match((await panelOf({ok:true,...M.cleanEvents(ev({disclosure:{state:'ok',since:'2026-12-23',rows:[]}}))})).text(),/공시는 12\/23부터만/);
+ const full=(await panelOf({ok:true,...M.cleanEvents(ev())})).text();assert.match(full,/공시는 중요하거나 위험한 것만, 뉴스는 기사가 많은 날부터 최대 12일만/);
+ const common=(await panelOf({ok:true,...M.cleanEvents(ev({stockOnly:true,disclosure:empty,news:empty,dividend:empty}))})).text();assert.match(common,/이름이 흔한 말이라 뉴스는 주식 이야기가 있는 제목만/);assert.ok(!/이 기간에 표시할/.test(common),'일부만 찾았으면 없다고 하지 않음');
+ const etf=(await panelOf({ok:true,...M.cleanEvents(ev({disclosure:{state:'NO_COMPANY',rows:[]},news:empty,dividend:{state:'NO_COMPANY',rows:[]}}))})).text();assert.match(etf,/배당락은 이 종목의 최근 자료를 찾지 못해/);assert.ok(!/공시를 내는 회사/.test(etf));
+});
+test('화면에 적힌 기간과 날 수는 중계가 실제로 쓰는 값과 같다',async()=>{
+ const at='../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/',{LIMITS}=await import(at+'my-stock-news.mjs'),{EVENTS}=await import(at+'move-reasons.mjs'),src=require('node:fs').readFileSync(require('node:path').join(__dirname,'../js/my-stock-news-v1.js'),'utf8'),num=k=>Number(new RegExp('\\b'+k+'=(\\d+)').exec(src)[1]);
+ assert.equal(M.NEWS_DAY_MAX,EVENTS.NEWS_DAY_MAX);assert.equal(num('READ_BACK'),LIMITS.BACK_DAYS);assert.equal(num('READ_BACK'),LIMITS.NEWS_FIRST_DAYS);assert.equal(num('SHOW_DAYS'),LIMITS.SHOW_DAYS);assert.equal(num('GROUP_MAX'),LIMITS.NEWS_GROUP);
 });
 test('차트 표시 조회: 종목·이름만 보내고, 같은 종목은 10분 동안 다시 부르지 않는다',async()=>{
  let n=0,t=NOW,body;const r=M.create({now:()=>t,post:async(a,b)=>{assert.equal(a,'moveReasons');n++;body=b;return ev()}}),q={symbol:'000010',market:'KR',names:['가상전자']};

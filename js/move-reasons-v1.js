@@ -118,6 +118,8 @@ function eventDays(v,days){
  for(const r of v.disclosure.rows)put('disc',r);for(const r of v.news.rows)put('news',r);for(const r of v.dividend.rows)put('div',r);
  return {after,days:[...map.values()].sort((a,b)=>a.day<b.day?-1:1).map(x=>({...x,risk:x.disc.some(r=>r.z),kinds:['disc','news','div'].filter(k=>x[k].length)}))};
 }
+// 중계(EVENTS.NEWS_DAY_MAX)가 고르는 뉴스 날 수. 시험이 두 값을 맞춰 본다.
+const NEWS_DAY_MAX=12;
 const KIND=Object.freeze({disc:'공시',news:'뉴스',div:'배당락'});
 const eventText=x=>dayText(x.day)+' '+x.kinds.map(k=>(k==='disc'&&x.risk?'위험 공시 포함 ':'')+KIND[k]+' '+(k==='news'?x.news.reduce((n,r)=>n+r.n,0):x[k].length)+'건').join(', ')+', 누르면 내용';
 // 거래가 오래 멈췄다 다시 열린 날은 그날 앞 15일부터만 찾는다(중계가 받는 최대 폭).
@@ -219,8 +221,9 @@ function eventsPanel(doc,{symbol,market,name,reader=shared,onReady=()=>{}}={}){
   // 받은 것이 없어도 확인하지 못했으면 '표시 없음 = 없음'으로 읽히지 않게 적는다.
   const off=[];if(value.disclosure.state==='NO_COMPANY'){}else if(value.disclosure.state!=='ok')off.push(whyText(value.disclosure.state));else if(value.disclosure.stale)off.push('공시는 이전에 받은 자료예요');else if(value.disclosure.since&&value.disclosure.since>days[0])off.push('공시는 '+dayText(value.disclosure.since)+'부터만 읽었어요');
   if(noName)off.push('종목 이름이 짧아 뉴스는 찾지 못해요');else if(value.news.state!=='ok')off.push('뉴스는 '+whyText(value.news.state));else if(value.news.stale)off.push('뉴스는 이전에 받은 자료예요');
-  if(value.dividend.state!=='ok')off.push('배당락은 '+whyText(value.dividend.state));else if(value.dividend.stale)off.push('배당락은 이전에 받은 자료예요');
-  const legend=got.days.length?'차트 아래 표시: ■ 공시(빨강은 위험 공시) · ● 뉴스 · ◆ 배당락. 누르면 그날 내용이 보여요.':off.length?'차트에 표시할 날이 없어요.':'이 기간에 표시할 공시·뉴스·배당락이 없어요.';
+  if(!noName&&value.news.state==='ok'&&value.stockOnly)off.push('이름이 흔한 말이라 뉴스는 주식 이야기가 있는 제목만 찾았어요');
+  if(value.dividend.state==='NO_COMPANY')off.push('배당락은 이 종목의 최근 자료를 찾지 못해 확인하지 못했어요');else if(value.dividend.state!=='ok')off.push('배당락은 '+whyText(value.dividend.state));else if(value.dividend.stale)off.push('배당락은 이전에 받은 자료예요');
+  const legend=got.days.length?'차트 아래 표시: ■ 공시(빨강은 위험 공시) · ● 뉴스 · ◆ 배당락. 공시는 중요하거나 위험한 것만, 뉴스는 기사가 많은 날부터 최대 '+NEWS_DAY_MAX+'일만 표시해요. 누르면 그날 내용이 보여요.':off.length?'차트에 표시할 날이 없어요.':'이 기간에 표시할 중요·위험 공시, 뉴스, 배당락이 없어요.';
   state.textContent=legend+(off.length?' '+off.join('. ')+'.':'')+(got.after?' 마지막 봉 뒤에 나온 것이 '+got.after+'건 있어요.':'');
  }
  function draw(){
@@ -242,7 +245,7 @@ function eventsPanel(doc,{symbol,market,name,reader=shared,onReady=()=>{}}={}){
    value=v;got=v?.ok?eventDays(v,days):{days:[],after:0};draw();onReady(rows());
   },destroy(){alive=false;serial++}});
 }
-const api=Object.freeze({RULE,pickDays,markText,searchNames,ALSO_CODES:Object.freeze({KR:[...KR_ALSO.keys(),...KR_BASE.keys()],US:[...US_ALSO.keys()]}),summary,whyText,clean,cleanEvents,eventDays,eventText,create,shared,panel,eventsPanel});
+const api=Object.freeze({RULE,NEWS_DAY_MAX,pickDays,markText,searchNames,ALSO_CODES:Object.freeze({KR:[...KR_ALSO.keys(),...KR_BASE.keys()],US:[...US_ALSO.keys()]}),summary,whyText,clean,cleanEvents,eventDays,eventText,create,shared,panel,eventsPanel});
 if(typeof module==='object'&&module.exports)module.exports=api;
 root.MYInvestMoveReasonsV1=api;
 })(typeof globalThis!=='undefined'?globalThis:this);
