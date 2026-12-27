@@ -178,6 +178,17 @@ DashboardPages.register('home',()=>{
    onPick:r=>root.MYInvestStockSelection?.open(r.code,{name:r.name,source:'home',...(r.market==='US'?{market:'US'}:{})}),onAccounts:()=>{root.location.hash='#/accounts'}});
   shared?.load().then(changed=>{if(changed&&active&&viewRef===view)render(view,ctx)});
  }
+ // 내 종목 소식: 서버가 모아 둔 것을 5분에 한 번까지만 읽는다. 켜 둔 동안에만 보유 목록(코드·이름)을 맞춘다.
+ function renderMyNews(view,ctx,snap){
+  const api=root.MYInvestMyStockNewsV1,panel=view.querySelector('.homev4-mynews'),box=view.querySelector('.msn');if(!api?.shared||!panel||!box)return;
+  const store=api.shared,isEtf=(code,market)=>market==='US'?(t=>t?t==='ETF':null)(root.InstrumentNames?.lookup(code)?.type):typeof EXT_MASTER!=='undefined'&&EXT_MASTER?.byCode?.has(code)?EXT_MASTER.byCode.get(code).type==='ETF':null;
+  const again=()=>{if(active&&viewRef===view)renderMyNews(view,ctx,snapOf(ctx))},storage=()=>{try{return root.localStorage}catch{return null}};
+  api.render(box,{store,combined:snap?.combined,complete:snap?.complete===true,isEtf,levels:code=>root.MYInvestAlertSettingsV1?.shared?.levels(code)??null,sort:api.readSort(storage()),now:Date.now(),
+   onSort:v=>api.saveSort(storage(),v),onPick:r=>root.MYInvestStockSelection?.open(r.code,{name:r.name,source:'home',...(r.market==='US'?{market:'US'}:{})}),onAccounts:()=>{root.location.hash='#/accounts'},redraw:again});
+  panel.hidden=box.hidden===true;
+  void store.load().then(changed=>{if(changed)again();const cur=snapOf(ctx);if(active&&viewRef===view&&cur?.combined)return store.sync(api.listFrom(cur.combined,{isEtf}),cur.complete===true).then(done=>{if(done)again()})});
+ }
+ const snapOf=ctx=>{try{return ctx.snapshot()}catch{return null}};
  function renderFlow(view){
   const chip=view.querySelector('.homev4-flow');if(!chip)return;
   const inv=typeof INV!=='undefined'?INV:null,n=v=>typeof nnum==='function'?nnum(v):Number(v);
@@ -252,7 +263,7 @@ DashboardPages.register('home',()=>{
    const key=JSON.stringify([region,live?THM_AT:storedThemes?.received??null,themes.length,trend.map(x=>[x.id,x.at,x.last]),usv?.receivedAt??null,usBusy]);
    if(leadSum.dataset.key!==key){leadSum.dataset.key=key;radar.renderHomeSummary(leadSum,{themes,trend,us,onPick:(r,theme)=>root.MYInvestStockSelection?.open(r.code,{name:r.name,theme,source:'home',...(r.market==='US'?{market:'US'}:{})}),onOpen:()=>{root.location.hash='#/market'},onUs:()=>{root.location.hash='#/leaders'}})}
   }
-  renderThemes(view);renderAgenda(view);renderToday(view,ctx,snap);renderFlow(view);renderNews(view);
+  renderThemes(view);renderAgenda(view);renderToday(view,ctx,snap);renderMyNews(view,ctx,snap);renderFlow(view);renderNews(view);
   renderEditor(view);
  }
  // 기기별 기본 배치. lanes=열 너비 비율, place=위치(top/bottom/열 번호), order=쌓는 순서.
@@ -261,11 +272,11 @@ DashboardPages.register('home',()=>{
   '.homev4.dl-on[data-dl-profile="tabL"] .homev4-main{grid-template-columns:repeat(auto-fill,minmax(max(118px,calc((100% - 36px) / 7)),1fr))}';
  const HOME_LAYOUTS={
   // 펼침 기본 배치 = 기기별 배치 도입 전 원래 홈(한 열 전체 폭, 사용자 12/13 지정).
-  unfold:{lanes:[1],order:['today','session','leadSum','main','support','summary','themes','assets','news','krx','actions'],place:{}},
-  fold:{lanes:[1],order:['today','main','leadSum','session','summary','themes','support','news','assets','krx','actions'],place:{}},
-  pc:{lanes:[5,2],order:['today','session','leadSum','main','support','themes','news','summary','assets','krx','actions'],place:{today:'top',session:'top',leadSum:0,main:0,support:0,themes:0,news:0,summary:1,assets:1,krx:1,actions:1}},
-  tabL:{lanes:[3,1],order:['today','session','leadSum','main','support','themes','news','summary','assets','krx','actions'],place:{today:'top',session:'top',leadSum:0,main:0,support:0,themes:0,news:0,summary:1,assets:1,krx:1,actions:1}},
-  tabP:{lanes:[1,1],order:['today','session','leadSum','main','support','themes','summary','assets','krx','actions','news'],place:{today:'top',session:'top',leadSum:'top',main:'top',support:'top',themes:'top',summary:0,assets:0,krx:0,actions:0,news:'bottom'}}
+  unfold:{lanes:[1],order:['today','session','leadSum','main','support','summary','themes','assets','mynews','news','krx','actions'],place:{}},
+  fold:{lanes:[1],order:['today','main','leadSum','session','summary','themes','support','mynews','news','assets','krx','actions'],place:{}},
+  pc:{lanes:[5,2],order:['today','session','leadSum','main','support','themes','mynews','news','summary','assets','krx','actions'],place:{today:'top',session:'top',leadSum:0,main:0,support:0,themes:0,mynews:0,news:0,summary:1,assets:1,krx:1,actions:1}},
+  tabL:{lanes:[3,1],order:['today','session','leadSum','main','support','themes','mynews','news','summary','assets','krx','actions'],place:{today:'top',session:'top',leadSum:0,main:0,support:0,themes:0,mynews:0,news:0,summary:1,assets:1,krx:1,actions:1}},
+  tabP:{lanes:[1,1],order:['today','session','leadSum','main','support','themes','summary','assets','krx','actions','mynews','news'],place:{today:'top',session:'top',leadSum:'top',main:'top',support:'top',themes:'top',summary:0,assets:0,krx:0,actions:0,mynews:'bottom',news:'bottom'}}
  };
  const legacy=DashboardPages.legacy({
   build(view){
@@ -301,8 +312,9 @@ DashboardPages.register('home',()=>{
    todayCols.append(plan,node('div',null,'homev4-today-lead'));
    today.append(node('style',root.MYInvestTodayWatchV1?.CSS||''),node('h3','오늘 볼 것'),todayCols);
    const news=node('section',null,'homev4-panel homev4-news');news.hidden=true;news.append(node('h3','주요 뉴스'),node('ul',null,'homev4-list homev4-news-list'));
+   const mynews=node('section',null,'homev4-panel homev4-mynews'),mynewsBody=node('div',null,'msn');mynews.hidden=true;mynews.append(node('style',root.MYInvestMyStockNewsV1?.CSS||''),mynewsBody);
    const strip=node('div',null,'homev4-strip');strip.append(...['homev4-krdir','homev4-usdir','homev4-risk'].map(c=>node('span',null,'homev4-chip '+c)),flow,node('span',null,'homev4-chip homev4-assetchip'),node('span','','homev4-chip homev4-coverage'));
-   col.append(main,node('p','보조 지표 · 금리·원자재·다른 시장','homev4-muted'),support,themes,news);side.append(summary,assets,actions);layout.append(col,side);
+   col.append(main,node('p','보조 지표 · 금리·원자재·다른 시장','homev4-muted'),support,themes,mynews,news);side.append(summary,assets,actions);layout.append(col,side);
    titles.className='homev4-sr';strip.append(buttons);const sessionBand=node('div',null,'homev4-session'),leadSum=node('div',null,'homev4-leadsum');view.append(titles,editor,strip,today,sessionBand,leadSum,layout);
    savedCloseUnmount?.();
    savedCloseUnmount=root.MyInvestKrxSavedClosePanel?.mount(side);
@@ -311,7 +323,7 @@ DashboardPages.register('home',()=>{
    const dl=root.MYInvestDeviceLayoutV1?.attach('home',{container:view,title:'홈',holders:()=>[layout,col,side],blocks:[
     {id:'today',label:'오늘 볼 것',get:()=>today},{id:'session',label:'시간대 행동 띠',get:()=>sessionBand},{id:'leadSum',label:'주도주 요약',get:()=>leadSum},
     {id:'main',label:'핵심 지수',get:()=>main},{id:'support',label:'보조 지표',get:()=>[supportLabel,support]},{id:'summary',label:'시장 요약',get:()=>summary},
-    {id:'themes',label:'테마 히트맵',get:()=>themes},{id:'news',label:'주요 뉴스',get:()=>news},
+    {id:'themes',label:'테마 히트맵',get:()=>themes},{id:'mynews',label:'내 종목 소식',get:()=>mynews},{id:'news',label:'주요 뉴스',get:()=>news},
     {id:'assets',label:'내 자산',get:()=>assets},{id:'krx',label:'KRX 공식 마감값',get:()=>side.querySelector(':scope>details')},{id:'actions',label:'바로가기',get:()=>actions}],
     defaults:HOME_LAYOUTS,css:HOME_LAYOUT_CSS});
    const dlBtn=dl?.button?.('배치');if(dlBtn)buttons.append(dlBtn);

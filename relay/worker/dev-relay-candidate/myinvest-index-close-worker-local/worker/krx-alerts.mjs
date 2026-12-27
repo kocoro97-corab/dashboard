@@ -54,6 +54,13 @@ export function judge(rule,tick,stat,cfg,{elapsed=1}={}){
   out.push(['surge','거래대금 급증 '+(tick.value/(base*Math.max(0.1,Math.min(1,elapsed)))).toFixed(1)+'배(20일 평균 시간 환산)']);
  return out;
 }
+// 텔레그램 한 통. 토큰·대화 번호는 비밀값에서만 읽고, 돌려주는 것은 상태 번호와 정리한 설명뿐이다.
+export async function sendTelegram(env,text,fetchImpl=globalThis.fetch){
+ const r=await fetchImpl('https://api.telegram.org/bot'+env.TELEGRAM_BOT_TOKEN+'/sendMessage',{method:'POST',redirect:'manual',signal:AbortSignal.timeout(6000),
+  headers:{'Content-Type':'application/json'},body:JSON.stringify({chat_id:env.TELEGRAM_CHAT_ID,text,disable_web_page_preview:true})});
+ let desc='';if(r.status!==200)try{const j=JSON.parse((await r.text()).slice(0,2000));desc=String(j?.description||'').replace(/[^\x20-\x7e]/g,'').replace(/\d{6,}/g,'#').slice(0,100)}catch{}
+ return {http:r.status,desc};
+}
 export function createAlerts({db,fetchImpl=globalThis.fetch,now=Date.now}={}){
  if(typeof db?.prepare!=='function'||typeof db?.batch!=='function')throw TypeError('ALERT_CONFIG');
  let ready=null;
@@ -75,11 +82,8 @@ export function createAlerts({db,fetchImpl=globalThis.fetch,now=Date.now}={}){
  }
  async function codes(){try{return (await readAll()).rules.map(x=>x.code)}catch{return []}}
  async function send(env,text){
-  const r=await fetchImpl('https://api.telegram.org/bot'+env.TELEGRAM_BOT_TOKEN+'/sendMessage',{method:'POST',redirect:'manual',signal:AbortSignal.timeout(6000),
-   headers:{'Content-Type':'application/json'},body:JSON.stringify({chat_id:env.TELEGRAM_CHAT_ID,text,disable_web_page_preview:true})});
-  let desc='';if(r.status!==200)try{const j=JSON.parse((await r.text()).slice(0,2000));desc=String(j?.description||'').replace(/[^\x20-\x7e]/g,'').replace(/\d{6,}/g,'#').slice(0,100)}catch{}
-  lastSend={http:r.status,desc};
-  return r.status===200;
+  lastSend=await sendTelegram(env,text,fetchImpl);
+  return lastSend.http===200;
  }
  let lastSend=null,lastTestAt=0;
  // 연결 확인 메시지(1분에 한 번).

@@ -194,3 +194,39 @@ test('중계: 로그인 세션에서만 별도 객체로 넘기고, 형식이 �
   const nokey=await (await harness({})).send({action:'moveReasons',...input({days:recent()})});assert.equal(nokey.status,'ok');assert.equal(nokey.disclosure.state,'KEY_MISSING');
  }finally{globalThis.fetch=orig}
 });
+test('이름 개선: 회사 말이 낀 미국 이름, 다른 회사로 새는 짧은 이름, 국내 흔한 이름',async()=>{
+ const {titleTest,stockOnly}=await import(RE),M=require('../js/move-reasons-v1.js'),is=(n,c,m,t,want)=>assert.equal(titleTest(n,c,m)(t),want,t);
+ for(const [n,c,t] of [['Booking','BKNG','Booking Holdings stock falls 4%'],['Lucid','LCID','Lucid Group shares jump'],['Target','TGT','Target Companies earnings beat']])is(n,c,'US',t,true);
+ for(const [n,c,bad,good] of [['Citi','C','Citi Trends shares jump','Citi shares jump'],['J&J','JNJ','J&J Snack Foods stock falls','J&J stock falls'],['Hilton','HLT','Hilton Grand Vacations shares fall','Hilton shares fall'],['Marriott','MAR','Marriott Vacations stock drops','Marriott stock drops'],['Novo','NVO','Novo Banco shares sale','Novo shares slide']]){is(n,c,'US',bad,false);is(n,c,'US',good,true)}
+ for(const t of ['임직원 대상 주식 지급','상장폐지 대상 종목 급락','개인투자자 대상 공시 강화','대상 종목 확대에 증시 상승'])is('대상','001680','KR',t,false);
+ for(const t of ['대상, 3분기 영업이익 증가','[특징주] 대상 급등','대상이 실적 개선','대상(001680) 신고가'])is('대상','001680','KR',t,true);
+ is('한국가스공사','036460','KR','한국가스공사, KCC 꺾고 3연승',false);is('한국가스공사','036460','KR','한국가스공사 3연승에 주가도 상승',true);is('한국가스공사','036460','KR','한국가스공사 요금 인상',true);
+ assert.equal(stockOnly(['대상'],'KR'),true);assert.equal(stockOnly(['Target'],'US'),true);assert.equal(stockOnly(['삼성전자'],'KR'),false);assert.equal(stockOnly(['NVIDIA','엔비디아'],'US'),false);
+ assert.ok(!M.searchNames('TP','007980','KR').includes('티피'));assert.ok(M.searchNames('Booking Holdings Inc.','BKNG','US').includes('Booking Holdings'));
+});
+test('위험 공시 고르기: 이름에 드러난 위험만 잡고, 풀렸거나 결과만 알리는 공시는 뺀다',async()=>{
+ const {riskOf}=await import(RE);
+ for(const [t,k] of [['주요사항보고서(유상증자결정)','유상증자'],['[기재정정]주요사항보고서(감자결정)','감자'],['(기재정정)횡령ㆍ배임혐의발생','횡령·배임'],['주권매매거래정지','거래정지'],['관리종목지정','관리종목'],['감사보고서제출지연','감사의견'],['단일판매ㆍ공급계약해지','계약 해지'],['불성실공시법인지정','불성실공시']])assert.equal(riskOf(t),k,t);
+ for(const t of ['주권매매거래정지해제','관리종목지정해제','유상증자결정철회','유상증자또는주식관련사채등의발행결과','전환가액의조정','단일판매ㆍ공급계약체결','분기보고서','기업설명회(IR)개최','현금ㆍ현물배당결정','',null])assert.equal(riskOf(t),null,String(t));
+});
+const EV={symbol:'000010',market:'KR',names:['가상전자'],events:true};
+const yahoo=(o={})=>Response.json({chart:{result:[{meta:{currency:'KRW',gmtoffset:32400,...o.meta},timestamp:[(o.last??NOW)/1000],events:{dividends:o.div??{a:{date:Date.parse('2026-12-10T00:00:00Z')/1000,amount:361},b:{date:'x',amount:1},c:{date:Date.parse('2026-11-10T00:00:00Z')/1000,amount:0}}}}]}});
+test('차트 표시(events): 큰 공시·위험 공시만, 뉴스는 날마다 묶고, 배당락은 현지 날짜로 준다. 저장본이 있으면 다시 부르지 않는다',async()=>{
+ const at=Date.parse('2026-12-22T02:00:00Z'),news=()=>new Response(rss([item('가상전자 급등',at),item('가상전자 신고가',at+60000),item('가상전자 상승',at+120000),item('가상전자 강세',at+180000),item('가상전자 신입 채용',at),item('다른회사 급락',at)]));
+ const n=net({'news.google.com':news,'finance.yahoo.com':u=>u.includes('.KS')?new Response('',{status:404}):yahoo()}),storage=store(),r=await op({f:n.f,storage,input:EV});
+ assert.equal(r.status,'ok');assert.equal(r.disclosure.state,'ok');assert.ok(r.disclosure.rows.some(x=>x.t==='단일판매ㆍ공급계약체결'));assert.ok(!r.disclosure.rows.some(x=>/IR|소유상황/.test(x.t)));
+ assert.equal(r.news.rows.length,3);assert.equal(r.news.rows[0].n,4,'그날 전체 건수');assert.ok(r.news.rows.every(x=>x.d==='2026-12-22'));assert.deepEqual(r.dividend,{state:'ok',rows:[{d:'2026-12-10',a:361,c:'KRW'}]});assert.equal(r.stockOnly,undefined);
+ assert.equal(n.hosts().filter(h=>h==='news.google.com').length,1);const calls=n.seen.length;await op({f:n.f,storage,input:EV});assert.equal(n.seen.length,calls);assert.ok(n.seen.every(x=>x.opts.redirect==='manual'));assert.ok(!JSON.stringify(r).includes(KEY));
+});
+test("차트 표시(events): 원천이 막히면 빈 줄이 아니라 사유를 주고, 한 곳이 막혀도 나머지는 준다",async()=>{
+ const a=await op({f:net({'finance.yahoo.com':()=>new Response('',{status:429}),'news.google.com':()=>new Response('',{status:503})}).f,env:{},input:EV});assert.equal(a.status,'ok');assert.equal(a.disclosure.state,'KEY_MISSING');assert.equal(a.news.state,'HTTP_503');assert.equal(a.dividend.state,'HTTP_429');
+ const old=await op({f:net({'finance.yahoo.com':()=>yahoo({last:NOW-20*86400000})}).f,input:EV});assert.equal(old.dividend.state,'NO_COMPANY','열흘 넘게 묵은 껍데기는 배당 없음으로 읽지 않음');assert.equal(old.disclosure.state,'ok');
+ const none=await op({f:net({'finance.yahoo.com':()=>yahoo({div:{}})}).f,input:{...EV,names:['대상']}});assert.deepEqual(none.dividend,{state:'ok',rows:[]});assert.equal(none.stockOnly,true);
+ const storage=store();let t=NOW;await op({f:net({'finance.yahoo.com':()=>yahoo()}).f,storage,input:EV,now:()=>t});t+=21*3600000;const bad=net({'finance.yahoo.com':()=>new Response('',{status:500})}),s=await op({f:bad.f,storage,input:EV,now:()=>t});assert.equal(s.dividend.stale,true);assert.equal(s.dividend.rows.length,1);
+ const again=net({'finance.yahoo.com':()=>yahoo()});await op({f:again.f,storage,input:EV,now:()=>t+60000});assert.ok(!again.hosts().includes('query1.finance.yahoo.com'),'막히면 잠시 쉼');
+});
+test('차트 표시(events): 요청 형식이 틀리면 거절하고, 두 칸이 동시에 물어도 공시는 한 번만 부른다',async()=>{
+ const {eventsShape}=await import(RE);assert.ok(eventsShape(EV,NOW));for(const v of [{...EV,events:1},{...EV,days:[]},{...EV,symbol:'../x'},{...EV,names:[]},{...EV,market:'JP'},null,[]])assert.equal(eventsShape(v,NOW),null);
+ const n=net({'finance.yahoo.com':()=>yahoo()}),storage=store();const m=await import(RE),inflight=new Map(),go=input=>m.moveReasonsOp({storage,env:{DART_API_KEY:KEY},input,inflight,fetchImpl:n.f,now:()=>NOW});
+ const [a,b]=await Promise.all([go(EV),go(input())]);assert.equal(a.disclosure.state,'ok');assert.equal(b.disclosure.state,'ok');assert.equal(n.seen.filter(x=>x.u.includes('list.json')).length,1);assert.equal(n.seen.filter(x=>x.u.includes('corpCode')).length,1);
+});

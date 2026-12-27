@@ -102,23 +102,26 @@ function priceTracePanel(bars,currency,stale,code,who){
  if(ohlc){
   const rows=points.map((b,i)=>({day:days[i],o:b.o,h:b.h,l:b.l,c:b.c,v:Number.isFinite(b.v)&&b.v>0?b.v:null}));
   const why=reasonsFor(who,currency,bars);let moved=why?.pick(rows)||[];
-  const draw=(list,label)=>peek.candleChart(document,list,{label,...(why?{marks:why.marks(moved),onPick:day=>why.card.pick(day)}:{})});
-  let chart=draw(rows,'최근 일봉 캔들');
+  // 공시·뉴스·배당락이 있던 날은 거래 막대 아래 따로 한 줄로 표시한다(큰 움직임 세모와 섞지 않음).
+  let marked=[],shown=[rows,'최근 일봉 캔들'];const ev=why&&typeof root.MYInvestMoveReasonsV1.eventsPanel==='function'?root.MYInvestMoveReasonsV1.eventsPanel(document,{symbol:who.symbol,market:currency==='KRW'?'KR':'US',name:who.name,onReady:list=>{marked=list;swap(draw(...shown))}}):null;
+  const draw=(list,label)=>{shown=[list,label];return peek.candleChart(document,list,{label,...(why?{marks:why.marks(moved),onPick:day=>why.card.pick(day)}:{}),...(marked.length?{events:marked,onEvent:day=>ev.pick(day)}:{})})};
+  const swap=next=>{if(typeof chart.replaceWith==='function')chart.replaceWith(next);else{const k=panel.children.indexOf?.(chart);if(k>=0)panel.children[k]=next}chart=next};
+  let chart=draw(...shown);
   const note=el('p','빨강 상승·파랑 하락 · 점선 20일 평균 · 아래 막대 거래량 · 마지막 봉 '+days.at(-1)+' · 표시 범위 저가 '+fmt(Math.min(...points.map(b=>b.l)))+' ~ 고가 '+fmt(Math.max(...points.map(b=>b.h)))+' '+currency,'sva-muted');
-  panel.append(chart,note);
+  panel.append(chart,...(ev?[ev.element]:[]),note);
   if(currency==='KRW'&&typeof code==='string'&&isKrCode(code)){
    panel.ready=todayProvisional(code,days.at(-1)).then(t=>{
     if(!t||!Number.isFinite(t.c))return false;
     const all=rows.slice(-59).concat([{day:t.day,o:t.o,h:t.h,l:t.l,c:t.c,v:t.v,prov:true}]),next=(moved=why?.pick(all,rows.length>=60?rows.at(-60):undefined)||moved,draw(all,'최근 일봉 캔들('+(t.today===false?t.day.slice(5).replace('-','/'):'오늘')+' 잠정 포함)'));
-    if(typeof chart.replaceWith==='function')chart.replaceWith(next);else{const k=panel.children.indexOf?.(chart);if(k>=0)panel.children[k]=next}
-    chart=next;
+    swap(next);
     const lo=Math.min(...all.map(b=>Number.isFinite(b.l)?b.l:b.c)),hi=Math.max(...all.map(b=>Number.isFinite(b.h)?b.h:b.c));
     note.textContent='빨강 상승·파랑 하락 · 점선 20일 평균 · 아래 막대 거래량 · 마지막 봉 '+t.day+(t.today===false?' 잠정(저장 일봉이 아직 없어 5분 기록으로 만든':' 오늘(잠정')+', 점선 빈 봉: '+t.src+' 기준, 시가는 첫 5분 기록 값이라 실제와 다를 수 있고 장 마감 뒤 확정 일봉으로 바뀜) · 표시 범위 저가 '+fmt(lo)+' ~ 고가 '+fmt(hi)+' '+currency;
     return true;
    }).catch(()=>false);
   }
   // 잠정 봉까지 정해진 뒤 한 번만 조회한다.
-  if(why){panel.append(why.card.element);panel.reasons=why.card;why.card.mark(moved);panel.reasonsReady=Promise.resolve(panel.ready).then(()=>why.card.show(moved)).catch(()=>{})}
+  if(why){panel.append(why.card.element);panel.reasons=why.card;why.card.mark(moved);panel.reasonsReady=Promise.resolve(panel.ready).then(()=>Promise.all([why.card.show(moved),ev?.show(shown[0].map(b=>b.day))])).catch(()=>{});
+   if(ev){const gone=why.card.destroy;panel.reasons=Object.freeze({...why.card,destroy(){gone();ev.destroy()}})}}
   return panel;
  }
  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),line=document.createElementNS(ns,'polyline');

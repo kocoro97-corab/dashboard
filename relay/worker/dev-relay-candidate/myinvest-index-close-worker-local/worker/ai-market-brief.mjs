@@ -169,7 +169,7 @@ export function rssArticles(xml,{name='',host,max=40,main=false}={}){
 const MARKET_WORDS=/증시|코스피|코스닥|주가|상한가|급등|급락|강세|약세|반도체|환율|금리|연준|한국은행|외국인|기관|실적|수출|관세|물가|유가|2차전지|배터리|바이오|조선|방산|원전|로봇|인공지능|\bAI\b|테마|공시|수주|계약|신약|특징주/g,US_WORDS=/뉴욕|나스닥|다우|S&P|미국|연준|파월|트럼프|엔비디아|테슬라|애플|마이크론|브로드컴|구글|메타|아마존|국채|관세|\bFed|FOMC|Federal/g;
 // 제목의 뜻 있는 낱말. 어느 시장 기사에나 나오는 말은 반만 센다.
 const COMMON=new Set('코스피 코스닥 증시 주가 주식 시장 종목 투자 투자자 상승 하락 급등 급락 강세 약세 마감 출발 장중 오늘 전망 외국인 기관 개인 뉴욕증시 나스닥 특징주 거래 순매수 순매도 기록 속보 종합 포토 미국 한국 국내 대비 이상 이하 최대'.split(' '));
-function wordsOf(t){const out=new Map();for(let w of t.match(/[가-힣]{2,}|[A-Za-z][A-Za-z0-9]+|\d[\d,]*(?:\.\d+)?%?/g)||[]){if(/^[가-힣]{3,}$/.test(w))w=w.replace(/(?:으로|에서|까지|부터|은|는|이|가|을|를|의|에|도|로|와|과)$/,'');w=w.toLowerCase();if(w.length>=2)out.set(w,COMMON.has(w)?.5:1)}return out}
+export function wordsOf(t){const out=new Map();for(let w of t.match(/[가-힣]{2,}|[A-Za-z][A-Za-z0-9]+|\d[\d,]*(?:\.\d+)?%?/g)||[]){if(/^[가-힣]{3,}$/.test(w))w=w.replace(/(?:으로|에서|까지|부터|은|는|이|가|을|를|의|에|도|로|와|과)$/,'');w=w.toLowerCase();if(w.length>=2)out.set(w,COMMON.has(w)?.5:1)}return out}
 // 같은 사건을 다룬 기사를 묶는다(낱말이 절반 넘게 겹치면 같은 사건). 자동 묶음이라 완벽하지 않고, 모델에도 그렇게 알린다.
 export function groupEvents(list){
  const events=[],index=new Map();

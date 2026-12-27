@@ -4,18 +4,19 @@
 // - SEC는 자동 접속 때 User-Agent에 연락처를 밝히라고 안내한다. 값(SEC_USER_AGENT)이 없으면 SEC를 부르지 않는다(CONTACT_MISSING).
 // - 글자 처리가 많아 별도 이름의 문지기 객체(REASONS_OBJECT) 안에서만 돈다. 저장도 그 객체의 저장소를 쓰고 D1은 읽지도 쓰지도 않는다
 //   (전 종목 일봉 채우기가 쓰는 D1 하루 쓰기 한도와 분리).
-// - 부르는 주소는 아래 네 곳으로 고정이고, 밖에서 오는 값은 종목코드·종목명(기사에 쓰는 이름 포함)·날짜뿐이며 모두 형식 검사를 거친다.
+// - 차트 아래 줄(events)은 같은 공시 저장본에 배당락(Yahoo 공개 일봉)과 석 달치 뉴스 검색 한 번을 더한다.
+// - 부르는 주소는 아래 다섯 곳(DART·SEC 2·Google 뉴스·Yahoo)으로 고정이고, 밖에서 오는 값은 종목코드·종목명(기사에 쓰는 이름 포함)·날짜뿐이며 모두 형식 검사를 거친다.
 import {fetchNoRedirect,readRss,rssArticles,plainText} from './ai-market-brief.mjs';
 
 export const REASONS_OBJECT='move-reasons-v1';
 export const REASONS=Object.freeze({DAYS_MAX:6,BACK_DAYS:130,NAME_MAX:40,NAMES_MAX:4,DISC_MAX:6,NEWS_MAX:4,DISC_FRESH_MS:20*60000,NEWS_FRESH_MS:30*60000,NEWS_SETTLED_DAYS:3,STALE_MS:7*86400000,
- MAP_FRESH_MS:30*86400000,MAP_RETRY_MS:24*3600000,NEWS_REST_MS:10*60000,SOURCE_REST_MS:10*60000,QUOTA_REST_MS:60*60000,TOTAL_MS:14000,ZIP_MAX:12*1024*1024,JSON_MAX:6*1024*1024,KEEP_MS:140*86400000,KEEP_MAX:Object.freeze({'news:':1500,'disc:':200}),PRUNE_MS:86400000});
+ MAP_FRESH_MS:30*86400000,MAP_RETRY_MS:24*3600000,NEWS_REST_MS:10*60000,SOURCE_REST_MS:10*60000,QUOTA_REST_MS:60*60000,TOTAL_MS:14000,ZIP_MAX:12*1024*1024,JSON_MAX:6*1024*1024,KEEP_MS:140*86400000,KEEP_MAX:Object.freeze({'news:':1500,'disc:':200,'evn:':300,'evd:':300}),PRUNE_MS:86400000});
 const DAY=/^\d{4}-\d\d-\d\d$/,KR=/^[0-9][0-9A-Z]{5}$/,US=/^[A-Z][A-Z0-9.\-]{0,9}$/;
 const NAME=/^[0-9A-Za-z가-힣][0-9A-Za-z가-힣 .&'()\-·+]*$/;
-const dayMs=d=>{if(!DAY.test(d||''))return NaN;const t=Date.parse(d+'T00:00:00Z');return Number.isFinite(t)&&new Date(t).toISOString().slice(0,10)===d?t:NaN};
-const addDays=(d,n)=>new Date(dayMs(d)+n*86400000).toISOString().slice(0,10);
-const kstDay=ms=>new Date(ms+9*3600000).toISOString().slice(0,10);
-const compact=d=>d.replace(/-/g,'');
+export const dayMs=d=>{if(!DAY.test(d||''))return NaN;const t=Date.parse(d+'T00:00:00Z');return Number.isFinite(t)&&new Date(t).toISOString().slice(0,10)===d?t:NaN};
+export const addDays=(d,n)=>new Date(dayMs(d)+n*86400000).toISOString().slice(0,10);
+export const kstDay=ms=>new Date(ms+9*3600000).toISOString().slice(0,10);
+export const compact=d=>d.replace(/-/g,'');
 
 // 요청 형식 검사(중계와 객체가 같은 규칙을 쓴다). days는 [직전 거래일, 그날] 쌍.
 export function reasonsShape(v,now=Date.now()){
@@ -34,8 +35,16 @@ export function reasonsShape(v,now=Date.now()){
  return {symbol,market,names:names.slice(),days:days.map(p=>[p[0],p[1]])};
 }
 
+// 차트 아래 '공시·뉴스·배당락' 줄 재료: 날짜 없이 종목 하나의 최근 약 석 달치를 한 번에 묻는다.
+export const EVENTS=Object.freeze({DISC_MAX:60,NEWS_DAYS:84,NEWS_DAY_MAX:12,NEWS_PER_DAY:3,NEWS_FRESH_MS:6*3600000,DIV_FRESH_MS:20*3600000});
+export function eventsShape(v,now=Date.now()){
+ if(!v||typeof v!=='object'||Array.isArray(v)||Object.keys(v).sort().join('|')!=='events|market|names|symbol'||v.events!==true)return null;
+ const day=kstDay(now),q=reasonsShape({symbol:v.symbol,market:v.market,names:v.names,days:[[addDays(day,-1),day]]},now);
+ return q&&{symbol:q.symbol,market:q.market,names:q.names,events:true};
+}
+
 // ── 공통 ──
-const fail=code=>Object.assign(new Error(code),{code});
+export const fail=code=>Object.assign(new Error(code),{code});
 async function bytes(res,max){
  const n=Number(res.headers?.get?.('content-length'));if(Number.isFinite(n)&&n>max){try{await res.body?.cancel?.()}catch{}throw fail('TOO_LARGE')}
  const reader=res.body?.getReader?.();if(!reader)throw fail('FORMAT');
@@ -44,14 +53,14 @@ async function bytes(res,max){
  const out=new Uint8Array(size);let at=0;for(const p of parts){out.set(p,at);at+=p.byteLength}return out;
 }
 // 외부 오류는 주소(키가 들어 있을 수 있음)를 버리고 정해 둔 이름만 남긴다.
-const codeOf=e=>/^(?:HTTP_\d{3}|TOO_LARGE|FORMAT|REDIRECT|KEY_INVALID|KEY_BLOCKED|QUOTA|SOURCE_\d{3}|NO_COMPANY|TIMEOUT)$/.test(e?.code||'')?e.code:e?.name==='TimeoutError'||e?.name==='AbortError'?'TIMEOUT':'NETWORK';
-async function get(fetchImpl,url,{headers={},max,ms}){
+export const codeOf=e=>/^(?:HTTP_\d{3}|TOO_LARGE|FORMAT|REDIRECT|KEY_INVALID|KEY_BLOCKED|QUOTA|SOURCE_\d{3}|NO_COMPANY|TIMEOUT)$/.test(e?.code||'')?e.code:e?.name==='TimeoutError'||e?.name==='AbortError'?'TIMEOUT':'NETWORK';
+export async function get(fetchImpl,url,{headers={},max,ms}){
  if(!(ms>300))throw fail('TIMEOUT');
  const res=await fetchNoRedirect(fetchImpl,url,{method:'GET',headers,signal:AbortSignal.timeout(Math.min(ms,9000))});
  if(res.status!==200){try{await res.body?.cancel?.()}catch{}throw fail('HTTP_'+(res.status>=100&&res.status<600?res.status:500))}
  return bytes(res,max);
 }
-const json=b=>{try{return JSON.parse(new TextDecoder().decode(b))}catch{throw fail('FORMAT')}};
+export const json=b=>{try{return JSON.parse(new TextDecoder().decode(b))}catch{throw fail('FORMAT')}};
 
 // ── DART ──
 export const dartKey=env=>{const k=typeof env?.DART_API_KEY==='string'?env.DART_API_KEY.trim():'';return !k?null:/^[0-9A-Za-z]{40}$/.test(k)?k:false};
@@ -78,11 +87,21 @@ export async function corpMap(zip){
  return [...seen].map(([a,b])=>a+b).join('');
 }
 export function corpOf(map,code){for(let i=0;i+14<=map.length;i+=14)if(map.startsWith(code,i))return map.slice(i+6,i+14);return null}
-const DART_STATUS={'010':'KEY_INVALID','011':'KEY_INVALID','012':'KEY_BLOCKED','020':'QUOTA','901':'KEY_INVALID'};
+export const DART_STATUS={'010':'KEY_INVALID','011':'KEY_INVALID','012':'KEY_BLOCKED','020':'QUOTA','901':'KEY_INVALID'};
 // 주가와 관련이 큰 공시를 앞에 둔다(순서만 바꾸고 나머지도 버리지 않음).
 const DART_FIRST=/공급계약|유상증자|무상증자|전환사채|신주인수권|교환사채|영업\(?잠정|잠정\)?실적|매출액또는손익|자기주식|자사주|합병|분할|최대주주|소송|조회공시|풍문|거래정지|상장폐지|감자|배당|투자판단|주요경영사항|주요사항|영업정지|횡령|배임|양수|양도|신규시설|임상|품목허가|특허/;
 const DART_LAST=/임원.{0,3}주요주주|주식등의대량보유|의결권대리행사|기업설명회|주주명부|증권발행실적|투자설명서/;
 const rank=(t,a,b)=>a.test(t)?0:b.test(t)?2:1;
+export const discRank=t=>rank(t.replace(/\s/g,''),DART_FIRST,DART_LAST);
+// 위험 공시(순수): 보고서 이름만 보고 고른다. 본문(감사의견 내용 등)은 읽지 않으므로 이름에 드러나지 않는 위험은 잡지 못한다.
+const RISKS=[['상장폐지',/상장폐지|상장적격성|정리매매/],['거래정지',/거래정지/],['관리종목',/관리종목|투자주의환기/],['횡령·배임',/횡령|배임/],['감사의견',/감사의견|의견거절|감사범위제한|비적정|부적정의견|감사보고서제출지연|사업보고서(?:등)?(?:제출지연|미제출)|제출기한연장/],['회생·파산',/회생절차|파산|부도|관리절차|워크아웃|당좌거래정지|해산사유/],
+ ['불성실공시',/불성실공시/],['영업정지',/영업정지|생산중단|조업중단|허가취소|면허취소/],['감자',/감자/],['유상증자',/유상증자|유무상증자/],['전환사채 등',/전환사채|신주인수권부사채|교환사채/],['소송',/소송/],['계약 해지',/(?:공급|판매)계약해지/],['최대주주 변경',/최대주주(?:등)?변경|최대주주변경을수반|경영권분쟁/],['제재',/과징금|벌금등의부과|제재금/],['원리금 미지급',/원리금미지급|대출원리금연체|채무불이행/]];
+// 풀렸거나 결과만 알리는 공시, 권리 행사·조정 안내는 위험으로 치지 않는다(중요 공시로는 남는다).
+const RELIEF=/해제|해소|취소|철회|종결|졸업|발행결과|발행실적|최종발행가액|행사가액|전환가액|청구권행사|전환청구|만기전사채취득|자기전환사채|매도결정|미발행/;
+export function riskOf(title){
+ const t=String(title||'').replace(/^(?:[\[(][^\])]*[\])])+/,'').replace(/[\sㆍ·]/g,'').replace(/(?:및|ㆍ)정지해제/g,'').replace(/허가취소|면허취소/g,'영업정지');
+ if(RELIEF.test(t))return null;return RISKS.find(([,re])=>re.test(t))?.[0]||null;
+}
 const DART_PAGES=5;
 export function dartRows(j){
  const st=String(j?.status??'');if(st==='013')return {rows:[],pages:1,cut:false};
@@ -91,7 +110,7 @@ export function dartRows(j){
  const rows=[];for(const r of j.list){
   const no=String(r?.rcept_no??''),d=String(r?.rcept_dt??''),t=plainText(String(r?.report_nm??''),90),day=d.replace(/^(\d{4})(\d\d)(\d\d)$/,'$1-$2-$3');
   if(!/^\d{14}$/.test(no)||!Number.isFinite(dayMs(day))||!t)continue;
-  rows.push({d:day,t,u:'https://dart.fss.or.kr/dsaf001/main.do?rcpNo='+no,r:rank(t.replace(/\s/g,''),DART_FIRST,DART_LAST)});
+  rows.push({d:day,t,u:'https://dart.fss.or.kr/dsaf001/main.do?rcpNo='+no,r:discRank(t)});
  }
  if(j.list.length&&!rows.length)throw fail('FORMAT');
  const total=Math.max(1,Number(j.total_page)||1);
@@ -130,7 +149,7 @@ export const newsWindow=(market,[prev,day])=>market==='KR'?[dayMs(prev)+6.5*3600
 // 이 이름은 뒤에 stock·shares·earnings·Inc 같은 말이 붙은 제목만 그 회사로 본다.
 const COMMON=new Set('111 abbott adc adp aes affirm agm alamo albany alight align alps amber amplitude andersen ani apa api apollo arcadia arm ars ashland atrium ats avalon aware ball bandwidth banner bark baxter bce bentley bicycle bill blend block booking box brady brunswick buckle bullish cabot cactus cadence cadre canaan capri carlisle carlyle carnival carpenter carriage carrier cato celsius cgi charter cheer circle citizens city click cns coffee cognition cohen coherent compass copa cps crane crawford crown cue cumberland dana dave decent decoy delta deluxe dine dmc dole dolphin donaldson dover dow duluth eastern eaton edison elastic employers enact enhanced ennis ensign equitable ethos eton eve everest fathom ferguson figs flex fluent flutter fold fortress fossil founder fox freedom freight friedman frontier frontline gaia gap gee genius gibraltar gorilla grab graham grail grande gravity hackett happen harmonic harrow hawkins hayward hello here heron hershey highway hilltop hippo hub icon imax immersion ing innovate intelligent inter interface intrusion itt jacobs jade jasper ke kirby knowles kt latham lattice lear lemonade lennox lexicon ligand lindsay lineage linkage lion liquidity lotus lucid lumen magna maison mara marcus marker marsh match matthews maximus maze mccormick megan mercer meridian merlin millennium minerals mink mira mohawk mosaic myers nasdaq navigator nerdy neutron newell news ni nice nip noah noodles nov nova nu on opera optimum orion otis outdoor parsons pattern pdf pearson penguin penn people perimeter pics polaris pool popular porch post ppg ppl prelude prog progressive protagonist proto q2 quantum rafael rapport recon reformation regis rein relay reliance repay revelation revolve rh ribbon riot rogers rollins root roper rpm rum sabre saga scholastic scribe sea seaboard seer shell shuttle sinclair skye snail snap sonic sonoma sos sound southern sphere spire star stem stewards stoke strategy stride strive su sui tactile tango tapestry target tat team tempest ten tennant thor tic tim toast toro travelers tron troops universal upland vale vantage vida viking vince visa waters werewolf werner westwood wise woodward xp yeti zebra zoom unity'.split(' '));
 // 흔한 우리말과 같은 회사 이름. 제목에 주식·실적 이야기가 함께 있을 때만 그 회사로 본다.
-const COMMON_KO=new Set('대상 남성 태양 레이 성우 영광 진영 대원 동양 캐리 카스 진도 파라다이스 코디 전방 신원 레몬 디오 나노 선진 서산 동서 동방 서원 러셀 테스 유신 유니크 오로라 엘리스 아크릴 신흥 손오공 삼진 보령 대교 화신 우진 서연 노을 하스 프리티 제우스 우성 스피어 서한 대동 핑거 케이프 배럴 대덕 하츠 유니온 오공 아스트 디바이스 서남 비비안 대현 대모 머큐리 그래피 국전 흥국 알트 넵튠 무학 피노 파루 자비스 위츠 야스 대창 덕성 조흥 원림 신풍 세동 태성 원익 부방 광무 상보 일승 알톤 포톤 앱튼 베셀 딜리 이월드 네이블 우리로 더코디 사람인 링크드 메카로 모비스 이지스 인산가 아바코 나무가 정다운 이글루 가비아 방림 선광 삼영 세방 원풍 서흥 금비 영흥 풍강 센코 힘스 꿈비 산돌 천보 클리오 리파인 샤페론 레메디 저스템 채비 조비 상상인 더라미 원준 우양 태웅 알파벳 서클 디어 로우스 체크포인트 new nc nice sbs ytn npc tp eg'.split(' '));
+const COMMON_KO=new Set('대상 남성 태양 레이 성우 영광 진영 대원 동양 캐리 카스 진도 파라다이스 코디 전방 신원 레몬 디오 나노 선진 서산 동서 동방 서원 러셀 테스 유신 유니크 오로라 엘리스 아크릴 신흥 손오공 삼진 보령 대교 화신 우진 서연 노을 하스 프리티 제우스 우성 스피어 서한 대동 핑거 케이프 배럴 대덕 하츠 유니온 오공 아스트 디바이스 서남 비비안 대현 대모 머큐리 그래피 국전 흥국 알트 넵튠 무학 피노 파루 자비스 위츠 야스 대창 덕성 조흥 원림 신풍 세동 태성 원익 부방 광무 상보 일승 알톤 포톤 앱튼 베셀 딜리 이월드 네이블 우리로 더코디 사람인 링크드 메카로 모비스 이지스 인산가 아바코 나무가 정다운 이글루 가비아 방림 선광 삼영 세방 원풍 서흥 금비 영흥 풍강 센코 힘스 꿈비 산돌 천보 클리오 리파인 샤페론 레메디 저스템 채비 조비 상상인 더라미 원준 우양 태웅 알파벳 서클 디어 로우스 체크포인트 new nc nice sbs ytn npc tp eg cs'.split(' '));
 // 네 글자 이하 영문 줄임말(ADC, CRA)도 다른 뜻이 많아 흔한 낱말처럼 다룬다. 회사로 널리 알려진 것만 뺀다.
 const KNOWN=new Set('AMD IBM HP HPE GM KLA UPS TSMC AIG BP SAP ASML HSBC UBS CVS MGM NXP BMO PNC CME MSCI HCA CSX TJX NRG CDW GE RTX BBVA ABB BHP CRH KB NIO JD KKR SLB EOG TKO GSK LG KT SK EPAM ARM AMC'.split(' '));
 const KO=/[가-힣]/,LATIN=/^[A-Za-z0-9 .&'()\-+]+$/;
@@ -147,8 +166,8 @@ export function newsUrl(names,[prev,day],symbol='',market='KR'){
  const q=(terms.length>1?'('+terms.join(' OR ')+')':terms[0])+words;
  return 'https://news.google.com/rss/search?q='+encodeURIComponent(q+' after:'+addDays(prev,-1)+' before:'+addDays(day,2))+(ko?'&hl=ko&gl=KR&ceid=KR:ko':'&hl=en-US&gl=US&ceid=US:en');
 }
-const MOVE=/급등|급락|상승|하락|강세|약세|상한가|하한가|신고가|신저가|특징주|폭등|폭락|수주|계약|실적|공시|surge|jump|soar|rall|plunge|drop|fall|slump|tumble|earnings|shares/i;
-const flat=t=>t.toLowerCase().replace(/[^0-9a-z가-힣]/g,'');
+export const MOVE=/급등|급락|상승|하락|강세|약세|상한가|하한가|신고가|신저가|특징주|폭등|폭락|수주|계약|실적|공시|surge|jump|soar|rall|plunge|drop|fall|slump|tumble|earnings|shares/i;
+export const flat=t=>t.toLowerCase().replace(/[^0-9a-z가-힣]/g,'');
 const esc=s=>s.replace(/[.*+?^${}()|[\]\\\-]/g,'\\$&');
 // 이름 바로 뒤에 붙어도 같은 회사로 보는 말. 이 밖의 글자가 붙으면 다른 회사일 수 있어(LG와 LG전자, 한국전력과 한국전력기술) 뺀다.
 const JOSA='(?:'+['은|는|이|가|을|를|의|에|도|로|와|과|만|등|측|주|서|발|향','에(?:는|도|서|게|선|겐|만)','에서(?:는|도|만|의)','에게(?:는|도|서|만)','으로(?:는|도|서|써|만|의|부터)?','로(?:는|도|서|써|만|의|부터)','(?:으로|로)부터의','(?:와|과)(?:는|도|의)','까지(?:도|는|의)?','부터(?:는|도|의)?','보다(?:는|도)?','처럼|마저|마다|하고|한테|조차(?:도)?|뿐(?:만|이|인|아니라)?','만(?:이|은|을|의|도|으로)','(?:이)?(?:나|며|라|란|라는|라고|라며|랑|든|자|고|지만)','(?:이)?였(?:다|던|고|으나|지만)|이었(?:다|던|고|으나|지만)|이다|인|인데','주(?:는|도|가|의|를|들|식)','주가(?:는|도|가|를|에)','측(?:은|이|에|의|도|과)'].join('|')+')';
@@ -161,20 +180,32 @@ function bodyOf(name){
  return out+(name.endsWith('+')?'\\+':'');
 }
 const STOCKY=/주가|주식|증시|코스피|코스닥|특징주|급등|급락|폭등|폭락|상한가|하한가|신고가|신저가|상승|하락|강세|약세|반등|실적|영업이익|영업손실|매출|순이익|순손실|흑자|적자|공시|수주|공급계약|배당|유상증자|무상증자|자사주|목표가|목표주가|주주|종목|투자의견/;
-const SAY="(?:['’]s)?\\s+(?:[Qq][1-4]\\s+)?(?:[Ss]tock|STOCK|[Ss]hares?|SHARES?|[Ee]arnings|EARNINGS)(?![A-Za-z0-9])";
+// 'Booking Holdings stock', 'Lucid Group shares'처럼 회사 말이 사이에 끼어도 같은 회사로 본다.
+const FIRM='(?:\\s+(?:Holdings?|Group|Companies))?';
+const SAY=FIRM+"(?:['’]s)?\\s+(?:[Qq][1-4]\\s+)?(?:[Ss]tock|STOCK|[Ss]hares?|SHARES?|[Ee]arnings|EARNINGS)(?![A-Za-z0-9])";
 // 그룹 이름 뒤에 한 칸 띄고 이어지면 다른 상장사나 야구단인 말(CJ ENM, LG CNS, LG 트윈스). 등록된 국내 이름 전체에서 뽑았다.
 const NEXT='(?!\\s(?:ENM|CGV|바이오사이언스|U\\+|유플러스|CNS|I&C|ELECTRIC|일렉트릭|D&D|C&C|Life Design|PLUS|KCP|KPS|KDN|트윈스|위즈|베어스|이글스|자이언츠|라이온즈|타이거즈|랜더스|다이노스|히어로즈))';
+// 짧게 줄인 미국 이름 뒤에 이 말이 이어지면 다른 회사다(Citi Trends, J&J Snack Foods, Vertex Inc., Hilton Grand Vacations, Marriott Vacations, Novo Banco).
+const OTHER_US=Object.freeze({C:'\\s+Trends',JNJ:'\\s+Snack',VRTX:',?\\s+Inc(?![a-z])',HLT:'\\s+Grand\\s+Vac',MAR:'\\s+(?:Vacations|Vacation\\s+Club)',NVO:'\\s+Banco'});
+// '대상'은 '임직원 대상 지급', '상장폐지 대상 종목'처럼 거의 모든 기사에 나온다. 제목 맨 앞이나 부호 바로 뒤에서 주어로 쓰였거나 종목코드·주가가 바로 붙은 것만 회사로 본다.
+const DAESANG=new RegExp('(?:^|[\\])>"\'“”‘’,·…|:/]\\s*|특징주\\s+)대상(?!\\s*(?:홀딩스|종목|기업|회사|업체|은행|상품|펀드|주식|주주|확대|축소|아니|여부|지역|선정|제외|추가))(?=$|[^0-9A-Za-z가-힣]|'+JOSA+'(?:$|[^0-9A-Za-z가-힣]))|(?<![가-힣])대상(?:\\s?\\(001680\\)|\\s주가)');
+// 회사 이름을 쓰는 운동팀 경기 기사(가스공사, KCC 꺾고 3연승). 주식 이야기가 분명하면 남긴다.
+const SPORT=/\d연[승패]|꺾[고은었]|꺾어|완파|역전승|프로농구|프로야구|프로배구|KBL|V리그|플레이오프|홈경기|원정경기|챔프전/,MONEY=/주가|주식|증시|코스피|코스닥|특징주|상한가|하한가|실적|영업이익|매출|공시|수주|목표가/;
 function nameTest(name,symbol,market){
  const body=bodyOf(name),pref=market==='KR'&&symbol&&!symbol.endsWith('0')?'(?:\\d?우(?:[BC]|선주)?)?':'';
  if(market!=='US'||!LATIN.test(name)){
   // 이름 뒤에 '&'로 다른 글자가 이어지면 다른 회사다(KT와 KT&G).
   const re=new RegExp('(?<![0-9A-Za-z가-힣])'+body+pref+'(?!&[0-9A-Za-z가-힣])'+NEXT+'(?=$|[^0-9A-Za-z가-힣]|'+JOSA+'(?:$|[^0-9A-Za-z가-힣]))');
-  return strictKo(name,market)?t=>re.test(t)&&STOCKY.test(t):t=>re.test(t);
+  if(name==='대상')return t=>DAESANG.test(t)&&STOCKY.test(t);
+  const game=t=>market==='KR'&&SPORT.test(t)&&!MONEY.test(t);
+  return strictKo(name,market)?t=>re.test(t)&&STOCKY.test(t):t=>re.test(t)&&!game(t);
  }
- const own='(?<![A-Za-z0-9])'+body+'(?!&[0-9A-Za-z])';
- const re=strictEn(name,market)?new RegExp(own+'(?:'+SAY+"|(?:['’]s)?,?\\s+(?:Inc|Corp|Corporation|PLC|Ltd)(?![A-Za-z0-9]))|(?<![A-Za-z])(?:[Ss]hares|[Ss]tock) of "+body+"(?![A-Za-z0-9]|\\s+[A-Z]|&[0-9A-Za-z])"):new RegExp(own+'(?![A-Za-z0-9])');
+ const own='(?<![A-Za-z0-9])'+body+'(?!&[0-9A-Za-z])'+(OTHER_US[symbol]?'(?!'+OTHER_US[symbol]+')':'');
+ const re=strictEn(name,market)?new RegExp(own+'(?:'+SAY+"|"+FIRM+",?\\s+(?:Inc|Corp|Corporation|PLC|Ltd)(?![A-Za-z0-9]))|(?<![A-Za-z])(?:[Ss]hares|[Ss]tock) of "+body+"(?![A-Za-z0-9]|\\s+[A-Z]|&[0-9A-Za-z])"):new RegExp(own+'(?![A-Za-z0-9])');
  return t=>re.test(t);
 }
+// 이름이 흔한 낱말이라 주식 이야기가 있는 제목만 골랐는지. 이때 비어 있다고 '없음'이라고 하면 안 된다.
+export const stockOnly=(names,market)=>[names].flat().some(n=>strictKo(n,market)||strictEn(n,market));
 // 제목이 이 종목을 가리키는지 보는 검사(순수). 이름이 여럿이면 하나라도 맞으면 된다.
 export function titleTest(names,symbol='',market='KR'){
  names=[names].flat();const tests=names.map(n=>nameTest(n,symbol,market));
@@ -185,15 +216,25 @@ export function titleTest(names,symbol='',market='KR'){
  }
  return t=>tests.some(f=>f(t));
 }
-export function pickNews(list,names,[from,to],symbol='',market='KR'){
+export function pickNews(list,names,[from,to],symbol='',market='KR',max=REASONS.NEWS_MAX){
  const seen=new Set(),about=titleTest(names,symbol,market);
  return list.filter(x=>x.u&&x.at!==null&&x.at>=from&&x.at<to&&about(x.t)).filter(x=>{const k=flat(x.t).slice(0,40);if(seen.has(k))return false;seen.add(k);return true})
-  .sort((a,b)=>MOVE.test(b.t)-MOVE.test(a.t)||b.at-a.at).slice(0,REASONS.NEWS_MAX).map(x=>({t:x.t,s:x.s||'매체 미확인',at:x.at,u:x.u}));
+  .sort((a,b)=>MOVE.test(b.t)-MOVE.test(a.t)||b.at-a.at).slice(0,max).map(x=>({t:x.t,s:x.s||'매체 미확인',at:x.at,u:x.u}));
+}
+
+const nyDay=ms=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(ms));
+// Yahoo 일봉 응답 → 배당락일(순수). 자료가 열흘 넘게 묵었으면(다른 시장 기호의 껍데기) null.
+export function dividendRows(j,now){
+ const x=j?.chart?.result?.[0];if(!x||!x.meta)throw fail('FORMAT');
+ const last=Array.isArray(x.timestamp)&&x.timestamp.length?x.timestamp.at(-1)*1000:Number(x.meta.regularMarketTime)*1000;if(!(now-last<10*86400000))return null;
+ const off=Number.isFinite(x.meta.gmtoffset)?x.meta.gmtoffset*1000:0,cur=/^[A-Z]{3}$/.test(x.meta.currency||'')?x.meta.currency:null,out=new Map();
+ for(const v of Object.values(x.events?.dividends||{})){const at=Number(v?.date)*1000,a=Number(v?.amount);if(!Number.isFinite(at)||at<=0||!(a>0))continue;const d=new Date(at+off).toISOString().slice(0,10);out.set(d,{d,a,...(cur?{c:cur}:{})})}
+ return [...out.values()].sort((a,b)=>a.d<b.d?1:-1).slice(0,12);
 }
 
 // ── 모으기(별도 객체 안) ──
 export async function moveReasonsOp({storage,env,input,inflight=new Map(),fetchImpl=fetch,now=Date.now}){
- const q=reasonsShape(input,now());if(!q)return null;
+ const q=eventsShape(input,now())||reasonsShape(input,now());if(!q)return null;
  const key=JSON.stringify(q);if(inflight.has(key))return inflight.get(key);
  const job=run().finally(()=>inflight.delete(key));inflight.set(key,job);return job;
 
@@ -204,7 +245,12 @@ export async function moveReasonsOp({storage,env,input,inflight=new Map(),fetchI
   const rest=(src,why,ms)=>write('rest:'+src,{until:now()+ms,why});
   const restFor=(src,why)=>why==='QUOTA'?rest(src,why,REASONS.QUOTA_REST_MS):/^HTTP_(?:403|429|5\d\d)$|^KEY_|^FORMAT$|^TOO_LARGE$|^REDIRECT$/.test(why)?rest(src,why,REASONS.SOURCE_REST_MS):null;
   // 종목 하나의 최근 130일 공시. 새로 받지 못하면 7일 안의 저장본을 '지난 자료'로 준다.
+  // 차트 줄과 '왜 움직였나'가 동시에 물어도 원천은 한 번만 부른다.
   async function cachedDisc(k,src,load){
+   if(inflight.has(k))return inflight.get(k);
+   const job=freshDisc(k,src,load).finally(()=>inflight.delete(k));inflight.set(k,job);return job;
+  }
+  async function freshDisc(k,src,load){
    const c=await read(k),age=c?now()-c.at:Infinity;
    if(c&&age>=0&&age<REASONS.DISC_FRESH_MS)return {state:'ok',rows:c.rows,at:c.at,base:c.base,since:c.since};
    let why=await resting(src);
@@ -263,9 +309,45 @@ export async function moveReasonsOp({storage,env,input,inflight=new Map(),fetchI
   }
   // 뉴스는 두 개씩만 나눠 읽는다(한꺼번에 몰아 부르지 않게). 막히면 나머지 날은 부르지 않고 같은 사유를 준다.
   async function allNews(){const out=[];let i=0;const worker=async()=>{while(i<q.days.length){const n=i++;out[n]=await news(q.days[n])}};await Promise.all([worker(),worker()]);return out}
+  // 최근 석 달 뉴스 가운데 기사가 몰린 날. 큰 회사는 날마다 기사가 있어 실적·수주·급등락처럼 주가 이야기가 있는 제목만 센다.
+  async function newsDays(){
+   const k='evn:'+q.market+':'+q.symbol,c=await read(k),same=!!c&&JSON.stringify(c.names)===JSON.stringify(q.names),age=c?now()-c.at:Infinity;
+   if(same&&age>=0&&age<EVENTS.NEWS_FRESH_MS)return {state:'ok',rows:c.rows};
+   let why=await resting('news');
+   if(!why)try{
+    if(!(left()>300))throw fail('TIMEOUT');
+    const day=kstDay(now()),from=addDays(day,-EVENTS.NEWS_DAYS),res=await fetchNoRedirect(fetchImpl,newsUrl(q.names,[from,day],q.symbol,q.market),{signal:AbortSignal.timeout(Math.min(6000,left()))});
+    if(res.status!==200){try{await res.body?.cancel?.()}catch{}throw fail('HTTP_'+(res.status>=100&&res.status<600?res.status:500))}
+    const xml=await readRss(res,{maxBytes:400000,items:100});if(!/<(?:rss|channel)[\s>]/.test(xml))throw fail('FORMAT');
+    const all=pickNews(rssArticles(xml,{host:'news.google.com',max:100}),q.names,[dayMs(from)-9*3600000,now()+600000],q.symbol,q.market,100).filter(x=>MOVE.test(x.t)),by=new Map();
+    for(const x of all){const d=q.market==='KR'?kstDay(x.at):nyDay(x.at);(by.get(d)||by.set(d,[]).get(d)).push({d,...x})}
+    const rows=[...by].sort((a,b)=>b[1].length-a[1].length||(a[0]<b[0]?1:-1)).slice(0,EVENTS.NEWS_DAY_MAX).sort((a,b)=>a[0]<b[0]?1:-1).flatMap(([,v])=>v.slice(0,EVENTS.NEWS_PER_DAY).map((x,i)=>i?x:{...x,n:v.length}));
+    await write(k,{at:now(),names:q.names,rows});return {state:'ok',rows};
+   }catch(e){why=codeOf(e);if(/^HTTP_(?:403|429|5\d\d)$|^REDIRECT$/.test(why))await rest('news',why,REASONS.NEWS_REST_MS)}
+   return same&&age<REASONS.STALE_MS?{state:'ok',stale:true,rows:c.rows}:{state:why,rows:[]};
+  }
+  // 배당락일: Yahoo 공개 일봉의 배당 기록(지난 것만). 국내는 코스피(.KS)로 묻고 없으면 코스닥(.KQ)으로 묻는다.
+  async function dividends(){
+   const k='evd:'+q.market+':'+q.symbol,c=await read(k),age=c?now()-c.at:Infinity;if(c&&age>=0&&age<EVENTS.DIV_FRESH_MS)return {state:'ok',rows:c.rows};
+   let why=await resting('yahoo');
+   if(!why)try{
+    let rows=null;for(const s of q.market==='KR'?[q.symbol+'.KS',q.symbol+'.KQ']:[q.symbol.replace(/\./g,'-')]){
+     try{rows=dividendRows(json(await get(fetchImpl,'https://query1.finance.yahoo.com/v8/finance/chart/'+encodeURIComponent(s)+'?interval=1d&range=6mo&events=div',{headers:{Accept:'application/json','User-Agent':'Mozilla/5.0'},max:REASONS.JSON_MAX,ms:left()})),now())}catch(e){if(codeOf(e)!=='HTTP_404')throw e}
+     if(rows)break}
+    if(!rows)throw fail('NO_COMPANY');
+    await write(k,{at:now(),rows});return {state:'ok',rows};
+   }catch(e){why=codeOf(e);if(/^HTTP_(?:401|403|429|5\d\d)$|^REDIRECT$/.test(why))await rest('yahoo',why,REASONS.SOURCE_REST_MS)}
+   return c&&age<REASONS.STALE_MS?{state:'ok',stale:true,rows:c.rows}:{state:why,rows:[]};
+  }
+  if(q.events){
+   const [disc,news,div]=await Promise.all([q.market==='KR'?dart():sec(),newsDays(),dividends()]);await prune();
+   const main=disc.rows.map(x=>({...x,z:q.market==='KR'?riskOf(x.t):null})).filter(x=>x.r===0||x.z).sort((a,b)=>a.d<b.d?1:a.d>b.d?-1:0);
+   return {status:'ok',at:now(),...(stockOnly(q.names,q.market)?{stockOnly:true}:{}),disclosure:{state:disc.state,...(disc.stale?{stale:true}:{}),...(disc.since||main.length>EVENTS.DISC_MAX?{since:main.length>EVENTS.DISC_MAX?main[EVENTS.DISC_MAX-1].d:disc.since}:{}),...(disc.base?{base:disc.base}:{}),rows:main.slice(0,EVENTS.DISC_MAX).map(({d,t,u,z})=>({d,t,u,...(z?{z}:{})}))},
+    news:{state:news.state,...(news.stale?{stale:true}:{}),rows:news.rows},dividend:{state:div.state,...(div.stale?{stale:true}:{}),rows:div.rows}};
+  }
   const [disc,list]=await Promise.all([q.market==='KR'?dart():sec(),allNews()]);
   await prune();
-  return {status:'ok',at:now(),disclosure:{state:disc.state,...(disc.at?{at:disc.at}:{}),...(disc.stale?{stale:true}:{}),...(disc.base?{base:disc.base}:{})},
+  return {status:'ok',at:now(),...(stockOnly(q.names,q.market)?{stockOnly:true}:{}),disclosure:{state:disc.state,...(disc.at?{at:disc.at}:{}),...(disc.stale?{stale:true}:{}),...(disc.base?{base:disc.base}:{})},
    days:q.days.map(([prev,day],i)=>{const all=disc.rows.filter(r=>r.d>=prev&&r.d<=day).sort((a,b)=>(b.d===day)-(a.d===day)||a.r-b.r||(a.d<b.d?1:-1));
     return {day,prev,disclosures:all.slice(0,REASONS.DISC_MAX).map(({d,t,u})=>({d,t,u})),more:Math.max(0,all.length-REASONS.DISC_MAX),...(disc.since&&prev<=disc.since?{discPart:true}:{}),news:list[i].rows,newsState:list[i].state,...(list[i].stale?{newsStale:true}:{})}})};
  }
@@ -273,7 +355,7 @@ export async function moveReasonsOp({storage,env,input,inflight=new Map(),fetchI
  async function prune(){
   try{
    const at=await storage.get('prune-at');if(at&&now()-at<REASONS.PRUNE_MS)return;await storage.put('prune-at',now());
-   for(const prefix of ['news:','disc:']){
+   for(const prefix of Object.keys(REASONS.KEEP_MAX)){
     const all=[...await storage.list({prefix,limit:4000})].sort((a,b)=>(b[1]?.at||0)-(a[1]?.at||0)),old=all.filter(([,v],i)=>i>=REASONS.KEEP_MAX[prefix]||!(now()-(v?.at||0)<REASONS.KEEP_MS)).map(x=>x[0]);
     for(let i=0;i<old.length;i+=100)await storage.delete(old.slice(i,i+100));
    }
@@ -284,6 +366,6 @@ export async function moveReasonsOp({storage,env,input,inflight=new Map(),fetchI
 export function reasonsCaller(namespace){
  return async input=>{
   try{const res=await namespace.get(namespace.idFromName(REASONS_OBJECT)).fetch('https://gate/move-reasons',{method:'POST',body:JSON.stringify(input),signal:AbortSignal.timeout(REASONS.TOTAL_MS+4000)});
-   const v=res.ok?await res.json():null;return v?.status==='ok'&&Array.isArray(v.days)?v:{status:'failed',reason:'READER'}}catch(e){return {status:'failed',reason:e?.name==='TimeoutError'?'TIMEOUT':'READER'}}
+   const v=res.ok?await res.json():null;return v?.status==='ok'&&(Array.isArray(v.days)||input?.events===true&&v.disclosure)?v:{status:'failed',reason:'READER'}}catch(e){return {status:'failed',reason:e?.name==='TimeoutError'?'TIMEOUT':'READER'}}
  };
 }

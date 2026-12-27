@@ -9,6 +9,7 @@ import {createKrxStockDailyRead,krxLatestCandidate} from './krx-stock-daily-read
 import {createAlerts} from './krx-alerts.mjs';
 import {createKrxEtfDaily} from './krx-etf-daily.mjs';
 import {createPublicSnap} from './public-snap.mjs';
+import {runStockNews} from './my-stock-news.mjs';
 
 export function readDeploymentInputs(env) {
  try {
@@ -100,9 +101,9 @@ export async function runPublicWarm(event,env,{now=Date.now,fetchImpl=globalThis
 export default Object.freeze(Object.create(Object.getPrototypeOf(closeRelay),{
  ...Object.getOwnPropertyDescriptors(closeRelay),
  scheduled:{enumerable:true,value:async(event,env,ctx)=>{
-  const [close,store,warm]=await Promise.allSettled([closeRelay.scheduled(event,env,ctx),runStockStore(event,env),runPublicWarm(event,env)]);
+  const [close,store,warm,news]=await Promise.allSettled([closeRelay.scheduled(event,env,ctx),runStockStore(event,env),runPublicWarm(event,env),runStockNews(event,env)]);
   // Workers Logs(무료, 켜져 있을 때만 저장)에 실행당 한 줄: 상태 이름만, 값·비밀값 없음.
-  try{console.log(JSON.stringify({kind:'scheduled',close:close.status==='fulfilled'?close.value?.status??null:'failed',store:store.status==='fulfilled'?store.value?.status??null:'failed',day:store.status==='fulfilled'?store.value?.day??null:null,etf:store.status==='fulfilled'?store.value?.etf??null:null,warm:warm.status==='fulfilled'?warm.value?.status??null:'failed',error:store.status==='rejected'?String(store.reason?.message||store.reason).slice(0,200):null}))}catch{}
-  return {...(close.status==='fulfilled'&&close.value&&typeof close.value==='object'?close.value:{status:'failed'}),stockStore:store.status==='fulfilled'?store.value?.status:'failed',publicWarm:warm.status==='fulfilled'?warm.value?.status:'failed'};
+  try{console.log(JSON.stringify({kind:'scheduled',close:close.status==='fulfilled'?close.value?.status??null:'failed',store:store.status==='fulfilled'?store.value?.status??null:'failed',day:store.status==='fulfilled'?store.value?.day??null:null,etf:store.status==='fulfilled'?store.value?.etf??null:null,warm:warm.status==='fulfilled'?warm.value?.status??null:'failed',news:news.status==='fulfilled'?[news.value?.status,news.value?.disc,news.value?.alert,news.value?.news].filter(Boolean).join('/')||null:'failed',error:store.status==='rejected'?String(store.reason?.message||store.reason).slice(0,200):null}))}catch{}
+  return {...(close.status==='fulfilled'&&close.value&&typeof close.value==='object'?close.value:{status:'failed'}),stockStore:store.status==='fulfilled'?store.value?.status:'failed',publicWarm:warm.status==='fulfilled'?warm.value?.status:'failed',stockNews:news.status==='fulfilled'?news.value?.status:'failed'};
  }},
 }));

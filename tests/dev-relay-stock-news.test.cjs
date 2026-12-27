@@ -1,0 +1,146 @@
+'use strict';
+// 개발 중계 후보: '내 종목 소식'(stockNews). DART·Google 뉴스·텔레그램은 모두 지어낸 응답이고 실제 접속은 하지 않는다. 종목도 모두 가짜다.
+const {test}=require('node:test'),assert=require('node:assert/strict'),path=require('node:path');
+const ROOT=path.join(__dirname,'../relay/worker/dev-relay-candidate/'),MOD=ROOT+'active-worker-1fd5de3a.mjs',SN=ROOT+'myinvest-index-close-worker-local/worker/my-stock-news.mjs',RE=ROOT+'myinvest-index-close-worker-local/worker/move-reasons.mjs';
+const KEY='SYNTHETIC0'.repeat(4),MIN=60000,NOW=Date.parse('2026-12-28T01:00:00Z'); // 월요일 10시(한국)
+const TG={TELEGRAM_BOT_TOKEN:'12345678:'+'S'.repeat(35),TELEGRAM_CHAT_ID:'10000001'};
+const store=()=>{const rows=new Map(),st={rows,get:async k=>structuredClone(rows.get(k)),put:async(k,v)=>{rows.set(k,structuredClone(v))},delete:async k=>{for(const x of [k].flat())rows.delete(x)},list:async({prefix})=>structuredClone(new Map([...rows].filter(([k])=>k.startsWith(prefix))))};return st};
+const stock=(code,name,x={})=>({code,name,market:'KR',etf:false,names:[name],...x});
+const A=stock('000010','가상전자'),B=stock('000020','가상화학');
+let seq=0;const disc=(code,t,d='2026-12-28',no=d.replace(/-/g,'')+String(++seq).padStart(6,'0'))=>({corp_name:'가상',stock_code:code,report_nm:t,rcept_no:no,rcept_dt:d.replace(/-/g,'')});
+const item=(t,at)=>`<item><title>${t} - 가상일보</title><link>https://news.google.com/rss/articles/x${encodeURIComponent(t)}</link><pubDate>${new Date(at).toUTCString()}</pubDate><source url="https://a.example">가상일보</source></item>`;
+const rss=(...x)=>new Response('<?xml version="1.0"?><rss version="2.0"><channel><title>q</title>'+x.join('')+'</channel></rss>');
+// 날짜별 공시 목록을 쪽으로 나눠 주는 가짜 원천. telegram은 상태 번호를 돌려주거나 던진다.
+function world(o={}){
+ const w={list:{},news:()=>rss(),telegram:()=>200,dart:null,size:100,seen:[],sent:[],now:NOW,storage:store(),env:{DART_API_KEY:KEY,...TG},...o};
+ w.fetch=async(url,opts)=>{const u=new URL(String(url));w.seen.push(u.href);
+  if(u.host==='opendart.fss.or.kr'){const bad=w.dart?.(u);if(bad)return bad;const d=u.searchParams.get('bgn_de'),n=Number(u.searchParams.get('page_no')),all=w.list[d.slice(0,4)+'-'+d.slice(4,6)+'-'+d.slice(6)]||[];assert.equal(d,u.searchParams.get('end_de'));assert.equal(u.searchParams.get('corp_code'),null);
+   return Response.json(all.length?{status:'000',total_count:all.length,total_page:Math.ceil(all.length/w.size),list:all.slice((n-1)*w.size,n*w.size)}:{status:'013'})}
+  if(u.host==='news.google.com')return w.news(u.searchParams.get('q'));
+  if(u.host==='api.telegram.org'){const s=w.telegram();const t=JSON.parse(opts.body).text;w.sent.push(t);return new Response('{}',{status:s})}
+  throw Error('예상 밖 주소 '+u.host)};
+ w.op=async input=>{const m=await import(SN);return m.myNewsOp({storage:w.storage,env:w.env,input,lock:w.lock??={},fetchImpl:w.fetch,now:()=>w.now})};
+ w.run=async(n=1)=>{let r;for(let i=0;i<n;i++){r=await w.op({op:'run'});w.now+=5*MIN}return r};
+ w.on=(list=[A,B],alert=true)=>w.op({op:'save',alert,list});
+ w.of=async code=>(await w.op({op:'one',code})).stocks[0];
+ return w;
+}
+
+test('켜기 전에는 아무것도 부르지 않고, 끄면 저장한 것을 모두 지운다',async()=>{
+ const w=world();assert.deepEqual(await w.run(),{status:'off'});assert.equal(w.seen.length,0);assert.equal((await w.op({op:'read'})).on,false);
+ await w.on();await w.run();assert.ok(w.storage.rows.size>1);const off=await w.op({op:'off'});assert.equal(off.on,false);assert.equal(w.storage.rows.size,0);
+ const n=w.seen.length;await w.run();assert.equal(w.seen.length,n);
+});
+test('요청 형식: 종목코드와 이름만 받고, 수량·평단·금액이 섞이거나 빈 목록이면 거절한다',async()=>{
+ const {newsShape}=await import(SN),ok=(list=[A],x={})=>newsShape({op:'save',alert:true,list,...x});assert.ok(ok());assert.ok(ok([stock('ZZZZ','가상모터스',{market:'US'})]));
+ for(const bad of [[],[{...A,quantity:3}],[{...A,avgPrice:100}],[A,A],[{...A,code:'../x'}],[{...A,code:'AAPL'}],[{...A,names:[]}],[{...A,names:['가"나']}],[{...A,etf:1}],[{...A,name:' 가상'}],Array.from({length:81},(_,i)=>stock(String(100000+i),'가상'+i))])assert.equal(ok(bad),null,JSON.stringify(bad).slice(0,80));
+ assert.equal(ok([A],{memo:1}),null);assert.equal(newsShape({op:'run'}),null,'예약 실행은 바깥에서 부를 수 없음');assert.equal(newsShape({op:'read',code:'000010'}),null);assert.equal(newsShape({op:'one',code:'a'}),null);
+ const w=world();await w.on();assert.deepEqual(await w.op({op:'save',alert:true,list:[]}),{status:'invalid'});assert.equal((await w.op({op:'read'})).stocks.length,2,'빈 목록이 저장된 목록을 지우지 않음');
+});
+test('시장 전체 목록에서 보유 종목만 남기고, 어떤 종목을 가졌는지 DART에 보내지 않는다',async()=>{
+ const w=world();w.list['2026-12-28']=[disc('000010','단일판매ㆍ공급계약체결'),disc('999990','유상증자결정'),disc('','투자설명서'),disc('000020','기업설명회(IR)개최')];
+ await w.on();await w.run();const v=await w.op({op:'read'}),a=v.stocks[0];
+ assert.deepEqual(v.stocks.map(x=>x.d.map(r=>r.t)),[['단일판매ㆍ공급계약체결'],['기업설명회(IR)개최']]);assert.equal(a.d[0].r,0);assert.equal(v.stocks[1].d[0].r,2);assert.equal(v.disclosure.state,'ok');
+ const dart=w.seen.filter(u=>u.includes('opendart'));assert.ok(dart.length);assert.ok(dart.every(u=>!/0000[12]0|%EA/.test(u.replace(/bgn_de.*?&/,''))));assert.ok(!JSON.stringify(v).includes(KEY));assert.ok(!JSON.stringify([...w.storage.rows]).includes(KEY));
+});
+test("확인하지 못한 것은 '없음'이 아니다: 키 없음·키 틀림·원천 오류·아직 안 읽음을 따로 적는다",async()=>{
+ const w=world();await w.on();assert.equal((await w.op({op:'read'})).disclosure.state,'WAIT');assert.equal((await w.op({op:'read'})).stocks[0].news.state,'WAIT');
+ for(const [env,want] of [[{...TG},'KEY_MISSING'],[{...TG,DART_API_KEY:'x'},'KEY_INVALID']]){const k=world({env});await k.on();await k.run();const v=await k.op({op:'read'});assert.equal(v.disclosure.state,want);assert.ok(k.seen.every(u=>!u.includes('opendart')));assert.ok(k.seen.some(u=>u.includes('news.google')),'키가 없어도 뉴스는 모음')}
+ for(const [res,want] of [[()=>new Response('',{status:500}),'HTTP_500'],[()=>Response.json({status:'020'}),'QUOTA'],[()=>Response.json({status:'000',list:[{x:1}],total_count:1,total_page:1}),'FORMAT'],[()=>new Response('<html>'),'FORMAT'],[()=>new Response(null,{status:302,headers:{Location:'https://x.example'}}),'REDIRECT']]){const e=world({dart:res});await e.on();await e.run();assert.equal((await e.op({op:'read'})).disclosure.state,want)}
+ const n=world({news:()=>new Response('',{status:429})});await n.on();await n.run();const v=await n.op({op:'read'});assert.equal(v.news.state,'HTTP_429');assert.equal(v.stocks[0].news.state,'HTTP_429');assert.equal(v.stocks[0].news.at,null);
+ const c=n.seen.filter(u=>u.includes('news.google')).length;await n.run();assert.equal(n.seen.filter(u=>u.includes('news.google')).length,c,'막히면 10분 쉼');
+});
+test('원천이 막혔다 풀리면 그 사이 공시를 찾아 알린다(며칠 쉬었어도)',async()=>{
+ const w=world();await w.on();await w.run(3);w.dart=()=>new Response('',{status:503});await w.run(2);
+ w.now=Date.parse('2026-12-31T01:00:00Z');w.list['2026-12-29']=[disc('000010','횡령ㆍ배임혐의발생','2026-12-29')];w.dart=null;await w.run(4);
+ assert.equal(w.sent.length,1);assert.match(w.sent[0],/횡령·배임.*가상전자\(000010\) · 12\/29 접수/);assert.equal((await w.op({op:'read'})).disclosure.state,'ok');
+});
+test('위험 공시는 한 번만 알리고, 켜기 전 날짜의 것은 카드에만 쌓는다',async()=>{
+ const w=world();w.list['2026-12-21']=[disc('000010','주권매매거래정지','2026-12-21')];w.list['2026-12-28']=[disc('000010','주요사항보고서(유상증자결정)'),disc('000010','단일판매ㆍ공급계약체결'),disc('000020','소송등의제기ㆍ신청')];
+ await w.on();await w.run(20);assert.equal(w.sent.length,1);assert.match(w.sent[0],/위험 공시 2건/);assert.ok(!w.sent[0].includes('거래정지'));assert.ok(w.sent[0].includes('https://dart.fss.or.kr/dsaf001/main.do?rcpNo='));
+ const a=await w.of('000010');assert.deepEqual(a.d.filter(r=>r.z).map(r=>[r.z,r.a]),[['유상증자','sent'],['거래정지',undefined]]);
+ // 새 공시가 늘면 그것만
+ w.list['2026-12-28'].unshift(disc('000020','감자결정'));await w.run(3);assert.equal(w.sent.length,2);assert.match(w.sent[1],/위험 공시 1건[\s\S]*감자/);
+ // 이미 알린 공시의 정정은 카드에만
+ w.list['2026-12-28'].unshift(disc('000010','[기재정정]주요사항보고서(유상증자결정)'));await w.run(3);assert.equal(w.sent.length,2);assert.equal((await w.of('000010')).d.find(r=>r.t.includes('기재정정')).a,'skip');
+ // 종목을 뺐다가 다시 넣어도 같은 공시를 또 알리지 않음
+ await w.on([B]);await w.on();await w.run(4);assert.equal(w.sent.length,2);
+});
+test('보내지 못하면 다시 보내고, 갔는지 알 수 없으면 표시를 붙여 한 번만 더 보낸다',async()=>{
+ const w=world({list:{'2026-12-28':[disc('000010','상장폐지결정')]}});let code=500;w.telegram=()=>code;await w.on();await w.run();assert.equal((await w.op({op:'read'})).alerts.pending,1);await w.run();code=200;await w.run(4);assert.equal((await w.op({op:'read'})).alerts.pending,0);
+ const n=w.sent.length;await w.run(10);assert.equal(w.sent.length,n,'성공 뒤에는 더 보내지 않음');assert.ok(!w.sent.at(-1).startsWith('[다시'));
+ const t=world({list:{'2026-12-28':[disc('000010','상장폐지결정')]},telegram:()=>{throw Error('끊김')}});const tries=[];const f=t.fetch;t.fetch=async(u,o)=>{if(String(u).includes('telegram'))tries.push(JSON.parse(o.body).text);return f(u,o)};
+ await t.on();await t.run(10);assert.equal(tries.length,2);assert.match(tries[1],/^\[다시 보냄\]/);assert.equal((await t.op({op:'read'})).alerts.failed,1,'끝내 못 보낸 것은 화면에 드러남');
+ // 보내는 도중 서버가 끊긴 흔적(sending)도 한 번 더
+ const s=world({list:{'2026-12-28':[disc('000010','상장폐지결정')]}});await s.on();await s.run();const o=s.storage.rows.get('out');for(const x of Object.values(o))x.st='sending';await s.run(5);assert.equal(s.sent.length,2);
+});
+test('텔레그램이 없거나 알림을 끄면 보내지 않고, 나중에 켜면 켠 날부터 알린다. 하루 상한을 넘으면 다음 날 보낸다',async()=>{
+ const w=world({env:{DART_API_KEY:KEY},list:{'2026-12-28':[disc('000010','감자결정')]}});await w.on();await w.run(3);const v=await w.op({op:'read'});assert.equal(v.telegram,false);assert.equal(v.alerts.pending,1);w.env={DART_API_KEY:KEY,...TG};await w.run(2);assert.equal(w.sent.length,1,'연결되면 밀린 것을 보냄');
+ const q=world({list:{'2026-12-28':[disc('000010','감자결정')]}});await q.on([A],false);await q.run(3);assert.equal(q.sent.length,0);q.now+=2*86400000;await q.on([A],true);await q.run(3);assert.equal(q.sent.length,0,'켜기 전 것은 알리지 않음');
+ const c=world({list:{'2026-12-28':[disc('000010','감자결정')]}});await c.on();await c.storage.put('sent',{day:'2026-12-28',n:30});await c.run(2);assert.equal(c.sent.length,0);c.now+=86400000;await c.run(2);assert.equal(c.sent.length,1);
+});
+test('쪽이 많은 날은 나눠 끝까지 읽고, 읽는 사이 늘어난 공시도 놓치지 않는다',async()=>{
+ const w=world({size:10});const day=w.list['2026-12-28']=Array.from({length:400},(_,i)=>disc('999990','보고서'+i));day[395]=disc('000010','거래정지');await w.on([A]);await w.run();assert.equal(w.sent.length,0);assert.notEqual((await w.op({op:'read'})).disclosure.state,'ok','다 읽기 전에는 확인했다고 하지 않음');
+ day.unshift(...Array.from({length:15},()=>disc('999990','새 보고서')),disc('000020','감자결정'));await w.run(4);assert.equal(w.sent.length,1);assert.equal((await w.op({op:'read'})).disclosure.state,'ok');
+ const per=new Map();let k=0;for(const u of w.seen)if(u.includes('opendart'))k++;assert.ok(k<=18*5,'한 번에 18쪽까지');
+});
+test('건수가 그대로면 첫 쪽만 읽고, 밤에는 30분에 한 번만 본다. 지난 두 주는 하루씩 채운다',async()=>{
+ const w=world({size:10});for(let i=0;i<=14;i++){const d=new Date(NOW-i*86400000).toISOString().slice(0,10);w.list[d]=Array.from({length:30},(_,j)=>disc('999990','보고서'+j,d))}
+ await w.on([A]);assert.equal((await w.op({op:'read'})).disclosure.wait,14);await w.run(15);assert.equal((await w.op({op:'read'})).disclosure.wait,0);
+ let n=w.seen.filter(u=>u.includes('opendart')).length;await w.run();assert.equal(w.seen.filter(u=>u.includes('opendart')).length,n+1);
+ w.now=Date.parse('2026-12-28T14:00:00Z');await w.run();n=w.seen.filter(u=>u.includes('opendart')).length;await w.run(4);assert.equal(w.seen.filter(u=>u.includes('opendart')).length,n);await w.run(2);assert.ok(w.seen.filter(u=>u.includes('opendart')).length>n);
+});
+test('우선주는 보통주 회사의 공시로 모으고, ETF와 해외 종목은 공시를 찾지 않는다. 같은 회사면 한 줄로 알린다',async()=>{
+ const P=stock('000015','가상전자우',{names:['가상전자']}),E=stock('000030','가상ETF',{etf:true}),U=stock('ZZZZ','가상모터스',{market:'US'}),w=world({list:{'2026-12-28':[disc('000010','감자결정'),disc('000030','감자결정')]}});
+ await w.on([A,P,E,U]);await w.run(3);assert.equal(w.sent.length,1);assert.match(w.sent[0],/위험 공시 1건/);assert.match(w.sent[0],/가상전자\(000010\), 가상전자우\(000015\)/);assert.equal((await w.of('000030')).d.length,0);
+ const only=world();await only.on([U]);assert.equal((await only.run()).disc,'none');
+});
+test('알림 글: 직접 정한 손절가와 현재가를 붙이고, 읽지 못하면 그렇게 적는다',async()=>{
+ const {alertText}=await import(SN),x={no:'20261228000001',d:'2026-12-28',t:'감자결정',z:'감자',names:['가상전자(000010)']};
+ assert.match(alertText([{...x,stop:9000,price:10000}]),/현재 10,000원 · 손절가 9,000원까지 10\.0%/);assert.match(alertText([{...x,stop:9000,price:8900}]),/손절가 9,000원 아래/);assert.match(alertText([{...x,stop:9000}]),/현재가 확인 못 함/);assert.match(alertText([{...x,price:10000}]),/정한 손절가 없음/);assert.match(alertText([x],{more:3}),/그 밖에 3건/);
+ const db={prepare:q=>({bind(){return this},all:async()=>({results:/alert_cfg/.test(q)?[{key:'rules',value:JSON.stringify([{code:'000010',name:'가상전자',target:null,stop:9000}])}]:[{code:'000010',price:9500,t:'1000'}]})}),batch:async()=>{throw Error('쓰기 금지')}};
+ const w=world({env:{DART_API_KEY:KEY,...TG,MARKET_D1:db},list:{'2026-12-28':[disc('000010','감자결정')]}});await w.on();await w.run();assert.match(w.sent[0],/현재 9,500원 · 손절가 9,000원까지 5\.3%/);
+});
+test('뉴스: 한 번에 두 종목씩 돌아가며 찾고, 같은 기사는 다시 쌓지 않으며 같은 사건은 건수로 묶는다',async()=>{
+ const {mergeNews}=await import(SN),at=NOW-3600000,m=mergeNews([],[{t:'가상전자, 미국에 반도체 공장 증설 추진',s:'가',at,u:'1'},{t:'가상전자 미국 반도체 공장 증설 확정',s:'나',at:at+1,u:'2'},{t:'가상전자 3분기 실적 발표',s:'다',at:at+2,u:'3'}],['가상전자']);
+ assert.equal(m.rows.length,2);assert.equal(m.rows[1].n,2);assert.equal(mergeNews(m.rows,[{t:'가상전자 미국 반도체 공장 증설 확정',s:'나',at:at+1,u:'9'}],['가상전자']).changed,false,'묶인 기사도 또 세지 않음');
+ const list=[A,B,stock('000030','가상제약')],w=world({news:q=>rss(item((/"([^"]+)"/.exec(q)[1])+' 급등',NOW-7200000),item('다른회사 급등',NOW-7200000))});await w.on(list);await w.run();assert.equal(w.seen.filter(u=>u.includes('news.google')).length,2);await w.run();assert.equal(w.seen.filter(u=>u.includes('news.google')).length,3);await w.run(5);assert.equal(w.seen.filter(u=>u.includes('news.google')).length,3,'45분 간격');await w.run(6);assert.ok(w.seen.filter(u=>u.includes('news.google')).length>3);
+ const v=await w.op({op:'read'});assert.deepEqual(v.stocks.map(x=>x.n.map(r=>r.t)),[['가상전자 급등'],['가상화학 급등'],['가상제약 급등']]);assert.equal(v.stocks[0].n[0].m,1);
+});
+test('도는 사이에 끄면 옛 목록으로 저장하거나 보내지 않고, 겹친 실행은 한 번만 돈다',async()=>{
+ const w=world({list:{'2026-12-28':[disc('000010','감자결정')]}});await w.on();const f=w.fetch;let once=true;w.fetch=async(u,o)=>{const r=await f(u,o);if(once&&String(u).includes('opendart')){once=false;await w.op({op:'off'})}return r};
+ await w.run();assert.equal(w.sent.length,0);assert.equal(w.storage.rows.size,0,'지운 자료가 되살아나지 않음');
+ const d=world({list:{'2026-12-28':[disc('000010','감자결정')]}});await d.on();await Promise.all([d.op({op:'run'}),d.op({op:'run'})]);assert.equal(d.sent.length,1);
+});
+test('위험 공시 고르기: 이름에 드러난 위험만, 풀린 것·결과·권리 행사는 뺀다',async()=>{
+ const {riskOf}=await import(RE);
+ for(const [t,z] of [['주요사항보고서(유상증자결정)','유상증자'],['[기재정정]주요사항보고서(전환사채권발행결정)','전환사채 등'],['주권매매거래정지및정지해제(중요내용공시)','거래정지'],['불성실공시법인지정예고','불성실공시'],['최대주주변경을수반하는주식양수도계약체결','최대주주 변경'],['단일판매ㆍ공급계약해지','계약 해지'],['회생절차개시신청','회생·파산'],['영업정지','영업정지'],['감사보고서제출지연공시','감사의견']])assert.equal(riskOf(t),z,t);
+ for(const t of ['주권매매거래정지해제','관리종목지정해제','전환청구권행사','전환가액의조정','무상증자결정','단일판매ㆍ공급계약체결','감사보고서제출','유상증자결정취소','유상증자또는주식관련사채등의발행결과(자율공시)','자기주식취득신탁계약해지결정'])assert.equal(riskOf(t),null,t);
+});
+
+// ── 중계 동작 ──
+const HOST='relay-test.synthetic.workers.dev',GAS='https://script.google.com/macros/s/SYNTHETIC_TEST_DEPLOYMENT/exec';
+const expected={freshTestEnvironment:true,testEnvironment:'nh-staging',gatewayVersion:2,storeEngine:'account-store-v2',scriptHash:'1'.repeat(64),sheetHash:'2'.repeat(64),sourceDigest:'3'.repeat(64)};
+async function harness(actorEnv={DART_API_KEY:KEY,...TG},{session=true,admin=true}={}){
+ const mod=await import(MOD),stores={},actors=new Map(),names=[];const open=n=>stores[n]??=(()=>{const st=store();st.transaction=async fn=>fn(st);return st})();
+ const gate={idFromName:n=>n,get:n=>{names.push(n);if(!actors.has(n))actors.set(n,new mod.RelayGate({storage:open(n)},actorEnv));return {fetch:async(u,o)=>actors.get(n).fetch(new Request(u,o))}}};
+ const fetcher=async(u,o)=>{const b=JSON.parse(o.body),v=b.action==='appVersion'?{success:true,...expected}:session?{success:true,mustChangePassword:false,isAdmin:admin}:{success:false,message:'로그인이 필요합니다.'};return Response.json(v)};
+ const env={MYINVEST_ENABLED:'true',MYINVEST_EXPECTED_METADATA:JSON.stringify(expected),MYINVEST_GAS_URL:GAS,MYINVEST_PUBLIC_HOST:HOST,MYINVEST_PUBLIC_MARKET:'true',MYINVEST_PUBLIC_FUTURES:'true',MYINVEST_ACCOUNT_READS:'false',MYINVEST_EXTERNAL_STORE:'false',MYINVEST_KRX_DISPLAY_ENABLED:'true',GATE:gate,
+  get MARKET_DB(){throw Error('D1을 쓰면 안 됨')},get MARKET_D1(){throw Error('D1을 쓰면 안 됨')}};
+ const handler=mod.createHandler({fetcher});
+ return {names,stores,env,send:async b=>{const r=await handler(new Request('https://'+HOST+'/api',{method:'POST',headers:{Origin:'https://kocoro97-corab.github.io','X-MyInvest-Dev-Client':'dashboard-v2-dev','Content-Type':'application/json','CF-Connecting-IP':'192.0.2.1',Authorization:'Bearer '+'c'.repeat(64)},body:JSON.stringify(b)}),env),text=await r.text();let j={};try{j=JSON.parse(text)}catch{}return {http:r.status,text,...j}}};
+}
+test('중계: 주인만 켜고 읽고 끌 수 있다. 다른 계정에는 켰는지도 알려 주지 않고, 예약 실행은 바깥에서 부를 수 없다',async()=>{
+ const save={action:'stockNews',op:'save',alert:true,list:[A]},h=await harness(),a=await h.send(save);assert.equal(a.http,200,a.text);assert.equal(a.on,true,a.text);assert.equal(a.stocks.length,1);
+ assert.deepEqual([...h.stores['my-stock-news-v1'].rows.keys()],['hold'],'보유 종목은 이 기능의 저장소에만 있음');assert.ok(!JSON.stringify([...Object.entries(h.stores).filter(([k])=>k!=='my-stock-news-v1').map(([,s])=>[...s.rows])]).includes('가상전자'));
+ assert.equal((await h.send({action:'stockNews',op:'read'})).stocks[0].name,'가상전자');assert.equal((await h.send({action:'stockNews',op:'one',code:'000010'})).stocks.length,1);
+ for(const bad of [{op:'run'},{op:'read',memo:1},{...save,list:[{...A,quantity:1}]},{}])assert.ok((await h.send({action:'stockNews',...bad})).http>=400,JSON.stringify(bad));
+ assert.equal((await h.send({action:'stockNews',op:'off'})).on,false);assert.equal(h.stores['my-stock-news-v1'].rows.size,0);
+ const n=await harness(undefined,{admin:false}),d=await n.send({action:'stockNews',op:'read'});assert.deepEqual([d.status,d.reason,d.on],['failed','OWNER_ONLY',undefined]);await n.send(save);assert.ok(!n.names.includes('my-stock-news-v1'));
+ const o=await harness(undefined,{session:false}),e=await o.send({action:'stockNews',op:'read'});assert.notEqual(e.status,'ok');assert.ok(!o.names.includes('my-stock-news-v1'));
+});
+test('예약 실행: 정해 둔 5분 예약에서만 돌고, 객체가 고장 나도 던지지 않는다',async()=>{
+ const m=await import(SN),h=await harness(),ev={cron:'*/5 * * * *',scheduledTime:NOW};assert.deepEqual(await m.runStockNews(ev,h.env),{status:'off'});
+ assert.equal((await m.runStockNews({...ev,cron:'0 0 * * *'},h.env)).status,'held');assert.equal((await m.runStockNews(ev,{MYINVEST_KRX_DISPLAY_ENABLED:'true'})).status,'held');
+ assert.deepEqual(await m.runStockNews(ev,{MYINVEST_KRX_DISPLAY_ENABLED:'true',GATE:{idFromName:n=>n,get:()=>({fetch:async()=>{throw Error('x')}})}}),{status:'failed',reason:'READER'});
+});
