@@ -68,7 +68,7 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as pw:
    assert '1,000주' in page.locator('.str4-cards').inner_text();assert '평균매입가' in page.locator('.str4-output').filter(has=page.get_by_role('heading',name='계좌별 보유 전략 · 035720',exact=True)).inner_text()
    page.get_by_role('button',name='종목분석 보기',exact=True).click();page.wait_for_selector('#stockSearch');page.locator('#stockSearch').fill('AAPL');page.get_by_role('button',name='종목 분석',exact=True).click();stock_heading(page,'AAPL').wait_for();assert page.locator('#stockSearch').input_value()=='AAPL'
    # Explicit upstream failure produces unavailable state, never fake output.
-   gas.chart_fail=True;page.locator('#stockSearch').fill('MSFT');page.get_by_role('button',name='종목 분석',exact=True).click();page.wait_for_selector('.sva-alert:text-is("실제 OHLCV 21봉 이상이 필요합니다. 종목 코드는 상장 종목 원천 확인 후 사용하세요. 가짜 가격이나 점수를 생성하지 않습니다.")');gas.chart_fail=False
+   gas.chart_fail=True;page.locator('#stockSearch').fill('MSFT');page.get_by_role('button',name='종목 분석',exact=True).click();page.wait_for_selector('.sva-alert:text-is("시세 조회처에서 일봉을 받지 못했습니다. 종목의 문제가 아닐 수 있으니 잠시 뒤 다시 눌러 주세요. 가짜 가격이나 점수를 만들지 않습니다.")');gas.chart_fail=False
    # Probe contract weakness for the ChatGPT owner; no real values or writes.
    gas.mismatch=True;page.locator('#stockSearch').fill('GOOG');page.get_by_role('button',name='종목 분석',exact=True).click();page.wait_for_function('()=>document.querySelector(".sva").textContent.includes("분석 완료")||document.querySelector(".sva").textContent.includes("분석 불가")');
    if stock_heading(page,'GOOG').count():findings.append('STOCK_RESPONSE_SYMBOL_NOT_VALIDATED')

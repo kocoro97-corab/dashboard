@@ -50,8 +50,9 @@ function chartPath(closes,w=320,h=120,pad=4){
  return {close:line(closes),ma:line(ma),lo,hi};
 }
 // 캔들 + 아래 거래 막대(국내 서버 자료는 거래대금, 미국·종목 분석은 거래량) SVG 도형(순수). bars: [{o,h,l,c,v}], 시가·고가·저가가 없으면 종가만 짧은 가로선.
-function candleShapes(bars,w=320,h=130,vh=34,pad=4){
- const list=bars.filter(b=>Number.isFinite(b.c));if(list.length<2)return null;
+// min: 그리는 데 필요한 봉 수(기본 2). 새 상장 종목은 1을 넘겨 봉 하나도 그린다.
+function candleShapes(bars,w=320,h=130,vh=34,pad=4,min=2){
+ const list=bars.filter(b=>Number.isFinite(b.c));if(!list.length||list.length<min)return null;
  const hiOf=b=>b.h??Math.max(b.o??b.c,b.c),loOf=b=>b.l??Math.min(b.o??b.c,b.c);
  const lo=Math.min(...list.map(loOf)),hi=Math.max(...list.map(hiOf)),span=hi-lo||1,step=(w-2*pad)/list.length,bw=Math.max(1,Math.min(8,step*0.7));
  const y=n=>pad+(h-2*pad)*(1-(n-lo)/span),vmax=Math.max(...list.map(b=>b.v||0))||1;
@@ -107,8 +108,8 @@ function eventRow(doc,mk,days,candles,events,onEvent){
  });
  return svg;
 }
-function candleChart(doc,bars,{label,marks,onPick,events,onEvent}={}){
- const ns='http://www.w3.org/2000/svg',k=candleShapes(bars),wrap=doc.createElement('div');if(!k)return wrap;
+function candleChart(doc,bars,{label,marks,onPick,events,onEvent,min}={}){
+ const ns='http://www.w3.org/2000/svg',k=candleShapes(bars,320,130,34,4,min),wrap=doc.createElement('div');if(!k)return wrap;
  const mk=(tag,attrs,parent)=>{const n=doc.createElementNS(ns,tag);for(const [a,v] of Object.entries(attrs))n.setAttribute(a,String(v));parent.append(n);return n};
  const days=bars.filter(b=>Number.isFinite(b.c)).map(b=>b.day),ticks=dateTicks(days,k.candles.map(c=>c.x));
  const top=doc.createElementNS(ns,'svg');top.setAttribute('viewBox','0 0 320 130');top.setAttribute('class','spk-svg');top.setAttribute('role','img');top.setAttribute('aria-label',(label||'일봉 캔들')+' '+days.length+'개 · '+rangeText(days));

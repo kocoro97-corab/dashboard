@@ -2,7 +2,7 @@
 (function(){
   'use strict';
   const pending='미검증 · 실제 조회는 별도 승인 후 진행합니다.';
-  let manualBound=false;
+  let manualBound=false,ready=false;
   const manualFields=['externalManualCode','externalManualName','externalManualQty','externalManualAvg'];
   function text(id,value){const el=document.getElementById(id);if(el)el.textContent=value}
   function row(id,columns,value){
@@ -46,8 +46,15 @@
     const add=document.querySelector('button[onclick="addExternalManual()"]');if(add){add.disabled=false;add.title='현재 탭의 임시 목록에만 추가합니다.'}
     text('externalStatus','수동 등록 미리보기 · 입력은 임시 목록에만 반영됩니다. 저장·NH 시세 조회는 차단됩니다.');
   }
+  // Approved test users already exist; registration/administration are outside
+  // this relay's unchanged server-side allowlist.
+  function hideAdmin(){const admin=document.getElementById('adminBtn');if(admin){admin.hidden=true;admin.style.display='none'}}
+  // 새로고침하면 enterDashboard가 두 번 온다(서버 확인 전, 확인 뒤). 두 번째에 다시 잠그면 셸은 이미 켜져 있어
+  // 아무도 풀지 않으므로, 켜진 화면은 초기화하지 않는다. 로그아웃하면 셸이 멈춰 page가 비고 처음부터 다시 한다.
+  function live(){return ready&&!!window.DashboardShell?.getStatus?.().page&&document.getElementById('appContainer')?.style.display==='block'}
   function init(){
     if(!window.MYINVEST_TRANSPORT_CONFIG||window.MYINVEST_TRANSPORT_CONFIG.devSession!==true||!LS('invest_session_token'))return;
+    if(live()){hideAdmin();return}
     // Reuse renderers with empty, unqueried state. Never inject sample holdings,
     // zero balances, prices or success flags in place of live results.
     renderCards();renderHoldings();renderNHAccounts();renderExternalAssets();
@@ -68,15 +75,14 @@
     });
     disableControls('#appContainer button:not([onclick="openDg()"]):not([onclick="openModal()"]):not(#qm1):not(#qm2), #externalAssetSection input, #externalAssetSection select, #nhAssetFilter, #sessionTimerBox button[onclick="showPasswordChange()"]',pending);
     disableControls('#mo button:not([onclick="closeModal()"]):not(#tKR):not(#tUS)','미검증 · 설정 저장 후 자동 시세 조회를 막기 위해 이 개발 페이지에서 중지했습니다.');
-    // Approved test users already exist; registration/administration are outside
-    // this relay's unchanged server-side allowlist.
-    const admin=document.getElementById('adminBtn');if(admin){admin.hidden=true;admin.style.display='none'}
+    hideAdmin();
     loadExternalMaster(); // Public same-origin listing file only; no GAS/NH API.
     manualPreview();
     if(window.DevelopmentOCR)DevelopmentOCR.enable();
     DevelopmentMarket.enable();
     if(window.DevelopmentAccounts)DevelopmentAccounts.enable();
     if(window.DashboardShell)DashboardShell.start();
+    ready=true;
   }
   window.DevelopmentInspection=Object.freeze({init});
 })();

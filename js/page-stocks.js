@@ -132,8 +132,78 @@ function priceTracePanel(bars,currency,stale,code,who){
 }
 function watchRead(){try{const a=JSON.parse(localStorage.getItem(WATCH_KEY));return Array.isArray(a)?a.filter(x=>typeof x==='string'&&valid(x)).slice(0,100):[]}catch{return []}}
 function watchToggle(symbol){const list=watchRead(),i=list.indexOf(symbol);if(i>=0)list.splice(i,1);else list.push(symbol);try{localStorage.setItem(WATCH_KEY,JSON.stringify(list.slice(0,100)));return i<0}catch{return false}}
+// 시세 읽기 실패(getTxt의 onReadError 값) → 구분되는 오류. 원천이 404면 조회처에 그 종목 일봉이 없는 것이다.
+function readFailure(e){
+ const missing=e?.upstreamHttp===404,code=missing?'CHART_NOT_FOUND':e?.code==='TIMEOUT'?'READ_TIMEOUT':/^(?:READ|RELAY|AUTH)_[A-Z_]+$/.test(e?.code||'')?e.code:'READ_NETWORK';
+ return Object.assign(Error(code),{why:missing?'missing':code==='AUTH_REQUIRED'?'auth':['READ_COOLDOWN','RELAY_BUSY','RELAY_RATE_LIMIT'].includes(code)?'busy':'connect'});
+}
+// 분석하지 못한 이유를 사용자 말로(순수). '목록에 없음'·'목록을 못 읽음'·'시세 연결 실패'·'일봉 부족'을 섞지 않는다.
+function failureText(error,sym,{listDay=null,listError=''}={}){
+ const why=error?.why||(['INVALID_CHART_IDENTITY','INVALID_CHART_EXCHANGE','CHART_CURRENCY_MISMATCH','ANALYSIS_IDENTITY_MISMATCH'].includes(error?.code||error?.message)?'mismatch':'other');
+ const n=error?.partial?.bars?.length??0;
+ const [status,text]={
+  list:['국내 종목 목록을 확인하지 못했습니다','국내 종목 목록을 불러오지 못했거나 받은 지 30일이 지나 종목을 확인할 수 없습니다'+(listError?' ('+listError+')':'')+'. 이 종목의 문제가 아닙니다.'],
+  unlisted:['종목 목록에 없는 종목입니다','종목 목록'+(listDay?'('+listDay+' 기준)':'')+'에 '+sym+'이(가) 없습니다. 그 뒤에 새로 상장했거나 코드가 다를 수 있습니다.'],
+  missing:['시세 조회처에 이 종목의 일봉이 없습니다','시세 조회처(Yahoo)에 '+sym+' 일봉이 아직 없습니다. 새로 상장했거나 코드가 다를 수 있습니다.'],
+  busy:['시세 연결 실패','시세 서버가 잠시 붐벼 일봉을 받지 못했습니다. 종목의 문제가 아니니 잠시 뒤 다시 눌러 주세요.'],
+  connect:['시세 연결 실패','시세 조회처에서 일봉을 받지 못했습니다. 종목의 문제가 아닐 수 있으니 잠시 뒤 다시 눌러 주세요.'],
+  auth:['로그인 확인이 필요합니다','로그인이 풀려 일봉을 받지 못했습니다. 다시 로그인한 뒤 눌러 주세요.'],
+  mismatch:['받은 시세가 종목과 맞지 않습니다','받은 일봉의 종목·시장·통화가 요청과 달라 표시하지 않았습니다.'],
+  few:['일봉이 부족합니다','일봉이 '+n+'개뿐이라 종합 판단을 할 수 없습니다(21개부터 계산).'],
+  other:['검증된 일봉 데이터 부족 또는 공용 시세 중계 미연결','실제 OHLCV 21봉 이상이 필요합니다. 종목 코드는 상장 종목 원천 확인 후 사용하세요.']}[why];
+ return {why,status:'분석 불가 · '+status,text:text+' 가짜 가격이나 점수를 만들지 않습니다.'};
+}
+// 일봉이 21개보다 적은 종목(대개 새 상장)의 있는 만큼의 봉과, 확인되는 범위의 상장 날짜 수.
+// Yahoo 일봉(firstTradeDate로 첫 거래일 확인) 또는 서버에 저장된 KRX 일봉(같은 기간의 삼성전자 일봉으로 그 전 영업일이 있는지 확인).
+const REFERENCE='005930',PARTIAL_MAX=20;
+async function partialDaily(sym,error){
+ const near=error?.partial,num=v=>Number.isFinite(v)&&v>0?v:null;let best=null;
+ if(near?.bars?.length){
+  const days=barDays(near.bars,near.currency);
+  if(days){const day=near.firstTradeAt?barDays([{t:near.firstTradeAt}],near.currency)[0]:null,known=near.complete===true&&!!day&&day===days[0];
+   best={rows:near.bars.map((b,i)=>({day:days[i],o:b.o,h:b.h,l:b.l,c:b.c,v:num(b.v)})),currency:near.currency,source:'Yahoo Finance ('+near.provider+')',
+    volume:'거래량',firstDay:known?day:null,since:known?days.length:null,basis:'Yahoo 첫 거래일'}}
+ }
+ const daily=root.MYInvestDailySeriesV1?.shared;
+ if(isKrCode(sym)&&typeof daily?.get==='function'){
+  const [list,ref]=await Promise.all([daily.get(sym,{days:60}),daily.get(REFERENCE,{days:60})].map(p=>Promise.resolve(p).catch(()=>null)));
+  const rows=(Array.isArray(list)?list:[]).filter(r=>Array.isArray(r)&&/^\d{4}-\d\d-\d\d$/.test(r[0])&&num(Number(r[4]))!==null)
+   .map(r=>({day:r[0],o:num(Number(r[1])),h:num(Number(r[2])),l:num(Number(r[3])),c:Number(r[4]),v:num(Number(r[6]))}));
+  if(rows.length&&rows.length<=PARTIAL_MAX&&rows.length>(best?.rows.length??0)){
+   const market=(Array.isArray(ref)?ref:[]).map(r=>r?.[0]).filter(d=>typeof d==='string'),known=market.some(d=>d<rows[0].day);
+   best={rows,currency:'KRW',source:'서버에 저장된 KRX 일봉',volume:'거래대금',firstDay:known?rows[0].day:null,
+    since:known?market.filter(d=>d>=rows[0].day&&d<=rows.at(-1).day).length:null,basis:'KRX 일봉에 처음 나온 날'};
+  }
+ }
+ return best;
+}
+// 봉 n개로 계산할 수 있는 지표와 아직 못 하는 지표(순수). 필요한 봉 수는 legacyCalculate와 같다.
+const NEEDS=Object.freeze([['5일선',5,'ma5'],['RSI(14)',15,'rsi'],['20일선',20,'ma20'],['직전 20봉 고점·저점',21,'high20'],['거래량 / 직전 20봉 평균',21,'volumeRatio'],['60일선',60,'ma60']]);
+function indicatorGaps(n){return {ready:NEEDS.filter(x=>n>=x[1]),missing:NEEDS.filter(x=>n<x[1]).map(([label,need])=>({label,need,left:need-n}))}}
+function partialPanel(data,sym){
+ const {rows,currency}=data,n=rows.length,last=rows.at(-1),m=legacyCalculate(rows.map(r=>({...r,t:0}))),gaps=indicatorGaps(n),peek=root.MYInvestStockPeekV1;
+ const panel=el('section',undefined,'sva-card sva-price-trace');panel.dataset.module='stock-partial-daily-v1';
+ panel.append(el('h3','있는 일봉만큼 보기 · '+n+'봉'),
+  el('p',data.since?'상장 '+data.since+'거래일째로 확인됩니다 · '+data.basis+' '+data.firstDay+' · 마지막 일봉 '+last.day+'까지 셈':'상장일은 확인하지 못했습니다 · 받은 일봉 '+n+'개 · 마지막 일봉 '+last.day),
+  el('p','종가 '+fmt(last.c)+' '+currency+(m.change===null?'':' · 전일 대비 '+(m.change>0?'+':'')+m.change.toFixed(2)+'%')+' · 시가 '+fmt(last.o)+' · 고가 '+fmt(last.h)+' · 저가 '+fmt(last.l)));
+ if(typeof peek?.candleChart==='function'){
+  const draw=(list,label)=>peek.candleChart(document,list,{label,min:1});let chart=draw(rows,'일봉 캔들');
+  const about='빨강 상승·파랑 하락 · 아래 막대 '+data.volume+' · 원천 '+data.source,note=el('p',about+' · 실시간 가격 아님','sva-muted');panel.append(chart,note);
+  if(currency==='KRW')panel.ready=todayProvisional(sym,last.day).then(t=>{
+   if(!t||!Number.isFinite(t.c))return false;
+   const next=draw(rows.concat([{day:t.day,o:t.o,h:t.h,l:t.l,c:t.c,v:data.volume==='거래대금'?t.v:null,prov:true}]),'일봉 캔들('+(t.today===false?t.day.slice(5).replace('-','/'):'오늘')+' 잠정 포함)');
+   if(typeof chart.replaceWith==='function')chart.replaceWith(next);else{const k=panel.children.indexOf(chart);if(k>=0)panel.children[k]=next}chart=next;
+   note.textContent=about+' · 맨 오른쪽 점선 봉은 '+(t.today===false?t.day:'오늘')+' 잠정('+t.src+' 기준)';return true;
+  }).catch(()=>false);
+ }
+ const shown=gaps.ready.map(([label,,key])=>[label,m[key]]).filter(([,v])=>Number.isFinite(v));
+ if(shown.length)panel.append(el('p','계산한 지표: '+shown.map(([k,v])=>k+' '+fmt(v)).join(' · ')));
+ panel.append(el('p','아직 계산할 수 없는 지표: '+gaps.missing.map(x=>x.label+'('+x.left+'봉 더 필요)').join(' · ')),
+  el('p','봉이 적어 추세·매매 판단은 하지 않습니다.','sva-muted'));
+ return panel;
+}
 async function publicAnalysis(sym,{signal,force=false,onPrior}={}){
- let provider=sym;if(isKrCode(sym)){if(typeof loadExternalMaster==='function')await loadExternalMaster();const listing=typeof EXT_MASTER!=='undefined'?EXT_MASTER?.byCode?.get(sym):null;if(!listing||!['KOSPI','KOSDAQ'].includes(listing.market))throw Error('INVALID_SYMBOL');provider=sym+(listing.market==='KOSPI'?'.KS':'.KQ')}
+ let provider=sym;if(isKrCode(sym)){if(typeof loadExternalMaster==='function')await loadExternalMaster();const list=typeof EXT_MASTER!=='undefined'?EXT_MASTER?.byCode:null,listing=list?.get(sym);if(!listing||!['KOSPI','KOSDAQ'].includes(listing.market))throw Object.assign(Error('INVALID_SYMBOL'),{why:list?'unlisted':'list'});provider=sym+(listing.market==='KOSPI'?'.KS':'.KQ')}
  if(signal?.aborted)throw Error('READ_CANCELLED');
  const receipts=root.MYInvestPublicOhlcvReceiptsV1,tech=root.MYInvestPublicTechnicalIndicatorsV1;
  const boot=receipts?.waitUntilReady?.();if(boot)await boot;
@@ -167,13 +237,15 @@ async function publicAnalysis(sym,{signal,force=false,onPrior}={}){
   }catch{}
  }
  const shared=!force&&scope?receipts.readCompleteDaily?.(url,Date.now(),{requireVolume:true}):null;
- let raw=shared?.raw,j;
+ let raw=shared?.raw,j,readError=null;
  if(shared)tech?.note?.('memoryRawHits');
  else if(store)root.MYInvestWebPerformance?.dataUse?.('stock','refresh_needed');
  if(typeof getTxt==='function'){
   if(!raw)raw=scope&&receipts?.readDailyCoalesced?
-   await receipts.readDailyCoalesced(url,scope,{signal,force,loader:requestSignal=>getTxt(url,{signal:requestSignal,dailyForce:force})}):
-   await getTxt(url,{signal,dailyForce:force});
+   await receipts.readDailyCoalesced(url,scope,{signal,force,loader:requestSignal=>getTxt(url,{signal:requestSignal,dailyForce:force,onReadError:e=>{readError=e}})}):
+   await getTxt(url,{signal,dailyForce:force,onReadError:e=>{readError=e}});
+  // 본문을 받지 못한 것은 '종목이 맞지 않음'이 아니라 연결 실패다. 따로 알린다.
+  if(raw===null||raw===undefined){if(signal?.aborted||scope&&!current())throw Error('READ_CANCELLED');throw readFailure(readError)}
   try{j=JSON.parse(raw)}catch{}
  }else j=await getJSON(url,{signal});
  const r=j?.chart?.result?.[0],q=r?.indicators?.quote?.[0],meta=r?.meta||{};
@@ -181,7 +253,8 @@ async function publicAnalysis(sym,{signal,force=false,onPrior}={}){
  if(!Array.isArray(r?.timestamp)||!q||meta.symbol!==provider||meta.currency!==(isKrCode(sym)?'KRW':'USD'))throw Error('INVALID_CHART_IDENTITY');
  const exchange=String(meta.exchangeName||'').toUpperCase();if(isKrCode(sym)&&exchange&&!(/\.KQ$/.test(provider)?/^(KOE|KOSDAQ)$/:/^(KSC|KOSPI|KRX|SEOUL)$/).test(exchange))throw Error('INVALID_CHART_EXCHANGE');
  const now=Date.now(),bars=[];let previous=0;for(let i=0;i<r.timestamp.length;i++){const epoch=r.timestamp[i],t=epoch*1000,o=q.open?.[i],h=q.high?.[i],l=q.low?.[i],c=q.close?.[i],v=q.volume?.[i];if(!Number.isSafeInteger(epoch)||epoch<=0||t>now+300000||t<=previous||![o,h,l,c].every(n=>Number.isFinite(n)&&n>0)||h<Math.max(o,c,l)||l>Math.min(o,c,h))continue;previous=t;bars.push({t,o,h,l,c,v})}
- if(bars.length<21)throw Error('INSUFFICIENT_BARS');
+ if(bars.length<21)throw Object.assign(Error('INSUFFICIENT_BARS'),{why:'few',partial:{bars,currency:meta.currency,provider,complete:bars.length===r.timestamp.length,
+  firstTradeAt:Number.isSafeInteger(meta.firstTradeDate)&&meta.firstTradeDate>0?meta.firstTradeDate*1000:null}});
  const session=root.MYInvestExchangeSessionProof?.infer({market:isKrCode(sym)?'KR':'US',
   meta,timestamps:bars.map(b=>Math.floor(b.t/1000)),now});
  const sessionProof=session?.status==='ready'?{
@@ -276,12 +349,20 @@ function create(){
    // Same-session retention is only safe when there is no conflicting
    // evidence. An invalid identity, bar set or revision invalidates display.
    const code=error?.code||error?.message;
-   const transient=['READ_CANCELLED','READ_COOLDOWN','READ_NETWORK','READ_TIMEOUT','RELAY_BUSY','RELAY_UPSTREAM_NETWORK'].includes(code);
+   const transient=['READ_CANCELLED','READ_COOLDOWN','READ_NETWORK','READ_TIMEOUT','RELAY_BUSY','RELAY_RATE_LIMIT','RELAY_UPSTREAM_NETWORK'].includes(code);
    if(transient&&keep&&root.InvestWorkflow.retained({symbol:sym})){
     status.textContent='갱신 실패 · 이전 유효 분석 유지';return {dataState:'degraded'};
    }
-   lastAnalysis=null;renderHolding();status.textContent='분석 불가 · 검증된 일봉 데이터 부족 또는 공용 시세 중계 미연결';
-   results.replaceChildren(el('p','실제 OHLCV 21봉 이상이 필요합니다. 종목 코드는 상장 종목 원천 확인 후 사용하세요. 가짜 가격이나 점수를 생성하지 않습니다.','sva-alert'));
+   lastAnalysis=null;renderHolding();
+   const at=typeof EXT_MASTER_SOURCE_AT!=='undefined'&&EXT_MASTER_SOURCE_AT>0?new Date(EXT_MASTER_SOURCE_AT+9*3600000).toISOString().slice(0,10):null;
+   const why=failureText(error,sym,{listDay:at,listError:typeof EXT_MASTER_ERROR!=='undefined'?EXT_MASTER_ERROR:''});
+   status.textContent=why.status;results.replaceChildren(el('p',why.text,'sva-alert'));
+   // 봉이 적은 새 상장 종목은 있는 봉만큼 그린다. 종합 판단·투자전략에는 넘기지 않는다.
+   if(['few','unlisted','missing','busy','connect'].includes(why.why)){
+    const data=await partialDaily(sym,error).catch(()=>null);
+    if(seq!==sequence||!active||symbol!==sym)return;
+    if(data){if(why.why!=='few')status.textContent=why.status+' · 저장된 일봉 '+data.rows.length+'개만 표시';results.append(partialPanel(data,sym))}
+   }
    return {dataState:'degraded'};
   }finally{
    if(analysisController===controller)analysisController=null;

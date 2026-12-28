@@ -67,7 +67,7 @@ const TURN=[/해지|취소|철회|무산|파기|백지화|불발|결렬|좌초|�
 const SIDES=[[/급증|급등|상승|상향|증가|흑자|호조|최대(?!주주)|신고가|상한가|강세|늘어|늘었|늘린|확대|올라|올랐|개선|반등|증액|폭등|surge|jump|soar|\brise|gain|rall|raise|upgrade/i,/급감|급락|하락|하향|감소|적자|부진|최저|신저가|하한가|약세|줄어|줄었|줄인|축소|악화|폭락|감액|쇼크|plunge|drop|\bfall|slump|tumble|\bcut|downgrade/i],[/이익/,/손실/],[/매수/,/매도/],[/승소/,/패소/],[/유죄/,/무죄/],[/찬성/,/반대/],[/상회|웃돌|\bbeat/i,/하회|밑돌|\bmiss/i]];
 // 같은 날 같은 방향의 주가 기사는 쓴 시각에 따라 등락률만 다르다('장중 5% 급등', '7% 급등'). 실적·지분처럼 다른 비율일 수 있는 말이 있으면 비율을 그대로 비교한다.
 const PRICE=[/급등|상승|강세|폭등|반등|오름세|올라|올랐|뛰어|뛰었|상한가|↑|surge|jump|soar|\brise|gain|rall/i,/급락|하락|약세|폭락|내림세|내려|내렸|떨어|하한가|↓|plunge|drop|\bfall|slump|tumble/i];
-const OTHER=/이익|손실|매출|실적|수출|수입|판매|수주|주문|지분|배당|점유|비중|목표|금리|관세|가격|단가|원가|요금|생산|가동|수율|임금|연봉|성장|할인|환율|전년|전분기|올해|연초|분기|한\s?달|개월|일주일|이번\s?주|주간|공모가|earning|profit|revenue|sales|stake|dividend|target|price|tariff|margin|growth|year|month|week|quarter/i;
+const OTHER=/이익|영업익|순익|\beps\b|값|고정가|판가|운임|지수|코스피|코스닥|나스닥|다우|\d\s?(?:거래)?일\s?(?:간|째|연속|새|만에)|손실|매출|실적|수출|수입|판매|수주|주문|지분|배당|점유|비중|목표|금리|관세|가격|단가|원가|요금|생산|가동|수율|임금|연봉|성장|할인|환율|전년|전분기|올해|연초|분기|한\s?달|개월|일주일|이번\s?주|주간|공모가|earning|profit|revenue|sales|stake|dividend|target|price|tariff|margin|growth|year|month|week|quarter/i;
 const sameMove=(a,b)=>!OTHER.test(a)&&!OTHER.test(b)&&PRICE.some((r,i)=>r.test(a)&&r.test(b)&&!PRICE[1-i].test(a)&&!PRICE[1-i].test(b));
 // 비율을 뺀 낱말이 모두 같은지.
 const onlyRate=(a,b)=>{const f=m=>[...m.keys()].filter(k=>!k.endsWith('%')).sort().join(' ');return f(a)===f(b)};
