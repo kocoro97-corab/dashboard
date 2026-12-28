@@ -143,7 +143,7 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as pw:
        day=page.locator('.stv2-mode-line').get_by_role('button',name='단타',exact=True)
        if day.get_attribute('aria-pressed')!='true':day.click()
        page.wait_for_function('()=>!THM_BUSY&&THM.length===2')
-       page.locator('.stv2-overview table tr').nth(1).get_by_role('button',name='종목분석',exact=True).click();page.wait_for_function('()=>DashboardShell.getStatus().page==="stocks"');assert page.locator('#stockSearch').input_value()=='344820';page.wait_for_function('()=>document.querySelector(".sva")?.textContent.includes("분석 완료")');assert 'KCC글라스 (344820)' in page.locator('.sva').inner_text();assert any(r['url'] and '344820.KS' in r['url'] for r in requests);go('sectors')
+       page.locator('.stv2-overview table tr').nth(1).get_by_role('button',name='종목분석',exact=True).click();page.wait_for_function('()=>DashboardShell.getStatus().page==="stocks"');assert page.locator('#stockSearch').input_value()=='KCC글라스' and page.locator('#stockSearch').get_attribute('title')=='344820';page.wait_for_function('()=>document.querySelector(".sva")?.textContent.includes("분석 완료")');assert 'KCC글라스 (344820)' in page.locator('.sva').inner_text();assert any(r['url'] and '344820.KS' in r['url'] for r in requests);go('sectors')
       check('LEADER_CLICK_TO_VERIFIED_STOCK_ANALYSIS',selection)
       def layout():
        assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1');assert not errors;page.screenshot(path=str(args.output/(str(width)+'-sectors.png')))

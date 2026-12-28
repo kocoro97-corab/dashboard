@@ -70,3 +70,12 @@ test('차트를 못 받으면 안내 글이 보이는 곳으로 옮긴다',async
  const w=world();w.fail=true;w.mount();pick(w,'111110');await flush();assert.equal(w.mark(CHART),undefined);
  const note=walk(w.port).find(n=>n.className==='sva-alert'&&n.textContent&&w.gap(n)>0);assert.ok(note);assert.equal(w.gap(note.parent),TABS+6);
 });
+test('레이더·후보·다른 화면·다시 들어옴 어디서 와도 검색 칸에는 이름이 보이고 조회 종목은 코드 그대로다',async()=>{
+ const box=w=>walk(w.port).find(n=>n.id==='stockSearch');
+ for(const how of ['radar','cands','event','mount']){
+  const w=world();if(how==='mount')w.root.InvestWorkflow.select('111120',{name:'가상'});w.mount();
+  if(how==='radar')pick(w,'111120');if(how==='cands')w.select.cands({symbol:'111120',name:'가상',market:'KR'});if(how==='event')w.root.MYInvestStockSelection.open('111120',{peek:false});
+  await flush();assert.equal(box(w).value,'가상',how);assert.equal(box(w).title,'111120',how);assert.equal(w.root.InvestWorkflow.current().symbol,'111120',how);
+  await w.page.refresh(w.ctx,true);await flush();assert.equal(box(w).value,'가상');assert.ok(w.text(/111120/),how);
+ }
+});

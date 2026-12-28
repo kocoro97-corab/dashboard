@@ -320,7 +320,24 @@ function krThemeStoreScope(ctx,at=Date.now()){
  return root.MYInvestDataFreshnessPolicyV1?.observationScope?.('KR',at)??null;
 }
 function selector({ctx,onSelect,searchId='workflowStockSearch'}){const element=el('section',null,'workflow-selector'),tabs=el('div',null,'sva-tabs'),body=el('div'),input=el('input'),results=el('div',null,'dense-search-results');let tab='search',alive=true,seq=0,themeMarket=null,restored=null,searchTimer=null;const loading=new Set(),tried=new Set();input.id=searchId;input.placeholder='종목명·회사명·코드·티커';input.setAttribute('aria-label','국내 6자리 코드 또는 미국 티커');input.maxLength=100;
- function pick(stock,options={}){cancelLookup();const s=select(stock.symbol,{...options,...stock,name:stock.name||stock.nameKo||stock.nameEn,mode:current()?.mode||'swing',period:options.period||current()?.period});if(s){input.value=s.symbol;results.replaceChildren();onSelect(s)}}
+ // 고른 종목은 칸에 이름으로 보이되, 조회는 함께 기억한 종목코드로 한다. 글자를 고치면 기억을 버리고 다시 검색한다.
+ let shown=null;
+ function nameOf(symbol,supplied){
+  const row=root.InstrumentNames?.lookup?.(symbol),own=text(supplied).trim();if(row)return row.nameKo||row.nameEn||symbol;
+  if(own&&own.toUpperCase()!==symbol)return own;
+  const listed=typeof EXT_MASTER!=='undefined'?EXT_MASTER?.byCode?.get(symbol)?.name:null;return text(listed).trim()||symbol;
+ }
+ function show(symbol,name,instrumentId){
+  cancelLookup();input.value=nameOf(symbol,name);input.title=symbol;
+  // 이름은 늦게 올 수 있어 원래 받은 이름도 둔다. 비교는 칸에 실제로 들어간 글자로 한다.
+  shown={symbol,name:text(name),instrumentId:instrumentId||null,text:input.value};
+ }
+ const forget=()=>{shown=null;input.title=''};
+ const kept=()=>shown!==null&&input.value===shown.text;
+ // 이름 목록이 나중에 도착하면 보이는 이름만 바꾼다. 사용자가 고친 글자나 쓰고 있는 칸은 건드리지 않는다.
+ const rename=()=>{if(kept()&&document.activeElement!==input)show(shown.symbol,shown.name,shown.instrumentId)};
+ const wipe=()=>{if(shown){forget();input.value=''}};
+ function pick(stock,options={}){cancelLookup();const s=select(stock.symbol,{...options,...stock,name:stock.name||stock.nameKo||stock.nameEn,mode:current()?.mode||'swing',period:options.period||current()?.period});if(s){show(s.symbol,s.name,s.instrumentId);results.replaceChildren();onSelect(s)}}
  function choices(matches){results.replaceChildren();for(const r of matches){const b=el('button');b.type='button';b.append(root.InstrumentNames?.lookup(r.symbol)?root.InstrumentNames.node(r.symbol,r.name):document.createTextNode(r.name+' ('+r.symbol+')'));b.append(el('small',' · '+(r.market||'US')+' / '+(r.exchange||'거래소 미확인')+(r.type==='ETF'?' / ETF':'')));b.onclick=()=>pick(r,{source:'search'});results.append(b)}}
  function cancelLookup(){++seq;if(searchTimer!==null){root.clearTimeout(searchTimer);searchTimer=null}}
  function lookupCurrent(version,value,generation){synchronizeAuth();return alive&&tab==='search'&&version===seq&&input.value===value&&generation===epoch}
@@ -333,7 +350,12 @@ function selector({ctx,onSelect,searchId='workflowStockSearch'}){const element=e
   if(!value.trim()||!alive||tab!=='search')return;
   searchTimer=root.setTimeout(()=>{searchTimer=null;if(lookupCurrent(version,value,generation))void lookup(version,value,generation)},150)
  }
- input.addEventListener('input',scheduleLookup);const form=el('form',null,'sva-form'),submit=el('button','종목 분석');submit.type='submit';form.append(input,submit);
+ input.addEventListener('input',()=>{forget();scheduleLookup()});
+ // 이름이 들어 있는 칸을 누르면 통째로 골라 두어 바로 새로 쓸 수 있게 한다.
+ // 마우스·손가락은 누름이 끝날 때 선택이 풀리므로, 처음 들어온 누름에서 한 번 더 고른다.
+ let entered=false;const markAll=()=>{if(kept())input.select?.()};
+ input.addEventListener('focus',()=>{entered=true;markAll()});
+ const form=el('form',null,'sva-form'),submit=el('button','종목 분석');submit.type='submit';form.append(input,submit);
  // 검색 결과는 다른 곳을 누르면 닫고, 적어 둔 글자는 남긴다. 입력칸을 다시 누르면 같은 글자로 다시 찾는다.
  let outsideClosed='';
  const unwatch=root.MYInvestOutsideCloseV1?.watch({inline:true,inside:[form,results],isOpen:()=>tab==='search'&&(results.children.length>0||searchTimer!==null),
@@ -347,8 +369,8 @@ function selector({ctx,onSelect,searchId='workflowStockSearch'}){const element=e
    for(const x of body.children)if(x!==box&&x.open===true)x.children[0]?.scrollIntoView?.({block:'nearest'})}});
   if(off)themeWatches.push(off);
  }
- input.addEventListener('click',()=>{const again=outsideClosed!==''&&outsideClosed===input.value&&!results.children.length;outsideClosed='';if(again)scheduleLookup()});
- form.onsubmit=async e=>{e.preventDefault();synchronizeAuth();cancelLookup();const raw=input.value,value=raw.trim(),version=seq,generation=epoch;if(!value){results.replaceChildren();return}const found=await lookup(version,raw,generation);if(!found||!lookupCurrent(version,raw,generation))return;const owned=holdings(ctx).find(h=>h.code===value.toUpperCase()),exact=found.find(r=>r.symbol===value.toUpperCase())||(owned?{symbol:owned.code,name:owned.name,instrumentId:owned.instrumentId}:null)||found.filter(r=>[r.name,r.nameKo,r.nameEn].some(n=>String(n||'').toLowerCase()===value.toLowerCase())).filter((r,i,list)=>list.length===1)[0];if(exact){pick(exact,{source:'search'});return}if(found.length===1){pick(found[0],{source:'search'});return}if(found.length>1){results.prepend(el('p','회사명이 겹칩니다. 티커·거래소를 확인해 선택하세요.'));return}if(valid(value.toUpperCase())&&!/^[0-9][0-9A-Z]{5}$/.test(value.toUpperCase()))pick({symbol:value.toUpperCase(),name:value.toUpperCase()},{source:'search'});else results.append(el('p','검증된 종목 검색 결과가 없습니다.'))};
+ input.addEventListener('click',()=>{if(entered){entered=false;markAll()}const again=outsideClosed!==''&&outsideClosed===input.value&&!results.children.length;outsideClosed='';if(again)scheduleLookup()});
+ form.onsubmit=async e=>{e.preventDefault();synchronizeAuth();cancelLookup();const raw=input.value,value=raw.trim(),version=seq,generation=epoch;if(!value){results.replaceChildren();return}if(kept()){pick({symbol:shown.symbol,name:shown.name||shown.text,instrumentId:shown.instrumentId},{source:'search'});return}const found=await lookup(version,raw,generation);if(!found||!lookupCurrent(version,raw,generation))return;const owned=holdings(ctx).find(h=>h.code===value.toUpperCase()),exact=found.find(r=>r.symbol===value.toUpperCase())||(owned?{symbol:owned.code,name:owned.name,instrumentId:owned.instrumentId}:null)||found.filter(r=>[r.name,r.nameKo,r.nameEn].some(n=>String(n||'').toLowerCase()===value.toLowerCase())).filter((r,i,list)=>list.length===1)[0];if(exact){pick(exact,{source:'search'});return}if(found.length===1){pick(found[0],{source:'search'});return}if(found.length>1){results.prepend(el('p','회사명이 겹칩니다. 티커·거래소를 확인해 선택하세요.'));return}if(valid(value.toUpperCase())&&!/^[0-9][0-9A-Z]{5}$/.test(value.toUpperCase()))pick({symbol:value.toUpperCase(),name:value.toUpperCase()},{source:'search'});else results.append(el('p','검증된 종목 검색 결과가 없습니다.'))};
  async function loadThemes(market){
   if(loading.has(market)||tried.has(market))return;
   loading.add(market);tried.add(market);
@@ -406,7 +428,7 @@ function selector({ctx,onSelect,searchId='workflowStockSearch'}){const element=e
   return restored.groups;
  }
  function draw(){if(!alive)return;if(tab==='themes'&&themeMarket===null)themeMarket=preferredThemeMarket();const prior=tab==='themes'?restoredGroups():[];if(tab==='themes'&&!prior.length&&!themeGroups.some(g=>g.market===themeMarket)&&!tried.has(themeMarket)&&!loading.has(themeMarket))void loadThemes(themeMarket);unwatchThemes();body.replaceChildren();for(const b of tabs.children)b.setAttribute('aria-pressed',String(b.dataset.tab===tab));if(tab==='search'){body.append(form,results);return}if(tab==='holdings'){const rows=holdings(ctx);if(!rows.length)body.append(el('p','검증된 계좌 자료 미수신 또는 선택 가능 종목 없음 · 미보유를 의미하지 않습니다.'));const grid=el('div',null,'workflow-holding-grid');grid.style.display='grid';grid.style.gridTemplateColumns='repeat(auto-fit,minmax(min(100%, 150px),1fr))';grid.style.gap='6px';for(const h of rows){const b=el('button',(h.name||h.code)+' ('+h.code+') · '+h.accountLabel+' · '+h.quantity+'주 · 평단 '+h.avgPrice+' '+h.currency);b.type='button';b.onclick=()=>pick({symbol:h.code,name:h.name,instrumentId:h.instrumentId},{source:'holding'});b.style.whiteSpace='normal';b.style.overflowWrap='anywhere';grid.append(b)}body.append(grid);return}const markets=el('div',null,'sva-tabs');for(const [m,label] of [['KR','한국 테마'],['US','미국 테마']]){const b=el('button',label);b.type='button';b.setAttribute('aria-pressed',String(themeMarket===m));b.onclick=()=>{themeMarket=m;draw()};markets.append(b)}body.append(markets);const current=themeGroups.filter(g=>g.market===themeMarket);const visible=current.length?current:prior;if(!current.length&&prior.length)body.append(el('p','저장된 테마 구성종목 · 확정 분석 아님'));if(!visible.length){body.append(el('p',(themeMarket==='KR'?'한국':'미국')+' · '+(loading.has(themeMarket)?'테마 구성종목 조회 중…':'검증된 테마 구성종목 미수신')));if(!loading.has(themeMarket)){const retry=el('button','테마 다시 조회');retry.type='button';retry.onclick=()=>{tried.delete(themeMarket);draw()};body.append(retry)}return}for(const group of visible){const box=el('details',null,'dense-details');box.append(el('summary',(group.market==='KR'?'한국':'미국')+(group.kind==='industry'?(group.proxy==='ETF'?' · 산업 ETF':' · 산업'):' · 테마')+' · '+group.name+(group.rank?' · '+group.rank+'위':'')));for(const s of group.stocks){const b=el('button',root.InstrumentNames?.label(s.symbol,s.name)||s.name+' ('+s.symbol+')');b.type='button';b.onclick=()=>pick(s,{source:group.kind==='industry'?'industry':'theme',industry:group.kind==='industry'?group.name:'',theme:group.kind==='industry'?'':group.name,rank:group.rank,strength:group.strength,themeReturn:group.themeReturn,relativeStrength:group.relativeStrength,themeReceivedAt:group.themeReceivedAt,observedAt:group.observedAt,period:group.period,dataScope:group.dataScope,benchmark:group.benchmark,coveragePct:group.coveragePct,stockReturn:s.stockReturn,stockRelativeStrength:s.stockRelativeStrength,contextOrigin:group.contextOrigin});box.append(b)}body.append(box);watchTheme(box)}}
- for(const [value,label] of [['themes','테마 종목'],['holdings','내 보유종목'],['search','직접 검색']]){const b=el('button',label);b.type='button';b.dataset.tab=value;b.onclick=()=>{if(tab!==value){cancelLookup();results.replaceChildren();tab=value;draw()}};tabs.append(b)}element.append(el('h3','공통 종목 선택'),tabs,body);const off=ctx.subscribe?.(()=>{if(tab!=='search')draw()});const update=()=>{if(tab==='themes')draw()};root.addEventListener('myinvest:workflow-themes',update);draw();return {element,input,results,refresh:draw,destroy(){alive=false;cancelLookup();unwatch?.();unwatchThemes();off?.();root.removeEventListener('myinvest:workflow-themes',update);element.remove()}}}
+ for(const [value,label] of [['themes','테마 종목'],['holdings','내 보유종목'],['search','직접 검색']]){const b=el('button',label);b.type='button';b.dataset.tab=value;b.onclick=()=>{if(tab!==value){cancelLookup();results.replaceChildren();tab=value;draw()}};tabs.append(b)}element.append(el('h3','공통 종목 선택'),tabs,body);const off=ctx.subscribe?.(()=>{if(tab!=='search')draw()});const update=()=>{if(tab==='themes')draw()};root.addEventListener('myinvest:workflow-themes',update);root.addEventListener('myinvest:instrument-names',rename);root.addEventListener('myinvest:analysis-scope-cleared',wipe);draw();return {element,input,results,show,rename,refresh:draw,destroy(){alive=false;cancelLookup();unwatch?.();unwatchThemes();off?.();root.removeEventListener('myinvest:workflow-themes',update);root.removeEventListener('myinvest:instrument-names',rename);root.removeEventListener('myinvest:analysis-scope-cleared',wipe);element.remove()}}}
 // Shared "today's candidates" list for the stock and strategy menus. It reads the
 // shared theme dataset (themes.day) and the existing IndexedDB day record only:
 // no new request, no storage write, not a buy signal.

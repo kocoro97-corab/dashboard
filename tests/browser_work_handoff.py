@@ -66,7 +66,7 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as pw:
    for label,value in [('가정 진입가','100'),('가정 손절가','90'),('가정 목표가','120')]:page.get_by_label(label,exact=True).fill(value)
    page.get_by_role('button',name='계좌 1%',exact=True).click()
    assert '1,000주' in page.locator('.str4-cards').inner_text();assert '평균매입가' in page.locator('.str4-output').filter(has=page.get_by_role('heading',name='계좌별 보유 전략 · 035720',exact=True)).inner_text()
-   page.get_by_role('button',name='종목분석 보기',exact=True).click();page.wait_for_selector('#stockSearch');page.locator('#stockSearch').fill('AAPL');page.get_by_role('button',name='종목 분석',exact=True).click();stock_heading(page,'AAPL').wait_for();assert page.locator('#stockSearch').input_value()=='AAPL'
+   page.get_by_role('button',name='종목분석 보기',exact=True).click();page.wait_for_selector('#stockSearch');page.locator('#stockSearch').fill('AAPL');page.get_by_role('button',name='종목 분석',exact=True).click();stock_heading(page,'AAPL').wait_for();assert page.locator('#stockSearch').get_attribute('title')=='AAPL'
    # Explicit upstream failure produces unavailable state, never fake output.
    gas.chart_fail=True;page.locator('#stockSearch').fill('MSFT');page.get_by_role('button',name='종목 분석',exact=True).click();page.wait_for_selector('.sva-alert:text-is("시세 조회처에서 일봉을 받지 못했습니다. 종목의 문제가 아닐 수 있으니 잠시 뒤 다시 눌러 주세요. 가짜 가격이나 점수를 만들지 않습니다.")');gas.chart_fail=False
    # Probe contract weakness for the ChatGPT owner; no real values or writes.

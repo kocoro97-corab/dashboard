@@ -88,3 +88,39 @@ test('테마 종목 목록은 테마마다 등록해 다른 곳을 누르면 접
   v.element.children[1].children[0].onclick();assert.equal(live.size,3);v.destroy();assert.equal(live.size,0);
  }
 });
+// 검색 칸에는 종목명이 보이고 조회는 기억한 종목코드로 한다. 종목과 이름은 지어낸 것이다.
+function named(){
+ const h=harness(),us={ZZA:'가상회사 A',ZZC:'가상회사'},names=h.sandbox.InstrumentNames;
+ h.sandbox.EXT_MASTER.byCode=new Map([['000010','가상전자'],['000020','가상전자우'],['000030','같은이름'],['000040','같은이름']].map(([code,name])=>[code,{code,name,market:'KOSPI',type:'EQUITY'}]));
+ names.node=s=>s;names.lookup=s=>us[s]?{symbol:s,nameKo:us[s],nameEn:s+' Inc.'}:null;
+ names.search=q=>{h.counts.search++;return Object.keys(us).filter(s=>[s,us[s]].some(x=>x.toLowerCase().includes(q.trim().toLowerCase()))).map(s=>names.lookup(s))};
+ h.us_=us;h.kr.resolve();h.us.resolve();return h;
+}
+test('코드로 찾아 고르면 칸에 이름이 보이고, 그대로 다시 분석하면 검색 없이 같은 종목이다',async()=>{
+ for(const [code,name] of [['000010','가상전자'],['ZZC','가상회사']]){
+  const h=named(),v=h.view();h.input(v,code.toLowerCase());await h.submit(v);
+  assert.equal(h.picked[0].symbol,code);assert.equal(v.input.value,name);assert.equal(v.input.title,code);
+  const before=h.counts.search;await h.submit(v);assert.equal(h.picked.length,2);assert.equal(h.picked[1].symbol,code);assert.equal(h.picked[1].name,name);assert.equal(h.counts.search,before);assert.equal(v.input.value,name);
+ }
+});
+test('이름이 똑같은 종목도 고른 쪽을 그대로 쓰고, 이름을 새로 적으면 고르게 한다',async()=>{
+ const h=named(),v=h.view();h.input(v,'같은이름');h.runTimers();await tick();assert.equal(v.results.children.length,2);
+ v.results.children[1].onclick();assert.equal(h.picked[0].symbol,'000040');assert.equal(v.input.value,'같은이름');
+ await h.submit(v);assert.equal(h.picked[1].symbol,'000040');
+ h.input(v,'같은이름');assert.equal(v.input.title,'');await h.submit(v);assert.equal(h.picked.length,2,'사용자가 새로 적은 이름은 짐작하지 않음');assert.match(v.results.children[0].textContent,/겹칩니다/);
+});
+test('이름을 고치면 앞 종목을 잊고 새로 찾는다',async()=>{
+ const h=named(),v=h.view();h.input(v,'000010');await h.submit(v);h.input(v,'가상전자우');await h.submit(v);
+ assert.equal(h.picked.at(-1).symbol,'000020');assert.equal(v.input.value,'가상전자우');
+ h.input(v,'');await h.submit(v);assert.equal(h.picked.length,2);
+});
+test('이름을 모르면 코드를 보이고, 이름 목록이 늦게 오면 이름으로 바꾸되 고친 글자나 쓰고 있는 칸은 두며, 로그아웃하면 지운다',async()=>{
+ const h=named(),v=h.view(),news=()=>h.sandbox.dispatchEvent({type:'myinvest:instrument-names'});
+ v.show('QQQZ','QQQZ');assert.equal(v.input.value,'QQQZ');await h.submit(v);assert.equal(h.picked[0].symbol,'QQQZ');
+ h.us_.QQQZ='늦은이름';h.sandbox.document.activeElement=v.input;news();assert.equal(v.input.value,'QQQZ');
+ h.sandbox.document.activeElement=null;news();assert.equal(v.input.value,'늦은이름');assert.equal(v.input.title,'QQQZ');await h.submit(v);assert.equal(h.picked[1].symbol,'QQQZ');
+ let chosen=0;v.input.select=()=>{chosen++};v.input.events.focus();assert.equal(chosen,1);v.input.events.click();assert.equal(chosen,2);v.input.events.click();assert.equal(chosen,2,'두 번째 누름은 글자 사이를 고를 수 있게 둠');
+ h.input(v,'늦은');news();assert.equal(v.input.value,'늦은');v.input.events.focus();assert.equal(chosen,2);
+ v.show('000010','가상전자');h.setToken('second');h.api.current();assert.equal(v.input.value,'');assert.equal(v.input.title,'');
+ v.show('000010','가상전자');v.destroy();h.api.clear();assert.equal(v.input.value,'가상전자','없앤 뒤에는 듣지 않음');
+});
