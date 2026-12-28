@@ -1030,6 +1030,9 @@ function mergeNhAccountResultsV2(previous,incoming){
     return result;
   });
 }
+// 보유가 없는 계좌는 목록에서 빼되, 읽지 못해서 비어 보이는 계좌는 남긴다. 빼 버리면 합계·비중·하루 기록·소식 목록이 '다 읽었다'고 잘못 안다.
+function nhAccountHasHoldingsV2(a){return ['domestic','overseas'].some(k=>Array.isArray(a[k]&&a[k].holdings)&&a[k].holdings.length>0)}
+function nhAccountUnreadV2(a){return Array.isArray(a.errors)&&a.errors.length>0||['domestic','overseas'].some(k=>!a[k]||!!a[k].partial||!!a[k].stale)}
 let NH_ACCOUNT_PENDING=null,NH_ACCOUNT_CACHE_READY=false;
 function hasRecentNHAccountRead(token){
  return !!token&&NH_ACCOUNT_CACHE_READY&&NH_ACCOUNT_SESSION===token&&NH_ACCOUNT_FETCHED_AT>0&&Date.now()-NH_ACCOUNT_FETCHED_AT<60000;
@@ -1059,14 +1062,14 @@ async function fetchNHAccounts({sessionRead=false}={}){
     if(!data.success){
       throw Object.assign(new Error(''),{diagnostic:SafeDiagnostics.diagnostic(data)});
     }
-    NH_ACCOUNTS=mergeNhAccountResultsV2(NH_ACCOUNT_SESSION===tk?NH_ACCOUNTS:[],data.accounts).filter(a=>['domestic','overseas'].some(k=>Array.isArray(a[k]&&a[k].holdings)&&a[k].holdings.length>0)).map(a=>({...a,errors:(Array.isArray(a.errors)?a.errors:[]).map(x=>SafeDiagnostics.message(x,'NH_UPSTREAM'))}));
+    NH_ACCOUNTS=mergeNhAccountResultsV2(NH_ACCOUNT_SESSION===tk?NH_ACCOUNTS:[],data.accounts).filter(a=>nhAccountHasHoldingsV2(a)||nhAccountUnreadV2(a)).map(a=>({...a,errors:(Array.isArray(a.errors)?a.errors:[]).map(x=>SafeDiagnostics.message(x,'NH_UPSTREAM'))}));
     NH_ACCOUNT_UPDATED=data.updatedAt||'';
     NH_ACCOUNT_FETCHED_AT=Date.now();
     NH_ACCOUNT_SESSION=tk;
     renderNHAccounts();
     if(typeof extSyncWithNH==='function')extSyncWithNH({refreshPrices:false});
-    const count=NH_ACCOUNTS.length;
-    if(st)st.textContent='조회 '+(NH_ACCOUNT_UPDATED||hms(new Date()))+' · 일반계좌 '+count+'개 · 모의계좌 제외'+(NH_ACCOUNTS.some(a=>['domestic','overseas'].some(k=>a[k]&&(a[k].stale||a[k].partial)))?' · 일부 이전 조회값 유지':'')+(data.gatewayVersion===2?' · ISA·연금저축·IRP: OCR·수동 관리(직접조회 미검증)':'');
+    const count=NH_ACCOUNTS.filter(nhAccountHasHoldingsV2).length,unread=NH_ACCOUNTS.filter(nhAccountUnreadV2).length;
+    if(st)st.textContent='조회 '+(NH_ACCOUNT_UPDATED||hms(new Date()))+' · 일반계좌 '+count+'개 · 모의계좌 제외'+(unread?' · 다 읽지 못한 계좌 '+unread+'개':'')+(NH_ACCOUNTS.some(a=>['domestic','overseas'].some(k=>a[k]&&(a[k].stale||a[k].partial)))?' · 일부 이전 조회값 유지':'')+(data.gatewayVersion===2?' · ISA·연금저축·IRP: OCR·수동 관리(직접조회 미검증)':'');
     NH_ACCOUNT_CACHE_READY=!data.partial&&data.accounts.every(a=>!(Array.isArray(a.errors)&&a.errors.length)&&['domestic','overseas'].every(k=>!a[k]?.partial&&!a[k]?.stale));
     return sessionRead?NH_ACCOUNT_CACHE_READY:true;
   }catch(e){if(run!==NH_ACCOUNT_RUN)return false;if(['SESSION_CHANGED','READ_CANCELLED'].includes(e?.code))return false;if(st)st.textContent='조회 실패(기존 조회값 유지) · '+SafeDiagnostics.message(e,'FRONTEND_NETWORK');if(typeof renderExternalAssets==='function')renderExternalAssets();return false}
@@ -1159,7 +1162,7 @@ function renderNHAccounts(){
     if(a.errors&&a.errors.length)cardHtml+=`<div class="mini" style="grid-column:1/-1;color:var(--amber)">일반계좌 조회 안내: ${nhSafe(a.errors.map(x=>SafeDiagnostics.message(x,'NH_UPSTREAM')).join(' / '))}</div>`;
   });
   cards.innerHTML=cardHtml||'<div class="mini">표시할 계좌 요약이 없습니다.</div>';
-  tbody.innerHTML=rows.length?rows.map(x=>{const h=x.h,cl=v=>v>0?'up':v<0?'down':'neutral';return `<tr><td>${nhSafe(x.a)}</td><td>${x.market}</td><td class="name">${nhSafe(h.name)}</td><td>${nhSafe(h.code)}</td><td>${nhMoney(h.quantity)}</td><td>${nhMoney(h.avgPrice)} ${nhSafe(h.currency||'')}</td><td>${nhMoney(h.currentPrice)} ${nhSafe(h.currency||'')}${x.quoteCode?'<div class="mini" data-nh-quote-code="'+x.quoteCode+'" hidden></div>':''}</td><td>${nhMoney(h.evalAmount)}</td><td class="${cl(h.profit)}">${nhMoney(h.profit)}</td><td class="${cl(h.returnRate)}">${h.returnRate==null?'—':Number(h.returnRate).toFixed(2)+'%'}</td></tr>`}).join(''):'<tr><td colspan="10" style="text-align:center">해당 구분의 보유종목이 없습니다.</td></tr>';
+  tbody.innerHTML=rows.length?rows.map(x=>{const h=x.h,cl=v=>v>0?'up':v<0?'down':'neutral';return `<tr><td>${nhSafe(x.a)}</td><td>${x.market}</td><td class="name">${nhSafe(h.name)}</td><td>${nhSafe(h.code)}</td><td>${nhMoney(h.quantity)}</td><td>${nhMoney(h.avgPrice)} ${nhSafe(h.currency||'')}</td><td>${nhMoney(h.currentPrice)} ${nhSafe(h.currency||'')}${x.quoteCode?'<div class="mini" data-nh-quote-code="'+x.quoteCode+'" hidden></div>':''}</td><td>${nhMoney(h.evalAmount)}</td><td class="${cl(h.profit)}">${nhMoney(h.profit)}</td><td class="${cl(h.returnRate)}">${h.returnRate==null?'—':Number(h.returnRate).toFixed(2)+'%'}</td></tr>`}).join(''):'<tr><td colspan="10" style="text-align:center">'+(NH_ACCOUNTS.some(nhAccountUnreadV2)?'읽지 못한 계좌가 있어 보유종목이 있는지 확인하지 못했습니다.':'해당 구분의 보유종목이 없습니다.')+'</td></tr>';
   renderNHPositionQuotes();
   if(typeof renderExternalAssets==='function')renderExternalAssets();
 }

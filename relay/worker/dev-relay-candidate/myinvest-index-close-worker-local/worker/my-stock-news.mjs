@@ -1,5 +1,6 @@
 // '내 종목 소식': 보유 종목의 공시·뉴스를 5분 예약 실행 때 모아 종목별로 쌓고, 위험 공시는 텔레그램으로 한 번만 알린다.
 // - 주인이 화면에서 켰을 때만 종목코드·이름·찾을 이름을 저장한다. 수량·평단·금액·계좌는 받지도 저장하지도 않는다. 끄면 모두 지운다.
+// - 목록에서 빠진 국내 종목은 모아 둔 소식을 바로 지우고, 언제부터 갖고 있었는지(코드·날짜)만 7일 남긴다. 계좌를 못 읽어 잠깐 빠졌다 돌아온 종목의 그 사이 위험 공시를 알리기 위해서다.
 // - 저장은 이 기능만 쓰는 별도 Durable Object(my-stock-news-v1)다. D1에는 쓰지 않고, 알림 글을 만들 때 손절가·현재가만 읽는다.
 // - 공시는 시장 전체의 '하루 목록'을 받아 보유 종목만 남긴다. DART에는 어떤 종목을 가졌는지 드러나지 않는다. 뉴스 검색에는 종목 이름이 들어간다(계정 정보 없음).
 // - 받지 못한 것은 '없음'으로 적지 않는다. 다 읽지 못한 날은 다 읽을 때까지 다시 읽는다.
@@ -112,7 +113,7 @@ export function alertText(items,{more=0,again=false}={}){
 }
 
 export async function myNewsOp({storage,env={},input,lock={},fetchImpl=fetch,now=Date.now}){
- const cut=x=>addDays(kstDay(now()),-x),hold=()=>storage.get('hold');
+ const cut=x=>addDays(kstDay(now()),-x),hold=()=>storage.get('hold'),recent=h=>Object.entries(h?.left||{}).filter(([,x])=>x.d>=cut(LIMITS.ALERT_DAYS));
  if(input?.op==='run')return lock.run??=run().finally(()=>{lock.run=null});
  const q=newsShape(input);if(!q)return {status:'invalid'};
  if(q.op==='off'){const keys=[...(await storage.list({prefix:''})).keys()];for(let i=0;i<keys.length;i+=100)await storage.delete(keys.slice(i,i+100));return {status:'ok',on:false}}
@@ -120,16 +121,20 @@ export async function myNewsOp({storage,env={},input,lock={},fetchImpl=fetch,now
  return show(q.op==='one'?q.code:null);
 
  async function save({list,alert}){
-  const was=await hold(),day=kstDay(now()),old=new Map((was?.list||[]).map(x=>[x.code,x])),next=list.map(x=>({...x,since:old.get(x.code)?.since||day}));
+  const was=await hold(),day=kstDay(now()),old=new Map((was?.list||[]).map(x=>[x.code,x])),left=recent(was),kept=new Map(left),next=list.map(x=>({...x,since:(old.get(x.code)||kept.get(x.code))?.since||day}));
   // 새 종목이 있으면 지난 두 주를 다시 훑어 그 종목의 공시를 채운다(이미 받은 것은 접수번호로 걸러진다).
   const fresh=next.some(x=>x.market==='KR'&&!x.etf&&!old.has(x.code)),gone=[...old.keys()].filter(c=>!next.some(x=>x.code===c));
-  const value={at:now(),gen:(was?.gen||0)+1,start:was?.start||now(),alert,alertSince:alert?(was?.alert?was.alertSince:day):null,list:next};
+  // 잠깐 빠졌다 돌아온 종목은 처음 넣은 날을 잇는다. 정말 판 종목은 돌아오지 않으므로 알리지 않고, 7일이 지나면 지운다.
+  const away=[...left,...gone.map(c=>old.get(c)).filter(x=>x.market==='KR'&&!x.etf).map(x=>[x.code,{since:x.since,d:day}])].filter(([c])=>!next.some(x=>x.code===c)).slice(-LIMITS.STOCKS);
+  // 밤에 알림을 껐다가 그 밤 안에 다시 켜면(자정을 넘어도) 모아 둔 것을 이어서 보낸다.
+  const paused=was?.alert?{since:was.alertSince,at:now()}:was?.paused,night=nightEnd(now()),resume=!was?.alert&&paused&&night!==null&&nightEnd(paused.at)===night?paused.since:day;
+  const value={at:now(),gen:(was?.gen||0)+1,start:was?.start||now(),alert,alertSince:alert?(was?.alert?was.alertSince:resume):null,list:next,...(away.length?{left:Object.fromEntries(away)}:{}),...(!alert&&paused?{paused}:{})};
   await Promise.all([storage.put('hold',value),...(fresh?[storage.delete('days')]:[]),...(gone.length?[storage.delete(gone.map(c=>'feed:'+c))]:[])]);
   return show(null);
  }
  async function show(code){
   const h=await hold();if(!h)return {status:'ok',on:false,telegram:telegramProblem(env)===null,dart:dartKey(env)?'ok':dartKey(env)===null?'KEY_MISSING':'KEY_INVALID'};
-  const [days,disc,news,out,feeds]=await Promise.all([storage.get('days'),storage.get('disc'),storage.get('news'),storage.get('out'),storage.list({prefix:'feed:'})]),key=dartKey(env),today=kstDay(now()),all=Object.values(out||{});
+  const [days,disc,news,out,feeds]=await Promise.all([storage.get('days'),storage.get('disc'),storage.get('news'),storage.get('out'),storage.list({prefix:'feed:'})]),key=dartKey(env),today=kstDay(now()),all=Object.values(out||{}),held=new Set(h.list.map(x=>x.code));
   const from=cut(LIMITS.SHOW_DAYS),risky=cut(LIMITS.RISK_DAYS),waiting=[];for(let i=0;i<=LIMITS.BACK_DAYS;i++)if(!days?.[addDays(today,-i)]?.done)waiting.push(addDays(today,-i));
   const stocks=h.list.filter(x=>!code||x.code===code).map(x=>{
    const f=feeds.get('feed:'+x.code)||{},d=f.d||[],n=f.n||[],sd=code?d:d.filter(r=>r.d>=from||r.z&&r.d>=risky).slice(0,LIMITS.SHOW_DISC),sn=code?n:n.filter(r=>r.at>=dayMs(from)-9*3600000).slice(0,LIMITS.SHOW_NEWS);
@@ -139,12 +144,13 @@ export async function myNewsOp({storage,env={},input,lock={},fetchImpl=fetch,now
   return {status:'ok',on:true,at:now(),saved:h.at,start:h.start,alert:h.alert,telegram:telegramProblem(env)===null,
    // 오늘 목록을 끝까지 읽은 적이 있어야 '없음'이라고 할 수 있다. wait: 아직 다 읽지 못한 날 수.
    disclosure:{state:key===null?'KEY_MISSING':key===false?'KEY_INVALID':disc?.why||(days?.[today]?.okAt?'ok':'WAIT'),okAt:days?.[today]?.okAt||disc?.okAt||null,wait:waiting.filter(d=>d!==today).length,from:cut(LIMITS.BACK_DAYS)},
-   news:{state:news?.why&&news.until>now()?news.why:'ok'},alerts:{pending:all.filter(x=>x.st==='pending'||x.st==='sending').length,failed:all.filter(x=>x.st==='failed').length,until:h.alert?nightEnd(now()):null},stocks};
+   news:{state:news?.why&&news.until>now()?news.why:'ok'},alerts:{pending:all.filter(x=>(x.st==='pending'||x.st==='sending')&&x.codes.some(c=>held.has(c))).length,failed:all.filter(x=>x.st==='failed').length,until:h.alert?nightEnd(now()):null},stocks};
  }
 
  // ── 5분 예약 실행 ──
  async function run(){
   const h=await hold();if(!h)return {status:'off'};
+  const gone=recent(h);if(gone.length<Object.keys(h.left||{}).length){h.left=Object.fromEntries(gone);await storage.put('hold',h)}
   const end=now()+LIMITS.RUN_MS,left=()=>end-now(),out={status:'ok'};
   // 도는 사이에 끄거나 목록을 바꿨으면 옛 목록으로 쓰거나 보내지 않는다.
   const live=async()=>(await hold())?.gen===h.gen;
@@ -205,25 +211,31 @@ export async function myNewsOp({storage,env={},input,lock={},fetchImpl=fetch,now
    for(const r of f?.d||[]){if(!r.z||r.d<from)continue;const k=found.get(r.no);if(k)k.codes.push(x.code);else found.set(r.no,{...r,base:baseOf(x.code),codes:[x.code]})}
   }
   for(const [no,r] of [...found].sort((a,b)=>a[1].d<b[1].d?-1:a[1].d>b[1].d?1:a[0]<b[0]?-1:1)){
-   if(out[no])continue;dirty=true;
+   // 먼저 적어 둔 뒤에 같은 회사의 다른 종목(우선주 등)을 넣었으면 그 종목도 함께 적는다.
+   const had=out[no];if(had){if(/^(?:pending|skip)$/.test(had.st)&&r.codes.some(c=>!had.codes.includes(c))){had.codes=[...new Set([...had.codes,...r.codes])];dirty=true}continue}dirty=true;
    // 이미 알린 공시의 [기재정정]은 다시 울리지 않고 카드에만 남긴다.
    const dup=FIX.test(r.t)&&Object.values(out).some(x=>x.base===r.base&&same(x.t)===same(r.t)&&x.st!=='failed');
    out[no]={d:r.d,t:r.t,z:r.z,base:r.base,codes:r.codes,st:dup?'skip':'pending',at:now(),tries:0};
   }
   // 보내는 중에 끊긴 것은 갔는지 알 수 없어 '다시 보냄'을 붙여 한 번만 더 보낸다.
   for(const x of Object.values(out))if(x.st==='sending'){dirty=true;if(x.again)x.st='failed';else{x.st='pending';x.again=true}}
-  // 밤새 기다리는 사이 종목을 모두 뺐거나, 알림을 껐다가 다른 날 다시 켰으면 그 앞의 것은 보내지 않는다. 같은 조건으로 돌아오면 위에서 다시 찾는다.
-  const held=new Set(h.list.map(x=>x.code));for(const [no,x] of Object.entries(out))if(x.st==='pending'&&(x.d<h.alertSince||!x.codes.some(c=>held.has(c)))){dirty=true;delete out[no]}
+  // 알림을 껐다가 나중에 다시 켰으면 켠 날보다 앞의 것은 보내지 않는다. 목록에서 빠진 종목의 것은 지우지 않고 두었다가 돌아오면 보내고, 7일이 지나면 지운다.
+  const held=new Set(h.list.map(x=>x.code)),mine=x=>x.codes.filter(c=>held.has(c)),twin=(a,b)=>a.base===b.base&&same(a.t)===same(b.t);
+  for(const [no,x] of Object.entries(out).sort((a,b)=>a[0]<b[0]?-1:1))if(x.st==='pending'&&(x.d<h.alertSince||!mine(x).length&&x.d<cut(LIMITS.ALERT_DAYS))){
+   dirty=true;delete out[no];const rest=Object.values(out).filter(y=>twin(x,y));
+   // 지운 것 때문에 알리지 않기로 한 [기재정정]이 있고 알린 것이 하나도 없으면, 그 정정을 대신 알린다.
+   if(!rest.some(y=>/^(?:pending|sending|sent)$/.test(y.st))){const y=rest.find(y=>y.st==='skip'&&y.d>=h.alertSince);if(y)Object.assign(y,{st:'pending',at:now()})}
+  }
   const save=async()=>{if(!await live())return false;await storage.put('out',out);return true};
-  const queue=Object.entries(out).filter(([,x])=>x.st==='pending'&&!(x.wait>now()));
+  const queue=Object.entries(out).filter(([,x])=>x.st==='pending'&&mine(x).length&&!(x.wait>now()));
   // 밤에는 찾아서 적어 두기만 한다. 보낸 횟수와 하루 상한을 쓰지 않으므로 7시 뒤 첫 실행부터 그대로 이어 보낸다.
   const why=!queue.length?'quiet':telegramProblem(env)?'unset':nightEnd(now())!==null?'night':null;
   if(why){if(dirty&&!await save())return 'changed';return why}
   const count=await storage.get('sent')||{};if(count.day===today&&count.n>=LIMITS.ALERT_DAY){if(dirty)await save();return 'budget'}
-  const again=queue.some(([,x])=>x.again),pick=(again?queue.filter(([,x])=>x.again):queue).slice(0,LIMITS.ALERT_LINES),names=new Map(h.list.map(x=>[x.code,x.name])),extra=await prices(pick.flatMap(([,x])=>x.codes));
+  const again=queue.some(([,x])=>x.again),pick=(again?queue.filter(([,x])=>x.again):queue).slice(0,LIMITS.ALERT_LINES),names=new Map(h.list.map(x=>[x.code,x.name])),extra=await prices(pick.flatMap(([,x])=>mine(x)));
   for(const [,x] of pick)x.st='sending';
   if(!await save())return 'changed';await storage.put('sent',{day:today,n:(count.day===today?count.n:0)+1});
-  const body=alertText(pick.map(([no,x])=>({no,...x,names:x.codes.map(c=>(names.get(c)||c)+'('+c+')'),...(extra.get(x.codes[0])||{})})),{more:queue.length-pick.length,again});
+  const body=alertText(pick.map(([no,x])=>({no,...x,names:mine(x).map(c=>names.get(c)+'('+c+')'),...(extra.get(mine(x)[0])||{})})),{more:queue.length-pick.length,again});
   let ok=false,sure=true;try{ok=(await sendTelegram(env,body,fetchImpl)).http===200}catch{sure=false}
   for(const [,x] of pick){
    if(ok){x.st='sent';x.at=now()}

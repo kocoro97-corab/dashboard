@@ -127,11 +127,50 @@ test('밤새 많이 쌓이면 아침에 5분마다 8건씩 나눠, 빠짐과 겹
 });
 test('밤사이 뺀 종목과 끈 알림은 아침에 보내지 않고, 그대로 되돌리면 다시 보낸다',async()=>{
  const make=async()=>{const w=world({now:kst('2026-12-28T22:00:00'),list:{'2026-12-28':[disc('000010','감자결정')],'2026-12-29':[]}});w.now=kst('2026-12-28T23:05:00');await w.on();await w.run();assert.equal((await alertsOf(w)).pending,1);return w};
- const a=await make();await a.on([B]);await a.run();assert.equal((await alertsOf(a)).pending,0);await at(a,'2026-12-29T07:00:00',5);assert.equal(a.sent.length,0);
+ const a=await make();await a.on([B]);await a.run();assert.equal((await alertsOf(a)).pending,0,'빠진 종목의 것은 세지 않음');await at(a,'2026-12-29T07:00:00',5);assert.equal(a.sent.length,0);
  const b=await make();await b.on([B]);await b.run();await b.on();await b.run(3);await at(b,'2026-12-29T07:00:00',5);assert.equal(b.sent.length,1);
  const c=await make();await c.on([A,B],false);assert.equal((await alertsOf(c)).until,null);await at(c,'2026-12-29T07:00:00',3);assert.equal(c.sent.length,0);await at(c,'2026-12-30T09:00:00');await c.on();await c.run(3);assert.equal(c.sent.length,0,'다시 켠 날보다 앞의 것은 보내지 않음');assert.equal((await alertsOf(c)).pending,0);
  const d=await make();await d.on([A,B],false);await d.on();await at(d,'2026-12-29T07:00:00',3);assert.equal(d.sent.length,1,'같은 날 껐다 켠 것은 이어서 보냄');
  const e=await make();await e.op({op:'off'});await at(e,'2026-12-29T07:00:00',3);assert.equal(e.sent.length,0);
+});
+const hits=(w,t)=>w.sent.filter(x=>x.includes(t)).length;
+test('계좌를 못 읽어 잠깐 빠진 종목: 빠지기 전 공시와 빠진 사이 공시를 돌아온 뒤 한 번씩 알린다(자정을 넘어도)',async()=>{
+ // 23:05 공시 → 23:30 화면이 종목을 뺌 → 다음 날 08:00 화면이 다시 넣음
+ const a=world({now:kst('2026-12-28T22:00:00'),list:{'2026-12-28':[disc('000010','감자결정')],'2026-12-29':[]}});await at(a,'2026-12-28T23:05:00');await a.on();await a.run(2);a.now=kst('2026-12-28T23:30:00');await a.on([B]);await at(a,'2026-12-29T07:00:00',6);assert.equal(a.sent.length,0);
+ a.now=kst('2026-12-29T08:00:00');await a.on();await a.run(20);assert.equal(a.sent.length,1);assert.equal(hits(a,'감자결정'),1);assert.doesNotMatch(a.sent[0],/다시 보냄/);
+ // 22:20 화면이 종목을 뺌 → 22:40 공시 → 다음 날 08:00 다시 넣음
+ const b=world({now:kst('2026-12-28T10:00:00')});await b.on();await b.run();b.now=kst('2026-12-28T22:20:00');await b.on([B]);b.list['2026-12-28']=[disc('000010','거래정지')];await at(b,'2026-12-28T22:40:00',3);await at(b,'2026-12-29T07:00:00',6);assert.equal(b.sent.length,0);
+ b.now=kst('2026-12-29T08:00:00');await b.on();await b.run(20);assert.equal(b.sent.length,1);assert.equal(hits(b,'거래정지'),1);
+ // 이미 보낸 것은 돌아와도 다시 보내지 않는다. 여러 번 빠졌다 돌아와도 같다.
+ const c=world({list:{'2026-12-28':[disc('000010','감자결정')]}});await c.on();await c.run();assert.equal(c.sent.length,1);for(let i=0;i<4;i++){c.now+=12*3600000;await c.on(i%2?[A,B]:[B]);await c.run(3)}assert.equal(c.sent.length,1);
+});
+test('정말 판 종목은 알리지 않고, 7일이 지나면 남긴 날짜와 밀린 알림을 지운다. 새로 넣은 종목은 넣은 날부터 알린다',async()=>{
+ const w=world({now:kst('2026-12-28T23:05:00'),list:{'2026-12-28':[disc('000010','감자결정')]}});await w.on();await w.run();await w.on([B]);
+ w.list['2026-12-29']=[disc('000010','거래정지','2026-12-29'),disc('000020','유상증자결정','2026-12-29')];await at(w,'2026-12-29T09:00:00',30);assert.equal(w.sent.length,1);assert.match(w.sent[0],/유상증자결정/);assert.equal(hits(w,'000010'),0);
+ assert.deepEqual(w.storage.rows.get('hold').left,{'000010':{since:'2026-12-28',d:'2026-12-28'}},'코드와 날짜만 남김');assert.equal(w.storage.rows.has('feed:000010'),false);assert.ok(!JSON.stringify(await w.op({op:'read'})).includes('000010'));
+ await at(w,'2027-01-04T23:50:00');assert.ok(w.storage.rows.get('hold').left['000010']);await at(w,'2027-01-05T00:10:00');assert.deepEqual(w.storage.rows.get('hold').left,{});assert.equal(Object.values(w.storage.rows.get('out')).some(x=>x.st==='pending'),false);
+ await at(w,'2027-01-05T09:00:00');await w.on();await w.run(30);assert.equal(hits(w,'000010'),0,'7일이 지나 다시 산 종목은 다시 산 날부터');
+ const n=world({list:{'2026-12-27':[disc('000010','감자결정','2026-12-27')]}});await n.on([B]);await n.on();await n.run(20);assert.equal(n.sent.length,0,'처음 넣은 종목의 앞 날짜 공시는 카드에만');assert.equal(n.storage.rows.get('hold').left,undefined);
+ const e=world(),E=stock('000030','가상ETF',{etf:true}),U=stock('ZZZZ','가상모터스',{market:'US'});await e.on([A,E,U]);await e.on([A]);assert.equal(e.storage.rows.get('hold').left,undefined,'공시를 찾지 않는 종목은 남기지 않음');await e.op({op:'off'});assert.equal(e.storage.rows.size,0);
+});
+test('갔는지 알 수 없던 알림은 종목이 빠졌다 돌아와도 다시 보냄 표시를 붙인다',async()=>{
+ const w=world({list:{'2026-12-28':[disc('000010','감자결정')]},telegram:()=>{throw Error('끊김')}});await w.on();await w.run();assert.equal(w.sent.length,0);await w.on([B]);await w.run(2);w.telegram=()=>200;await w.on();await w.run(3);assert.equal(w.sent.length,1);assert.match(w.sent[0],/^\[다시 보냄\]/);
+});
+test('밤에 껐다가 그 밤 안에 다시 켜면 자정을 넘어도 이어서 보내고, 아침에 켜면 켠 날부터 보낸다',async()=>{
+ const make=async()=>{const w=world({now:kst('2026-12-28T23:05:00'),list:{'2026-12-28':[disc('000010','감자결정')],'2026-12-29':[]}});await w.on();await w.run();return w};
+ const a=await make();await at(a,'2026-12-29T00:20:00');await a.on([A,B],false);await a.run();await a.on([A,B],false);await a.on();await at(a,'2026-12-29T07:00:00',4);assert.equal(a.sent.length,1);assert.equal(a.storage.rows.get('hold').paused,undefined);
+ const b=await make();await b.on([A,B],false);await at(b,'2026-12-29T07:10:00');await b.on();await b.run(4);assert.equal(b.sent.length,0);assert.equal((await alertsOf(b)).pending,0);
+ const c=await make();await c.on([A,B],false);await at(c,'2026-12-29T23:30:00');await c.on();await at(c,'2026-12-30T07:00:00',4);assert.equal(c.sent.length,0,'다음 날 밤은 다른 밤');
+});
+test('원문을 지우게 되면 알리지 않기로 했던 기재정정을 대신 알리고, 원문을 알렸으면 정정은 울리지 않는다',async()=>{
+ const fix='[기재정정]감자결정',make=async()=>{const w=world({now:kst('2026-12-28T23:05:00'),list:{'2026-12-28':[disc('000010','감자결정')],'2026-12-29':[disc('000010',fix,'2026-12-29'),disc('000010',fix,'2026-12-29')]}});await w.on();await w.run();await at(w,'2026-12-29T00:10:00',8);return w};
+ const a=await make();await at(a,'2026-12-29T07:00:00',4);assert.equal(a.sent.length,1);assert.ok(!/정정/.test(a.sent[0]));
+ const b=await make();await b.on([A,B],false);b.now=kst('2026-12-29T07:10:00');await b.on();await b.run(4);assert.equal(b.sent.length,1,'정정이 여럿이어도 하나만');assert.match(b.sent[0],/위험 공시 1건/);assert.match(b.sent[0],/정정/);
+});
+test('알림에는 지금 목록에 있는 종목만 적고, 나중에 넣은 우선주도 밀린 알림에 함께 적는다',async()=>{
+ const P=stock('000015','가상전자우',{names:['가상전자']}),make=async list=>{const w=world({now:kst('2026-12-28T23:05:00'),list:{'2026-12-28':[disc('000010','감자결정')]}});await w.on(list);await w.run();return w};
+ const a=await make([A,P]);await a.on([P]);await at(a,'2026-12-29T07:00:00',3);assert.equal(a.sent.length,1);assert.match(a.sent[0],/\] 가상전자우\(000015\) ·/);
+ const b=await make([A]);await b.on([P]);await b.run(2);await at(b,'2026-12-29T07:00:00',3);assert.equal(b.sent.length,1);assert.match(b.sent[0],/\] 가상전자우\(000015\) ·/);
 });
 test('쪽이 많은 날은 나눠 끝까지 읽고, 읽는 사이 늘어난 공시도 놓치지 않는다',async()=>{
  const w=world({size:10});const day=w.list['2026-12-28']=Array.from({length:400},(_,i)=>disc('999990','보고서'+i));day[395]=disc('000010','거래정지');await w.on([A]);await w.run();assert.equal(w.sent.length,0);assert.notEqual((await w.op({op:'read'})).disclosure.state,'ok','다 읽기 전에는 확인했다고 하지 않음');
