@@ -188,13 +188,15 @@ function peekCode(r){
 //  - 시세 시각이 없는 국내 값(네이버·예비 NH)은 받은 날에 장이 열렸다는 증거(서버 5분 기록의 가장 최근 날)가 있고
 //    09시 뒤에 받은 것일 때만 그날 값으로 본다. 아니면 저장본(날짜 붙음)을 쓰고, 저장본도 없으면 '시각 미확인'으로 보인다.
 //    시각이 없는 정확한 0%는 거래정지일 수 있어, 그 종목의 그날 기록이 있을 때만 쓴다.
+//    0%가 아니어도 저장본이 받은 날보다 앞날 것이면 그날 거래가 없었을 수 있어 저장본을 쓴다.
+//    그날 저장본이 '거래 없음'이면 그보다 뒤에 받은 값만 쓰고, 장이 끝날 때까지 거래가 없었으면 모름으로 둔다.
 // day: 그 값의 거래일(국내 한국 시각, 미국 뉴욕 시각). 오늘이 아니면 화면에 날짜를 붙인다.
-// late: 장중인데 20분 넘게 새로 받지 못한 국내 값. 화면에 시각을 붙인다.
-const LATE_MS=20*60000;
+// late: 장중에 20분 넘게 새로 받지 못했거나, 장이 끝난 뒤에도 15:20 전 값인 국내 값. 화면에 시각을 붙인다.
+const LATE_MS=20*60000,hhmm=t=>new Date(t+9*3600000).toISOString().slice(11,16);
 function dayIn(t,zone){try{return new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(t))}catch{return null}}
 function todayOf(r,{hub=root.MYInvestQuoteHubV1,us=root.MYInvestUsTopV1,hold=root.MYInvestHoldingQuotesV1?.shared,open=root.MYInvestHoldingQuotesV1?.krOpen,now=Date.now()}={}){
  const code=peekCode(r);if(!code)return null;
- const kr=r.market==='domestic',zone=kr?'Asia/Seoul':'America/New_York',pack=(rate,at,source)=>{const day=finite(at)?dayIn(at,zone):null,today=!!day&&day===dayIn(now,zone);return {rate,at:finite(at)?at:null,source,today,day,late:kr&&today&&now-at>LATE_MS&&open?.(now)===true}};
+ const kr=r.market==='domestic',zone=kr?'Asia/Seoul':'America/New_York',pack=(rate,at,source)=>{const day=finite(at)?dayIn(at,zone):null,today=!!day&&day===dayIn(now,zone);return {rate,at:finite(at)?at:null,source,today,day,late:kr&&today&&now-at>LATE_MS&&(open?.(now)===true||hhmm(at)<'15:20')}};
  let v=null;try{v=hub?.read?.(code)}catch{}
  let p=v&&finite(v.rate)?pack(v.rate,v.observedAt??(kr?v.receivedAt:null),v.label||v.sourceName||''):null;
  if(kr){
@@ -202,10 +204,10 @@ function todayOf(r,{hub=root.MYInvestQuoteHubV1,us=root.MYInvestUsTopV1,hold=roo
   if(p&&!finite(v.observedAt)){
    let last=null;try{last=hold?.lastDay?.()}catch{}
    if(v.rate===0&&h?.day!==p.day)p=null;
-   else if(!p.day||p.day!==last||new Date(p.at+9*3600000).getUTCHours()<9)p=h&&(h.idle||finite(h.rate))?null:pack(v.rate,null,v.sourceName||'');
+   else if(!p.day||p.day!==last||h&&h.day!==p.day||new Date(p.at+9*3600000).getUTCHours()<9)p=h&&(h.idle||finite(h.rate))?null:pack(v.rate,null,v.sourceName||'');
   }
   if(!h||p?.day&&p.day>h.day)return p;
-  if(h.idle)return p&&p.day===h.day&&v.rate!==0?p:null;
+  if(h.idle)return p&&p.day===h.day&&v.rate!==0&&p.at>h.at&&hhmm(h.at)<'15:30'?p:null;
   return finite(h.rate)&&!(p?.day&&(p.day>h.day||p.day===h.day&&p.at>=h.at))?pack(h.rate,h.at,h.source):p;
  }
  if(p?.day)return p;
@@ -213,7 +215,7 @@ function todayOf(r,{hub=root.MYInvestQuoteHubV1,us=root.MYInvestUsTopV1,hold=roo
  const x=list?.ok&&Array.isArray(list.rows)?list.rows.find(y=>y&&y.code===code):null;
  return x&&finite(x.rate)?pack(x.rate,x.at,'Yahoo 미국 목록'):p;
 }
-function todayText(t){if(!t||!finite(t.rate))return '—';const s=(t.rate>0?'+':'')+t.rate.toFixed(2)+'%';return t.today?(t.late?s+' ('+new Date(t.at+9*3600000).toISOString().slice(11,16)+')':s):t.day?s+' ('+t.day.slice(5).replace('-','/')+')':s+' (시각 미확인)'}
+function todayText(t){if(!t||!finite(t.rate))return '—';const s=(t.rate>0?'+':'')+t.rate.toFixed(2)+'%';return t.today?(t.late?s+' ('+hhmm(t.at)+')':s):t.day?s+' ('+t.day.slice(5).replace('-','/')+')':s+' (시각 미확인)'}
 // 오늘 등락률 칸. 값이 없으면 —, 오늘 값이 아니면 날짜를 붙이고 출처·시각을 title에 둔다.
 function todayCell(el,r){const t=r.pending?null:todayOf(r),c=el('td',t&&t.rate>0?'prk-up':t&&t.rate<0?'prk-down':null,todayText(t));if(t?.source)c.title='오늘 등락률 · '+t.source;return c}
 function stockLabel(el,r){
