@@ -145,7 +145,8 @@ function render(box,{store,combined=null,complete=false,isEtf,levels,sort='risk'
  const alertBox=(on,go)=>{const l=el('label'),c=el('input');c.type='checkbox';c.checked=on;c.disabled=st.working;c.addEventListener('change',()=>go(c.checked));l.append(c,el('span','위험 공시가 나오면 텔레그램으로 알리기'));return l};
  if(!v.on){
   out.push(el('p','보유 종목의 공시와 뉴스를 서버가 5분마다 모아 중요한 것부터 보여 주고, 위험한 공시는 텔레그램으로 알립니다.'));
-  out.push(el('p','켜면 보유 종목의 코드와 이름만 내 중계 서버에 저장합니다. 수량·평단·금액·계좌는 보내지 않아요. 뉴스는 종목 이름으로 Google 뉴스에서 찾고, 끄면 저장한 것을 모두 지웁니다. 목록에서 빠진 종목은 소식을 바로 지우고 코드와 날짜만 7일 뒤에 지워요.'));
+  out.push(el('p','켜면 보유 종목의 코드와 이름만 내 중계 서버에 저장합니다. 수량·평단·금액·계좌는 보내지 않아요. 뉴스는 종목 이름으로 Google 뉴스에서 찾고, 끄면 저장한 것을 모두 지웁니다.'));
+  out.push(el('p','목록에서 빠진 종목은 모아 둔 소식을 바로 지우고, 코드와 날짜는 7일 뒤에 지워요. 위험 공시 알림 기록(코드·공시 제목·접수일)은 두 번 보내지 않으려고 더 남겨 둬요. \'끄고 지우기\'를 누르면 모두 지워요.'));
   if(!cur.list.length){const q=el('p','보유 종목을 아직 읽지 않았어요. ');q.append(btn('계좌 열기',()=>onAccounts()));out.push(q)}
   else{
    if(v.dart&&v.dart!=='ok')bad(discWhy(v.dart)+'. 키를 넣기 전에는 뉴스만 모읍니다.');if(!v.telegram)bad('텔레그램이 연결되지 않아 지금은 알림을 보낼 수 없어요.');

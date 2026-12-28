@@ -42,6 +42,7 @@ test('켜기 전에는 무엇을 저장하는지 알리고, 누르기 전에는 
  let on=false;const r=rig(b=>{if(b.op==='save')on=true;return on?reply([stock('000010','가상전자')]):{status:'ok',on:false,telegram:false,dart:'KEY_MISSING'}},{combined:[hold('000010','가상전자')]});
  await r.store.load();r.paint();await r.store.sync(N.listFrom([hold('000010','가상전자')]),true);assert.deepEqual(r.seen,[{op:'read'}]);
  const t=r.box.textContent;assert.match(t,/코드와 이름만 내 중계 서버에 저장/);assert.match(t,/끄면 저장한 것을 모두 지웁니다/);assert.match(t,/DART 인증키를 아직/);assert.match(t,/텔레그램이 연결되지 않아/);
+ assert.match(t,/빠진 종목은 모아 둔 소식을 바로 지우고, 코드와 날짜는 7일 뒤에 지워요/);assert.match(t,/알림 기록\(코드·공시 제목·접수일\)은 두 번 보내지 않으려고 더 남겨 둬요\. '끄고 지우기'를 누르면 모두 지워요/,'빠진 종목의 알림 기록이 남는 것을 숨기지 않음');
  byText(r.box,'1종목 소식 켜기').fire('click');await tick();assert.equal(r.seen.length,2);assert.equal(r.seen[1].op,'save');assert.equal(r.seen[1].alert,true);assert.ok(!/12345|12000/.test(JSON.stringify(r.seen)));assert.match(r.box.textContent,/가상전자/);
  const e=rig({status:'ok',on:false,telegram:true,dart:'ok'});await e.store.load();e.paint();assert.match(e.box.textContent,/아직 읽지 않았어요/);assert.equal(byText(e.box,'켜기'),undefined);
 });
