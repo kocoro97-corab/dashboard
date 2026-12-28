@@ -1,0 +1,72 @@
+'use strict';
+// 종목 분석: 사용자가 종목을 누르면 차트로 화면이 옮겨 간다. 자동 새로고침과 화면 진입에서는 움직이지 않는다. 종목·시세는 지어낸 값이다.
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const read=n=>fs.readFileSync(path.join(__dirname,'../js',n),'utf8'),src=[read('invest-workflow.js'),read('page-stocks.js')];
+const indicators=require('../js/public-technical-indicators-v1.js'),TABS=40;
+class Node{
+ constructor(t){this.tagName=t.toUpperCase();this.children=[];this.attrs={};this.dataset={};this.style={};this.listeners={};this.textContent='';this.className='';this.classList={add(){},remove(){},toggle(){}};this.value='';this.scrollTop=0}
+ adopt(x){if(x instanceof Node)x.parent=this;return x}
+ append(...c){for(const x of c)this.children.push(this.adopt(x))}prepend(...c){this.children.unshift(...c.map(x=>this.adopt(x)))}
+ replaceChildren(...c){for(const x of this.children)if(x instanceof Node)x.parent=null;this.children=[];this.append(...c)}
+ setAttribute(k,v){this.attrs[k]=String(v)}getAttribute(k){return this.attrs[k]??null}removeAttribute(k){delete this.attrs[k]}
+ addEventListener(k,f){this.listeners[k]=f}removeEventListener(){}remove(){}querySelector(){return null}querySelectorAll(){return []}
+ get firstElementChild(){return this.children[0]||null}get offsetHeight(){return this.className==='sva-tabs'?TABS:0}
+ top(){let n=this;while(n.parent)n=n.parent;return n}get isConnected(){return this.top().id==='pageViewport'}
+ closest(s){let n=this;while(n&&'#'+n.id!==s)n=n.parent;return n||null}
+ // 지어낸 배치: 문서 순서대로 한 요소에 100px씩. 화면 영역은 창의 200px 아래에서 시작한다.
+ getBoundingClientRect(){const p=this.top();return {top:this===p?200:200+walk(p).indexOf(this)*100-p.scrollTop}}
+}
+const walk=n=>[n,...n.children.flatMap(c=>c instanceof Node?walk(c):[])];
+const NOW=Date.parse('2026-12-28T10:00:00+09:00'),flush=async()=>{for(let i=0;i<120;i++)await Promise.resolve()};
+function yahoo(symbol){const n=90,t=[];for(let d=Date.parse('2026-12-24T00:00:00Z');t.length<n;d-=86400000){const w=new Date(d).getUTCDay();if(w&&w<6)t.unshift(d/1000)}
+ const q={open:t.map((_,i)=>1000+i),high:t.map((_,i)=>1030+i),low:t.map((_,i)=>980+i),close:t.map((_,i)=>1010+i),volume:t.map(()=>1000)};
+ return JSON.stringify({chart:{result:[{timestamp:t,meta:{symbol,currency:'KRW',exchangeName:'KSC'},indicators:{quote:[q]}}]}})}
+function world(){
+ const w={hold:null,on:new Map(),timers:[],select:{}},session=new Map(),pages={},clock=class extends Date{constructor(...a){super(...(a.length?a:[NOW]))}static now(){return NOW}};
+ const storage={getItem:k=>session.get(k)||null,setItem:(k,v)=>session.set(k,String(v)),removeItem:k=>session.delete(k)};
+ const document={getElementById:()=>null,createElement:t=>new Node(t),createElementNS:(n,t)=>new Node(t),createTextNode:t=>{const x=new Node('t');x.textContent=t;return x}};
+ const root=w.root={location:{hash:'#/stocks'},addEventListener(k,f){if(!w.on.has(k))w.on.set(k,new Set());w.on.get(k).add(f)},removeEventListener(k,f){w.on.get(k)?.delete(f)},dispatchEvent(e){for(const f of [...(w.on.get(e.type)||[])])f(e)},
+  MYInvestPublicTechnicalIndicatorsV1:indicators.create(),InstrumentNames:{lookup:()=>null,node:s=>{const x=new Node('span');x.textContent=s;return x},label:s=>s,ingest:()=>true,load:async()=>{},search:()=>[]},
+  MYInvestLeaderRadarV1:{renderRadar:(el,o)=>{w.radar=o.onPick},plan:()=>null,renderPlan:()=>null}};
+ const master={byCode:new Map(['111110','111120','111130'].map(c=>[c,{code:c,market:'KOSPI',name:'가상'}]))};
+ const set=(f,ms)=>{w.timers.push({f,ms});return w.timers.length},clear=i=>{if(w.timers[i-1])w.timers[i-1].f=null};
+ const getTxt=async(u,o)=>{if(w.hold)await w.hold;if(w.fail){o.onReadError?.({code:'RELAY_UPSTREAM_NETWORK'});return null}return yahoo(/chart\/(\d{6})/.exec(u)?.[1]+'.KS')};
+ const run=s=>new Function('window','document','sessionStorage','localStorage','Event','DashboardPages','getTxt','showQ','EXT_MASTER','EXT_MASTER_SOURCE_AT','EXT_MASTER_ERROR','loadExternalMaster','setTimeout','clearTimeout','Date',s)(root,document,storage,storage,class{constructor(t){this.type=t}},{register:(id,f)=>{pages[id]=f},legacy:()=>({mount(){},unmount(){},refresh(){}})},getTxt,()=>{},master,NOW,'',async()=>{},set,clear,clock);
+ run(src[0]);
+ const flow=root.InvestWorkflow,wrap=(k,name)=>{const f=flow[name];return {...flow,[name]:o=>{w.select[k]=o.onSelect;return f(o)}}};
+ root.InvestWorkflow={...wrap('search','selector'),candidates:o=>{w.select.cands=o.onSelect;return {element:new Node('details'),destroy(){}}}};
+ run(src[1]);
+ const ctx={snapshot:()=>({details:[]}),subscribe:()=>()=>{},publicConnected:()=>false,development:()=>true,chart:async()=>{},sectors:async()=>{}};
+ w.ctx=ctx;w.mount=()=>{w.port=new Node('div');w.port.id='pageViewport';const c=new Node('main');w.port.append(c);w.page=pages.stocks();w.page.mount(c,ctx)};
+ w.mark=m=>walk(w.port).find(n=>n.dataset?.module===m);w.gap=n=>n.getBoundingClientRect().top-200;w.text=re=>walk(w.port).find(n=>re.test(n.textContent||''));
+ w.tick=ms=>{for(const t of w.timers)if(t.f&&t.ms===ms){const f=t.f;t.f=null;f()}};
+ return w;
+}
+const CHART='stock-price-trace-v1',pick=(w,c)=>w.radar({code:c,name:'가상'},'테마');
+test('레이더에서 종목을 누르면 먼저 조회 안내 줄로, 차트가 늦게 그려지면 차트가 붙어 있는 단타·스윙 줄 바로 아래에 오게 옮긴다',async()=>{
+ const w=world();w.mount();assert.equal(w.port.scrollTop,0);let go;w.hold=new Promise(r=>{go=r});pick(w,'111110');
+ assert.equal(w.mark(CHART),undefined);assert.equal(w.gap(w.text(/데이터 조회 중/)),TABS+6);go();await flush();
+ assert.equal(w.gap(w.mark(CHART)),TABS+6);
+ // 위쪽 칸이 늦게 늘어나도 잠시 뒤 한 번 더 맞추고, 그 뒤로는 움직이지 않는다.
+ w.port.children[0].prepend(new Node('p'),new Node('p'));w.tick(500);assert.equal(w.gap(w.mark(CHART)),TABS+6);
+ for(const k of ['wheel','touchstart','pointerdown','keydown'])assert.equal(w.on.get(k).size,0,'듣고 있던 입력을 모두 풀어 줌');
+ const at=w.port.scrollTop;w.port.children[0].prepend(new Node('p'));w.tick(500);assert.equal(w.port.scrollTop,at);
+});
+test('후보 목록·검색 결과·열려 있는 화면의 미리보기 창에서 골라도 같다',async()=>{
+ for(const how of ['cands','search','event']){const w=world();w.mount();if(how==='event')w.root.MYInvestStockSelection.open('111120',{peek:false,name:'가상'});else w.select[how]({symbol:'111120',name:'가상',market:'KR'});await flush();assert.equal(w.gap(w.mark(CHART)),TABS+6,how)}
+});
+test('화면에 들어올 때, 자동 새로고침, 단타·스윙 전환에서는 화면을 옮기지 않는다',async()=>{
+ const w=world();w.root.InvestWorkflow.select('111110',{name:'가상'});w.mount();await flush();assert.ok(w.mark(CHART));assert.equal(w.port.scrollTop,0);
+ w.port.scrollTop=1234;await w.page.refresh(w.ctx,true);await flush();assert.equal(w.port.scrollTop,1234);
+ walk(w.port).find(n=>n.textContent==='단타').onclick?.();walk(w.port).find(n=>n.textContent==='단타').listeners.click?.();await flush();assert.equal(w.port.scrollTop,1234);
+ pick(w,'111120');await flush();w.tick(500);w.port.scrollTop=77;await w.page.refresh(w.ctx,true);await flush();w.tick(500);assert.equal(w.port.scrollTop,77,'한 번 옮긴 뒤의 새로고침');
+});
+test('차트를 기다리는 동안 사용자가 직접 밀거나, 다른 종목을 누르거나, 화면을 떠나면 앞의 이동은 그만둔다',async()=>{
+ const w=world();w.mount();let go;w.hold=new Promise(r=>{go=r});pick(w,'111110');w.root.dispatchEvent({type:'touchstart'});w.port.scrollTop=5;go();await flush();w.tick(500);assert.equal(w.port.scrollTop,5);
+ w.hold=new Promise(r=>{go=r});pick(w,'111110');pick(w,'111130');w.hold=null;go();await flush();assert.equal(w.gap(w.mark(CHART)),TABS+6);assert.ok(w.text(/111130/));
+ const x=world();x.mount();x.hold=new Promise(r=>{go=r});pick(x,'111110');x.page.unmount();x.port.scrollTop=9;go();await flush();x.tick(500);assert.equal(x.port.scrollTop,9);for(const k of ['wheel','touchstart','pointerdown','keydown'])assert.equal(x.on.get(k).size,0,k);
+});
+test('차트를 못 받으면 안내 글이 보이는 곳으로 옮긴다',async()=>{
+ const w=world();w.fail=true;w.mount();pick(w,'111110');await flush();assert.equal(w.mark(CHART),undefined);
+ const note=walk(w.port).find(n=>n.className==='sva-alert'&&n.textContent&&w.gap(n)>0);assert.ok(note);assert.equal(w.gap(note.parent),TABS+6);
+});

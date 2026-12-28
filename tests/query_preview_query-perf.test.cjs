@@ -35,7 +35,7 @@ test('stock analysis reuses the same fresh daily data across modes for KR and US
  const fn=section(stock,start,end);
  const calls=[];
  const analyze=vm.runInNewContext(fn+'\nanalyze',{
-  symbol:null,lastAnalysis:null,analysisController:null,analysisJob:null,AbortController,sequence:0,mode:"day",active:true,results:{replaceChildren(){}},status:{},stockLabel:x=>x,
+  symbol:null,lastAnalysis:null,analysisController:null,analysisJob:null,AbortController,sequence:0,mode:"day",active:true,arrived(){},results:{replaceChildren(){}},status:{},stockLabel:x=>x,
   holdingsFor:()=>({rows:[]}),renderHolding(){},display(){},root:{InvestWorkflow:{retained:flow.retained,ensure:(selection,force,opts)=>{calls.push(force);return flow.ensure(selection,force,opts)}}}
  });
  for(const s of ['005930','AAPL']){await analyze(s);await analyze(s);await analyze(s,true);}
