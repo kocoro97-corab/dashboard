@@ -1411,7 +1411,7 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
         const value = await readWithin(() => createKrxEtfDaily({db:env.MARKET_D1}).top(opts), readSignal);
         if (value.status === "invalid") throw failure("RELAY_BAD_REQUEST", 400);
         result = value.status === "empty" ? { success: false, code: value.key === "denied" ? "KRX_KEY_DENIED" : "KRX_EMPTY", layer: "krx" }
-          : { success: true, day: value.day, base: value.base, days: value.days, bench: value.bench, rows: value.rows };
+          : { success: true, day: value.day, base: value.base, netDay: value.netDay, netBase: value.netBase, days: value.days, bench: value.bench, rows: value.rows };
       }
       else if (action === "krxDayTop") {
         if (await readWithin(() => publicSessionOk(body.token, gateway.post, marks, gate), readSignal) !== true) throw failure("AUTH_REQUIRED", 401);

@@ -51,3 +51,11 @@ test('잠깐 실패는 오래 붙들지 않고 두 번까지 스스로 다시 �
   code='KRX_EMPTY';await p.refresh(true);await settle();assert.equal(timers.length,2);p.unmount();
  }finally{Object.assign(globalThis,real);if(real.document===undefined)delete globalThis.document}
 });
+test('ETF 순자산이 그날 값이 아니면 며칠 값인지 알리고, 예전 중계 응답에는 아무 말도 붙이지 않는다',()=>{
+ const n=T.etfNetNote,d={day:'2026-12-24',base:'2026-12-17'};
+ assert.equal(n(d,'ret'),'');assert.equal(n({...d,netDay:d.day,netBase:d.base},'netGrowth'),'');
+ assert.equal(n({...d,netDay:'2026-12-23',netBase:d.base},'ret'),' · 12/24 KRX 순자산이 비어 12/23 값을 썼습니다');
+ assert.match(n({...d,netDay:d.day,netBase:'2026-12-16'},'netGrowth'),/^ · 순자산 증가는 12\/16 대비$/);
+ assert.match(n({...d,netDay:'2026-12-17',netBase:null},'netGrowth'),/계산하지 못했습니다/);assert.match(n({...d,netDay:null,netBase:null},'ret'),/받지 못했습니다/);
+ assert.ok(T.etfRows({rows:[{code:'122630',name:'가상ETF',ret:1,net:null,gap:0}]},'5d')[0].why.includes('순자산 확인 못 함'));
+});

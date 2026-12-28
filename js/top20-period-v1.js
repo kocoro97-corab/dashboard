@@ -79,9 +79,16 @@ function etfRows(data,period){
   if(Number.isFinite(x.ret))why.push(label+' '+pct(x.ret));
   if(Number.isFinite(x.excess))why.push('KODEX 200 대비 '+pct(x.excess));
   if(Number.isFinite(x.netGrowth))why.push('순자산 '+pct(x.netGrowth));
-  why.push('순자산 '+eok(x.net),'괴리율 '+(x.gap>0?'+':'')+Number(x.gap).toFixed(2)+'%');
+  why.push(Number.isFinite(x.net)?'순자산 '+eok(x.net):'순자산 확인 못 함','괴리율 '+(x.gap>0?'+':'')+Number(x.gap).toFixed(2)+'%');
   return {code:x.code,name:x.name||x.code,price:x.close,rate:x.rate,value:x.value,ret:x.ret,why,kind:x.kind||''};
  });
+}
+// 순자산이 그날 값이 아니면 며칠 값인지 알린다. 예전 중계는 netDay를 보내지 않으므로 아무 말도 하지 않는다.
+function etfNetNote(d,sort){
+ if(!d?.day||d.netDay===undefined)return '';const md=x=>x.slice(5).replace('-','/');
+ if(d.netDay===null)return ' · KRX가 최근 며칠 순자산을 보내지 않아 순자산을 받지 못했습니다';
+ const own=d.netDay===d.day?'':' · '+md(d.day)+' KRX 순자산이 비어 '+md(d.netDay)+' 값을 썼습니다';
+ return own+(sort!=='netGrowth'?'':d.netBase===null&&d.base?' · 순자산 증가는 비교할 값이 없어 계산하지 못했습니다':d.netBase&&d.netBase!==d.base?' · 순자산 증가는 '+md(d.netBase)+' 대비':'');
 }
 function create(ctx,{post,storage=()=>{try{return root.localStorage}catch{return null}},now=()=>Date.now()}={}){
  const send=()=>post||(typeof extPost==='function'?extPost:root.extPost);
@@ -101,7 +108,7 @@ function create(ctx,{post,storage=()=>{try{return root.localStorage}catch{return
   try{
    if(prefs.tab==='etf'){
     const d=await call('krxEtfTop',{period:prefs.period==='day'?'1d':prefs.period,minNet:c.minNetEok*1e8,maxGap:c.maxGap,sort:prefs.sort,top:20});
-    state={key,at:now(),rows:etfRows(d,prefs.period),msg:d?.day?'KRX ETF 일별 '+d.days+'영업일 · '+d.day+' 기준'+(Number.isFinite(d.bench)?' · KODEX 200 '+pct(d.bench):'')+(d.base===null&&prefs.period!=='day'?' · 기간 자료 채우는 중':''):''};
+    state={key,at:now(),rows:etfRows(d,prefs.period),msg:d?.day?'KRX ETF 일별 '+d.days+'영업일 · '+d.day+' 기준'+(Number.isFinite(d.bench)?' · KODEX 200 '+pct(d.bench):'')+(d.base===null&&prefs.period!=='day'?' · 기간 자료 채우는 중':'')+etfNetNote(d,prefs.sort):''};
    }else if(prefs.period==='day'){
     const codes=[...new Set(themes().flatMap(t=>(t?.rows||[]).map(r=>String(r?.code||''))).filter(x=>CODE.test(x)))].slice(0,100);
     const d=await call('krxDayTop',codes.length?{codes}:{});
@@ -166,7 +173,7 @@ function create(ctx,{post,storage=()=>{try{return root.localStorage}catch{return
  function unmount(){if(retryTimer!==null){clearTimeout(retryTimer);retryTimer=null}failures=0;host?.remove();host=body=foot=methodList=null}
  return {mount,unmount,refresh:(force)=>load(!!force)};
 }
-const api=Object.freeze({PERIODS,DEFAULTS,LIMITS,loadPrefs,periodRows,dayRows,etfRows,methodLines,create});
+const api=Object.freeze({PERIODS,DEFAULTS,LIMITS,loadPrefs,periodRows,dayRows,etfRows,etfNetNote,methodLines,create});
 if(typeof module==='object'&&module.exports)module.exports=api;
 else root.MYInvestTop20PeriodV1=api;
 })(globalThis);

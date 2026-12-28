@@ -10,6 +10,9 @@ const MAX_BODY=3*1024*1024,MAX_ROWS=3000,MIN_ROWS=100,CALL_CAP=24,KEEP=250,DENY_
 const KST=9*3600000,DAY=86400000;
 const PERIOD_DAYS={'1d':1,'5d':5,'20d':20,'60d':60};
 const BENCH='069500';
+// KRX가 하루치 순자산을 통째로 0으로 준 날이 있다(2026-12-18, 12-24). 그런 날은 0이 아니라 '모름'으로 보고 앞 영업일 값을 쓴다.
+const NET_LOOKBACK=5;
+const netMissing=rows=>rows.length>0&&rows.filter(r=>!(r[6]>0)).length>rows.length/2;
 const isDay=s=>typeof s==='string'&&/^\d{4}-\d\d-\d\d$/.test(s)&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s;
 const kstDay=t=>new Date(t+KST).toISOString().slice(0,10);
 const weekday=s=>{const d=new Date(s+'T00:00:00Z').getUTCDay();return d>0&&d<6};
@@ -148,19 +151,23 @@ export function createKrxEtfDaily({db,fetchImpl=globalThis.fetch,now=Date.now,ti
   const list=(await days()).filter(r=>r.count>0).map(r=>r.day);
   if(!list.length)return {status:'empty',key:st?.v==='denied'?'denied':'unknown'};
   const span=PERIOD_DAYS[period],day=list[0],base=list[Math.min(span,list.length-1)];
-  const now_=await rowsOf(day),then=span<list.length?new Map((await rowsOf(base)).map(r=>[r[0],r])):null;
+  const seen=new Map(),rowsAt=async d=>{if(!seen.has(d))seen.set(d,await rowsOf(d));return seen.get(d)};
+  const now_=await rowsAt(day),then=span<list.length?new Map((await rowsAt(base)).map(r=>[r[0],r])):null;
+  // 순자산이 온 가장 가까운 날(그날 → 앞으로 최대 5영업일). 못 찾으면 null.
+  const netsFrom=async at=>{for(let i=at;i<Math.min(list.length,at+NET_LOOKBACK+1);i++){const rows=await rowsAt(list[i]);if(rows.length&&!netMissing(rows))return {at:i,day:list[i],map:new Map(rows.map(r=>[r[0],r[6]]))}}return null};
+  const nets=await netsFrom(0),netsThen=then?await netsFrom(span):null,grows=!!nets&&!!netsThen&&nets.at<netsThen.at;
   const ret=(r)=>{if(span===1)return r[3];const b=then?.get(r[0]);return b&&b[2]>0?(r[2]/b[2]-1)*100:null};
   const bench=now_.find(r=>r[0]===BENCH),bRet=bench?ret(bench):null;
   const rows=[];
   for(const r of now_){
-   const [code,name,close,rate,nav,value,net]=r,gap=nav>0?(close/nav-1)*100:null;
-   if(net<minNet||gap===null||Math.abs(gap)>maxGap||value<=0)continue;
-   const p=ret(r),b=then?.get(code);
+   const [code,name,close,rate,nav,value]=r,net=nets?.map.get(code)||null,gap=nav>0?(close/nav-1)*100:null;
+   if((net??0)<minNet||gap===null||Math.abs(gap)>maxGap||value<=0)continue;
+   const p=ret(r),before=grows?netsThen.map.get(code):null;
    rows.push({code,name,kind:etfKind(name),close,rate,nav,gap:+gap.toFixed(2),value,net,ret:p===null?null:+p.toFixed(2),
-    excess:p===null||bRet===null?null:+(p-bRet).toFixed(2),netGrowth:b&&b[6]>0?+((net/b[6]-1)*100).toFixed(2):null});
+    excess:p===null||bRet===null?null:+(p-bRet).toFixed(2),netGrowth:net&&before>0?+((net/before-1)*100).toFixed(2):null});
   }
   const k=sort;rows.sort((a,b)=>(b[k]??-1e18)-(a[k]??-1e18));
-  return {status:'ok',day,base:span<list.length?base:null,days:list.length,bench:bRet===null?null:+bRet.toFixed(2),rows:rows.slice(0,top)};
+  return {status:'ok',day,base:span<list.length?base:null,netDay:nets?.day??null,netBase:grows?netsThen.day:null,days:list.length,bench:bRet===null?null:+bRet.toFixed(2),rows:rows.slice(0,top)};
  }
  async function status(){const st=await state(),list=await days(),got=list.filter(r=>r.count>0);
   return {status:'ok',days:got.length,keepDays:KEEP,latest:got[0]?.day||null,oldest:got.at(-1)?.day||null,skipped:list.filter(r=>r.count<0).map(r=>r.day),key:st?.v||'unknown',keyAt:st?.at||null}}

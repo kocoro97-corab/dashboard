@@ -99,3 +99,35 @@ test('아직 안 나온 최신일은 2시간 기다리는 동안 앞 날을 채�
  const h=await etf.backfillOne('k','2026-12-11');assert.equal(h.status,'backfill');assert.equal(h.count,0);
  assert.equal((await etf.status()).latest,'2026-12-10','빈 날은 보유일로 세지 않음');
 });
+// 2026-12-18·12-24 재현: KRX가 하루치 순자산을 통째로 0으로 준 날. 날짜별 순자산 배수를 정해 넣는다(0이면 그날 전부 0).
+async function withNets(nets,{latest='2026-12-11',edit}={}){
+ const db=sqliteD1(),days=Object.keys(nets);
+ const fetchImpl=async url=>{const bas=url.searchParams.get('basDd'),day=bas.slice(0,4)+'-'+bas.slice(4,6)+'-'+bas.slice(6),k=days.indexOf(day),x=nets[day];
+  const list=universe(bas,100-k).map(r=>({...r,INVSTASST_NETASST_TOTAMT:String(Math.round(Number(r.INVSTASST_NETASST_TOTAMT)*x))}));
+  return new Response(JSON.stringify({OutBlock_1:edit?edit(list,day):list}),{status:200,headers:{'content-type':'application/json'}})};
+ const etf=createKrxEtfDaily({db,fetchImpl,now:()=>T0});for(const _ of days)assert.equal((await etf.backfillOne('k',latest)).status,'backfill');
+ return {etf,db};
+}
+const D=['2026-12-11','2026-12-10','2026-12-09','2026-12-08','2026-12-07','2026-12-04','2026-12-03'],zip=v=>Object.fromEntries(v.map((x,i)=>[D[i],x]));
+test('그날 순자산이 전부 0이면 순자산이 온 앞 영업일 값으로 거르고 며칠 값인지 알린다',async()=>{
+ const {etf}=await withNets(zip([0,0,1.1,1,1,1,1])),r=await etf.top({period:'5d',minNet:1.05e11,top:60});
+ assert.equal(r.day,'2026-12-11');assert.equal(r.netDay,'2026-12-09');assert.equal(r.netBase,'2026-12-04');
+ assert.equal(r.rows[0].code,'122630','순위와 수익률은 그날 값 그대로');assert.equal(r.rows[0].net,2.2e12);assert.equal(r.rows[0].netGrowth,10);
+ assert.ok(r.rows.length>50);assert.ok(!r.rows.some(x=>x.code==='111110'),'순자산 하한은 그대로 지킴');
+ // 고르는 날이 비교하는 날과 같거나 더 앞이면 증가율을 지어내지 않는다.
+ const one=await etf.top({period:'1d'});assert.equal(one.netDay,'2026-12-09');assert.equal(one.netBase,null);assert.ok(one.rows.length&&one.rows.every(x=>x.netGrowth===null&&x.net>0));
+});
+test('비교하는 날의 순자산이 비었으면 더 앞 값과 비교하고 그 날짜를 알린다. 정상인 날은 달라지지 않는다',async()=>{
+ const a=await (await withNets(zip([1.2,1,1,1,1,0,1]))).etf.top({period:'5d'});
+ assert.equal(a.netDay,a.day);assert.equal(a.base,'2026-12-04');assert.equal(a.netBase,'2026-12-03');assert.equal(a.rows[0].netGrowth,20);
+ const {etf,db}=await withNets(zip([1.2,1,1,1,1,1,1])),reads=db.stats().reads,b=await etf.top({period:'5d'});
+ assert.equal(b.netDay,b.day);assert.equal(b.netBase,b.base);assert.equal(b.rows[0].netGrowth,20);
+ if(Number.isFinite(reads))assert.ok(db.stats().reads-reads<=20);
+});
+test('여러 날 모두 비었으면 0으로 보지 않고 모름으로 두며, 앞 날에 없던 새 ETF도 지어내지 않는다',async()=>{
+ const {etf}=await withNets(zip([0,0,0,0,0,0,0])),r=await etf.top({period:'5d'});assert.equal(r.status,'ok');assert.equal(r.netDay,null);assert.deepEqual(r.rows,[]);
+ const all=await etf.top({period:'5d',minNet:0});assert.ok(all.rows.length&&all.rows.every(x=>x.net===null&&x.netGrowth===null));
+ const fresh=await withNets(zip([0,1,1]),{edit:(l,d)=>d==='2026-12-11'?[...l,item('20261211','400000','새ETF',10000,10000,0)]:l});
+ assert.ok(!(await fresh.etf.top({period:'1d',top:60,sort:'value'})).rows.some(x=>x.code==='400000'));
+ const z=(await fresh.etf.top({period:'1d',top:60,minNet:0,sort:'value'})).rows.find(x=>x.code==='400000');if(z)assert.equal(z.net,null);
+});
