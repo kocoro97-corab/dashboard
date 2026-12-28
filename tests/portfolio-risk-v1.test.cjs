@@ -215,3 +215,59 @@ test('오늘 등락률: 공용 현재가에 등락률이 없으면 서버 저장
  assert.deepEqual(['900010','900020','900030','900040','900050','900060','900070'].map(f),['-2.50%','+1.00% (12/21)','—','+3.00%','—','+4.00%','—']);
  assert.equal(R.todayText(R.todayOf({code:'900010',market:'domestic'},{hub:{read:()=>{throw Error('x')}},hold:{rate:()=>{throw Error('x')}},us:null,now})),'—');
 });
+// 실제 공용 현재가·서버 저장본·네이버 값 읽기(nq) 코드로, 지어낸 종목만 써서 확인한다.
+const kst=s=>Date.parse(s+'+09:00');
+async function todayLab(){
+ const fs=require('node:fs'),path=require('node:path'),js=f=>fs.readFileSync(path.join(__dirname,'../js',f),'utf8');
+ globalThis.__MYINVEST_TEST_NO_AUTOSTART=true;globalThis.DashboardTransport??={isRelay:()=>true};
+ const R=require('../js/portfolio-risk-v1.js'),H=require('../js/holding-quotes-v1.js'),box=require('node:vm').createContext({});
+ box.window=box;require('node:vm').runInContext('var Q={},SRC={},QT={};'+js('quote-hub-v1.js')+js('market.js').match(/const nnum=[\s\S]*?\nfunction nq\(o\)[^\n]*/)[0],box);
+ const F=['code','name','venue','price','rate','value','hi','t'],tick=([c,price,rate,t='1535',value=1e9])=>[c,'가상','KOSPI',price,rate,value,price,t];
+ let now=0,server={},close=null;const inst=H.create({now:()=>now,daily:()=>null,post:async a=>a==='krxDayTop'?server:close||{success:true,tradingDay:null,rows:[]}});
+ const codes=['900010','900020','900030'];
+ return {box,
+  at:async(s,day,rows,daily)=>{now=kst(s);server={day,fields:F,rows:rows.map(tick)};close=daily||null;await inst.fill({force:true,missing:codes})},
+  // 네이버 응답 모양: 시각은 nq가 남기지 않는다. 등락률은 전일 대비로 구한다.
+  naver:(code,p,diff,s)=>{box.Q[code]=box.nq({closePrice:p.toLocaleString('en-US'),compareToPreviousClosePrice:String(diff),compareToPreviousPrice:{name:diff<0?'FALLING':'RISING'}});box.SRC[code]='N';box.QT[code]=kst(s)},
+  nh:(code,p,diff,s)=>{box.Q[code]={p,prev:p-diff};box.SRC[code]='H';box.QT[code]=kst(s)},
+  put:(code,q,source,at)=>{box.Q[code]=q;box.SRC[code]=source;box.QT[code]=at},clear:()=>{for(const o of [box.Q,box.SRC,box.QT])for(const k in o)delete o[k]},
+  text:(code,s)=>R.todayText(R.todayOf({code,market:'domestic'},{hub:box.MYInvestQuoteHubV1,hold:inst,us:null,open:H.krOpen,now:s?kst(s):now}))};
+}
+test('오늘 등락률: 쉬는 날과 장 시작 전에는 시각 없는 네이버·NH 값이 있어도 지난 거래일 날짜를 붙이고, 거래정지는 —로 둔다',async()=>{
+ for(const [name,s,last] of [['토요일','2026-12-26T11:00:00','2026-12-24'],['성탄절','2026-12-25T11:00:00','2026-12-24'],['평일 장 전','2026-12-28T08:30:00','2026-12-24'],['평일 새벽','2026-12-29T01:00:00','2026-12-28'],['12-31 휴장','2026-12-31T11:00:00','2026-12-30'],['새해 첫날','2027-01-01T11:00:00','2026-12-30']]){
+  const L=await todayLab(),mark=' ('+last.slice(5).replace('-','/')+')';
+  await L.at(s,last,[['900010',1050,5],['900020',500,0,'1535',0]]);
+  assert.deepEqual(['900010','900020','900030'].map(c=>L.text(c)),['+5.00%'+mark,'—','—'],name+' 저장본만');
+  for(const from of ['naver','nh']){L.clear();L[from]('900010',1050,50,s);L[from]('900020',500,0,s);L[from]('900030',1020,20,s);
+   assert.deepEqual(['900010','900020','900030'].map(c=>L.text(c)),['+5.00%'+mark,'—','+2.00% (시각 미확인)'],name+' '+from)}
+ }
+});
+test('오늘 등락률: 장이 열린 날 받은 시각 없는 값은 오늘 값으로 쓰되, 아침에 받은 값과 거래정지 0%는 오늘 값으로 보지 않는다',async()=>{
+ const L=await todayLab(),close={success:true,tradingDay:'2026-12-24',rows:[['900010','가상','KOSPI',1000,0,2,1,1,1,9,1,1],['900020','가상','KOSPI',500,0,0,1,1,1,0,1,1],['900030','가상','KOSPI',700,0,3,1,1,1,9,1,1]]};
+ // 09:02: 아직 오늘 기록이 없으면 지난 거래일 날짜를 붙인다.
+ await L.at('2026-12-28T09:02:00','2026-12-24',[['900010',1000,2]],close);L.naver('900010',1030,30,'2026-12-28T09:02:00');assert.equal(L.text('900010'),'+2.00% (12/24)');
+ // 장중: 오늘 기록이 있으면 더 새로 받은 네이버 값을 쓴다.
+ await L.at('2026-12-28T10:12:00','2026-12-28',[['900010',1010,1,'1010']],close);
+ L.naver('900010',1030,30,'2026-12-28T10:11:00');L.naver('900020',500,0,'2026-12-28T10:11:00');L.naver('900030',700,0,'2026-12-28T10:11:00');
+ assert.deepEqual(['900010','900020','900030'].map(c=>L.text(c)),['+3.00%','—','+3.00% (12/24)'],'거래정지 중인 종목과 오늘 멈춘 종목은 0.00%가 아님');
+ L.nh('900020',500,0,'2026-12-28T10:11:00');assert.equal(L.text('900020'),'—');
+ // 거래가 있는 종목의 진짜 보합은 그대로 0.00%, 오늘 다시 거래된 종목은 오늘 값.
+ await L.at('2026-12-28T10:17:00','2026-12-28',[['900010',1000,0,'1015'],['900020',500,0,'1015',0]],close);L.naver('900010',1000,0,'2026-12-28T10:16:00');assert.equal(L.text('900010'),'0.00%');
+ L.naver('900020',520,20,'2026-12-28T10:16:00');assert.equal(L.text('900020'),'+4.00%');
+ // 08:30에 받은 값은 장이 열린 뒤에도 오늘 값이 아니다. 저장본이 없으면 시각 미확인.
+ L.naver('900010',1050,50,'2026-12-28T08:30:00');assert.equal(L.text('900010'),'0.00%','서버 기록을 씀');
+ const M=await todayLab();await M.at('2026-12-28T10:17:00','2026-12-28',[['900010',1000,1,'1015']]);M.naver('900030',1050,50,'2026-12-28T08:30:00');assert.equal(M.text('900030'),'+5.00% (시각 미확인)');
+ // 금요일 장중에 받은 값보다 같은 날 마지막 기록이 새로우면 그것을 쓴다.
+ const W=await todayLab();W.naver('900010',1010,10,'2026-12-24T10:00:00');await W.at('2026-12-26T11:00:00','2026-12-24',[['900010',1050,5]]);assert.equal(W.text('900010'),'+5.00% (12/24)');
+});
+test('오늘 등락률: 장중에 20분 넘게 새 값을 못 받으면 시각을 붙이고, 장이 끝난 뒤와 방금 받은 값에는 붙이지 않는다',async()=>{
+ const L=await todayLab();await L.at('2026-12-28T10:56:00','2026-12-28',[['900010',1030,3,'1055']]);
+ assert.deepEqual(['2026-12-28T10:56:00','2026-12-28T11:15:00','2026-12-28T11:16:00','2026-12-28T14:00:00'].map(s=>L.text('900010',s)),['+3.00%','+3.00%','+3.00% (10:55)','+3.00% (10:55)']);
+ L.naver('900010',1040,40,'2026-12-28T13:58:00');assert.equal(L.text('900010','2026-12-28T14:00:00'),'+4.00%');
+ L.clear();await L.at('2026-12-28T16:30:00','2026-12-28',[['900010',1030,3]]);assert.equal(L.text('900010'),'+3.00%');
+});
+test('오늘 등락률: 시세 시각이 없는 미국 값은 받은 날을 거래일로 보지 않고, 시각이 있는 목록 값이 있으면 그것을 쓴다',()=>{
+ const R=require('../js/portfolio-risk-v1.js'),now=Date.parse('2026-12-26T16:00:00Z'),r={code:'TEST',market:'overseas',identity:'US:XNAS:TEST',currency:'USD'},f=(v,rows)=>R.todayText(R.todayOf(r,{hub:{read:()=>v},us:{shared:{peek:()=>({ok:true,rows})}},now}));
+ const v={rate:2,observedAt:null,receivedAt:now,label:'NH 현재가'};assert.equal(f(v,[]),'+2.00% (시각 미확인)');
+ assert.equal(f(v,[{code:'TEST',rate:1,at:Date.parse('2026-12-24T18:00:00Z')}]),'+1.00% (12/24)');assert.equal(f({...v,observedAt:Date.parse('2026-12-24T18:00:00Z')},[]),'+2.00% (12/24)');
+});

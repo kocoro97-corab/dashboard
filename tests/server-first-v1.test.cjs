@@ -67,3 +67,14 @@ test('미국 보유 종목: 종목코드만 기존 시세 경로로 묻고, 장�
   assert.equal(inst.holdUs(Array.from({length:40},(_,i)=>'A'+String.fromCharCode(65+i%26)+String.fromCharCode(65+(i/26|0)))),20,'한 번에 20종목까지');
  }finally{[globalThis.MYInvestQuoteHubV1,globalThis.MYInvestLiveRefreshV1]=keep}
 });
+test('미국 보유 종목: 장 밖에서 등락률을 못 받은 종목이 남으면 5분 간격으로 두 번까지만 더 묻고, 받으면 그친다',async()=>{
+ let t=Date.parse('2026-12-14T22:00:00Z'),got=false;const asked=[],keep=[globalThis.MYInvestQuoteHubV1,globalThis.MYInvestLiveRefreshV1];
+ globalThis.MYInvestLiveRefreshV1=undefined;globalThis.MYInvestQuoteHubV1={fresh:()=>got,read:()=>got?{rate:1}:{rate:null}};
+ try{
+  const run=async usFill=>{const inst=H.create({now:()=>t,usFill});inst.holdUs(['TSTA']);const out=[];for(let i=0;i<20;i++){out.push((await inst.fillUs()).status);t+=60000}return [out,inst]};
+  const [a,inst]=await run(async c=>{asked.push(c)});assert.equal(asked.length,3,'처음 한 번과 다시 두 번');assert.deepEqual([a[0],a[4],a[5],a[10],a[15]],['ok','fresh','ok','ok','fresh']);
+  t=Date.parse('2026-12-15T10:00:00Z');await inst.fillUs();assert.equal(asked.length,4,'구간이 바뀌면 다시 처음부터');
+  const [b]=await run(async()=>{throw Error('끊김')});assert.equal(b.filter(x=>x==='failed').length,3,'오류가 나도 세 번까지');
+  let n=0;const [c]=await run(async()=>{if(++n===2)got=true});assert.equal(n,2,'받으면 더 묻지 않음');assert.equal(c.at(-1),'fresh');
+ }finally{[globalThis.MYInvestQuoteHubV1,globalThis.MYInvestLiveRefreshV1]=keep}
+});
