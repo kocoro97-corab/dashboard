@@ -42,7 +42,7 @@ function clean(v){
  if(!Array.isArray(v.stocks))return null;const ms=x=>fin(x)&&x>0?x:null;
  return {...base,alert:v.alert===true,start:ms(v.start),
   disclosure:{state:str(v.disclosure?.state,20)||'NETWORK',okAt:ms(v.disclosure?.okAt),wait:Number.isSafeInteger(v.disclosure?.wait)?Math.max(0,v.disclosure.wait):null,from:DAY.test(v.disclosure?.from||'')?v.disclosure.from:null},
-  news:{state:str(v.news?.state,20)||'NETWORK'},alerts:{pending:Number(v.alerts?.pending)||0,failed:Number(v.alerts?.failed)||0},
+  news:{state:str(v.news?.state,20)||'NETWORK'},alerts:{pending:Number(v.alerts?.pending)||0,failed:Number(v.alerts?.failed)||0,until:ms(v.alerts?.until)},
   stocks:v.stocks.filter(x=>x&&(KR.test(x.code||'')||US.test(x.code||''))).slice(0,MAX).map(x=>({code:x.code,name:str(x.name,40)||x.code,market:x.market==='US'?'US':'KR',etf:x.etf===true,names:(Array.isArray(x.names)?x.names:[]).map(n=>str(n,40)).filter(Boolean),
    news:{at:ms(x.news?.at),state:str(x.news?.state,20)||'WAIT',stockOnly:x.news?.stockOnly===true},more:Number.isSafeInteger(x.more)&&x.more>0?x.more:0,
    d:(Array.isArray(x.d)?x.d:[]).filter(r=>r&&/^\d{14}$/.test(r.no||'')&&DAY.test(r.d||'')&&str(r.t,1)).map(r=>({no:r.no,d:r.d,t:str(r.t,140),r:[0,1,2].includes(r.r)?r.r:1,z:str(r.z,20)||null,a:str(r.a,10)||null})),
@@ -88,7 +88,7 @@ function notices(v,now){
  plain.push(at.length?'뉴스 '+stamp(Math.min(...at))+' 뒤 확인'+(wait?'(아직 '+wait+'종목 찾는 중)':''):'뉴스 찾는 중');
  if(v.alert){
   if(!v.telegram)bad.push('텔레그램이 연결되지 않아 위험 공시 알림을 보내지 못해요.');
-  else if(v.alerts.pending)plain.push('보낼 알림 '+v.alerts.pending+'건 대기');
+  else if(v.alerts.pending)plain.push(v.alerts.until>now?'밤이라 알림 '+v.alerts.pending+'건을 모아 두었어요. '+stamp(v.alerts.until)+' 뒤 보내요':'보낼 알림 '+v.alerts.pending+'건 대기');
   if(v.alerts.failed)bad.push('보내지 못한 알림이 '+v.alerts.failed+'건 있어요. 아래 위험 공시를 직접 확인하세요.');
  }
  return {bad,plain};
@@ -183,7 +183,7 @@ function render(box,{store,combined=null,complete=false,isEtf,levels,sort='risk'
  const set=[alertBox(v.alert,x=>act(()=>store.save(v.stocks.map(({code,name,market,etf,names})=>({code,name,market,etf,names})),x))())];
  if(p.gone.length&&cur.list.length)set.push(el('p','서버 목록에는 있고 지금 읽은 계좌에는 없는 종목: '+p.gone.map(x=>x.name).join(', ')+'. 계좌를 다 읽지 못해 자동으로 빼지 않았어요.'),btn('이 '+p.gone.length+'종목 빼기',act(()=>store.save(plan(v.stocks,cur,true).list,v.alert)),st.working));
  if(cur.left)set.push(el('p','종목코드를 확인하지 못했거나 80종목을 넘어 빠진 보유 '+cur.left+'건은 모으지 않아요.'));
- set.push(el('p','공시는 DART 전자공시(국내 종목), 뉴스는 Google 뉴스 제목 검색입니다. 위험 공시는 제목만 보고 고르므로 놓치거나 과하게 고를 수 있어요. 알림은 켠 날부터 접수된 것만 보냅니다. 매매 신호가 아닙니다.'));
+ set.push(el('p','공시는 DART 전자공시(국내 종목), 뉴스는 Google 뉴스 제목 검색입니다. 위험 공시는 제목만 보고 고르므로 놓치거나 과하게 고를 수 있어요. 알림은 켠 날부터 접수된 것만 보내고, 밤 11시부터 아침 7시까지는 모아 두었다가 7시 뒤에 보냅니다. 매매 신호가 아닙니다.'));
  set.push(ui.sure?(()=>{const r=el('div',null,'msn-row');r.append(el('span','서버의 종목 목록과 모아 둔 소식을 모두 지울까요?'),btn('끄고 지우기',act(()=>{ui.sure=false;return store.off()}),st.working),btn('그대로 두기',()=>{ui.sure=false;redraw()}));return r})():btn('소식 끄기',()=>{ui.sure=true;redraw()},st.working));
  out.push(fold('set','알림과 설정 · '+v.stocks.length+'종목',...set));
  box.replaceChildren(...out);return true;

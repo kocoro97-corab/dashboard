@@ -9,7 +9,7 @@ import {createAlerts,sendTelegram,telegramProblem} from './krx-alerts.mjs';
 
 export const NEWS_OBJECT='my-stock-news-v1';
 export const LIMITS=Object.freeze({STOCKS:80,NAMES:4,NAME_LEN:40,BACK_DAYS:14,PAGES_RUN:18,PAGES_AT_ONCE:3,PAGE_BYTES:3e6,DISC_KEEP:120,DISC_DAYS:200,NEWS_KEEP:60,NEWS_GROUP:40,NEWS_DAYS:90,NEWS_PER_RUN:2,NEWS_GAP_MS:45*60000,NEWS_FIRST_DAYS:14,NEWS_BACK_DAYS:3,
- REST_MS:10*60000,QUOTA_REST_MS:60*60000,RUN_MS:20000,ALERT_LINES:8,ALERT_DAY:30,ALERT_TRIES:8,ALERT_DAYS:7,OUT_DAYS:60,SHOW_DISC:12,SHOW_NEWS:8,SHOW_DAYS:30,RISK_DAYS:90});
+ REST_MS:10*60000,QUOTA_REST_MS:60*60000,RUN_MS:20000,ALERT_LINES:8,ALERT_DAY:30,ALERT_TRIES:8,ALERT_DAYS:7,NIGHT_FROM:23,NIGHT_TO:7,OUT_DAYS:60,SHOW_DISC:12,SHOW_NEWS:8,SHOW_DAYS:30,RISK_DAYS:90});
 const KR=/^[0-9][0-9A-Z]{5}$/,US=/^[A-Z][A-Z.]{0,7}$/,NAME=/^[^\u0000-\u001f"<>\\]+$/;
 const text=(v,min,max)=>typeof v==='string'&&v===v.trim()&&v.length>=min&&v.length<=max&&NAME.test(v);
 // 화면이 보낸 요청 검사(중계와 객체가 같은 규칙을 쓴다). 정해 둔 것 말고 다른 값(수량·금액 등)이 섞이면 통째로 거절한다.
@@ -98,6 +98,8 @@ export function mergeNews(old,fresh,names){
  }
  return {rows:out.sort((a,b)=>b.at-a.at),changed};
 }
+// 밤(한국시간 23시~다음 날 7시 전)이면 알림을 다시 보내기 시작하는 시각, 낮이면 null(순수).
+export function nightEnd(at){const kst=at+9*3600000,hour=new Date(kst).getUTCHours();return hour>=LIMITS.NIGHT_TO&&hour<LIMITS.NIGHT_FROM?null:(Math.floor(kst/86400000)+(hour>=LIMITS.NIGHT_FROM?1:0))*86400000+(LIMITS.NIGHT_TO-9)*3600000}
 const won=n=>Math.round(n).toLocaleString('ko-KR')+'원';
 const md=d=>Number(d.slice(5,7))+'/'+Number(d.slice(8,10));
 // 알림 글(순수). 손절가는 알림 설정에 직접 정해 둔 값만 쓴다. 평단은 서버에 없으므로 나머지는 앱의 손절 점검으로 안내한다.
@@ -137,7 +139,7 @@ export async function myNewsOp({storage,env={},input,lock={},fetchImpl=fetch,now
   return {status:'ok',on:true,at:now(),saved:h.at,start:h.start,alert:h.alert,telegram:telegramProblem(env)===null,
    // 오늘 목록을 끝까지 읽은 적이 있어야 '없음'이라고 할 수 있다. wait: 아직 다 읽지 못한 날 수.
    disclosure:{state:key===null?'KEY_MISSING':key===false?'KEY_INVALID':disc?.why||(days?.[today]?.okAt?'ok':'WAIT'),okAt:days?.[today]?.okAt||disc?.okAt||null,wait:waiting.filter(d=>d!==today).length,from:cut(LIMITS.BACK_DAYS)},
-   news:{state:news?.why&&news.until>now()?news.why:'ok'},alerts:{pending:all.filter(x=>x.st==='pending'||x.st==='sending').length,failed:all.filter(x=>x.st==='failed').length},stocks};
+   news:{state:news?.why&&news.until>now()?news.why:'ok'},alerts:{pending:all.filter(x=>x.st==='pending'||x.st==='sending').length,failed:all.filter(x=>x.st==='failed').length,until:h.alert?nightEnd(now()):null},stocks};
  }
 
  // ── 5분 예약 실행 ──
@@ -210,10 +212,13 @@ export async function myNewsOp({storage,env={},input,lock={},fetchImpl=fetch,now
   }
   // 보내는 중에 끊긴 것은 갔는지 알 수 없어 '다시 보냄'을 붙여 한 번만 더 보낸다.
   for(const x of Object.values(out))if(x.st==='sending'){dirty=true;if(x.again)x.st='failed';else{x.st='pending';x.again=true}}
-  for(const x of Object.values(out))if(x.st==='pending'&&(x.tries>=LIMITS.ALERT_TRIES&&now()-x.at>86400000)){dirty=true;x.st='failed'}
+  // 밤새 기다리는 사이 종목을 모두 뺐거나, 알림을 껐다가 다른 날 다시 켰으면 그 앞의 것은 보내지 않는다. 같은 조건으로 돌아오면 위에서 다시 찾는다.
+  const held=new Set(h.list.map(x=>x.code));for(const [no,x] of Object.entries(out))if(x.st==='pending'&&(x.d<h.alertSince||!x.codes.some(c=>held.has(c)))){dirty=true;delete out[no]}
   const save=async()=>{if(!await live())return false;await storage.put('out',out);return true};
   const queue=Object.entries(out).filter(([,x])=>x.st==='pending'&&!(x.wait>now()));
-  if(!queue.length||telegramProblem(env)){if(dirty&&!await save())return 'changed';return queue.length?'unset':'quiet'}
+  // 밤에는 찾아서 적어 두기만 한다. 보낸 횟수와 하루 상한을 쓰지 않으므로 7시 뒤 첫 실행부터 그대로 이어 보낸다.
+  const why=!queue.length?'quiet':telegramProblem(env)?'unset':nightEnd(now())!==null?'night':null;
+  if(why){if(dirty&&!await save())return 'changed';return why}
   const count=await storage.get('sent')||{};if(count.day===today&&count.n>=LIMITS.ALERT_DAY){if(dirty)await save();return 'budget'}
   const again=queue.some(([,x])=>x.again),pick=(again?queue.filter(([,x])=>x.again):queue).slice(0,LIMITS.ALERT_LINES),names=new Map(h.list.map(x=>[x.code,x.name])),extra=await prices(pick.flatMap(([,x])=>x.codes));
   for(const [,x] of pick)x.st='sending';
@@ -222,8 +227,8 @@ export async function myNewsOp({storage,env={},input,lock={},fetchImpl=fetch,now
   let ok=false,sure=true;try{ok=(await sendTelegram(env,body,fetchImpl)).http===200}catch{sure=false}
   for(const [,x] of pick){
    if(ok){x.st='sent';x.at=now()}
-   // 거절 응답이면 가지 않은 것이 분명하니 간격을 두고 다시 보낸다. 응답이 없으면 갔을 수도 있어 한 번만 더 보낸다.
-   else if(sure){x.st='pending';x.tries++;x.wait=now()+Math.min(6,x.tries)*5*60000}
+   // 거절 응답이면 가지 않은 것이 분명하니 간격을 두고 다시 보낸다. 하루가 지나도 안 되면 그만두되, 밤새 기다린 것도 한 번은 보내 본 뒤에 정한다. 응답이 없으면 갔을 수도 있어 한 번만 더 보낸다.
+   else if(sure){x.st='pending';x.tries++;x.wait=now()+Math.min(6,x.tries)*5*60000;if(x.tries>=LIMITS.ALERT_TRIES&&now()-x.at>86400000)x.st='failed'}
    else if(x.again)x.st='failed';else{x.st='pending';x.again=true}
   }
   await save();return ok?'sent':'failed';

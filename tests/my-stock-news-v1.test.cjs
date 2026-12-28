@@ -55,6 +55,12 @@ test("확인하지 못한 것을 '없음'이라고 하지 않는다",()=>{
  const n=N.notices(v(D({state:'KEY_MISSING',okAt:null})),NOW);assert.match(n.bad.join(' '),/인증키를 아직.*위험 공시 알림도 오지 않아요/);assert.match(N.notices(v(D({okAt:NOW-3*3600000})),NOW).bad.join(' '),/뒤로 확인하지 못하고/);
  assert.match(N.notices(v({telegram:false}),NOW).bad.join(' '),/텔레그램이 연결되지 않아/);assert.match(N.notices(v({alerts:{pending:0,failed:2}}),NOW).bad.join(' '),/보내지 못한 알림이 2건/);assert.deepEqual(N.notices(v(),NOW).bad,[]);
 });
+test('밤에 모아 둔 알림은 고장이 아니라 아침에 보낼 것이라고 적는다. 7시가 지났거나 옛 중계면 대기 건수만 적는다',()=>{
+ const end=Date.parse('2026-12-29T07:00:00+09:00'),say=(alerts,now,x={})=>{const n=N.notices(N.clean(reply([stock('000010','가상전자')],{alerts:{pending:2,failed:0,...alerts},disclosure:{state:'ok',okAt:now,wait:0,from:'2026-12-14'},...x})),now);return {...n,plain:n.plain.join(' · ')}};
+ const n=say({until:end},end-1);assert.match(n.plain,/밤이라 알림 2건을 모아 두었어요\. .*07:00 뒤 보내요/);assert.doesNotMatch(n.plain,/대기/);assert.deepEqual(n.bad,[]);
+ for(const [a,t] of [[{until:end},end],[{until:null},end-1],[{},end-1],[{until:'x'},end-1]])assert.match(say(a,t).plain,/보낼 알림 2건 대기/);
+ assert.doesNotMatch(say({until:end,pending:0},end-1).plain,/밤이라|대기/);const off=say({until:end},end-1,{telegram:false});assert.doesNotMatch(off.plain,/밤이라/);assert.match(off.bad.join(' '),/텔레그램이 연결되지 않아/);
+});
 test('순서: 위험 공시, 중요한 공시, 움직임 뉴스 차례로 두고 2주가 지난 위험 공시는 뒤로 보낸다',()=>{
  const s=[stock('000010','가',{n:[news('가 급등',{m:1})]}),stock('000020','나',{d:[disc('유상증자결정',{z:'유상증자',r:0,d:'2026-12-20'})]}),stock('000030','다',{d:[disc('감자결정',{z:'감자',r:0,d:'2026-11-20'})]}),stock('000040','라',{d:[disc('공급계약체결',{r:0})]}),stock('000050','마')],v=N.clean(reply(s)),of=k=>N.arrange(v,k,NOW).full.map(x=>x.s.code);
  assert.deepEqual(of('risk'),['000020','000040','000010','000030']);assert.deepEqual(of('recent'),['000010','000040','000020','000030']);assert.deepEqual(of('disc'),['000020','000040','000030']);assert.deepEqual(of('news'),['000010']);assert.deepEqual(N.arrange(v,'risk',NOW).empty.map(x=>x.code),['000050']);
