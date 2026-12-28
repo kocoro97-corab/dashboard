@@ -22,10 +22,48 @@ test('보유 종목 서버 현재가: 장중 기록이 종가보다 우선, 출�
  assert.equal(m['000660'].price,180000);assert.equal(m['000660'].source,'KRX 종가 12/11');
  assert.equal(H.krOpen(Date.parse('2026-12-14T01:00:00Z')),true);assert.equal(H.krOpen(Date.parse('2026-12-14T08:00:00Z')),false);
 });
-test('보유 종목 서버 현재가: 빠진 종목만, 장 밖에선 종가만 읽고 같은 구성은 다시 안 읽음',async()=>{
+test('보유 종목 서버 현재가: 빠진 종목만, 장이 끝난 뒤에도 그날 5분 기록을 함께 묻고 같은 구성은 다시 안 읽음',async()=>{
  let t=Date.parse('2026-12-14T08:30:00Z');const calls=[];
  const inst=H.create({now:()=>t,daily:()=>null,post:async(a,b)=>{calls.push(a);return a==='krxStockDaily'?{success:true,tradingDay:'2026-12-14',rows:[['005930','삼성','KOSPI',71000]]}:{}}});
- const r=await inst.fill({missing:['005930']});assert.equal(r.count,1);assert.deepEqual(calls,['krxStockDaily']);
+ const r=await inst.fill({missing:['005930']});assert.equal(r.count,1);assert.deepEqual(calls,['krxDayTop','krxStockDaily'],'그날 값은 다음 영업일 아침까지 5분 기록에만 있음');
  assert.equal(inst.prices()['005930'].price,71000);assert.equal((await inst.fill({missing:['005930']})).status,'fresh');
  t+=21*3600000;assert.equal(inst.prices()['005930'],undefined,'오래된 종가는 버림');
+});
+const F=['code','name','venue','price','rate','value','hi','t'],tick=(code,price,rate,t='1535',value=1e9)=>[code,'가상','KOSPI',price,rate,value,price,t];
+const kdaily=(day,rows)=>({success:true,tradingDay:day,rows:rows.map(([c,close,rate,volume=1000])=>[c,'가상','KOSPI',close,0,rate,close,close,close,volume,1,1])});
+const kst=s=>Date.parse(s+'+09:00');
+test('오늘 등락률: 장이 끝난 뒤에도 그날 5분 기록의 등락률을 쓰고, 다음 날 아침 확정 종가로 바뀐다',async()=>{
+ let t=kst('2026-12-14T16:22:00'),day={day:'2026-12-14',fields:F,rows:[tick('900010',1050,5),tick('900020',500,0,'1535',0),tick('900030',900,-1.5)]},daily=kdaily('2026-12-11',[['900010',1000,2],['900020',500,1],['900040',700,-3],['900050',800,0,0]]),calls=0;
+ const inst=H.create({now:()=>t,daily:()=>null,post:async a=>{calls++;return a==='krxDayTop'?day:daily}}),codes=['900010','900020','900030','900040','900050'],fill=()=>inst.fill({missing:codes});
+ await fill();assert.equal(inst.lastDay(),'2026-12-14');
+ assert.deepEqual([inst.rate('900010').rate,inst.rate('900010').day],[5,'2026-12-14']);assert.equal(inst.prices()['900010'].price,1050,'전 영업일 종가가 아니라 그날 마지막 값');
+ assert.deepEqual([inst.rate('900020').rate,inst.rate('900020').idle],[null,true],'거래가 없던 종목은 0%가 아니라 모름');
+ assert.deepEqual([inst.rate('900040').rate,inst.rate('900040').day],[-3,'2026-12-11'],'5분 기록이 없으면 확정 종가와 그 날짜');
+ assert.equal(inst.rate('900050').rate,null,'거래량 0인 종가도 모름');assert.equal(inst.rate('999990'),null);
+ // 같은 구간에서는 한 시간 동안 다시 묻지 않고, 밤새 그날 값이 유지된다.
+ t+=50*60000;assert.equal((await fill()).status,'fresh');t+=11*60000;await fill();assert.equal(calls,4);t=kst('2026-12-15T07:00:00');assert.equal(inst.prices()['900010'].price,1050);assert.match(inst.prices()['900010'].source,/12\/14 15:35/,'하루 지나면 날짜를 붙임');
+ // 다음 날 08시가 지나면 구간이 바뀌어 다시 묻고, 같은 날이면 확정 종가가 우선.
+ daily=kdaily('2026-12-14',[['900010',1049,4.9]]);t=kst('2026-12-15T08:05:00');assert.equal((await fill()).status,'ok');assert.equal(inst.prices()['900010'].price,1049);assert.equal(inst.rate('900010').rate,4.9);
+ // 다음 날 장중에는 새 기록으로 바뀌고, 10분 넘게 못 받으면 전날 종가로 되돌리지 않고 비운다(기존과 같음).
+ day={day:'2026-12-15',fields:F,rows:[tick('900010',1100,4.86,'0905')]};t=kst('2026-12-15T09:06:00');await fill();assert.equal(inst.prices()['900010'].price,1100);t+=11*60000;assert.equal(inst.prices()['900010'],undefined);assert.equal(inst.rate('900010').day,'2026-12-15');
+});
+test('오늘 등락률: 하나라도 못 받으면 1분 뒤 다시 묻고, 받은 쪽은 쓴다. 그날 기록만 공용 현재가에 내놓는다',async()=>{
+ let t=kst('2026-12-14T16:22:00'),fail=true;const offered=[],old=globalThis.MYInvestQuoteHubV1;globalThis.MYInvestQuoteHubV1={offer:(c,o)=>offered.push([c,o.price,o.rate])};
+ try{
+  const day={day:'2026-12-14',fields:F,rows:[tick('900010',1050,5),tick('900020',500,0,'1535',0)]},inst=H.create({now:()=>t,daily:()=>null,post:async a=>{if(a!=='krxDayTop')return kdaily('2026-12-11',[['900010',1000,2]]);if(fail)throw Error('혼잡');return day}}),fill=()=>inst.fill({missing:['900010','900020']});
+  await fill();assert.equal(inst.prices()['900010'].price,1000);assert.equal((await fill()).status,'fresh');t+=61000;fail=false;await fill();assert.equal(inst.prices()['900010'].price,1050);
+  assert.deepEqual(offered,[['900010',1050,5],['900020',500,null]]);
+  offered.length=0;t=kst('2026-12-15T08:05:00');await fill();assert.deepEqual(offered,[],'전날 기록은 현재가로 내놓지 않음');
+ }finally{globalThis.MYInvestQuoteHubV1=old}
+});
+test('미국 보유 종목: 종목코드만 기존 시세 경로로 묻고, 장중 5분·그 밖에는 구간마다 한 번, 방금 받은 종목과 다른 읽기 중에는 묻지 않는다',async()=>{
+ let t=Date.parse('2026-12-14T15:00:00Z'),idle=false;const asked=[],keep=[globalThis.MYInvestQuoteHubV1,globalThis.MYInvestLiveRefreshV1];
+ globalThis.MYInvestLiveRefreshV1={transportIdle:()=>idle};globalThis.MYInvestQuoteHubV1={fresh:c=>c==='TSTB',read:()=>({rate:1})};
+ try{
+  const inst=H.create({now:()=>t,usFill:async c=>{asked.push(c)}});assert.equal((await inst.fillUs()).status,'skipped','종목이 없으면 묻지 않음');
+  assert.equal(inst.holdUs(['TSTA','TSTB','tst','900010',null,'TST.B']),2);assert.equal((await inst.fillUs()).status,'later');assert.equal(asked.length,0);
+  idle=true;await inst.fillUs();assert.deepEqual(asked,[['TSTA']]);t+=60000;assert.equal((await inst.fillUs()).status,'fresh');t+=4*60000;await inst.fillUs();assert.equal(asked.length,2);
+  t=Date.parse('2026-12-14T21:30:00Z');await inst.fillUs();t+=3600000;assert.equal((await inst.fillUs()).status,'fresh','장이 끝난 뒤에는 한 번만');assert.equal(asked.length,3);
+  assert.equal(inst.holdUs(Array.from({length:40},(_,i)=>'A'+String.fromCharCode(65+i%26)+String.fromCharCode(65+(i/26|0)))),20,'한 번에 20종목까지');
+ }finally{[globalThis.MYInvestQuoteHubV1,globalThis.MYInvestLiveRefreshV1]=keep}
 });

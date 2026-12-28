@@ -103,6 +103,19 @@ function extHubQuote(code){
  if(!v||!['N','D','H','W','S'].includes(v.source)||!Number.isFinite(v.observedAt))return null;
  return {price:v.price,updatedAt:null,observedAt:new Date(v.observedAt).toISOString(),source:v.label,receivedMs:v.observedAt,shared:true};
 }
+// NH 현재가 응답의 전일대비로 구한 전일 종가(오늘 등락률용). 답에 시세 시각이 없으므로, 오늘 장이 열린 뒤에 받은 값만 오늘 것으로 본다.
+// 휴장일 목록에 없는 해에는 서버 5분 기록이 오늘 것일 때만 장이 열린 날로 본다.
+// 거래대금이 0(거래정지 등)이거나 전일대비가 없으면 모름(null)으로 둔다.
+function extQuotePrev(quote,price,now=Date.now()){
+ if(typeof quote?.diff!=='number'||!Number.isFinite(quote.diff)||quote.value===0)return null;
+ const k=new Date(now+9*3600000),day=k.toISOString().slice(0,10),w=k.getUTCDay();
+ if(quote.observedAt==null){
+  if(w===0||w===6||k.getUTCHours()<9)return null;
+  const cal=window.MYInvestKoreanHolidays,year=k.getUTCFullYear();
+  if(cal?.coverage?.includes(year)?cal.list(year).some(x=>x.category==='closeKRX'&&x.date===day):window.MYInvestHoldingQuotesV1?.shared?.lastDay?.()!==day)return null;
+ }
+ const prev=price-quote.diff;return prev>0&&Math.abs(price/prev-1)<0.5?prev:null;
+}
 // One session-scoped domestic quote lane for NH and external tabs. Only callers
 // with confirmed KRX codes may enter. Join per code, even across uneven batches.
 async function readAccountDomesticQuotes(codes,lane,wanted=()=>true){
@@ -139,7 +152,7 @@ async function readAccountDomesticQuotes(codes,lane,wanted=()=>true){
       for(const [key,value] of EXT_QUOTE_CACHE)if(!extQuoteFresh(value.receivedMs))EXT_QUOTE_CACHE.delete(key);
       if(EXT_QUOTE_CACHE.size>=512&&!EXT_QUOTE_CACHE.has(code))EXT_QUOTE_CACHE.delete(EXT_QUOTE_CACHE.keys().next().value);
       EXT_QUOTE_CACHE.set(code,entry);result={entry,kind:'request'};
-      try{window.MYInvestQuoteHubV1?.offer?.(code,{price,observedAt:quote.observedAt??null,source:'H'})}catch{}
+      try{window.MYInvestQuoteHubV1?.offer?.(code,{price,prev:extQuotePrev(quote,price),observedAt:quote.observedAt??null,source:'H'})}catch{}
      }
     }
     if(lane.pending.get(code)?.job===job)lane.pending.delete(code);

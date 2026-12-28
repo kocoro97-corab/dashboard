@@ -206,3 +206,12 @@ test('오늘 등락률: 받아 둔 값만(국내 공용 현재가, 미국은 공
  assert.equal(R.peekCode({code:'test',market:'overseas',currency:'USD',country:'미국'}),'TEST');
  assert.equal(R.peekCode({code:'TEST',market:'overseas',currency:'USD',country:''}),null,'국가 모르면 추측하지 않음');
 });
+test('오늘 등락률: 공용 현재가에 등락률이 없으면 서버 저장본을 쓰고, 오늘 값이 아니면 날짜를, 거래가 없던 종목은 —를 보인다',()=>{
+ const R=require('../js/portfolio-risk-v1.js'),now=Date.parse('2026-12-22T07:22:00Z'),at=Date.parse('2026-12-22T06:35:00Z'),H={
+  '900010':{rate:-2.5,idle:false,day:'2026-12-22',at,source:'서버 5분 기록 12/22 15:35'},'900020':{rate:1,idle:false,day:'2026-12-21',at:Date.parse('2026-12-21T06:30:00Z'),source:'KRX 종가 12/21'},
+  '900030':{rate:null,idle:true,day:'2026-12-22',at,source:'x'},'900040':{rate:3,idle:false,day:'2026-12-22',at,source:'x'},'900050':{rate:null,idle:true,day:'2026-12-22',at,source:'x'}};
+ const Q={'900010':{rate:null,observedAt:at},'900030':{rate:0,observedAt:at,label:'네이버'},'900040':{rate:2,observedAt:Date.parse('2026-12-21T06:30:00Z'),label:'네이버'},'900060':{rate:4,observedAt:at,label:'네이버'}};
+ const f=code=>R.todayText(R.todayOf({code,market:'domestic'},{hub:{read:k=>Q[k]||null},hold:{rate:k=>H[k]||null},us:null,now}));
+ assert.deepEqual(['900010','900020','900030','900040','900050','900060','900070'].map(f),['-2.50%','+1.00% (12/21)','—','+3.00%','—','+4.00%','—']);
+ assert.equal(R.todayText(R.todayOf({code:'900010',market:'domestic'},{hub:{read:()=>{throw Error('x')}},hold:{rate:()=>{throw Error('x')}},us:null,now})),'—');
+});

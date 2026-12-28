@@ -368,7 +368,10 @@
   window.MYInvestAccountConnectionCheckV1=Object.freeze({mount:mountAccountConnectionCheck});
   DashboardPages.register('accounts',()=>{
     // held: 마지막으로 그린 보유 종목 코드(공용 현재가 알림 거르기용). quiet: 시세만 다시 계산 중.
-    let held=null,quiet=false;const codesOf=snap=>new Set((snap?.combined||[]).map(r=>r?.code).filter(Boolean));
+    let held=null,quiet=false;const codesOf=snap=>{
+      // 미국으로 확인된 종목의 코드만 시세 채우기에 넘긴다(수량·평단은 넘기지 않음).
+      try{const R=window.MYInvestPortfolioRiskV1,H=window.MYInvestHoldingQuotesV1?.shared;if(R?.peekCode&&H?.holdUs)H.holdUs((snap?.combined||[]).filter(r=>r?.market==='overseas').map(r=>R.peekCode(r)).filter(Boolean))}catch{}
+      return new Set((snap?.combined||[]).map(r=>r?.code).filter(Boolean))};
     let tab='overview',route=null,priorSpecial=null,lastReport=null,lastPortfolioTab=null,tradeView=null,registerView=null,activeContext=null,reportRoot=null,coachEl=null,progressEl=null;
     const holdState={filter:'all',mode:'account',sort:'value',asc:false,pages:{},open:{}};
     const page=DashboardPages.legacy({
