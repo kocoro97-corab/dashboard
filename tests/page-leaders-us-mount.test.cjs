@@ -80,3 +80,23 @@ test('미국: 받은 지 5분 지나면 refresh가 새로 받고, 자동 모드�
  assert.ok(timers.some(t=>t.ms===60000),'1분 시장 확인 타이머');
  p2.unmount();assert.ok(cleared>=1,'화면을 떠나면 타이머 정리');
 });
+test('자동·한국·미국 버튼이 화면 맨 위에 있고, 미국을 누르면 미국 목록을 받아 보여 주며 고른 시장을 기억한다',async()=>{
+ const calls=[];let ok=true;const {ctx,factory,store}=load({mv:2,market:'KR',metric:'turnover',filter:'all',usFilter:'all',layout:'cards',basis:'theme'},async a=>{calls.push(a);return ok?payload:{status:'failed',reason:'FORMAT'}});
+ ctx.MYInvestTop20PeriodV1={create:()=>({mount:v=>{const h=ctx.document.createElement('section');h.textContent='기간별';v.prepend(h);return h},refresh(){},unmount(){}})};
+ const page=factory(),host=ctx.document.createElement('div');page.mount(host,{subscribe:()=>()=>{},authenticated:()=>true});
+ const view=host.children[0],bar=view.children[0],group=bar.children[0],[auto,kr,us]=group.children,on=()=>group.children.filter(b=>b.attrs['aria-pressed']==='true').map(b=>b.textContent),wait=()=>new Promise(r=>setTimeout(r,10));
+ assert.equal(bar.className,'ldt-market');assert.equal(view.children[1].textContent,'기간별','기간별 후보보다 위');
+ assert.deepEqual([auto,kr,us].map(b=>b.textContent),['자동(장 시간)','한국','미국']);assert.equal(group.attrs['aria-label'],'시장');assert.deepEqual(on(),['한국']);
+ assert.ok(!walk(view).some(e=>e.tagName==='SELECT'&&e.dataset.pref==='market'),'같은 선택 칸을 두 곳에 두지 않음');
+ await wait();assert.deepEqual(calls,[]);
+ us.listeners.click();await wait();assert.deepEqual(calls,['usTop']);assert.deepEqual(on(),['미국']);assert.equal(walk(view).filter(e=>e.className==='ldt-card').length,3);
+ assert.equal(JSON.parse(store.get('myinvest_leaders_top20_v1')).market,'US');assert.equal(page.getStatus().market,'US');
+ us.listeners.click();await wait();assert.equal(calls.length,1,'목록이 있으면 다시 눌러도 새로 받지 않음');
+ auto.listeners.click();assert.deepEqual(on(),['자동(장 시간)']);assert.match(bar.children[1].textContent,/^지금 (미국|한국) 목록/);
+ kr.listeners.click();assert.deepEqual(on(),['한국']);assert.equal(bar.children[1].textContent,'');
+ page.unmount();
+ // 받지 못한 때 미국을 다시 누르면 새로 받는다.
+ ok=false;const b=load({mv:2,market:'US',metric:'turnover',filter:'all',usFilter:'all',layout:'cards',basis:'theme'},async a=>{calls.push(a);return ok?payload:{status:'failed',reason:'FORMAT'}});
+ const p2=b.factory(),h2=b.ctx.document.createElement('div');p2.mount(h2,{subscribe:()=>()=>{}});await wait();const before=calls.length;ok=true;
+ h2.children[0].children[0].children[0].children[2].listeners.click();await wait();assert.ok(calls.length>before);assert.equal(walk(h2).filter(e=>e.className==='ldt-card').length,3);p2.unmount();
+});
