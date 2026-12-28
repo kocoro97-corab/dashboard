@@ -16,10 +16,23 @@ import {createIntradayCollector} from './krx-intraday-collect.mjs';
 import {createKrxStockHistory} from './krx-stock-history.mjs';
 import {usSession} from './us-top.mjs';
 export const AI_DEFAULT_MODEL='gemini-3.5-flash-lite',AI_FALLBACK_MODEL='gemini-3.6-flash';
-// 넘겨주기를 따르지 않는 요청. 3xx(opaqueredirect 포함)는 본문을 버리고 REDIRECT 오류로 끝낸다.
+// 자동으로 읽는 프로그램임을 밝히는 접속 이름표. 사람 이름·연락처는 넣지 않는다.
+// 이름표가 없는 요청을 다른 주소로 돌려보내는 곳이 있어 DART와 Google 뉴스 검색에 함께 보낸다(막힌 곳을 뚫으려는 것이 아니며, 그래도 거절하면 그대로 포기한다).
+export const READER_AGENT='Mozilla/5.0 (compatible; personal-dashboard/1.0)';
+export const RSS_HEADERS=Object.freeze({Accept:'application/rss+xml, application/xml, text/xml','Accept-Language':'ko,en;q=0.8','User-Agent':READER_AGENT});
+// 돌려보낸 곳은 호스트와 경로만 남긴다(순수). '?'·'#' 뒤는 버리고, 키나 토큰일 수 있는 긴 조각과 낯선 글자가 든 조각은 '…'로 가린다.
+export function redirectTarget(location,from){
+ try{
+  if(typeof location!=='string'||!location||location.length>4000)return '';
+  const u=new URL(location,from);if(!/^https?:$/.test(u.protocol)||!/^[a-z0-9.-]{1,60}$/.test(u.hostname)||/[a-z0-9]{25,}/.test(u.hostname))return '';
+  const path=u.pathname.split('/').map(x=>/^[A-Za-z0-9._~-]{0,24}$/.test(x)?x:'…').join('/');
+  return ((u.protocol==='http:'?'http://':'')+u.hostname+path).slice(0,90);
+ }catch{return ''}
+}
+// 넘겨주기를 따르지 않는 요청. 3xx(opaqueredirect 포함)는 본문을 버리고 REDIRECT 오류로 끝낸다. 어디로 돌려보냈는지만 오류에 적어 둔다.
 export async function fetchNoRedirect(fetchImpl,url,init){
  const res=await fetchImpl(url,{...init,redirect:'manual'});
- if(res&&(res.type==='opaqueredirect'||res.status>=300&&res.status<400)){try{await res.body?.cancel?.()}catch{}throw Object.assign(new Error('REDIRECT'),{code:'REDIRECT',http:res.status||0})}
+ if(res&&(res.type==='opaqueredirect'||res.status>=300&&res.status<400)){try{await res.body?.cancel?.()}catch{}throw Object.assign(new Error('REDIRECT'),{code:'REDIRECT',http:res.status||0,to:redirectTarget(res.headers?.get?.('location'),url)})}
  return res;
 }
 // 3.x는 thinkingLevel(Flash-Lite 기본 minimal), 2.5는 thinkingBudget 0. 그 밖의 모델은 생각 설정을 보내지 않는다.
@@ -209,7 +222,7 @@ export async function newsOp(input,{fetchImpl=fetch,now=Date.now}={}){
  const {mode,names}=input,t0=now(),counts={news:0,articles:0,events:0},lines=[],articles=[];
  // 화면은 검색 결과 전체에서 최근 것을 고르므로 시장 검색은 끝까지(100건) 읽고 최근 45건을 쓴다.
  const queries=[{q:NEWS_QUERIES.market,main:true,read:100,max:45},{q:mode==='open'||mode==='close'?NEWS_QUERIES.kr:NEWS_QUERIES.us,read:30,max:25}];
- const search=async({q,main=false,read,max})=>{const u='https://news.google.com/rss/search?q='+encodeURIComponent(q)+'&hl=ko&gl=KR&ceid=KR:ko',res=await fetchNoRedirect(fetchImpl,u,{signal:AbortSignal.timeout(5000)});
+ const search=async({q,main=false,read,max})=>{const u='https://news.google.com/rss/search?q='+encodeURIComponent(q)+'&hl=ko&gl=KR&ceid=KR:ko',res=await fetchNoRedirect(fetchImpl,u,{headers:RSS_HEADERS,signal:AbortSignal.timeout(5000)});
   if(!res.ok){try{await res.body?.cancel?.()}catch{}return []}return rssArticles(await readRss(res,{maxBytes:300000,items:read}),{host:'news.google.com',max,main})};
  const feed=async f=>{const res=await fetchNoRedirect(fetchImpl,f.url,{headers:{Accept:'application/rss+xml, application/xml, text/xml','User-Agent':'personal-rss-reader/1.0'},signal:AbortSignal.timeout(5000)});
   if(!res.ok){try{await res.body?.cancel?.()}catch{}return []}return rssArticles(await readRss(res,{maxBytes:120000,items:30}),{...f,max:20})};

@@ -4,8 +4,8 @@
 // - 저장은 이 기능만 쓰는 별도 Durable Object(my-stock-news-v1)다. D1에는 쓰지 않고, 알림 글을 만들 때 손절가·현재가만 읽는다.
 // - 공시는 시장 전체의 '하루 목록'을 받아 보유 종목만 남긴다. DART에는 어떤 종목을 가졌는지 드러나지 않는다. 뉴스 검색에는 종목 이름이 들어간다(계정 정보 없음).
 // - 받지 못한 것은 '없음'으로 적지 않는다. 다 읽지 못한 날은 다 읽을 때까지 다시 읽는다.
-import {fetchNoRedirect,readRss,rssArticles,plainText,wordsOf} from './ai-market-brief.mjs';
-import {DART_STATUS,MOVE,addDays,codeOf,compact,dartKey,dayMs,discRank,fail,flat,get,json,kstDay,newsUrl,pickNews,riskOf,stockOnly} from './move-reasons.mjs';
+import {RSS_HEADERS,fetchNoRedirect,readRss,rssArticles,plainText,wordsOf} from './ai-market-brief.mjs';
+import {DART_HEADERS,DART_STATUS,MOVE,addDays,codeOf,compact,dartKey,dayMs,detailOf,discRank,fail,flat,get,json,kstDay,newsUrl,pickNews,riskOf,rssOnly,stockOnly} from './move-reasons.mjs';
 import {createAlerts,sendTelegram,telegramProblem} from './krx-alerts.mjs';
 
 export const NEWS_OBJECT='my-stock-news-v1';
@@ -143,8 +143,8 @@ export async function myNewsOp({storage,env={},input,lock={},fetchImpl=fetch,now
   });
   return {status:'ok',on:true,at:now(),saved:h.at,start:h.start,alert:h.alert,telegram:telegramProblem(env)===null,
    // 오늘 목록을 끝까지 읽은 적이 있어야 '없음'이라고 할 수 있다. wait: 아직 다 읽지 못한 날 수.
-   disclosure:{state:key===null?'KEY_MISSING':key===false?'KEY_INVALID':disc?.why||(days?.[today]?.okAt?'ok':'WAIT'),okAt:days?.[today]?.okAt||disc?.okAt||null,wait:waiting.filter(d=>d!==today).length,from:cut(LIMITS.BACK_DAYS)},
-   news:{state:news?.why&&news.until>now()?news.why:'ok'},alerts:{pending:all.filter(x=>(x.st==='pending'||x.st==='sending')&&x.codes.some(c=>held.has(c))).length,failed:all.filter(x=>x.st==='failed').length,until:h.alert?nightEnd(now()):null},stocks};
+   disclosure:{state:key===null?'KEY_MISSING':key===false?'KEY_INVALID':disc?.why||(days?.[today]?.okAt?'ok':'WAIT'),okAt:days?.[today]?.okAt||disc?.okAt||null,...(disc?.why&&disc.detail?{detail:disc.detail}:{}),wait:waiting.filter(d=>d!==today).length,from:cut(LIMITS.BACK_DAYS)},
+   news:{state:news?.why&&news.until>now()?news.why:'ok',...(news?.detail&&news.until>now()?{detail:news.detail}:{})},alerts:{pending:all.filter(x=>(x.st==='pending'||x.st==='sending')&&x.codes.some(c=>held.has(c))).length,failed:all.filter(x=>x.st==='failed').length,until:h.alert?nightEnd(now()):null},stocks};
  }
 
  // ── 5분 예약 실행 ──
@@ -161,12 +161,12 @@ export async function myNewsOp({storage,env={},input,lock={},fetchImpl=fetch,now
   const key=dartKey(env);if(!key)return key===null?'KEY_MISSING':'KEY_INVALID';
   const codes=new Map();for(const x of h.list)if(x.market==='KR'&&!x.etf){const b=baseOf(x.code);for(const c of new Set([b,x.code]))(codes.get(c)||codes.set(c,[]).get(c)).push(x.code)}
   if(!codes.size)return 'none';
-  const state=await storage.get('disc')||{};if(state.until>now())return state.why;
+  const state=await storage.get('disc')||{};if(state.until>now()&&!(state.why==='REDIRECT'&&state.detail===undefined))return state.why;
   // 밤과 주말에는 새 공시가 거의 없어 30분에 한 번만 본다. 마지막 확인 뒤 25분이 지났는지로 정해 예약이 밀려도 빠지지 않는다.
   const kst=new Date(now()+9*3600000),hour=kst.getUTCHours(),quiet=hour<7||hour>=21||[0,6].includes(kst.getUTCDay()),today=kstDay(now());
   let days=await storage.get('days')||{},pages=0;
   const url=(d,n)=>'https://opendart.fss.or.kr/api/list.json?crtfc_key='+key+'&bgn_de='+compact(d)+'&end_de='+compact(d)+'&sort=date&sort_mth=desc&page_count=100&page_no='+n;
-  const page=async(d,n)=>{pages++;return dayRows(json(await get(fetchImpl,url(d,n),{max:LIMITS.PAGE_BYTES,ms:left()-2500})))};
+  const page=async(d,n)=>{pages++;return dayRows(json(await get(fetchImpl,url(d,n),{headers:DART_HEADERS,max:LIMITS.PAGE_BYTES,ms:left()-2500})))};
   const keep=async(d,rows,next)=>{
    if(!await live())return false;const by=new Map();for(const r of rows)for(const c of codes.get(r.code)||[])(by.get(c)||by.set(c,[]).get(c)).push(r);
    const writes=[];for(const [c,list] of by){
@@ -199,7 +199,7 @@ export async function myNewsOp({storage,env={},input,lock={},fetchImpl=fetch,now
    const trim=Object.fromEntries(Object.entries(days).filter(([d])=>d>=cut(LIMITS.BACK_DAYS+1)));if(Object.keys(trim).length<Object.keys(days).length){days=trim;await storage.put('days',days)}
    if(state.why||!state.okAt||now()-state.okAt>6*3600000)await storage.put('disc',{okAt:now()});return 'ok';
   }catch(e){
-   const why=codeOf(e);if(await live())await storage.put('disc',{okAt:state.okAt||null,why,until:now()+(/^KEY_|^QUOTA$/.test(why)?LIMITS.QUOTA_REST_MS:/^HTTP_(?:403|429)$|^REDIRECT$/.test(why)?LIMITS.REST_MS:0)});return why;
+   const why=codeOf(e);if(await live())await storage.put('disc',{okAt:state.okAt||null,why,detail:detailOf(e),until:now()+(/^KEY_|^QUOTA$/.test(why)?LIMITS.QUOTA_REST_MS:/^HTTP_(?:403|429)$|^REDIRECT$/.test(why)?LIMITS.REST_MS:0)});return why;
   }
  }
  // 위험 공시 알림. 보낼 것은 쌓아 둔 공시에서 매번 다시 추려, 앞 실행이 중간에 끊겨도 빠지지 않는다. 접수번호마다 한 번만 보낸다.
@@ -253,22 +253,22 @@ export async function myNewsOp({storage,env={},input,lock={},fetchImpl=fetch,now
   return out;
  }
  async function newsRound(h,left,live){
-  const rest=await storage.get('news');if(rest?.until>now())return rest.why;
+  const rest=await storage.get('news');if(rest?.until>now()&&!(rest.why==='REDIRECT'&&rest.detail===undefined))return rest.why;
   const wait=[];for(const x of h.list){const f=await storage.get('feed:'+x.code)||{},t=f.nt||0;if(now()-t>=LIMITS.NEWS_GAP_MS)wait.push([t,x])}
   wait.sort((a,b)=>a[0]-b[0]);let n=0,last='idle';
   for(const [,x] of wait.slice(0,LIMITS.NEWS_PER_RUN)){
    if(left()<3000)break;
-   const f0=await storage.get('feed:'+x.code)||{},today=kstDay(now()),from=f0.nat?addDays(kstDay(f0.nat),-LIMITS.NEWS_BACK_DAYS):addDays(today,-LIMITS.NEWS_FIRST_DAYS);let fresh=null,why=null;
+   const f0=await storage.get('feed:'+x.code)||{},today=kstDay(now()),from=f0.nat?addDays(kstDay(f0.nat),-LIMITS.NEWS_BACK_DAYS):addDays(today,-LIMITS.NEWS_FIRST_DAYS);let fresh=null,why=null,detail='';
    try{
-    const res=await fetchNoRedirect(fetchImpl,newsUrl(x.names,[from,today],x.code,x.market),{signal:AbortSignal.timeout(Math.min(5000,left()-1500))});
+    const res=await fetchNoRedirect(fetchImpl,newsUrl(x.names,[from,today],x.code,x.market),{headers:RSS_HEADERS,signal:AbortSignal.timeout(Math.min(5000,left()-1500))});
     if(res.status!==200){try{await res.body?.cancel?.()}catch{}throw fail('HTTP_'+(res.status>=100&&res.status<600?res.status:500))}
-    const xml=await readRss(res,{maxBytes:400000,items:100});if(!/<(?:rss|channel)[\s>]/.test(xml))throw fail('FORMAT');
+    const xml=rssOnly(await readRss(res,{maxBytes:400000,items:100}));
     fresh=pickNews(rssArticles(xml,{host:'news.google.com',max:100}),x.names,[dayMs(from)-9*3600000,now()+600000],x.code,x.market,40);
-   }catch(e){why=codeOf(e)}
+   }catch(e){why=codeOf(e);detail=detailOf(e)}
    if(!await live())return 'changed';
    const f=await storage.get('feed:'+x.code)||{},m=fresh?mergeNews(f.n||[],fresh,x.names):null;
    await storage.put('feed:'+x.code,{...f,nt:now(),nw:why,...(m?{nat:now(),n:m.rows.filter(r=>r.at>=now()-LIMITS.NEWS_DAYS*86400000).slice(0,LIMITS.NEWS_KEEP)}:{})});
-   if(why&&/^HTTP_(?:403|429|5\d\d)$|^REDIRECT$/.test(why)){await storage.put('news',{why,until:now()+LIMITS.REST_MS});return why}
+   if(why&&/^HTTP_(?:403|429|5\d\d)$|^REDIRECT$/.test(why)){await storage.put('news',{why,detail,until:now()+LIMITS.REST_MS});return why}
    n++;last=why||'ok';
   }
   return last+(n?':'+n:'');

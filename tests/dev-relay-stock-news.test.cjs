@@ -254,3 +254,13 @@ test('예약 실행: 정해 둔 5분 예약에서만 돌고, 객체가 고장 �
  assert.equal((await m.runStockNews({...ev,cron:'0 0 * * *'},h.env)).status,'held');assert.equal((await m.runStockNews(ev,{MYINVEST_KRX_DISPLAY_ENABLED:'true'})).status,'held');
  assert.deepEqual(await m.runStockNews(ev,{MYINVEST_KRX_DISPLAY_ENABLED:'true',GATE:{idFromName:n=>n,get:()=>({fetch:async()=>{throw Error('x')}})}}),{status:'failed',reason:'READER'});
 });
+test('공시·뉴스가 다른 주소로 넘겨지면 어디로 넘겼는지(호스트·경로)만 남기고 따라가지 않으며, 풀리면 지운다',async()=>{
+ const w=world({dart:()=>new Response(null,{status:302,headers:{Location:'/error1.html?crtfc_key='+KEY}}),news:()=>new Response(null,{status:302,headers:{Location:'https://www.google.com/sorry/index?continue=x'}})}),heads=[],go=w.fetch;w.fetch=async(u,o)=>{heads.push(o?.headers?.['User-Agent']);return go(u,o)};
+ await w.on();await w.run();let v=await w.op({op:'read'});assert.equal(v.disclosure.state,'REDIRECT');assert.equal(v.disclosure.detail,'302 opendart.fss.or.kr/error1.html');assert.equal(v.news.state,'REDIRECT');assert.equal(v.news.detail,'302 www.google.com/sorry/index');
+ assert.ok(!JSON.stringify([v,[...w.storage.rows]]).includes(KEY));assert.ok(heads.length&&heads.every(h=>/personal-dashboard/.test(h)));assert.ok(w.seen.every(u=>/^https:\/\/(?:opendart\.fss\.or\.kr\/api|news\.google\.com\/rss)\//.test(u)));
+ const n=w.seen.length;await w.run();assert.equal(w.seen.length,n,'막힌 뒤 10분은 쉼');
+ w.dart=null;w.news=()=>rss();w.now+=10*MIN;await w.run();v=await w.op({op:'read'});assert.equal(v.disclosure.state,'ok');assert.equal(v.disclosure.detail,undefined);assert.equal(v.news.state,'ok');assert.equal(v.news.detail,undefined);
+});
+test('넘겨준 곳을 적지 않던 때의 기록이 남아 있으면 쉬지 않고 바로 다시 묻는다',async()=>{
+ const w=world();await w.on();w.storage.rows.set('disc',{okAt:null,why:'REDIRECT',until:w.now+10*MIN});await w.run();assert.equal((await w.op({op:'read'})).disclosure.state,'ok');
+});

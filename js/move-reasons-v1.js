@@ -74,8 +74,15 @@ function searchNames(name,symbol,market){
  return out;
 }
 const WHY=Object.freeze({KEY_MISSING:'DART 인증키를 아직 넣지 않아 공시는 확인하지 못했어요',KEY_INVALID:'DART 인증키가 맞지 않아 공시는 확인하지 못했어요',KEY_BLOCKED:'DART가 이 서버의 접속을 허용하지 않아 공시는 확인하지 못했어요',QUOTA:'DART 하루 조회 한도를 넘어 공시는 잠시 뒤 다시 확인해요',
- CONTACT_MISSING:'미국 공시(SEC)는 접속 연락처를 정하기 전이라 아직 조회하지 않아요',NO_COMPANY:'공시를 내는 회사로 찾지 못했어요(ETF 등)',TIMEOUT:'시간 안에 받지 못했어요',NETWORK:'연결하지 못했어요',FORMAT:'자료 형식이 바뀌어 읽지 못했어요',TOO_LARGE:'자료가 너무 커서 읽지 못했어요',REDIRECT:'자료 주소가 바뀌어 읽지 못했어요'});
-const whyText=s=>Object.hasOwn(WHY,String(s))?WHY[s]:/^HTTP_(?:403|429|503)$/.test(s)?'잠시 막혀 있어요(약 10분 뒤 다시 시도)':/^HTTP_/.test(s)?'원천이 응답하지 않았어요('+String(s).slice(5)+')':'확인하지 못했어요';
+ CONTACT_MISSING:'미국 공시(SEC)는 접속 연락처를 정하기 전이라 아직 조회하지 않아요',NO_COMPANY:'공시를 내는 회사로 찾지 못했어요(ETF 등)',TIMEOUT:'시간 안에 받지 못했어요',NETWORK:'연결하지 못했어요',FORMAT:'자료 형식이 바뀌어 읽지 못했어요',TOO_LARGE:'자료가 너무 커서 읽지 못했어요',REDIRECT:'원천이 다른 주소로 넘겨서 읽지 못했어요'});
+// 서버가 준 짧은 표시(넘겨준 곳의 호스트·경로나 갈래 이름)만 받는다. '?'가 든 주소처럼 정해 둔 모양이 아니면 버린다.
+const DETAIL=Object.freeze({TLS:'보안 연결 실패',DNS:'주소 찾기 실패',CONNECTION:'연결 끊김',HTML:'자료 대신 안내 화면이 옴'});
+const cleanDetail=x=>typeof x==='string'&&x.length<=100&&(Object.hasOwn(DETAIL,x)||/^(?:3\d\d)?(?:(?:^| )(?:http:\/\/)?[a-z0-9.-]{1,60}(?:\/[A-Za-z0-9…._~-]*)*)?$/.test(x))?x:'';
+// 막힌 까닭을 우리말로(순수). 응답 번호와 넘겨준 곳까지 적어, 다음에 화면만 보고도 원인을 알 수 있게 한다.
+function whyText(s,detail=''){
+ const d=cleanDetail(detail),more=!d?'':'('+(Object.hasOwn(DETAIL,d)?DETAIL[d]:d.replace(/^(3\d\d)/,'응답 $1'))+')';
+ return Object.hasOwn(WHY,String(s))?WHY[s]+(['NETWORK','FORMAT','REDIRECT'].includes(s)?more:''):/^HTTP_(?:403|429|503)$/.test(s)?'잠시 막혀 있어요(응답 '+String(s).slice(5)+')':/^HTTP_/.test(s)?'원천이 응답하지 않았어요('+String(s).slice(5)+')':'확인하지 못했어요';
+}
 const failed=s=>s!=='ok'&&s!=='NO_COMPANY';
 // 한 날의 공시·뉴스 한 줄(순수). 둘 다 확인했는데 없을 때만 '확인된 이유 없음'이라고 한다.
 // 이전에 받은 자료(stale)나 일부만 읽은 공시(discPart)가 비어 있는 것은 '없음'이 아니라 '확인하지 못함'이다.
@@ -97,15 +104,15 @@ function clean(v){
  for(const d of v.days){if(!DAY.test(d?.day||''))continue;
   const disclosures=(Array.isArray(d.disclosures)?d.disclosures:[]).filter(r=>r&&DAY.test(r.d||'')&&str(r.t,1)).slice(0,6).map(r=>({d:r.d,t:str(r.t,140),u:safeUrl(r.u,'disclosure')}));
   const news=(Array.isArray(d.news)?d.news:[]).filter(r=>r&&str(r.t,1)).slice(0,4).map(r=>({t:str(r.t,140),s:str(r.s,20),at:fin(r.at)?r.at:null,u:safeUrl(r.u,'news')}));
-  days.set(d.day,{day:d.day,disclosures,news,more:Number.isSafeInteger(d.more)&&d.more>0?d.more:0,newsState:str(d.newsState,20)||'NETWORK',newsStale:d.newsStale===true,discPart:d.discPart===true});
+  days.set(d.day,{day:d.day,disclosures,news,more:Number.isSafeInteger(d.more)&&d.more>0?d.more:0,newsState:str(d.newsState,20)||'NETWORK',newsStale:d.newsStale===true,newsWhy:str(d.newsWhy,20)||null,newsDetail:cleanDetail(d.newsDetail),discPart:d.discPart===true});
  }
- return {...(v.stockOnly===true?{stockOnly:true}:{}),disclosure:{state:str(v.disclosure?.state,20)||'NETWORK',stale:v.disclosure?.stale===true,base:/^[0-9A-Z]{6}$/.test(v.disclosure?.base||'')?v.disclosure.base:null},days};
+ return {...(v.stockOnly===true?{stockOnly:true}:{}),disclosure:{state:str(v.disclosure?.state,20)||'NETWORK',stale:v.disclosure?.stale===true,why:str(v.disclosure?.why,20)||null,detail:cleanDetail(v.disclosure?.detail),base:/^[0-9A-Z]{6}$/.test(v.disclosure?.base||'')?v.disclosure.base:null},days};
 }
 // ── 차트 표시: 공시·뉴스·배당락이 있던 날 ──
 // 응답 검사(순수). '왜 움직였나'와 달리 크게 움직이지 않은 날까지 최근 석 달을 한 번에 받는다.
 function cleanEvents(v){
  if(v?.status!=='ok'||!v.disclosure||!v.news||!v.dividend)return null;
- const rows=(x,f)=>(Array.isArray(x?.rows)?x.rows:[]).filter(r=>r&&DAY.test(r.d||'')).map(f).filter(Boolean),state=x=>({state:str(x.state,20)||'NETWORK',stale:x.stale===true});
+ const rows=(x,f)=>(Array.isArray(x?.rows)?x.rows:[]).filter(r=>r&&DAY.test(r.d||'')).map(f).filter(Boolean),state=x=>({state:str(x.state,20)||'NETWORK',stale:x.stale===true,why:str(x.why,20)||null,detail:cleanDetail(x.detail)});
  return {...(v.stockOnly===true?{stockOnly:true}:{}),
   disclosure:{...state(v.disclosure),since:DAY.test(v.disclosure.since||'')?v.disclosure.since:null,rows:rows(v.disclosure,r=>str(r.t,1)?{d:r.d,t:str(r.t,140),u:safeUrl(r.u,'disclosure'),z:str(r.z,20)||null}:null)},
   news:{...state(v.news),rows:rows(v.news,r=>str(r.t,1)?{d:r.d,t:str(r.t,140),s:str(r.s,20),at:fin(r.at)?r.at:null,u:safeUrl(r.u,'news'),n:Number.isSafeInteger(r.n)&&r.n>1?r.n:1}:null)},
@@ -183,14 +190,21 @@ function panel(doc,{symbol,market,name,reader=shared,opened:before=[]}={}){
    if(cut)body.append(node('p','거래가 오래 멈췄던 날이라 앞 '+RULE.GAP_DAYS+'일치('+dayText(fromDay(m))+'부터)만 찾았어요.'));
    body.append(node('p','공시'+(v.disclosure.base?' (보통주 '+v.disclosure.base+' 회사 기준)':'')));
    if(d.disclosures.length){body.append(links(d.disclosures,'disclosure',r=>dayText(r.d)+(r.d<m.day?' 접수(움직인 날 전)':' 접수')));if(d.more)body.append(node('p','이 밖에 '+d.more+'건이 더 있어요.'));if(d.discPart)body.append(node('p','공시가 많은 회사라 이 날 것은 일부만 읽었어요.'))}
-   else body.append(node('p',v.disclosure.state!=='ok'?whyText(v.disclosure.state)+'.':d.discPart?'공시가 많은 회사라 이 날까지 읽지 못했어요.':v.disclosure.stale?OLD:'이 날 확인된 공시가 없어요.'));
+   else body.append(node('p',v.disclosure.state!=='ok'?whyText(v.disclosure.state,v.disclosure.detail)+'.':d.discPart?'공시가 많은 회사라 이 날까지 읽지 못했어요.':v.disclosure.stale?OLD:'이 날 확인된 공시가 없어요.'));
    body.append(node('p','뉴스'));
    if(d.news.length)body.append(links(d.news,'news',r=>[r.s,r.at===null?'':stamp(r.at)].filter(Boolean).join(' · ')));
-   else body.append(node('p',d.newsState==='ok'?d.newsStale?OLD:noName?'종목 이름이 너무 짧아 뉴스를 찾지 못해요.':v.stockOnly?'이름이 흔한 말이라 주식 이야기가 있는 제목만 찾았고, 그중에는 없었어요. 다른 기사가 있을 수 있어요.':'제목에 종목 이름이 들어간 뉴스를 찾지 못했어요.':'뉴스는 '+whyText(d.newsState)+'.'));
+   else body.append(node('p',d.newsState==='ok'?d.newsStale?OLD:noName?'종목 이름이 너무 짧아 뉴스를 찾지 못해요.':v.stockOnly?'이름이 흔한 말이라 주식 이야기가 있는 제목만 찾았고, 그중에는 없었어요. 다른 기사가 있을 수 있어요.':'제목에 종목 이름이 들어간 뉴스를 찾지 못했어요.':'뉴스는 '+whyText(d.newsState,d.newsDetail)+'.'));
    item.append(body);return item;
   }));
   const notes=[];
-  if(v){if(failed(v.disclosure.state))notes.push(whyText(v.disclosure.state)+'.');if(v.disclosure.stale)notes.push('공시는 이전에 받은 자료예요.');if([...v.days.values()].some(d=>d.newsState!=='ok'))notes.push('일부 뉴스를 받지 못했어요.');if([...v.days.values()].some(d=>d.newsStale))notes.push('일부 뉴스는 이전에 받은 자료예요.')}
+  if(v){
+   // 까닭은 날마다 같은 때가 많으므로 처음 막힌 날의 것만 적는다.
+   const all=[...v.days.values()],bad=all.filter(d=>d.newsState!=='ok'),old=all.filter(d=>d.newsStale),again=(s,x)=>s?'(새로 받지 못한 까닭: '+whyText(s,x)+')':'';
+   if(failed(v.disclosure.state))notes.push((Object.hasOwn(WHY,v.disclosure.state)&&/공시/.test(WHY[v.disclosure.state])?'':'공시는 ')+whyText(v.disclosure.state,v.disclosure.detail)+'.');
+   if(v.disclosure.stale)notes.push('공시는 이전에 받은 자료예요'+again(v.disclosure.why,v.disclosure.detail)+'.');
+   if(bad.length)notes.push((bad.length<all.length?'일부 뉴스는 ':'뉴스는 ')+whyText(bad[0].newsState,bad[0].newsDetail)+'.');
+   if(old.length)notes.push('일부 뉴스는 이전에 받은 자료예요'+again(old[0].newsWhy,old[0].newsDetail)+'.');
+  }
   else if(result)notes.push(result.message);else if(days.length)notes.push('공시와 뉴스를 확인하고 있어요.');
   state.textContent=notes.join(' ');state.hidden=!notes.length;
   const retry=result&&(!v||notes.length>0&&(failed(v.disclosure.state)&&!['KEY_MISSING','KEY_INVALID','CONTACT_MISSING'].includes(v.disclosure.state)||v.disclosure.stale||[...v.days.values()].some(d=>d.newsState!=='ok'||d.newsStale)));
@@ -219,10 +233,10 @@ function eventsPanel(doc,{symbol,market,name,reader=shared,onReady=()=>{}}={}){
   if(!value){state.textContent='공시·뉴스·배당락이 있던 날을 확인하고 있어요.';return}
   if(!value.ok){state.textContent='공시·뉴스·배당락이 있던 날을 확인하지 못해 차트에 표시하지 않았어요.';return}
   // 받은 것이 없어도 확인하지 못했으면 '표시 없음 = 없음'으로 읽히지 않게 적는다.
-  const off=[];if(value.disclosure.state==='NO_COMPANY'){}else if(value.disclosure.state!=='ok')off.push(whyText(value.disclosure.state));else if(value.disclosure.stale)off.push('공시는 이전에 받은 자료예요');else if(value.disclosure.since&&value.disclosure.since>days[0])off.push('공시는 '+dayText(value.disclosure.since)+'부터만 읽었어요');
-  if(noName)off.push('종목 이름이 짧아 뉴스는 찾지 못해요');else if(value.news.state!=='ok')off.push('뉴스는 '+whyText(value.news.state));else if(value.news.stale)off.push('뉴스는 이전에 받은 자료예요');
+  const off=[];if(value.disclosure.state==='NO_COMPANY'){}else if(value.disclosure.state!=='ok')off.push((Object.hasOwn(WHY,value.disclosure.state)&&/공시/.test(WHY[value.disclosure.state])?'':'공시는 ')+whyText(value.disclosure.state,value.disclosure.detail));else if(value.disclosure.stale)off.push('공시는 이전에 받은 자료예요');else if(value.disclosure.since&&value.disclosure.since>days[0])off.push('공시는 '+dayText(value.disclosure.since)+'부터만 읽었어요');
+  if(noName)off.push('종목 이름이 짧아 뉴스는 찾지 못해요');else if(value.news.state!=='ok')off.push('뉴스는 '+whyText(value.news.state,value.news.detail));else if(value.news.stale)off.push('뉴스는 이전에 받은 자료예요');
   if(!noName&&value.news.state==='ok'&&value.stockOnly)off.push('이름이 흔한 말이라 뉴스는 주식 이야기가 있는 제목만 찾았어요');
-  if(value.dividend.state==='NO_COMPANY')off.push('배당락은 이 종목의 최근 자료를 찾지 못해 확인하지 못했어요');else if(value.dividend.state!=='ok')off.push('배당락은 '+whyText(value.dividend.state));else if(value.dividend.stale)off.push('배당락은 이전에 받은 자료예요');
+  if(value.dividend.state==='NO_COMPANY')off.push('배당락은 이 종목의 최근 자료를 찾지 못해 확인하지 못했어요');else if(value.dividend.state!=='ok')off.push('배당락은 '+whyText(value.dividend.state,value.dividend.detail));else if(value.dividend.stale)off.push('배당락은 이전에 받은 자료예요');
   const legend=got.days.length?'차트 아래 표시: ■ 공시(빨강은 위험 공시) · ● 뉴스 · ◆ 배당락. 공시는 중요하거나 위험한 것만, 뉴스는 기사가 많은 날부터 최대 '+NEWS_DAY_MAX+'일만 표시해요. 누르면 그날 내용이 보여요.':off.length?'차트에 표시할 날이 없어요.':'이 기간에 표시할 중요·위험 공시, 뉴스, 배당락이 없어요.';
   state.textContent=legend+(off.length?' '+off.join('. ')+'.':'')+(got.after?' 마지막 봉 뒤에 나온 것이 '+got.after+'건 있어요.':'');
  }
@@ -245,7 +259,7 @@ function eventsPanel(doc,{symbol,market,name,reader=shared,onReady=()=>{}}={}){
    value=v;got=v?.ok?eventDays(v,days):{days:[],after:0};draw();onReady(rows());
   },destroy(){alive=false;serial++}});
 }
-const api=Object.freeze({RULE,NEWS_DAY_MAX,pickDays,markText,searchNames,ALSO_CODES:Object.freeze({KR:[...KR_ALSO.keys(),...KR_BASE.keys()],US:[...US_ALSO.keys()]}),summary,whyText,clean,cleanEvents,eventDays,eventText,create,shared,panel,eventsPanel});
+const api=Object.freeze({RULE,NEWS_DAY_MAX,pickDays,markText,searchNames,ALSO_CODES:Object.freeze({KR:[...KR_ALSO.keys(),...KR_BASE.keys()],US:[...US_ALSO.keys()]}),summary,whyText,cleanDetail,clean,cleanEvents,eventDays,eventText,create,shared,panel,eventsPanel});
 if(typeof module==='object'&&module.exports)module.exports=api;
 root.MYInvestMoveReasonsV1=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

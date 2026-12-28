@@ -41,8 +41,8 @@ function clean(v){
  const base={on:v.on,telegram:v.telegram===true};if(!v.on)return {...base,dart:str(v.dart,20)||null};
  if(!Array.isArray(v.stocks))return null;const ms=x=>fin(x)&&x>0?x:null;
  return {...base,alert:v.alert===true,start:ms(v.start),
-  disclosure:{state:str(v.disclosure?.state,20)||'NETWORK',okAt:ms(v.disclosure?.okAt),wait:Number.isSafeInteger(v.disclosure?.wait)?Math.max(0,v.disclosure.wait):null,from:DAY.test(v.disclosure?.from||'')?v.disclosure.from:null},
-  news:{state:str(v.news?.state,20)||'NETWORK'},alerts:{pending:Number(v.alerts?.pending)||0,failed:Number(v.alerts?.failed)||0,until:ms(v.alerts?.until)},
+  disclosure:{state:str(v.disclosure?.state,20)||'NETWORK',detail:str(v.disclosure?.detail,100),okAt:ms(v.disclosure?.okAt),wait:Number.isSafeInteger(v.disclosure?.wait)?Math.max(0,v.disclosure.wait):null,from:DAY.test(v.disclosure?.from||'')?v.disclosure.from:null},
+  news:{state:str(v.news?.state,20)||'NETWORK',detail:str(v.news?.detail,100)},alerts:{pending:Number(v.alerts?.pending)||0,failed:Number(v.alerts?.failed)||0,until:ms(v.alerts?.until)},
   stocks:v.stocks.filter(x=>x&&(KR.test(x.code||'')||US.test(x.code||''))).slice(0,MAX).map(x=>({code:x.code,name:str(x.name,40)||x.code,market:x.market==='US'?'US':'KR',etf:x.etf===true,names:(Array.isArray(x.names)?x.names:[]).map(n=>str(n,40)).filter(Boolean),
    news:{at:ms(x.news?.at),state:str(x.news?.state,20)||'WAIT',stockOnly:x.news?.stockOnly===true},more:Number.isSafeInteger(x.more)&&x.more>0?x.more:0,
    d:(Array.isArray(x.d)?x.d:[]).filter(r=>r&&/^\d{14}$/.test(r.no||'')&&DAY.test(r.d||'')&&str(r.t,1)).map(r=>({no:r.no,d:r.d,t:str(r.t,140),r:[0,1,2].includes(r.r)?r.r:1,z:str(r.z,20)||null,a:str(r.a,10)||null})),
@@ -62,7 +62,9 @@ function arrange(v,sort,now){
  return {full,empty:rows.filter(x=>!x.items.length).map(x=>x.s)};
 }
 const WHY=Object.freeze({KEY_MISSING:'DART 인증키를 아직 서버에 넣지 않아 공시를 확인하지 못해요',KEY_INVALID:'DART 인증키가 맞지 않아 공시를 확인하지 못해요',KEY_BLOCKED:'DART가 이 서버의 접속을 허용하지 않아 공시를 확인하지 못해요',QUOTA:'DART 하루 조회 한도를 넘어 공시를 잠시 뒤 다시 확인해요',WAIT:'공시를 처음 읽는 중이에요'});
-const discWhy=s=>Object.hasOwn(WHY,s)?WHY[s]:'지금은 공시를 확인하지 못했어요. 자동으로 다시 확인합니다';
+// 막힌 까닭의 말은 '왜 움직였나'와 같은 것을 쓴다(응답 번호, 넘겨준 곳까지).
+const because=(s,detail)=>root.MYInvestMoveReasonsV1?.whyText?.(s,detail)||'확인하지 못했어요';
+const discWhy=(s,detail)=>Object.hasOwn(WHY,s)?WHY[s]:'공시는 '+because(s,detail)+'. 자동으로 다시 확인합니다';
 // '없음'에 붙일 기간의 첫날(순수): 중계가 끝까지 읽었다고 확인한 최근 2주만 적는다.
 // 켠 날부터 세지 않는다. 인증키가 늦게 통했거나 중간에 오래 막혔으면 그 앞은 읽지 않은 날일 수 있다.
 const periodFrom=(v,now)=>v.disclosure.from||kstDay(now-READ_BACK*86400000);
@@ -78,13 +80,13 @@ function notices(v,now){
  const bad=[],plain=[],target=v.stocks.some(s=>s.market==='KR'&&!s.etf),d=v.disclosure;
  if(target){
   const late=d.okAt!==null&&now-d.okAt>LATE_MS,off=d.state!=='ok'||late;
-  if(d.state!=='ok')bad.push(discWhy(d.state)+'.');else if(late)bad.push('서버가 공시를 '+stamp(d.okAt)+' 뒤로 확인하지 못하고 있어요.');
+  if(d.state!=='ok')bad.push(discWhy(d.state,d.detail)+'.');else if(late)bad.push('서버가 공시를 '+stamp(d.okAt)+' 뒤로 확인하지 못하고 있어요.');
   if(off&&v.alert&&d.state!=='WAIT')bad.push('그동안에는 위험 공시 알림도 오지 않아요.');
   if(!off&&d.wait)bad.push('지난 2주 공시를 읽는 중이에요(남은 날 '+d.wait+'일).');
   plain.push(d.okAt===null?'공시 아직 확인 전':'공시 '+stamp(d.okAt)+' 확인');
  }
  const at=v.stocks.map(s=>s.news.at).filter(fin),wait=v.stocks.length-at.length;
- if(v.news.state!=='ok')bad.push('뉴스는 잠시 막혀 있어요. 약 10분 뒤 자동으로 다시 찾습니다.');
+ if(v.news.state!=='ok')bad.push('뉴스는 '+because(v.news.state,v.news.detail)+'. 약 10분 뒤 자동으로 다시 찾습니다.');
  plain.push(at.length?'뉴스 '+stamp(Math.min(...at))+' 뒤 확인'+(wait?'(아직 '+wait+'종목 찾는 중)':''):'뉴스 찾는 중');
  if(v.alert){
   if(!v.telegram)bad.push('텔레그램이 연결되지 않아 위험 공시 알림을 보내지 못해요.');

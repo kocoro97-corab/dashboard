@@ -6,7 +6,7 @@
 //   (전 종목 일봉 채우기가 쓰는 D1 하루 쓰기 한도와 분리).
 // - 차트 아래 줄(events)은 같은 공시 저장본에 배당락(Yahoo 공개 일봉)과 석 달치 뉴스 검색 한 번을 더한다.
 // - 부르는 주소는 아래 다섯 곳(DART·SEC 2·Google 뉴스·Yahoo)으로 고정이고, 밖에서 오는 값은 종목코드·종목명(기사에 쓰는 이름 포함)·날짜뿐이며 모두 형식 검사를 거친다.
-import {fetchNoRedirect,readRss,rssArticles,plainText} from './ai-market-brief.mjs';
+import {READER_AGENT,RSS_HEADERS,fetchNoRedirect,readRss,rssArticles,plainText} from './ai-market-brief.mjs';
 
 export const REASONS_OBJECT='move-reasons-v1';
 export const REASONS=Object.freeze({DAYS_MAX:6,BACK_DAYS:130,NAME_MAX:40,NAMES_MAX:4,DISC_MAX:6,NEWS_MAX:4,DISC_FRESH_MS:20*60000,NEWS_FRESH_MS:30*60000,NEWS_SETTLED_DAYS:3,STALE_MS:7*86400000,
@@ -44,7 +44,7 @@ export function eventsShape(v,now=Date.now()){
 }
 
 // ── 공통 ──
-export const fail=code=>Object.assign(new Error(code),{code});
+export const fail=(code,seen='')=>Object.assign(new Error(code),{code,seen});
 async function bytes(res,max){
  const n=Number(res.headers?.get?.('content-length'));if(Number.isFinite(n)&&n>max){try{await res.body?.cancel?.()}catch{}throw fail('TOO_LARGE')}
  const reader=res.body?.getReader?.();if(!reader)throw fail('FORMAT');
@@ -54,13 +54,25 @@ async function bytes(res,max){
 }
 // 외부 오류는 주소(키가 들어 있을 수 있음)를 버리고 정해 둔 이름만 남긴다.
 export const codeOf=e=>/^(?:HTTP_\d{3}|TOO_LARGE|FORMAT|REDIRECT|KEY_INVALID|KEY_BLOCKED|QUOTA|SOURCE_\d{3}|NO_COMPANY|TIMEOUT)$/.test(e?.code||'')?e.code:e?.name==='TimeoutError'||e?.name==='AbortError'?'TIMEOUT':'NETWORK';
+// 왜 못 받았는지 다음에 바로 알 수 있게 남기는 짧은 표시(순수). 넘겨주기는 응답 번호와 넘겨준 곳의 호스트·경로만, 연결 실패는 갈래 이름만 적는다.
+// 오류 문장에는 키가 든 주소가 들어 있을 수 있으므로 그대로 옮기지 않는다.
+export function detailOf(e){
+ const c=codeOf(e);if(c==='REDIRECT')return ((e.http>=300&&e.http<400?e.http+' ':'')+(typeof e.to==='string'?e.to:'')).trim().slice(0,100);
+ if(c==='FORMAT')return e.seen==='HTML'?'HTML':'';if(c!=='NETWORK')return '';
+ const m=String(e?.message||'');return /certificate|handshake|\b(?:ssl|tls)\b/i.test(m)?'TLS':/\bdns\b|getaddrinfo|resolve host/i.test(m)?'DNS':/connection (?:lost|reset|refused|closed)|disconnected/i.test(m)?'CONNECTION':'';
+}
+// DART에 보내는 머리말. 접속 이름표가 없으면 다른 주소로 돌려보낸 예가 여럿 있어 넣는다.
+export const DART_HEADERS=Object.freeze({Accept:'application/json, application/zip, application/xml;q=0.9, */*;q=0.8','Accept-Language':'ko,en;q=0.8','User-Agent':READER_AGENT});
 export async function get(fetchImpl,url,{headers={},max,ms}){
  if(!(ms>300))throw fail('TIMEOUT');
  const res=await fetchNoRedirect(fetchImpl,url,{method:'GET',headers,signal:AbortSignal.timeout(Math.min(ms,9000))});
  if(res.status!==200){try{await res.body?.cancel?.()}catch{}throw fail('HTTP_'+(res.status>=100&&res.status<600?res.status:500))}
  return bytes(res,max);
 }
-export const json=b=>{try{return JSON.parse(new TextDecoder().decode(b))}catch{throw fail('FORMAT')}};
+const isHtml=t=>/^\s*(?:<!doctype html|<html)/i.test(t);
+export const json=b=>{const t=new TextDecoder().decode(b);try{return JSON.parse(t)}catch{throw fail('FORMAT',isHtml(t.slice(0,300))?'HTML':'')}};
+// 뉴스 검색 응답이 RSS인지 본다. 안내 화면(HTML)이 대신 오면 그렇게 적는다.
+export const rssOnly=xml=>{if(!/<(?:rss|channel)[\s>]/.test(xml))throw fail('FORMAT',isHtml(xml.slice(0,300))?'HTML':'');return xml};
 
 // ── DART ──
 export const dartKey=env=>{const k=typeof env?.DART_API_KEY==='string'?env.DART_API_KEY.trim():'';return !k?null:/^[0-9A-Za-z]{40}$/.test(k)?k:false};
@@ -247,9 +259,10 @@ export async function moveReasonsOp({storage,env,input,inflight=new Map(),fetchI
  async function run(){
   const t0=now(),left=()=>REASONS.TOTAL_MS-(now()-t0);
   const read=async k=>{try{return await storage.get(k)}catch{return null}},write=async(k,v)=>{try{await storage.put(k,v)}catch{}};
-  const resting=async src=>{const r=await read('rest:'+src);return r&&r.until>now()?r.why:null};
-  const rest=(src,why,ms)=>write('rest:'+src,{until:now()+ms,why});
-  const restFor=(src,why)=>why==='QUOTA'?rest(src,why,REASONS.QUOTA_REST_MS):/^HTTP_(?:403|429|5\d\d)$|^KEY_|^FORMAT$|^TOO_LARGE$|^REDIRECT$/.test(why)?rest(src,why,REASONS.SOURCE_REST_MS):null;
+  // 쉬는 동안에도 처음 막힌 사유와 넘겨준 곳을 그대로 돌려준다. 어디로 넘겨줬는지 적지 않던 때의 기록이면 쉬지 않고 다시 물어 적는다.
+  const resting=async src=>{const r=await read('rest:'+src);return r&&r.until>now()&&!(r.why==='REDIRECT'&&r.detail===undefined)?r:null};
+  const rest=(src,e,ms)=>write('rest:'+src,{until:now()+ms,why:codeOf(e),detail:detailOf(e)});
+  const restFor=(src,e)=>{const why=codeOf(e);return why==='QUOTA'?rest(src,e,REASONS.QUOTA_REST_MS):/^HTTP_(?:403|429|5\d\d)$|^KEY_|^FORMAT$|^TOO_LARGE$|^REDIRECT$/.test(why)?rest(src,e,REASONS.SOURCE_REST_MS):null};
   // 종목 하나의 최근 130일 공시. 새로 받지 못하면 7일 안의 저장본을 '지난 자료'로 준다.
   // 차트 줄과 '왜 움직였나'가 동시에 물어도 원천은 한 번만 부른다.
   async function cachedDisc(k,src,load){
@@ -259,15 +272,15 @@ export async function moveReasonsOp({storage,env,input,inflight=new Map(),fetchI
   async function freshDisc(k,src,load){
    const c=await read(k),age=c?now()-c.at:Infinity;
    if(c&&age>=0&&age<REASONS.DISC_FRESH_MS)return {state:'ok',rows:c.rows,at:c.at,base:c.base,since:c.since};
-   let why=await resting(src);
-   if(!why)try{const v=await load();await write(k,{at:now(),rows:v.rows,base:v.base||null,since:v.since||null});return {state:'ok',rows:v.rows,at:now(),base:v.base||null,since:v.since||null}}catch(e){why=codeOf(e);if(why!=='NO_COMPANY')await restFor(src,why)}
-   return c&&age<REASONS.STALE_MS&&why!=='NO_COMPANY'?{state:'ok',stale:true,why,rows:c.rows,at:c.at,base:c.base,since:c.since}:{state:why,rows:[]};
+   let {why,detail}=await resting(src)||{};
+   if(!why)try{const v=await load();await write(k,{at:now(),rows:v.rows,base:v.base||null,since:v.since||null});return {state:'ok',rows:v.rows,at:now(),base:v.base||null,since:v.since||null}}catch(e){why=codeOf(e);detail=detailOf(e);if(why!=='NO_COMPANY')await restFor(src,e)}
+   return c&&age<REASONS.STALE_MS&&why!=='NO_COMPANY'?{state:'ok',stale:true,why,detail,rows:c.rows,at:c.at,base:c.base,since:c.since}:{state:why,detail,rows:[]};
   }
   async function dart(){
    const k=dartKey(env);if(k===null)return {state:'KEY_MISSING',rows:[]};if(k===false)return {state:'KEY_INVALID',rows:[]};
    return cachedDisc('disc:KR:'+q.symbol,'dart',async()=>{
     let m=await read('corp-map');
-    const pull=async()=>{const b=await get(fetchImpl,'https://opendart.fss.or.kr/api/corpCode.xml?crtfc_key='+k,{max:REASONS.ZIP_MAX,ms:left()});
+    const pull=async()=>{const b=await get(fetchImpl,'https://opendart.fss.or.kr/api/corpCode.xml?crtfc_key='+k,{headers:DART_HEADERS,max:REASONS.ZIP_MAX,ms:left()});
      if(b.byteLength<4||b[0]!==0x50||b[1]!==0x4b){const s=/<status>(\d{3})<\/status>/.exec(new TextDecoder().decode(b.subarray(0,2000)))?.[1];throw fail(DART_STATUS[s]||(s?'SOURCE_'+s:'FORMAT'))}
      m={at:now(),map:await corpMap(b)};await write('corp-map',m)};
     const base=!/0$/.test(q.symbol)?q.symbol.slice(0,5)+'0':null;
@@ -275,7 +288,7 @@ export async function moveReasonsOp({storage,env,input,inflight=new Map(),fetchI
     if(!m)await pull();else if(now()-m.at>REASONS.MAP_FRESH_MS)try{await pull()}catch(e){if(/^KEY_|^QUOTA$/.test(codeOf(e)))throw e}
     let hit=find();if(!hit&&now()-m.at>REASONS.MAP_RETRY_MS){await pull();hit=find()}
     if(!hit)throw fail('NO_COMPANY');
-    const end=kstDay(now()),from=addDays(end,-REASONS.BACK_DAYS),page=async n=>dartRows(json(await get(fetchImpl,'https://opendart.fss.or.kr/api/list.json?crtfc_key='+k+'&corp_code='+hit.corp+'&bgn_de='+compact(from)+'&end_de='+compact(end)+'&sort=date&sort_mth=desc&page_count=100&page_no='+n,{max:REASONS.JSON_MAX,ms:left()})));
+    const end=kstDay(now()),from=addDays(end,-REASONS.BACK_DAYS),page=async n=>dartRows(json(await get(fetchImpl,'https://opendart.fss.or.kr/api/list.json?crtfc_key='+k+'&corp_code='+hit.corp+'&bgn_de='+compact(from)+'&end_de='+compact(end)+'&sort=date&sort_mth=desc&page_count=100&page_no='+n,{headers:DART_HEADERS,max:REASONS.JSON_MAX,ms:left()})));
     const first=await page(1),rows=first.rows;for(let n=2;n<=first.pages;n++)rows.push(...(await page(n)).rows);
     // 최근 것부터 오므로 다 읽지 못했으면 읽은 가장 오래된 날을 남긴다. 그날과 그 앞은 일부만 본 것이다.
     return {rows,base:hit.base,since:first.cut?oldest(rows):null};
@@ -302,16 +315,16 @@ export async function moveReasonsOp({storage,env,input,inflight=new Map(),fetchI
    const k='news:'+q.market+':'+q.symbol+':'+p[1]+':'+p[0],c=await read(k),settled=dayMs(p[1])+(REASONS.NEWS_SETTLED_DAYS+1)*86400000;
    const same=!!c&&JSON.stringify(c.names)===JSON.stringify(q.names);
    if(same&&(c.at>=settled||now()-c.at>=0&&now()-c.at<REASONS.NEWS_FRESH_MS))return {state:'ok',rows:c.rows};
-   let why=await resting('news');
+   let {why,detail}=await resting('news')||{};
    if(!why)try{
     if(!(left()>300))throw fail('TIMEOUT');
-    const res=await fetchNoRedirect(fetchImpl,newsUrl(q.names,p,q.symbol,q.market),{signal:AbortSignal.timeout(Math.min(5000,left()))});
+    const res=await fetchNoRedirect(fetchImpl,newsUrl(q.names,p,q.symbol,q.market),{headers:RSS_HEADERS,signal:AbortSignal.timeout(Math.min(5000,left()))});
     if(res.status!==200){try{await res.body?.cancel?.()}catch{}throw fail('HTTP_'+(res.status>=100&&res.status<600?res.status:500))}
-    const xml=await readRss(res,{maxBytes:400000,items:100});if(!/<(?:rss|channel)[\s>]/.test(xml))throw fail('FORMAT');
+    const xml=rssOnly(await readRss(res,{maxBytes:400000,items:100}));
     const rows=pickNews(rssArticles(xml,{host:'news.google.com',max:100}),q.names,newsWindow(q.market,p),q.symbol,q.market);
     await write(k,{at:now(),names:q.names,rows});return {state:'ok',rows};
-   }catch(e){why=codeOf(e);if(/^HTTP_(?:403|429|5\d\d)$|^REDIRECT$/.test(why))await rest('news',why,REASONS.NEWS_REST_MS)}
-   return same?{state:'ok',stale:true,rows:c.rows}:{state:why,rows:[]};
+   }catch(e){why=codeOf(e);detail=detailOf(e);if(/^HTTP_(?:403|429|5\d\d)$|^REDIRECT$/.test(why))await rest('news',e,REASONS.NEWS_REST_MS)}
+   return same?{state:'ok',stale:true,why,detail,rows:c.rows}:{state:why,detail,rows:[]};
   }
   // 뉴스는 두 개씩만 나눠 읽는다(한꺼번에 몰아 부르지 않게). 막히면 나머지 날은 부르지 않고 같은 사유를 준다.
   async function allNews(){const out=[];let i=0;const worker=async()=>{while(i<q.days.length){const n=i++;out[n]=await news(q.days[n])}};await Promise.all([worker(),worker()]);return out}
@@ -319,43 +332,45 @@ export async function moveReasonsOp({storage,env,input,inflight=new Map(),fetchI
   async function newsDays(){
    const k='evn:'+q.market+':'+q.symbol,c=await read(k),same=!!c&&JSON.stringify(c.names)===JSON.stringify(q.names),age=c?now()-c.at:Infinity;
    if(same&&age>=0&&age<EVENTS.NEWS_FRESH_MS)return {state:'ok',rows:c.rows};
-   let why=await resting('news');
+   let {why,detail}=await resting('news')||{};
    if(!why)try{
     if(!(left()>300))throw fail('TIMEOUT');
-    const day=kstDay(now()),from=addDays(day,-EVENTS.NEWS_DAYS),res=await fetchNoRedirect(fetchImpl,newsUrl(q.names,[from,day],q.symbol,q.market),{signal:AbortSignal.timeout(Math.min(6000,left()))});
+    const day=kstDay(now()),from=addDays(day,-EVENTS.NEWS_DAYS),res=await fetchNoRedirect(fetchImpl,newsUrl(q.names,[from,day],q.symbol,q.market),{headers:RSS_HEADERS,signal:AbortSignal.timeout(Math.min(6000,left()))});
     if(res.status!==200){try{await res.body?.cancel?.()}catch{}throw fail('HTTP_'+(res.status>=100&&res.status<600?res.status:500))}
-    const xml=await readRss(res,{maxBytes:400000,items:100});if(!/<(?:rss|channel)[\s>]/.test(xml))throw fail('FORMAT');
+    const xml=rssOnly(await readRss(res,{maxBytes:400000,items:100}));
     const all=pickNews(rssArticles(xml,{host:'news.google.com',max:100}),q.names,[dayMs(from)-9*3600000,now()+600000],q.symbol,q.market,100).filter(x=>MOVE.test(x.t)),by=new Map();
     for(const x of all){const d=q.market==='KR'?kstDay(x.at):nyDay(x.at);(by.get(d)||by.set(d,[]).get(d)).push({d,...x})}
     const rows=[...by].sort((a,b)=>b[1].length-a[1].length||(a[0]<b[0]?1:-1)).slice(0,EVENTS.NEWS_DAY_MAX).sort((a,b)=>a[0]<b[0]?1:-1).flatMap(([,v])=>v.slice(0,EVENTS.NEWS_PER_DAY).map((x,i)=>i?x:{...x,n:v.length}));
     await write(k,{at:now(),names:q.names,rows});return {state:'ok',rows};
-   }catch(e){why=codeOf(e);if(/^HTTP_(?:403|429|5\d\d)$|^REDIRECT$/.test(why))await rest('news',why,REASONS.NEWS_REST_MS)}
-   return same&&age<REASONS.STALE_MS?{state:'ok',stale:true,rows:c.rows}:{state:why,rows:[]};
+   }catch(e){why=codeOf(e);detail=detailOf(e);if(/^HTTP_(?:403|429|5\d\d)$|^REDIRECT$/.test(why))await rest('news',e,REASONS.NEWS_REST_MS)}
+   return same&&age<REASONS.STALE_MS?{state:'ok',stale:true,why,detail,rows:c.rows}:{state:why,detail,rows:[]};
   }
   // 배당락일: Yahoo 공개 일봉의 배당 기록(지난 것만). 국내는 코스피(.KS)로 묻고 없으면 코스닥(.KQ)으로 묻는다.
   async function dividends(){
    const k='evd:'+q.market+':'+q.symbol,c=await read(k),age=c?now()-c.at:Infinity;if(c&&age>=0&&age<EVENTS.DIV_FRESH_MS)return {state:'ok',rows:c.rows};
-   let why=await resting('yahoo');
+   let {why,detail}=await resting('yahoo')||{};
    if(!why)try{
     let rows=null;for(const s of q.market==='KR'?[q.symbol+'.KS',q.symbol+'.KQ']:[q.symbol.replace(/\./g,'-')]){
      try{rows=dividendRows(json(await get(fetchImpl,'https://query1.finance.yahoo.com/v8/finance/chart/'+encodeURIComponent(s)+'?interval=1d&range=6mo&events=div',{headers:{Accept:'application/json','User-Agent':'Mozilla/5.0'},max:REASONS.JSON_MAX,ms:left()})),now())}catch(e){if(codeOf(e)!=='HTTP_404')throw e}
      if(rows)break}
     if(!rows)throw fail('NO_COMPANY');
     await write(k,{at:now(),rows});return {state:'ok',rows};
-   }catch(e){why=codeOf(e);if(/^HTTP_(?:401|403|429|5\d\d)$|^REDIRECT$/.test(why))await rest('yahoo',why,REASONS.SOURCE_REST_MS)}
-   return c&&age<REASONS.STALE_MS?{state:'ok',stale:true,rows:c.rows}:{state:why,rows:[]};
+   }catch(e){why=codeOf(e);detail=detailOf(e);if(/^HTTP_(?:401|403|429|5\d\d)$|^REDIRECT$/.test(why))await rest('yahoo',e,REASONS.SOURCE_REST_MS)}
+   return c&&age<REASONS.STALE_MS?{state:'ok',stale:true,rows:c.rows}:{state:why,detail,rows:[]};
   }
+  // 왜 못 받았는지: 저장본을 보여 줄 때도(stale) 새로 받지 못한 사유(why)와 표시(detail)를 함께 준다.
+  const told=x=>({...(x.stale?{stale:true}:{}),...(x.stale&&x.why?{why:x.why}:{}),...(x.detail?{detail:x.detail}:{})});
   if(q.events){
    const [disc,news,div]=await Promise.all([q.market==='KR'?dart():sec(),newsDays(),dividends()]);await prune();
    const main=disc.rows.map(x=>({...x,z:q.market==='KR'?riskOf(x.t):null})).filter(x=>x.r===0||x.z).sort((a,b)=>a.d<b.d?1:a.d>b.d?-1:0);
-   return {status:'ok',at:now(),...(stockOnly(q.names,q.market)?{stockOnly:true}:{}),disclosure:{state:disc.state,...(disc.stale?{stale:true}:{}),...(disc.since||main.length>EVENTS.DISC_MAX?{since:main.length>EVENTS.DISC_MAX?main[EVENTS.DISC_MAX-1].d:disc.since}:{}),...(disc.base?{base:disc.base}:{}),rows:main.slice(0,EVENTS.DISC_MAX).map(({d,t,u,z})=>({d,t,u,...(z?{z}:{})}))},
-    news:{state:news.state,...(news.stale?{stale:true}:{}),rows:news.rows},dividend:{state:div.state,...(div.stale?{stale:true}:{}),rows:div.rows}};
+   return {status:'ok',at:now(),...(stockOnly(q.names,q.market)?{stockOnly:true}:{}),disclosure:{state:disc.state,...told(disc),...(disc.since||main.length>EVENTS.DISC_MAX?{since:main.length>EVENTS.DISC_MAX?main[EVENTS.DISC_MAX-1].d:disc.since}:{}),...(disc.base?{base:disc.base}:{}),rows:main.slice(0,EVENTS.DISC_MAX).map(({d,t,u,z})=>({d,t,u,...(z?{z}:{})}))},
+    news:{state:news.state,...told(news),rows:news.rows},dividend:{state:div.state,...told(div),rows:div.rows}};
   }
   const [disc,list]=await Promise.all([q.market==='KR'?dart():sec(),allNews()]);
   await prune();
-  return {status:'ok',at:now(),...(stockOnly(q.names,q.market)?{stockOnly:true}:{}),disclosure:{state:disc.state,...(disc.at?{at:disc.at}:{}),...(disc.stale?{stale:true}:{}),...(disc.base?{base:disc.base}:{})},
+  return {status:'ok',at:now(),...(stockOnly(q.names,q.market)?{stockOnly:true}:{}),disclosure:{state:disc.state,...(disc.at?{at:disc.at}:{}),...told(disc),...(disc.base?{base:disc.base}:{})},
    days:q.days.map(([prev,day],i)=>{const all=disc.rows.filter(r=>r.d>=prev&&r.d<=day).sort((a,b)=>(b.d===day)-(a.d===day)||a.r-b.r||(a.d<b.d?1:-1));
-    return {day,prev,disclosures:all.slice(0,REASONS.DISC_MAX).map(({d,t,u})=>({d,t,u})),more:Math.max(0,all.length-REASONS.DISC_MAX),...(disc.since&&prev<=disc.since?{discPart:true}:{}),news:list[i].rows,newsState:list[i].state,...(list[i].stale?{newsStale:true}:{})}})};
+    return {day,prev,disclosures:all.slice(0,REASONS.DISC_MAX).map(({d,t,u})=>({d,t,u})),more:Math.max(0,all.length-REASONS.DISC_MAX),...(disc.since&&prev<=disc.since?{discPart:true}:{}),news:list[i].rows,newsState:list[i].state,...(list[i].stale?{newsStale:true}:{}),...(list[i].stale&&list[i].why?{newsWhy:list[i].why}:{}),...(list[i].detail?{newsDetail:list[i].detail}:{})}})};
  }
  // 하루 한 번만 오래된 저장본을 지운다(뉴스 1,500칸·공시 200종목까지 유지).
  async function prune(){

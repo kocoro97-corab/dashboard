@@ -153,3 +153,11 @@ test('종목 분석: 잠정 봉을 붙이며 맨 앞 봉을 빼도 맨 왼쪽 �
 test('종목 분석: 종목을 모르거나 시장이 맞지 않으면 칸 없이 차트만',()=>{
  const {ctx}=screen(),b=bars(70,{50:-7});for(const [cur,who] of [['KRW',undefined],['KRW',{symbol:'AAPL',name:'x'}],['USD',{symbol:'000010',name:'x'}]]){const p=ctx.go(b,cur,false,null,who);assert.equal(p.reasons,undefined);assert.equal(walk(p).filter(n=>n.attrs.class==='spk-mark').length,0)}
 });
+test('칸: 공시와 뉴스가 막힌 까닭을 응답 번호와 넘겨준 곳까지 보여 주고, 물음표가 든 주소는 보여 주지 않는다',async()=>{
+ const v=over=>({ok:true,...M.clean(res(days().map(d=>R(d.day,d.prev,{newsState:'HTTP_503'})),{state:'REDIRECT',detail:'302 opendart.fss.or.kr/error1.html',...over}))});
+ const s=(await panelWith(v())).all();for(const w of ['공시는 원천이 다른 주소로 넘겨서 읽지 못했어요(응답 302 opendart.fss.or.kr/error1.html).','뉴스는 잠시 막혀 있어요(응답 503).','다시 확인'])assert.ok(s.includes(w),w);assert.ok(!s.includes('일부 뉴스를 받지 못했어요'));
+ for(const detail of ['302 opendart.fss.or.kr/x?crtfc_key=1','<b>x</b>',{a:1},'x'.repeat(101)]){const t=(await panelWith(v({detail}))).all();assert.ok(t.includes('넘겨서 읽지 못했어요.'),String(detail))}
+ assert.equal(M.whyText('NETWORK','TLS'),'연결하지 못했어요(보안 연결 실패)');assert.equal(M.whyText('FORMAT','HTML'),'자료 형식이 바뀌어 읽지 못했어요(자료 대신 안내 화면이 옴)');assert.equal(M.whyText('TIMEOUT','TLS'),'시간 안에 받지 못했어요');
+ const old=(await panelWith({ok:true,...M.clean(res(days().map(d=>R(d.day,d.prev,{newsStale:true,newsWhy:'HTTP_503'})),{state:'ok',stale:true,why:'REDIRECT',detail:'302 a.example/x'}))})).all();
+ assert.ok(old.includes('공시는 이전에 받은 자료예요(새로 받지 못한 까닭: 원천이 다른 주소로 넘겨서 읽지 못했어요(응답 302 a.example/x)).'));assert.ok(old.includes('일부 뉴스는 이전에 받은 자료예요(새로 받지 못한 까닭: 잠시 막혀 있어요(응답 503)).'));
+});

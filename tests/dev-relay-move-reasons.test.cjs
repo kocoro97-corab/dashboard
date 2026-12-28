@@ -230,3 +230,27 @@ test('차트 표시(events): 요청 형식이 틀리면 거절하고, 두 칸이
  const n=net({'finance.yahoo.com':()=>yahoo()}),storage=store();const m=await import(RE),inflight=new Map(),go=input=>m.moveReasonsOp({storage,env:{DART_API_KEY:KEY},input,inflight,fetchImpl:n.f,now:()=>NOW});
  const [a,b]=await Promise.all([go(EV),go(input())]);assert.equal(a.disclosure.state,'ok');assert.equal(b.disclosure.state,'ok');assert.equal(n.seen.filter(x=>x.u.includes('list.json')).length,1);assert.equal(n.seen.filter(x=>x.u.includes('corpCode')).length,1);
 });
+// ── 막힌 까닭 남기기(2026-12-28 폰에서 '자료 주소가 바뀌어 읽지 못했어요'만 보여 원인을 알 수 없었음) ──
+test('DART와 뉴스 검색에 접속 이름표를 보내고, 이름표에는 사람 이름·연락처·키가 없다',async()=>{
+ const m=await import(path.join(path.dirname(RE),'ai-market-brief.mjs')),n=net();await op({f:n.f});
+ assert.ok(n.seen.some(x=>x.u.includes('corpCode'))&&n.seen.some(x=>x.u.includes('list.json')));assert.ok(n.seen.every(x=>x.opts.headers['User-Agent']===m.READER_AGENT&&x.opts.headers.Accept));
+ assert.ok(!/@|http|\d{3}/.test(m.READER_AGENT));assert.ok(!JSON.stringify(n.seen.map(x=>x.opts.headers)).includes(KEY));
+});
+test('넘겨준 곳은 호스트와 경로만 남기고, 물음표 뒤와 키처럼 긴 조각은 어디에도 남지 않는다. 넘겨준 곳으로는 가지 않는다',async()=>{
+ const {redirectTarget}=await import(path.join(path.dirname(RE),'ai-market-brief.mjs')),from='https://opendart.fss.or.kr/api/list.json?crtfc_key='+KEY;
+ for(const [to,want] of [['/error1.html?crtfc_key='+KEY,'opendart.fss.or.kr/error1.html'],['http://opendart.fss.or.kr/api/list.json?crtfc_key='+KEY+'#'+KEY,'http://opendart.fss.or.kr/api/list.json'],['https://consent.google.com/m?continue=x','consent.google.com/m'],
+  ['https://a.example/'+KEY+'/b','a.example/…/b'],['https://a.example/x%3Fcrtfc_key='+KEY,'a.example/…'],['https://u:'+KEY+'@a.example/x','a.example/x'],['https://'+KEY+'.example/x',''],['javascript:alert(1)',''],['',''],[null,''],['?crtfc_key='+KEY,'opendart.fss.or.kr/api/list.json']])assert.equal(redirectTarget(to,from),want,String(to));
+ const storage=store(),n=net({'opendart.fss.or.kr':()=>new Response(null,{status:302,headers:{Location:'/error1.html?crtfc_key='+KEY}}),'news.google.com':()=>new Response(null,{status:302,headers:{Location:'https://consent.google.com/m?continue=https://news.google.com/x'}})}),r=await op({f:n.f,storage});
+ assert.equal(r.disclosure.state,'REDIRECT');assert.equal(r.disclosure.detail,'302 opendart.fss.or.kr/error1.html');assert.equal(r.days[0].newsState,'REDIRECT');assert.equal(r.days[0].newsDetail,'302 consent.google.com/m');
+ assert.deepEqual([...new Set(n.hosts())].sort(),['news.google.com','opendart.fss.or.kr'],'넘겨준 주소를 부르지 않음');assert.ok(!JSON.stringify([r,[...storage.rows]]).includes(KEY));
+ // 쉬는 동안 다시 물어도 같은 까닭이 나온다.
+ const again=net(),r2=await op({f:again.f,storage,now:()=>NOW+60000});assert.equal(again.seen.length,0);assert.equal(r2.disclosure.detail,'302 opendart.fss.or.kr/error1.html');assert.equal(r2.days[1].newsDetail,'302 consent.google.com/m');
+ // 넘겨준 곳을 적지 않던 때의 기록은 쉬지 않고 다시 묻는다.
+ const old=store();old.rows.set('rest:dart',{until:NOW+600000,why:'REDIRECT'});const n3=net();assert.equal((await op({f:n3.f,storage:old})).disclosure.state,'ok');
+});
+test('연결 실패는 갈래 이름만, 안내 화면이 오면 HTML이라고 남기고, 지난 자료를 줄 때도 새로 받지 못한 까닭을 준다',async()=>{
+ const url=' https://opendart.fss.or.kr/api/list.json?crtfc_key='+KEY;
+ for(const [text,want] of [['TLS handshake failed'+url,'TLS'],['Network connection lost.'+url,'CONNECTION'],['DNS lookup failed'+url,'DNS'],['internal error'+url,undefined]]){const r=await op({f:net({'list.json':()=>{throw Error(text)}}).f});assert.equal(r.disclosure.state,'NETWORK');assert.equal(r.disclosure.detail,want);assert.ok(!JSON.stringify(r).includes(KEY))}
+ const page='<!DOCTYPE html><html><body>'+KEY+'</body></html>',h=await op({f:net({'list.json':()=>new Response(page),'news.google.com':()=>new Response(page)}).f});assert.equal(h.disclosure.state,'FORMAT');assert.equal(h.disclosure.detail,'HTML');assert.equal(h.days[0].newsDetail,'HTML');assert.ok(!JSON.stringify(h).includes(KEY));
+ const storage=store();await op({f:net().f,storage});const later=await op({f:net({'opendart':()=>new Response(null,{status:301,headers:{Location:'/x'}})}).f,storage,now:()=>NOW+3600000});assert.equal(later.disclosure.stale,true);assert.equal(later.disclosure.why,'REDIRECT');assert.equal(later.disclosure.detail,'301 opendart.fss.or.kr/x');
+});
