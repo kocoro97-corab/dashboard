@@ -1,6 +1,6 @@
 /* 종목별 일봉(서버 D1 krxStockSeries) 공용 읽기와 기간 지표.
  * 같은 종목의 일봉을 화면마다 따로 묻지 않도록 한 곳에서 묶어 읽고(25ms 안의 요청은 20종목씩 한 번에),
- * 이 탭 메모리에 10분(마지막 날까지 다 받은 것은 다음 날 아침 8시까지) 보관한다. 더 긴 기간을 이미 받았으면 짧은 기간 요청은 그 끝부분을 그대로 쓴다.
+ * 이 탭 메모리에 10분(마지막 날까지 다 받은 것은 다음 하루치가 나오는 아침 8시까지) 보관한다. 더 긴 기간을 이미 받았으면 짧은 기간 요청은 그 끝부분을 그대로 쓴다.
  * 5·20·60일 등락률, 평균, 52주 고저는 periods()로 같은 계산을 한 번만 해서 모든 화면이 함께 쓴다.
  * 공개 종목 코드만 보낸다. 계좌 자료는 다루지 않는다. 저장하지 않는다(메모리만). */
 (function(root){
@@ -46,12 +46,12 @@ function create({post,now=()=>Date.now(),wait=(fn,ms)=>setTimeout(fn,ms)}={}){
   if(!CODE.test(String(code||''))||!Array.isArray(rows))return 0;
   const ok=rows.filter(r=>Array.isArray(r)&&DAY.test(String(r[0]))&&Number.isFinite(Number(r[4]))&&Number(r[4])>0);if(!ok.length)return 0;
   // 서버에 먼저 물어본 종목에만 더한다(서버의 시가·고가·저가 일봉을 종가만 있는 값으로 가로막지 않게).
-  const hit=cache.get(code);if(!hit||now()-hit.at>=TTL)return 0;
+  const hit=cache.get(code);if(!hit||!live(hit))return 0;
   const have=new Map((Array.isArray(hit.list)?hit.list:[]).map(r=>[String(r[0]),r]));let added=0;
   for(const r of ok){const d=String(r[0]);if(!have.has(d)){have.set(d,r.slice(0,8));added++}}
   if(!added)return 0;
   const list=[...have.values()].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0).slice(-MAX_DAYS);
-  // 보관 시간은 늘리지 않는다(서버 일봉은 원래 받은 때부터 10분).
+  // 보관 시간은 늘리지 않는다(서버가 준 마지막 날과 원래 받은 때로 정한다).
   cache.delete(code);cache.set(code,{at:hit.at,days:Math.max(hit.days||0,list.length),list,server:hit.server});stats.puts++;
   if(cache.size>MAX_CODES)cache.delete(cache.keys().next().value);
   return added;

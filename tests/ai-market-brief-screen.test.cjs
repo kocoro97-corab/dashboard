@@ -102,9 +102,9 @@ test('보유 종목은 화면 안에서만 맞춰 보고, 이름이 더 긴 다�
 });
 const id='regular:'+DAY,body=report(),rec={id,date:DAY,kind:'regular',generatedAt:null,status:'VERIFIED',savedAt:'2026-12-20T21:32:29.000Z',utf8Bytes:Buffer.byteLength(body),sha256:createHash('sha256').update(body).digest('hex'),partCount:1};
 const OLD=Date.parse('2026-12-19T22:40:00+09:00');
-function screen({post,reports=()=>body,held=()=>HELD,cache=null,at=()=>NOW,who=()=>'s'}){
+function screen({post,reports=()=>body,held=()=>HELD,cache=null,at=()=>NOW,who=()=>'s',setTimer}){
  const doc=fakeDoc(),host=doc.createElement('host'),asked=[],calls=[];
- const m=mount(host,{scope:who,crypto:webcrypto,TextEncoder,now:at,cache,memo:cache?()=>cache.aside(who()):undefined,request:async q=>{asked.push(q);const content=reports(q);if(content===null)throw Object.assign(Error('x'),{code:'PRIVATE_BRIEFING_NOT_FOUND'});
+ const m=mount(host,{...(setTimer?{setTimer,clearTimer(){}}:{}),scope:who,crypto:webcrypto,TextEncoder,now:at,cache,memo:cache?()=>cache.aside(who()):undefined,request:async q=>{asked.push(q);const content=reports(q);if(content===null)throw Object.assign(Error('x'),{code:'PRIVATE_BRIEFING_NOT_FOUND'});
    return {success:true,schemaVersion:2,private:true,cacheable:false,records:[rec],latestId:id,report:{...rec,content,format:'verbatim-text',origin:'scheduled-task-archive-unverified'}}}},
   {renderOriginal:(_d,t)=>Object.assign(doc.createElement('pre'),{textContent:t}),addon:o=>AI.attach({...o,held,openStock(){},usable:()=>true,now:at,retryMs:0,post:async x=>{calls.push(x);return post(x)}})});
  const find=re=>all(host).find(n=>n.tagName==='button'&&re.test(n.textContent));
@@ -222,6 +222,17 @@ test('AI 뉴스는 30분이 지났으면 보이는 채로 한 번 확인하고, 
  const a=await f.open();assert.equal(f.all.length,2);assert.match(text(a.host),/마지막 AI 요약 10:05 생성\..*확인하지 못했습니다\(마지막 확인 12\. 21\. 오전 10:20\).*RELAY_BUSY/);assert.equal(a.find(/^보기$/).hidden,false);a.m.destroy();
  f.advance(5*MIN);const b=await f.open();assert.equal(f.all.length,2,'쉬는 동안은 묻지 않는다');assert.match(text(b.host),/확인하지 못했습니다\(마지막 확인/);b.m.destroy();
  f.advance(6*MIN);f.fail(null);const c=await f.open();assert.equal(f.all.length,3);assert.doesNotMatch(text(c.host),/확인하지 못했습니다/);c.m.destroy();
+});
+test('뉴스 화면을 켜 둔 채 30분이 지나면 보이는 채로 뒤에서 한 번 확인하고, 권한이 없어졌으면 원문과 AI 뉴스를 치운다',async()=>{
+ let tick=null,deny=false;const f=session(q=>deny?{success:true,status:'failed',reason:'OWNER_ONLY'}:stored(q));
+ const a=await f.open({setTimer:fn=>{tick=fn;return 1},reports:()=>{if(deny)throw Object.assign(Error('x'),{code:'AUTH_REQUIRED'});return body}});
+ const n=a.asked.length,k=f.all.length,shown=text(a.article());assert.ok(shown.length>20);
+ f.advance(10*MIN);tick();await wait();assert.deepEqual([a.asked.length,f.all.length],[n,k],'30분 전에는 묻지 않는다');
+ f.advance(21*MIN);tick();assert.equal(text(a.article()),shown,'확인하는 동안에도 그대로 보인다');await wait();
+ assert.deepEqual([a.asked.length,f.all.length],[n+1,k+1]);assert.equal(text(a.article()),shown);
+ tick();await wait();assert.equal(a.asked.length,n+1,'한 번만 묻는다');
+ deny=true;f.advance(31*MIN);tick();await wait();assert.equal(a.article().children.length,0,'권한이 없어지면 원문을 치운다');
+ assert.equal(a.find(/^보기$/).hidden,true);assert.equal(f.cache.aside('s').ai,undefined);a.m.destroy();
 });
 test('새로고침과 AI 생성은 바로 묻고, 만든 글은 보관본이 된다',async()=>{
  const f=session(stored),a=await f.open();a.find(/^↻ 최신$/).click();await wait();assert.deepEqual(f.all,[{},{}]);assert.equal(a.asked.length,2);

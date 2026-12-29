@@ -528,7 +528,7 @@ export function reasonsCaller(namespace){
  };
 }
 // Worker 쪽: 직접 읽기가 막혔으면 사용자의 구글 스크립트(TEST GAS)로 한 번 대신 읽어 뉴스 칸만 바꿔 넣는다.
-// readGas(ask)는 로그인 확인을 마친 세션으로 구글 스크립트를 부른다. 그쪽이 이 기능을 모르는 판이면 null을 준다.
+// readGas(ask)는 로그인 확인을 마친 세션으로 구글 스크립트를 부른다. 그쪽이 이 기능이 없는 옛 판이면 구글 뉴스에 묻지 않고 거절로 답하고, 그 뒤 10분은 다시 묻지 않는다.
 export function withGas({call,readGas,left}){
  return async input=>{
   const v=await call(input),ask=Array.isArray(v?.ask)?v.ask.slice(0,REASONS.NEWS_EXTRA):[];if(v)delete v.ask;

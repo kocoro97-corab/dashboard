@@ -52,7 +52,7 @@ function createSessionCache({now=Date.now}={}){
 }
 const transient=new Set(['READ_TIMEOUT','READ_QUEUE_FULL','READ_COOLDOWN','RELAY_BUSY','RELAY_RATE_LIMIT','RELAY_UPSTREAM_NETWORK','PRIVATE_BRIEFING_TIMEOUT']);
 function createController({scope,request,crypto,TextEncoder,now=Date.now,deadlineMs=25000,cache=null,
- sessionLeftMs=()=>Infinity,setTimer=setTimeout,clearTimer=clearTimeout,onChange=()=>{}}){
+ sessionLeftMs=()=>Infinity,setTimer=setTimeout,clearTimer=clearTimeout,onChange=()=>{},onStale=()=>{}}){
  if(typeof scope!=='function'||typeof request!=='function'||!crypto?.subtle||!TextEncoder||!Number.isFinite(deadlineMs)||deadlineMs<=0||deadlineMs>25000)throw err('PORTS_REQUIRED');
  const empty=(error=null)=>({records:[],latestId:null,report:null,loading:false,checking:false,error,lastVerifiedAt:null,checkedAt:null});
  const clone=x=>JSON.parse(JSON.stringify(x));
@@ -68,7 +68,7 @@ function createController({scope,request,crypto,TextEncoder,now=Date.now,deadlin
   stopDisplayTimer();if(!state.report)return;
   const t=now(),freshUntil=state.checkedAt+RECHECK_MS;
   const delay=Math.min(freshUntil>t?freshUntil-t:Infinity,sessionLeftMs());
-  if(Number.isFinite(delay)){displayTimer=setTimer(observeTime,Math.min(2147483647,Math.max(1,delay)));displayTimer?.unref?.();}
+  if(Number.isFinite(delay)){displayTimer=setTimer(()=>{observeTime();onStale();},Math.min(2147483647,Math.max(1,delay)));displayTimer?.unref?.();}
  }
  function publish(next){state=next;armDisplay();onChange(view());}
  function clear(code=null,preserveCache=false){generation++;active?.abort();active=null;running=null;bound=null;if(!preserveCache)cache?.clear();publish(empty(code));}
@@ -78,6 +78,11 @@ function createController({scope,request,crypto,TextEncoder,now=Date.now,deadlin
   if(!checkScope())return;
   if(!displayable(state,now()))publish({...state,report:null,error:state.error||(!state.loading?'CLOCK_CHANGED':null)});
   else{armDisplay();onChange(view());}
+ }
+ // 화면을 켜 둔 채 30분(또는 아침 7시)이 지났으면 보이는 것은 그대로 두고 뒤에서 한 번 확인한다. 권한이 없어졌으면 그때 원문을 치운다.
+ function recheck(){
+  if(closed||active||!state.report||bound===null||!checkScope()||!cache?.due(bound)||!cache.get(bound,state.report.id))return null;
+  return refresh(state.report.id,{reuse:true});
  }
  async function verify(r){
   const bytes=new TextEncoder().encode(r.content),hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
@@ -144,7 +149,7 @@ function createController({scope,request,crypto,TextEncoder,now=Date.now,deadlin
   };
   const work=execute();if(active===controller)running={id,work};return work;
  }
- return {refresh,peek,refreshIfNeeded:id=>refresh(id,{reuse:true}),observeTime,snapshot:()=>{
+ return {refresh,peek,recheck,refreshIfNeeded:id=>refresh(id,{reuse:true}),observeTime,snapshot:()=>{
   if(bound!==null&&!checkScope())return view();
   if(state.report&&!displayable(state,now()))observeTime();
   return view();
@@ -250,11 +255,12 @@ function mount(host,ports,{renderOriginal,css,addon}={}){
   const key=r.id+'|'+r.sha256;
   if(key!==rendered){rendered=key;try{body.replaceChildren(renderOriginal(d,r.content));}catch{body.replaceChildren(node('pre',r.content));}}
  }
- const controller=createController({...ports,onChange:paint});
+ const controller=createController({...ports,onChange:paint,onStale:()=>lookAgain()});
+ const lookAgain=()=>{if(d.visibilityState==='hidden'||host.isConnected===false)return;void controller.recheck();void extra?.check?.();},seen=()=>{controller.observeTime();lookAgain();};
  button.addEventListener('click',()=>{extra?.cancelOpen?.();openDate=null;leaveAi();void controller.refresh();void extra?.refresh?.();});
  if(typeof addon==='function'){try{extra=addon({doc:d,bar,under,show:showAi,chip,archive:setAiItems,hide:leaveAi,memo:ports.memo,due:recheckDue,regular:(date,o)=>controller.peek('regular:'+date,o)})||null;}catch{extra=null;}}
- root.addEventListener?.('focus',controller.observeTime);d.addEventListener?.('visibilitychange',controller.observeTime);
- return {...controller,refreshAll(){void extra?.refresh?.();return controller.refresh();},destroy(){root.removeEventListener?.('focus',controller.observeTime);d.removeEventListener?.('visibilitychange',controller.observeTime);d.removeEventListener?.('keydown',onKey);unwatch?.();try{extra?.destroy?.();}catch{}controller.destroy();host.replaceChildren();}};
+ root.addEventListener?.('focus',seen);d.addEventListener?.('visibilitychange',seen);
+ return {...controller,refreshAll(){void extra?.refresh?.();return controller.refresh();},destroy(){root.removeEventListener?.('focus',seen);d.removeEventListener?.('visibilitychange',seen);d.removeEventListener?.('keydown',onKey);unwatch?.();try{extra?.destroy?.();}catch{}controller.destroy();host.replaceChildren();}};
 }
 const api={createController,createSessionCache,validate,mount,groupByDate,slot};
 if(typeof module==='object'&&module.exports)module.exports=api;else root.MYInvestPrivateBriefingV2=Object.freeze(api);

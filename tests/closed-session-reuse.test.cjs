@@ -50,6 +50,21 @@ test('저장된 일봉: 받을 수 있는 마지막 날까지 왔으면 다음 �
  assert.equal(P.savedSeriesUntil('2026-12-24',kst('2026-12-29T07:00')),kst('2026-12-29T08:00'));
  assert.equal(P.savedSeriesUntil(undefined,kst('2026-12-29T10:00')),0);
 });
+test('저장된 일봉: 금요일 봉은 토요일 아침 8시에 나오므로 금요일에 받은 것은 그때까지만 쓰고, 다 받았으면 화요일 아침까지',()=>{
+ assert.equal(P.savedSeriesUntil('2027-01-07',kst('2027-01-08T14:00')),kst('2027-01-09T08:00'));
+ assert.equal(P.savedSeriesUntil('2027-01-07',kst('2027-01-09T10:00')),0,'토요일에 아직 목요일까지면 다시 묻는다');
+ assert.equal(P.savedSeriesUntil('2027-01-08',kst('2027-01-09T10:00')),kst('2027-01-12T08:00'));
+ assert.equal(P.savedSeriesUntil('2027-01-08',kst('2027-01-11T14:00')),kst('2027-01-12T08:00'));
+});
+test('금요일 장중에 받고 토요일에 열면 금요일 봉까지 보이고, 금요일 저녁에 더한 봉도 받아 준다',async()=>{
+ const c=load(calendars,['js/data-freshness-policy-v1.js','js/daily-series-v1.js']);let at=kst('2027-01-08T14:00'),calls=0;
+ const bar=d=>[d,1,1,1,1],store=c.MYInvestDailySeriesV1.create({now:()=>at,wait:fn=>setTimeout(fn,0),post:async(_,b)=>{calls++;const list=[bar('2027-01-06'),bar('2027-01-07')];if(at>=kst('2027-01-09T08:00'))list.push(bar('2027-01-08'));return {success:true,series:Object.fromEntries(b.codes.map(k=>[k,list]))}}});
+ const last=async()=>(await store.get('005930',{days:2})).at(-1)[0];
+ assert.equal(await last(),'2027-01-07');
+ at=kst('2027-01-08T17:02');assert.equal(store.put('005930',[bar('2027-01-08')]),1,'10분이 지났어도 더한다');assert.equal(await last(),'2027-01-08');assert.equal(calls,1);
+ at=kst('2027-01-09T10:00');assert.equal(await last(),'2027-01-08');assert.equal(calls,2,'토요일 아침에는 서버가 준 금요일 봉으로 바꾼다');
+ at=kst('2027-01-10T20:00');assert.equal(await last(),'2027-01-08');assert.equal(calls,2,'주말 내내 다시 묻지 않는다');
+});
 test('종목 분석: 마감 뒤에는 화면을 몇 번 오가도 한 번만 묻고, 다시 확인과 다음 장 시작에는 다시 묻는다',async()=>{
  let at=kst('2026-12-28T17:30'),calls=0;
  const c=load({...calendars,Date:class extends Date{static now(){return at}},Event,AbortController,dispatchEvent(){}},['js/data-freshness-policy-v1.js','js/invest-workflow.js']);

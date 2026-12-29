@@ -201,16 +201,14 @@ function analysisUntil(analysis){
  const at=analysis?.receivedAt;if(!validTime(at)||at===0)return 0;
  return Math.max(at+TTL_MS.strategyAnalysis,settledUntil(analysis));
 }
-// 서버에 저장된 국내 일봉은 다음 거래일 아침 8시 뒤에 하루치가 더해진다. 지금 있을 수 있는 마지막 날까지 이미 받았으면
-// 다음에 더해질 때까지 그대로 쓴다. 모자라면 0.
+// 서버에 저장된 국내 일봉은 거래일 '다음 날' 아침 8시 뒤에 하루치가 더해진다(금요일 봉은 토요일 아침, 휴일 전날 봉은 휴일 아침).
+// 지금 있을 수 있는 마지막 날까지 이미 받았으면 그다음 거래일 봉이 더해질 때까지 그대로 쓴다. 모자라면 0.
 function savedSeriesUntil(lastDay,at){
  if(!dayText(lastDay)||!validTime(at)||at===0)return 0;
- const got=localClock('KR',at),open=tradingDay('KR',got.day)&&got.minute>=PUBLISH;
- const published=open?got.day:tradingDayFrom('KR',shift(got.day,-1),-1);
- const newest=published&&tradingDayFrom('KR',shift(published,-1),-1);
+ const got=localClock('KR',at),newest=tradingDayFrom('KR',shift(got.day,got.minute>=PUBLISH?-1:-2),-1);
  if(!newest||lastDay<newest)return 0;
- const next=tradingDayFrom('KR',open?shift(got.day,1):got.day,1);
- return next?instantOf('KR',next,PUBLISH):0;
+ const next=tradingDayFrom('KR',shift(newest,1),1);
+ return next?instantOf('KR',shift(next,1),PUBLISH):0;
 }
 const api=Object.freeze({settledUntil,analysisUntil,savedSeriesUntil,TTL_MS,level,request,storage,analysis,screen,observationScope,ageExpired,marketQuoteTtl,marketQuoteRequest,resumeMarketSymbols,savedMarketUse,balanceRefreshDue});
 if(typeof module==='object'&&module.exports)module.exports=api;

@@ -218,7 +218,7 @@ function attach({doc,bar,under,show,chip,post,usable:canUseOpt,now=Date.now,retr
     if(!view.hidden&&last.generatedAt>before)info.textContent+=' 늦게 완성된 요약이 있습니다.'}catch{}},lateMs)}}
   finally{busy=false;if(alive){gen.textContent='AI 생성';if(!blocked)gen.disabled=false}}});
  void load();
- return {destroy(){alive=false;for(const t of timers)clearTimeout(t);timers.clear();gen.remove?.();info.remove?.();view.remove?.()},refresh:()=>{waits=0;return load(true)},forget,cancelOpen:()=>{opening++}};
+ return {destroy(){alive=false;for(const t of timers)clearTimeout(t);timers.clear();gen.remove?.();info.remove?.();view.remove?.()},refresh:()=>{waits=0;return load(true)},check:()=>mem()?.ai?load():undefined,forget,cancelOpen:()=>{opening++}};
 }
 // 원문 보기(V2)가 없을 때 쓰는 따로 칸. 요약은 이 칸 안에만 보이고 아래 브리핑은 건드리지 않는다.
 function mount(host,opts={}){
