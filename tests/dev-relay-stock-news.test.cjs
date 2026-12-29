@@ -262,6 +262,16 @@ test('중계: 주인만 켜고 읽고 끌 수 있다. 다른 계정에는 켰는
  const n=await harness(undefined,{admin:false}),d=await n.send({action:'stockNews',op:'read'});assert.deepEqual([d.status,d.reason,d.on],['failed','OWNER_ONLY',undefined]);await n.send(save);assert.ok(!n.names.includes('my-stock-news-v1'));
  const o=await harness(undefined,{session:false}),e=await o.send({action:'stockNews',op:'read'});assert.notEqual(e.status,'ok');assert.ok(!o.names.includes('my-stock-news-v1'));
 });
+test('중계: 알림 설정(종목·목표가·손절가)도 주인만 읽고 바꾼다. 다른 계정이면 저장소에 닿지 않고 설정 여부도 주지 않는다',async()=>{
+ const {sqliteD1}=await import('./helpers/sqlite-d1.mjs'),db=sqliteD1(),rule={code:'000010',name:'가상전자',target:200,stop:90,move:true,surge:true};let reads=0;
+ const on=async o=>{const h=await harness(undefined,o);Object.defineProperty(h.env,'MARKET_D1',{get(){reads++;return db}});return h};
+ const h=await on({}),a=await h.send({action:'alertRules',rules:[rule],cfg:{movePct:5,surgeMult:3,repeatMin:60}});assert.equal(a.http,200,a.text);assert.equal(a.rules[0].stop,90);
+ assert.equal((await h.send({action:'alertRules'})).rules[0].target,200);
+ const before=reads,n=await on({admin:false});
+ for(const b of [{action:'alertRules'},{action:'alertRules',rules:[],cfg:{movePct:5,surgeMult:3,repeatMin:60}},{action:'alertTest'}]){const r=await n.send(b);assert.equal(r.http,200,r.text);assert.deepEqual(JSON.parse(r.text),{success:true,status:'failed',sent:false,reason:'OWNER_ONLY'})}
+ const o=await on({session:false});assert.equal((await o.send({action:'alertRules'})).http,401);assert.equal(reads,before);
+ assert.equal((await h.send({action:'alertRules'})).rules.length,1,'다른 계정이 지우지 못함');
+});
 test('중계: 채우기도 주인만 할 수 있고, 다른 계정이면 구글 스크립트를 부르지 않는다',async()=>{
  const orig=globalThis.fetch;globalThis.fetch=async u=>String(u).includes('news.google')?new Response('',{status:429}):Response.json({status:'013'});
  try{

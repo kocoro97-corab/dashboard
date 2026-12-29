@@ -1422,8 +1422,12 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
         result = value.status === "empty" ? { success: false, code: "KRX_EMPTY", layer: "krx" } : { success: true, day: value.day, fields: value.fields, rows: value.rows };
       }
       else if (action === "alertRules" || action === "alertTest") {
-        // 알림 규칙은 로그인 세션만 읽고 바꾼다. 비밀값(토큰·대화 번호)은 응답에 넣지 않고 설정 여부만 알린다.
-        if (await readWithin(() => publicSessionOk(body.token, gateway.post, marks, gate), readSignal) !== true) throw failure("AUTH_REQUIRED", 401);
+        // 알림 규칙(종목·목표가·손절가)은 AI 뉴스와 같이 주인 계정만 읽고 바꾼다. 다른 계정에는 규칙도 설정 여부도 주지 않는다.
+        // 비밀값(토큰·대화 번호)은 응답에 넣지 않고 설정 여부만 알린다.
+        const who = await readWithin(() => publicSessionOk(body.token, gateway.post, marks, gate, true), readSignal);
+        if (who === "NOT_OWNER") result = { success: true, status: "failed", sent: false, reason: "OWNER_ONLY" };
+        else {
+        if (who !== true) throw failure("AUTH_REQUIRED", 401);
         const ready = typeof env.TELEGRAM_BOT_TOKEN === "string" && typeof env.TELEGRAM_CHAT_ID === "string";
         // 저장소(D1) 문제는 502 대신 종류만 알려 준다(메시지·값은 돌려주지 않음).
         try {
@@ -1438,6 +1442,7 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
         } catch (e) {
           if (e?.code) throw e;
           result = { success: true, sent: false, reason: storeProblem(e), telegram: ready, store: false };
+        }
         }
       }
       else if (action === "aiMarketBrief") {

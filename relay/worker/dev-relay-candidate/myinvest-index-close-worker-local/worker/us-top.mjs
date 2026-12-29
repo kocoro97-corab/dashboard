@@ -10,12 +10,17 @@ export const US_TOP_NAVER=Object.freeze(['NASDAQ/marketValue','NYSE/marketValue'
 export const usTopNaverUrl=list=>'https://api.stock.naver.com/stock/exchange/'+list+'?page=1&pageSize=30';
 const SYMBOL=/^[A-Z][A-Z0-9.\-]{0,9}$/,fin=v=>typeof v==='number'&&Number.isFinite(v);
 const clean=(s,max=60)=>typeof s==='string'?s.replace(/[\u0000-\u001f<>]/g,' ').trim().slice(0,max):'';
-// 뉴욕 시각으로 정규장(평일 09:30~16:00) 여부. 미국 공휴일은 모른다(그날은 저장본이 오래 남을 뿐).
+// NYSE 휴장일과 조기 폐장일(13시). 화면의 js/calendar-market-holidays.js와 같은 값이며 시험이 두 목록을 견준다. 2029년부터는 평일을 모두 여는 날로 본다.
+const US_CLOSED=new Set(['2026-01-01','2026-01-19','2026-02-16','2026-04-03','2026-05-25','2026-06-19','2026-07-03','2026-09-07','2026-11-26','2026-12-25',
+ '2027-01-01','2027-01-18','2027-02-15','2027-03-26','2027-05-31','2027-06-18','2027-07-05','2027-09-06','2027-11-25','2027-12-24',
+ '2028-01-17','2028-02-21','2028-04-14','2028-05-29','2028-06-19','2028-07-04','2028-09-04','2028-11-23','2028-12-25']);
+const US_EARLY=new Set(['2026-11-27','2026-12-24','2027-11-26','2028-07-03','2028-11-24']);
+// 뉴욕 시각으로 정규장(09:30~16:00, 조기 폐장일은 13:00) 여부.
 export function usSession(now=Date.now()){
- const parts=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(now)).map(p=>[p.type,p.value]));
- const m=Number(parts.hour)*60+Number(parts.minute),wd=parts.weekday;
- if(wd==='Sat'||wd==='Sun')return 'closed';
- return m>=570&&m<960?'open':m>=240&&m<570?'pre':m>=960&&m<1200?'post':'closed';
+ const parts=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit',weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(now)).map(p=>[p.type,p.value]));
+ const m=Number(parts.hour)*60+Number(parts.minute),wd=parts.weekday,day=parts.year+'-'+parts.month+'-'+parts.day,close=US_EARLY.has(day)?780:960;
+ if(wd==='Sat'||wd==='Sun'||US_CLOSED.has(day))return 'closed';
+ return m>=570&&m<close?'open':m>=240&&m<570?'pre':m>=close&&m<close+240?'post':'closed';
 }
 // Yahoo 응답 → 작은 행 목록. 형식이 다르면 null(저장본으로 돌아가게).
 export function slimScreener(text){

@@ -101,8 +101,9 @@ function etfNetNote(d,sort){
  return own+(sort!=='netGrowth'?'':d.netBase===null&&d.base?' · 순자산 증가는 비교할 값이 없어 계산하지 못했습니다':d.netBase&&d.netBase!==d.base?' · 순자산 증가는 '+md(d.netBase)+' 대비':'');
 }
 // ---- 미국 ----
-const nyFormat=(()=>{let f=null;return ()=>f||(f=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}))})();
-function nyTime(t){const p=Object.fromEntries(nyFormat().formatToParts(new Date(t)).map(x=>[x.type,x.value]));return {day:p.year+'-'+p.month+'-'+p.day,m:Number(p.hour)*60+Number(p.minute)}}
+// 뉴욕 시각과 정규장 끝나는 시각은 미국 목록 모듈(us-top-v1)의 것을 같이 쓴다.
+const usClock=()=>root.MYInvestUsTopV1||(typeof module==='object'&&module.exports?require('./us-top-v1.js'):null);
+const nyTime=t=>usClock().nyTime(t);
 // 지금 확정됐어야 할 마지막 미국 거래일(뉴욕 16:15 뒤에는 그날, 그 전에는 앞 평일). 미국 공휴일은 모르므로 실제 날짜는 받은 일봉에서 읽는다.
 function usDoneDay(t){const n=nyTime(t),d=new Date(n.day+'T00:00:00Z'),off=()=>d.getUTCDay()===0||d.getUTCDay()===6;if(off()||n.m<975)d.setUTCDate(d.getUTCDate()-1);while(off())d.setUTCDate(d.getUTCDate()-1);return d.toISOString().slice(0,10)}
 const usSymbol=code=>String(code).replace('.','-');
@@ -125,10 +126,12 @@ function usParse(text,code,t){
  const px=m.regularMarketPrice,hi=m.regularMarketDayHigh;
  return {at:t,want,stat:usStat(b),px:px>0?px:null,hi:hi>0?hi:null,hiDay:Number.isFinite(m.regularMarketTime)?nyTime(m.regularMarketTime*1000).day:null};
 }
-// 목록이 어느 거래일 값인지와, 그날 정규장이 얼마나 지났는지(0~1). 장 전·휴일이면 지난 정규장 하루치로 본다.
-function usBase(v){
- const n=nyTime(v.at),days=v.rows.map(x=>x.at?nyTime(x.at).day:null),day=days.reduce((a,d)=>d&&(!a||d>a)?d:a,null)||(n.m>=570?n.day:null);
- const live=day===n.day&&n.m>=570&&n.m<960;return {day,live,elapsed:live?Math.max(0.05,(n.m-570)/390):1};
+// 목록이 어느 거래일 값인지와, 목록을 받을 때 그날 정규장이 얼마나 지났는지(0~1). 장 전·휴일이면 지난 정규장 하루치로 본다.
+// part: 장중에 받은 목록(거래량이 하루치가 아님). live: 그중 지금도 그 정규장이 열려 있을 때. 휴장일과 조기 폐장일(13시)은 달력으로 안다.
+function usBase(v,t=v.at){
+ const n=nyTime(v.at),{close}=usClock().closing(n.day),day=usClock().tradeDay(v)||(close&&n.m>=570?n.day:null);
+ const part=!!close&&day===n.day&&n.m>=570&&n.m<close,here=nyTime(t),live=part&&here.day===n.day&&here.m<close;
+ return {day,part,live,elapsed:part?Math.max(0.05,(n.m-570)/(close-570)):1};
 }
 const usAvg=x=>x.ratio>0?x.price*x.volume/x.ratio:null;
 // 목록에서 주식만, 시가총액·평균 거래대금 하한을 넘는 종목. 모르는 값(예비 목록)은 빼지 않고 뒤에서 일봉으로 다시 본다.
@@ -153,7 +156,7 @@ function usDayRows(pool,bars,base,c=US_DEFAULTS){
  for(const x of pool){const e=bars.get(x.code),m=usMult(x,base,e?.stat?.vol20);if(m===null||m<c.dayMult)continue;
   if(usAvg(x)===null&&!(e.stat.v20>=c.minValue*1e6))continue;
   const hi=e?.hi&&e.hiDay===base.day?e.hi:null,gap=hi?((e.px||x.price)/hi-1)*100:null;if(gap!==null&&gap< -c.near)continue;
-  const why=['거래량 '+(x.ratio>0?'3개월':'20일')+' 평균의 '+m.toFixed(1)+'배'+(base.live?'(시간 환산)':''),pct(x.rate),gap===null?'고가 확인 못 함':gap>=-0.05?'당일 고가':'고가 대비 '+pct(gap)];if(x.mcap===null)why.push('시총 확인 못 함');
+  const why=['거래량 '+(x.ratio>0?'3개월':'20일')+' 평균의 '+m.toFixed(1)+'배'+(base.part?'(시간 환산)':''),pct(x.rate),gap===null?'고가 확인 못 함':gap>=-0.05?'당일 고가':'고가 대비 '+pct(gap)];if(x.mcap===null)why.push('시총 확인 못 함');
   out.push({code:x.code,name:x.name,price:x.price,rate:x.rate,value:x.usd,mcap:x.mcap,ret:x.rate,ratio:m,why});
  }
  return out.sort((a,b)=>b.value-a.value).slice(0,20);
@@ -239,9 +242,9 @@ function create(ctx,{post,read,usTop=()=>root.MYInvestUsTopV1,bars=US_BARS,stora
     const show=(left,why)=>{const r=usSwingRows(pool,bars,c);set(r.rows,old+(r.day?r.day+'(뉴욕) 확정 일봉까지 · ':'')+'목록 '+v.rows.length+'종목 중 기준을 넘는 주식 '+all.length+'개'+(all.length>pool.length?'에서 거래대금 상위 '+pool.length+'개':'')+' · 일봉 확인 '+r.read+'개'+(left?' · 나머지 '+left+'개 받는 중':''),why)};
     const why=await usBars(pool.map(x=>x.code),e=>e.want===want,alive,left=>{if(left)show(left)});if(alive())show(0,why);
    }else{
-    const base=usBase(v),pool=usDayPool(v.rows,base,c).slice(0,US_DAY_MAX);
+    const base=usBase(v,now()),pool=usDayPool(v.rows,base,c).slice(0,US_DAY_MAX);
     const why=await usBars(pool.map(x=>x.code),e=>now()-e.at<US_HI_MS||!base.live&&e.want===base.day,alive);
-    if(alive())set(usDayRows(pool,bars,base,c),old+(base.live?'오늘 정규장 진행 중':'지난 정규장'+(base.day?' '+base.day+'(뉴욕)':'')+' 하루치')+' 기준 · 목록 '+v.rows.length+'종목 안에서 고름',why);
+    if(alive())set(usDayRows(pool,bars,base,c),old+(base.live?'오늘 정규장 진행 중':'지난 정규장'+(base.day?' '+base.day+'(뉴욕)':'')+(base.part?' 마감 전에 받은 값':' 하루치'))+' 기준 · 목록 '+v.rows.length+'종목 안에서 고름',why);
    }
   }catch{if(alive())set(us.rows||[],'미국 후보를 만들지 못했습니다.','ERROR')}
   finally{if(job===usJob)usBusy=null}

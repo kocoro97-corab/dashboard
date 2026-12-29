@@ -45,6 +45,30 @@ function why(x,metric){
  return out;
 }
 function usd(n){if(!fin(n))return '—';return n>=1e9?'$'+(n/1e9).toFixed(2)+'B':n>=1e6?'$'+Math.round(n/1e6).toLocaleString('en-US')+'M':'$'+Math.round(n).toLocaleString('en-US')}
+// ---- 뉴욕 시각과 장 상태 ----
+// 서버가 준 장 상태는 목록을 받은 때의 것이라 그대로 쓰지 않고, 지금 시각과 NYSE 달력, 행의 거래 시각으로 다시 본다.
+let nyFormat=null;
+function nyTime(t){nyFormat??=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+ const p=Object.fromEntries(nyFormat.formatToParts(new Date(t)).map(x=>[x.type,x.value]));return {day:p.year+'-'+p.month+'-'+p.day,m:Number(p.hour)*60+Number(p.minute)}}
+// 그날 정규장이 끝나는 분(뉴욕). 쉬는 날은 0과 까닭. 달력에 없는 해는 평일을 여는 날로 본다.
+function closing(day){
+ const wd=new Date(day+'T00:00:00Z').getUTCDay();if(wd===0||wd===6)return {close:0,why:'주말'};
+ let hit=null;try{hit=(root.MYInvestMarketHolidays?.list?.(Number(day.slice(0,4)))||[]).find(x=>x.date===day)||null}catch{}
+ if(hit?.category==='holidayUS')return {close:0,why:String(hit.title||'').replace(/^NYSE 휴장 · /,'')||'휴장일'};
+ return {close:hit?.category==='earlyUS'?780:960,why:''};
+}
+// 목록이 어느 거래일 값인지(행의 거래 시각 중 가장 늦은 날). 시각이 없는 예비 목록은 null.
+const tradeDay=v=>(v?.rows||[]).reduce((a,x)=>{const d=x.at?nyTime(x.at).day:null;return d&&(!a||d>a)?d:a},null);
+// live: 지금 정규장이고 목록도 오늘 장중 값일 때만 참.
+function marketState(v,now=Date.now()){
+ const n=nyTime(now),{close,why}=closing(n.day),day=tradeDay(v),got=fin(v?.at)?nyTime(v.at):null,old='(지난 정규장 값)';
+ if(!close)return {live:false,text:(why==='주말'?'주말 휴장':'휴장일 · '+why)+old};
+ if(n.m<570)return {live:false,text:(n.m<240?'장 마감':'장 전')+old};
+ const mine=day?day===n.day:got?.day===n.day&&got.m>=570;
+ if(n.m<close)return mine?{live:true,text:'정규장'}:{live:false,text:'정규장'+old};
+ const name=n.m<close+240?(close<960?'조기 폐장 뒤':'장 후'):'장 마감';
+ return {live:false,text:name+(!mine?old:got&&got.day===n.day&&got.m<close?'(마감 전에 받은 값)':'')};
+}
 const SOURCES=Object.freeze({Y:'Yahoo 공개 목록(거래 활발·상승 상위)',N:'네이버 해외주식 목록(예비 · 시가총액·상승 상위)'});
 const sourceText=v=>SOURCES[v?.src]||SOURCES.Y;
 const REASON=Object.freeze({BUSY:'다른 요청이 받는 중',EMPTY:'아직 받은 목록 없음',FORMAT:'원천 형식이 바뀜',NETWORK:'원천 연결 실패',TOO_LARGE:'원천 응답이 너무 큼',STORE:'서버 저장소 오류'});
@@ -72,6 +96,6 @@ function create({post,now=()=>Date.now()}={}){
  return {load,peek:()=>memo?.value||null};
 }
 const shared=create();
-const api=Object.freeze({METRICS,FILTERS,METHOD,BIG_USD,rows,rank,why,usd,reasonText,sourceText,create,shared});
+const api=Object.freeze({METRICS,FILTERS,METHOD,BIG_USD,rows,rank,why,usd,reasonText,sourceText,nyTime,closing,tradeDay,marketState,create,shared});
 if(typeof module==='object'&&module.exports)module.exports=api;else root.MYInvestUsTopV1=api;
 })(globalThis);

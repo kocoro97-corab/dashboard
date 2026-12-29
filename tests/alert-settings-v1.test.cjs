@@ -59,3 +59,10 @@ test('자동 맞춤: 옵션 켰을 때만, 보유 목록이 비면 안 함, 바�
   assert.equal((await s.autoSync({force:true})).status,'ok');assert.deepEqual(sent[1].rules.map(x=>x.code),['900010']);
  }finally{delete globalThis.NH_ACCOUNTS;delete globalThis.EXT_ASSETS}
 });
+test('주인 계정이 아니면 까닭을 알리고, 이 기기 목록도 바꾸지 않는다',async()=>{
+ const store=new Map(),asked=[],s=A.create({storage:()=>({getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v)}),post:async(a,b)=>{asked.push([a,b]);return {success:true,status:'failed',sent:false,reason:'OWNER_ONLY'}}});
+ const r=await s.setLevels('900010','가',{target:100});assert.equal(r.ok,false);assert.match(r.message,/주인 계정에서만/);
+ assert.equal(store.size,0);assert.ok(asked.every(([,b])=>!('rules' in b)),'규칙을 보내지 않음');
+ await assert.rejects(s.load(),{code:'OWNER_ONLY'});await assert.rejects(s.push(),{code:'OWNER_ONLY'});assert.match(A.testText({reason:'OWNER_ONLY'}),/주인 계정에서만/);
+});
+

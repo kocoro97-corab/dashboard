@@ -221,14 +221,14 @@ function marketButtons(host,{setting='AUTO',market='KR',onChoose}={}){
 // 미국 레이더: 중계의 공개 목록(us-top-v1) 안에서 거래대금 상위와 급등 상위를 나란히. 미국은 테마 자료가 없어 테마별 대장주·2등주를 나누지 않는다.
 // note: 새로 받지 못해 앞서 받은 목록을 보일 때의 까닭.
 const US_ROWS=8;
-function renderUsRadar(host,{us,value=null,loading=false,held=new Set(),note='',onPick,onRetry=null}={}){
+function renderUsRadar(host,{us,value=null,loading=false,held=new Set(),note='',now=Date.now(),onPick,onRetry=null}={}){
  const doc=host?.ownerDocument||root.document;if(!doc||!host||!us)return null;
  style(doc,host);const el=make(doc),wrap=el('section','ldr');wrap.dataset.module='leader-radar-us-v1';
  const retry=()=>{if(!onRetry)return [];const b=el('button','ldr-retry','다시 받기');b.type='button';b.setAttribute('aria-label','미국 목록 다시 받기');b.addEventListener('click',()=>onRetry());return [b]};
  const title='주도주 레이더 · 미국';
  if(!value?.ok||!value.rows.length){const p=el('p','ldr-note',note||(loading||!value?'미국 목록을 받는 중이에요.':value.ok?'받은 미국 목록이 비어 있어요.':value.message||'미국 목록을 받지 못했어요.'));p.setAttribute('role','status');wrap.append(el('h3',null,title),p,...retry());host.replaceChildren(wrap);return wrap}
  const when=value.at?new Date(value.at).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})+' KST':'시각 미확인';
- const sess={open:'정규장',pre:'장 전(지난 정규장 값)',post:'장 후',closed:'휴장(지난 정규장 값)'}[value.session]||'';
+ const sess=us.marketState?.(value,now)?.text||'';
  wrap.append(el('h3',null,title),el('p','ldr-note',(value.stale?'지난 목록 · ':'')+(sess?sess+' · ':'')+when+' 기준'));
  if(note)wrap.append(el('p','ldr-note ldr-part',note),...retry());
  const grid=el('div','ldr-grid ldr-us');

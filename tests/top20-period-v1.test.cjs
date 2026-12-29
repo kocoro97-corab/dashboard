@@ -92,9 +92,18 @@ test('미국 단타 후보: 거래량 배수를 지난 시간으로 환산하고
  const bars=new Map([['AAA',{hi:100,hiDay:base.day,px:100,stat:{}}],['DROP',{hi:120,hiDay:base.day,px:100,stat:{}}],['NOHI',{hi:90,hiDay:'2026-12-28',px:100,stat:{}}]]);
  const out=T.usDayRows(pool,bars,base);assert.deepEqual(out.map(x=>x.code),['AAA','NOHI']);assert.deepEqual(out[0].why,['거래량 3개월 평균의 13.0배(시간 환산)','+6.0%','당일 고가']);assert.match(out[1].why.join('|'),/고가 확인 못 함/);
  // 장 전에는 지난 정규장 하루치로 보고 시간 환산을 하지 않는다.
- const pre=T.usBase({at:Date.parse('2026-12-29T12:00:00Z'),rows:[usItem('AAA',{at:Date.parse('2026-12-28T21:00:00Z')})]});assert.deepEqual(pre,{day:'2026-12-28',live:false,elapsed:1});
+ const pre=T.usBase({at:Date.parse('2026-12-29T12:00:00Z'),rows:[usItem('AAA',{at:Date.parse('2026-12-28T21:00:00Z')})]});assert.deepEqual(pre,{day:'2026-12-28',part:false,live:false,elapsed:1});
  // 휴일(뉴욕 1월 1일 낮)에도 목록의 거래일을 따른다.
  const off=T.usBase({at:Date.parse('2027-01-01T16:00:00Z'),rows:[usItem('AAA',{at:Date.parse('2026-12-31T21:00:00Z')})]});assert.equal(off.live,false);assert.equal(off.day,'2026-12-31');
+});
+test('미국 단타 기준: 마감 직전에 받은 목록은 장이 끝나면 진행 중이 아니고, 조기 폐장일은 13시, 주말은 여는 날이 아니다',t=>{
+ globalThis.MYInvestMarketHolidays=require('../js/calendar-market-holidays.js');t.after(()=>{delete globalThis.MYInvestMarketHolidays});
+ const z=x=>Date.parse(x),late={at:z('2026-12-29T20:57:00Z'),rows:[usItem('AAA',{at:z('2026-12-29T20:57:00Z')})]};
+ assert.deepEqual([T.usBase(late,z('2026-12-29T20:58:00Z')).live,T.usBase(late,z('2026-12-29T21:30:00Z')).live,T.usBase(late,z('2026-12-30T15:30:00Z')).live],[true,false,false],'하루 지난 목록도 진행 중이 아님');
+ const after=T.usBase(late,z('2026-12-29T21:30:00Z'));assert.equal(after.part,true);assert.ok(Math.abs(after.elapsed-387/390)<1e-9,'거래량은 받은 때까지의 값');
+ const short=x=>({at:z(x),rows:[usItem('AAA',{at:z(x)})]}),a=T.usBase(short('2026-12-24T17:30:00Z'));assert.equal(a.live,true);assert.ok(Math.abs(a.elapsed-180/210)<1e-9);
+ assert.deepEqual(T.usBase(short('2026-12-24T18:30:00Z')),{day:'2026-12-24',part:false,live:false,elapsed:1});
+ assert.equal(T.usBase({at:z('2026-12-26T16:00:00Z'),rows:[usItem('AAA',{at:null})]}).live,false,'시각 없는 예비 목록, 토요일 낮');
 });
 function usScreen({list,read,saved=null,post}){
  const mk=tag=>({tagName:tag,dataset:{},style:{},attrs:{},childNodes:[],append(...x){this.childNodes.push(...x)},prepend(...x){this.childNodes.unshift(...x)},replaceChildren(...x){this.childNodes=[...x]},remove(){},setAttribute(k,v){this.attrs[k]=v},addEventListener(k,f){this['on'+k]=f},querySelector:()=>null});

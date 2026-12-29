@@ -43,3 +43,18 @@ test('직접 연결(GAS)에서는 요청하지 않고, 중계 연결에서는 �
   assert.deepEqual(calls,relay?['usTop']:[]);assert.equal(v.ok,relay);if(!relay)assert.match(v.message,/개발 중계로 연결했을 때만/);
  }
 });
+test('장 상태는 지금 시각과 달력, 행의 거래 시각으로 다시 본다: 휴장일 밤에 정규장이라 적지 않는다',t=>{
+ const U=require('../js/us-top-v1.js');globalThis.MYInvestMarketHolidays=require('../js/calendar-market-holidays.js');t.after(()=>{delete globalThis.MYInvestMarketHolidays});
+ const z=x=>Date.parse(x),v=(at,trade=at)=>({ok:true,session:'open',at:z(at),rows:[{at:trade?z(trade):null}]}),say=(x,now)=>{const s=U.marketState(x,z(now));return (s.live?'● ':'')+s.text};
+ const day=v('2026-12-29T15:00:00Z');
+ assert.equal(say(day,'2026-12-29T15:04:00Z'),'● 정규장');
+ assert.equal(say(v('2026-12-29T20:57:00Z'),'2026-12-29T21:30:00Z'),'장 후(마감 전에 받은 값)');
+ assert.equal(say(v('2026-12-29T21:30:00Z','2026-12-29T21:00:00Z'),'2026-12-29T21:40:00Z'),'장 후');
+ assert.equal(say(day,'2026-12-30T12:00:00Z'),'장 전(지난 정규장 값)');
+ assert.equal(say(day,'2026-12-30T15:00:00Z'),'정규장(지난 정규장 값)','받지 못해 묵은 목록');
+ assert.equal(say(v('2027-01-01T15:00:00Z','2026-12-31T21:00:00Z'),'2027-01-01T15:00:00Z'),'휴장일 · 신정(지난 정규장 값)');
+ assert.equal(say(v('2027-01-02T15:00:00Z','2026-12-31T21:00:00Z'),'2027-01-02T15:00:00Z'),'주말 휴장(지난 정규장 값)');
+ assert.equal(say(v('2026-12-24T18:30:00Z','2026-12-24T18:00:00Z'),'2026-12-24T18:30:00Z'),'조기 폐장 뒤');
+ assert.equal(say(v('2026-12-29T15:00:00Z',null),'2026-12-29T15:04:00Z'),'● 정규장','시각 없는 예비 목록은 받은 때로');
+});
+

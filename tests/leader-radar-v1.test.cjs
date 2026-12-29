@@ -96,7 +96,7 @@ test('미국 레이더 그리기: 거래대금 상위와 급등 상위 두 표, 
  const U=require('../js/us-top-v1.js');
  class El{constructor(t){this.tagName=t;this.children=[];this.className='';this.style={};this.dataset={};this.textContent='';this.attrs={};this.on={}}append(...c){this.children.push(...c)}replaceChildren(...c){this.children=[...c]}addEventListener(k,f){this.on[k]=f}setAttribute(k,v){this.attrs[k]=v}}
  const doc={createElement:t=>new El(t),createTextNode:t=>{const x=new El('#');x.textContent=t;return x},head:new El('head')},walk=n=>[n,...n.children.flatMap(walk)];
- const draw=o=>{const host=new El('div');host.ownerDocument=doc;L.renderUsRadar(host,{us:U,...o});return walk(host)},say=a=>a.map(e=>e.textContent).join(' ');
+ const draw=o=>{const host=new El('div');host.ownerDocument=doc;L.renderUsRadar(host,{us:U,now:Date.parse('2026-12-29T15:03:00Z'),...o});return walk(host)},say=a=>a.map(e=>e.textContent).join(' ');
  const src=[{s:'AAA',n:'Alpha',p:100,c:-2,v:3e7,av:1e7,t:'EQ'},{s:'ETFX',n:'Fund',p:600,c:1,v:9e7,t:'ETF'},{s:'BBB',n:'Beta',p:10,c:25,v:1e7,av:1e7,t:'EQ'},...Array.from({length:12},(_,i)=>({s:'C'+String.fromCharCode(65+i),n:'Co'+i,p:5,c:i/10+.1,v:1e6,t:'EQ'}))];
  const value={ok:true,at:Date.parse('2026-12-29T15:00:00Z'),session:'open',stale:false,src:'Y',rows:U.rows({rows:src})},picks=[];
  const all=draw({value,held:new Set(['AAA']),onPick:r=>picks.push(r.code)}),tables=all.filter(e=>e.tagName==='table'),names=t=>walk(t).filter(e=>e.tagName==='button').map(e=>e.textContent);

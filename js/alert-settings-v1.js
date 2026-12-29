@@ -23,8 +23,10 @@ function holdingList(nh,ext){
  try{for(const x of Array.isArray(ext)?ext:[]){if(x?.match?.status!=='matched')continue;const c=String(x.match.code||x.code||'');if(CODE.test(c)&&!out.has(c))out.set(c,{code:c,name:String(x.match.name||x.name||'').slice(0,30)})}}catch{}
  return [...out.values()];
 }
+const OWNER_TEXT='알림 설정은 대시보드 주인 계정에서만 볼 수 있어요.';
 // 연결 확인 결과 → 원인별 안내(토큰·대화 번호 값은 다루지 않는다).
 function testText(r){
+ if(r?.reason==='OWNER_ONLY')return '보내지 못했습니다 · '+OWNER_TEXT;
  if(r?.sent===true)return '확인 메시지를 보냈습니다. 텔레그램을 확인하세요.';
  const why={'token-missing':'TELEGRAM_BOT_TOKEN 비밀값이 개발 중계 Worker에 없습니다(이름·Worker 확인).','chat-missing':'TELEGRAM_CHAT_ID 비밀값이 개발 중계 Worker에 없습니다(이름·Worker 확인).',
   'token-format':'봇 토큰 형식이 다릅니다(앞뒤 공백·줄바꿈·따옴표 확인, 숫자:영문 형태).','chat-format':'대화 번호 형식이 다릅니다(숫자만, 그룹은 앞에 -, 공백·줄바꿈 없이).',
@@ -45,10 +47,12 @@ function create({post,storage=()=>{try{return root.localStorage}catch{return nul
  const watchCodes=()=>{try{const a=JSON.parse(storage()?.getItem(WATCH_KEY)||'[]');return Array.isArray(a)?a.filter(c=>CODE.test(c)):[]}catch{return []}};
  // 국내 보유 종목: NH 국내 보유 + 다른 증권사(외부계좌)에서 종목 확인된 국내 종목. 코드·이름만.
  const holdings=()=>holdingList(typeof NH_ACCOUNTS!=='undefined'?NH_ACCOUNTS:[],typeof EXT_ASSETS!=='undefined'?EXT_ASSETS:[]);
- async function load(){const r=await call('alertRules',{});if(r?.store===false)throw Object.assign(Error(r.reason),{code:'ALERT_STORE',alertText:testText(r).replace('보내지 못했습니다 · ','')});cache={rules:Array.isArray(r?.rules)?r.rules:[],cfg:{...DEFAULT_CFG,...(r?.cfg||{})},telegram:r?.telegram===true};return cache}
+ // 주인 계정이 아니면 서버가 규칙을 주지도 받지도 않는다.
+ const mine=r=>{if(r?.reason==='OWNER_ONLY')throw Object.assign(Error('OWNER_ONLY'),{code:'OWNER_ONLY',alertText:OWNER_TEXT});return r};
+ async function load(){const r=mine(await call('alertRules',{}));if(r?.store===false)throw Object.assign(Error(r.reason),{code:'ALERT_STORE',alertText:testText(r).replace('보내지 못했습니다 · ','')});cache={rules:Array.isArray(r?.rules)?r.rules:[],cfg:{...DEFAULT_CFG,...(r?.cfg||{})},telegram:r?.telegram===true};return cache}
  async function push(cfg){const o=opts(),rules=mergeRules(o.manual,{watch:o.watch?watchCodes():[],hold:o.hold?holdings():[]});
   const sent=cfg||cache?.cfg||{...DEFAULT_CFG};
-  const r=await call('alertRules',{rules,cfg:sent});if(r?.store===false)throw Object.assign(Error(r.reason),{code:'ALERT_STORE',alertText:testText(r).replace('보내지 못했습니다 · ','')});cache={rules:r?.rules||rules,cfg:r?.cfg||sent,telegram:r?.telegram===true};try{storage()?.setItem(SIG_KEY,sigOf(cache.rules))}catch{}return cache}
+  const r=mine(await call('alertRules',{rules,cfg:sent}));if(r?.store===false)throw Object.assign(Error(r.reason),{code:'ALERT_STORE',alertText:testText(r).replace('보내지 못했습니다 · ','')});cache={rules:r?.rules||rules,cfg:r?.cfg||sent,telegram:r?.telegram===true};try{storage()?.setItem(SIG_KEY,sigOf(cache.rules))}catch{}return cache}
  // 종목별 저장 전에 서버 설정을 먼저 읽는다: 알림 칸을 열지 않은 채 저장해도 기준 숫자(급등락 %·배수·간격)가 기본값으로 덮이지 않고,
  // 다른 기기에서 넣은 목표가·손절가 규칙도 이 기기 목록에 합쳐 지워지지 않게 한다.
  async function sync(){
@@ -124,7 +128,7 @@ function create({post,storage=()=>{try{return root.localStorage}catch{return nul
   }
   save.addEventListener('click',async()=>{const cfg={movePct:Number(i1.value),surgeMult:Number(i2.value),repeatMin:Math.round(Number(i3.value))};
    setOpts({...opts(),watch:cwi.checked,hold:chi.checked});status.textContent='저장 중…';
-   try{await push(cfg);draw();status.textContent+=' · 저장됨'}catch(e){status.textContent=e?.code==='RELAY_BAD_REQUEST'?'기준 숫자 범위를 확인하세요(급등락 1~30%, 배수 1~20, 간격 5~1440분).':'저장 실패 · 로그인과 연결을 확인하세요.'}});
+   try{await push(cfg);draw();status.textContent+=' · 저장됨'}catch(e){status.textContent=e?.code==='RELAY_BAD_REQUEST'?'기준 숫자 범위를 확인하세요(급등락 1~30%, 배수 1~20, 간격 5~1440분).':'저장 실패 · '+(e?.code==='OWNER_ONLY'?OWNER_TEXT:'로그인과 연결을 확인하세요.')}});
   test.addEventListener('click',async()=>{status.textContent='확인 메시지 보내는 중…';
    try{const r=await call('alertTest',{});status.textContent=testText(r)}catch(e){status.textContent='보내지 못했습니다'+why(e)}});
   box.append(status,form,list,guide);host.append(box);

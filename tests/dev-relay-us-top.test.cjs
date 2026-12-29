@@ -46,6 +46,11 @@ test('정규장 판정(뉴욕 시각)',async()=>{
   assert.equal(us.usSession(Date.UTC(2026,11,22,22,0)),'post');
   assert.equal(us.usSession(Date.UTC(2026,11,26,15,0)),'closed');// 토요일
   assert.equal(us.usSession(Date.UTC(2026,6,6,13,45)),'open');// 09:45 EDT
+  assert.equal(us.usSession(Date.UTC(2027,0,1,15,0)),'closed');// 휴장일
+  assert.equal(us.usSession(Date.UTC(2026,11,24,17,59)),'open');assert.equal(us.usSession(Date.UTC(2026,11,24,18,0)),'post');// 조기 폐장 13:00
+  // 화면 달력과 서버 목록이 같은지: 3년치 평일을 모두 견준다.
+  const C=require('../js/calendar-market-holidays.js'),cal=new Map([2026,2027,2028].flatMap(y=>C.list(y)).map(x=>[x.date,x.category]));
+  for(let d=Date.UTC(2026,0,1);d<Date.UTC(2029,0,1);d+=864e5){const day=new Date(d).toISOString().slice(0,10),w=new Date(d).getUTCDay(),want=w===0||w===6||cal.get(day)==='holidayUS'?'closed':cal.get(day)==='earlyUS'?'post':'open';assert.equal(us.usSession(d+19*36e5),want,day)}
 });
 test('다른 키는 막고 허용 꺼짐이면 범위 밖',async()=>{
   const {send}=await harness();const r=await send({action:'usTop',list:'x'});assert.ok(r.http>=400);

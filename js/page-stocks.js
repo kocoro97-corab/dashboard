@@ -445,7 +445,7 @@ function create(){
    const pick=(r,more)=>{if(cands)cands.element.open=false;pickStock(r.code,{name:r.name,source:'theme',mode,...more})};
    if(M==='US'){
     const on=connected();if(on&&!us.at&&!us.loading){usFresh();return}// 화면이 먼저 열리고 연결이 나중에 된 경우 한 번
-    const next=JSON.stringify(['US',us.at,us.value?.at??null,us.loading,us.note,on,[...held].sort().join()]);if(next===key)return;key=next;
+    const next=JSON.stringify(['US',us.at,us.value?.at??null,us.value?.ok?usApi().marketState?.(us.value)?.text:null,us.loading,us.note,on,[...held].sort().join()]);if(next===key)return;key=next;
     api.renderUsRadar(body,{us:usApi(),value:us.value,loading:us.loading,held,note:on?us.note:us.value?.ok?'':'로그인하고 시세 서버에 연결되면 표시돼요.',onRetry:us.loading||!on||us.value?.ok&&!us.note?null:()=>void usLoad(true),onPick:r=>pick(r,{market:'US'})});return;
    }
    want();
