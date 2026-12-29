@@ -3,7 +3,18 @@
  const endpoint='https://myinvest-v2-dev-relay.kocoro97.workers.dev/api';
  const names=Object.freeze({'^KS11':'코스피','^KQ11':'코스닥'});
  // This is the public portion of the same bounded schedule as the KRX pilot.
- const schedule={"verified":true,"market":"KR","zone":"Asia/Seoul","venue":"KRX","version":"krx-dec26-regular-v1","evidenceRef":"krx-kind-notice-11637","observedAt":1796320020000,"validUntil":1798729200000,"from":"2026-12-03","through":"2026-12-31","days":[{"day":"2026-12-03","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-04","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-05","status":"closed"},{"day":"2026-12-06","status":"closed"},{"day":"2026-12-07","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-08","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-09","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-10","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-11","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-12","status":"closed"},{"day":"2026-12-13","status":"closed"},{"day":"2026-12-14","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-15","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-16","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-17","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-18","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-19","status":"closed"},{"day":"2026-12-20","status":"closed"},{"day":"2026-12-21","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-22","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-23","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-24","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-25","status":"closed"},{"day":"2026-12-26","status":"closed"},{"day":"2026-12-27","status":"closed"},{"day":"2026-12-28","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-29","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-30","status":"regular","openMinute":540,"closeMinute":930},{"day":"2026-12-31","status":"closed"}]};
+ // 2027년은 거래소 규정으로 뽑은 휴장일(거래소 공지 확인 전). 중계의 krx-schedule-2027.mjs와 같아야 한다(시험에서 비교).
+ const CLOSED=new Set('2026-12-25 2026-12-31 2027-01-01 2027-02-08 2027-02-09 2027-03-01 2027-05-03 2027-05-05 2027-05-13 2027-07-19 2027-08-16 2027-09-14 2027-09-15 2027-09-16 2027-10-04 2027-10-11 2027-12-27 2027-12-31'.split(' '));
+ const LATE_OPEN={'2027-01-04':600};
+ const schedule=(()=>{
+  const from='2026-12-03',through='2027-12-31',days=[];
+  for(let t=Date.parse(from);t<=Date.parse(through);t+=86400000){
+   const d=new Date(t),day=d.toISOString().slice(0,10);
+   days.push(d.getUTCDay()%6===0||CLOSED.has(day)?{day,status:'closed'}:{day,status:'regular',openMinute:LATE_OPEN[day]||540,closeMinute:930});
+  }
+  return {verified:true,market:'KR',zone:'Asia/Seoul',venue:'KRX',version:'krx-2027-regular-v1',evidenceRef:'krx-rule-2027',
+   observedAt:1796320020000,validUntil:Date.parse('2028-01-01T00:00:00+09:00'),from,through,days};
+ })();
  const date=d=>typeof d==='string'&&/^20\d\d-\d\d-\d\d$/.test(d)&&Number.isFinite(Date.parse(d))&&new Date(d).toISOString().slice(0,10)===d;
  const kst=t=>new Date(t+9*3600000).toISOString().slice(0,10);
  const bind=()=>root.MYINVEST_TRANSPORT_CONFIG;

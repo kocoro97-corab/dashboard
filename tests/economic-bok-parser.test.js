@@ -3,7 +3,9 @@ const assert=require('node:assert/strict');
 const policy=require('../js/economic-bok-policy.js');
 const parser=require('../js/economic-bok-stats-parser.js');
 assert.equal(policy.list(2026).length,8);
-assert.equal(policy.list(2027).length,0);
+assert.equal(policy.list(2027).length,8);
+assert.ok(policy.list(2027).every(x=>x.verified===false&&x.title.includes('한국은행 공지 확인 전')),'언론 보도 날짜는 확인된 일정으로 올리지 않는다');
+assert.equal(policy.list(2028).length,0);
 assert.deepEqual(policy.list(2026).map(x=>x.date),['2026-01-15','2026-02-26','2026-04-10','2026-05-28','2026-07-16','2026-08-27','2026-10-22','2026-11-26']);
 assert.ok(policy.list(2026).every(e=>e.verified&&!e.startsAt&&e.timeStatus==='unconfirmed'));
 const fixture='<html><title>월간통계 공표일정</title><table><tbody>'+

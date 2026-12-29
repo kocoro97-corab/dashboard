@@ -10,6 +10,11 @@ async function main(){
  assert.equal(valid.events.length,24);
  assert.equal(valid.events[0].publisher,'BOK');
  assert.equal(valid.events[0].date,'2026-11-01');
+ // 다음 해 일정표는 있으면 이어 붙이고, 못 읽으면 올해 것만 쓴다.
+ const more=html.replaceAll('2026-11-','2027-01-').replaceAll('2026년 11월','2027년 1월');
+ const both=await collect({fetchImpl:async url=>({ok:true,text:async()=>url.includes('year=2027')?more:html}),now:stamp});
+ assert.equal(both.events.length,48);assert.equal(both.events.at(-1).date,'2027-01-24');
+ assert.equal((await collect({fetchImpl:async url=>url.includes('year=2027')?{ok:false}:{ok:true,text:async()=>html},now:stamp})).events.length,24);
  await assert.rejects(()=>collect({fetchImpl:async()=>({ok:false}),now:stamp}),/BOK_HTTP_FAILED/);
  await assert.rejects(()=>collect({fetchImpl:async()=>({ok:true,text:async()=>'<html>broken</html>'}),now:stamp}),/BOK_HTML_INVALID/);
  await assert.rejects(()=>collect({fetchImpl:async()=>({ok:true,text:async()=>html.replace(/<tr>[\s\S]*?<\/tr>/g,'')}),now:stamp}),/BOK_TABLE_MISSING/);

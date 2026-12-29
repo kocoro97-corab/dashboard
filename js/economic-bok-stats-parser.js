@@ -4,7 +4,7 @@
  * Source: www.bok.or.kr/portal/stats/statsPublictSchdul/listCldr.do
  * Discard unknown hours, dates, or nonrecognised categories.
  */
-const SOURCE='https://www.bok.or.kr/portal/stats/statsPublictSchdul/listCldr.do?menuNo=200775&year=2026';
+const SOURCE='https://www.bok.or.kr/portal/stats/statsPublictSchdul/listCldr.do?menuNo=200775&year=2026',SOURCE_NEXT=SOURCE.replace('year=2026','year=2027');
 const CATEGORIES=Object.freeze([
  {type:'KR_GDP',pattern:/실질\s*국내총생산/,priority:'critical',label:'한국 GDP'},
  {type:'KR_BOP',pattern:/국제수지/,priority:'high',label:'한국 국제수지'},
@@ -40,6 +40,6 @@ function parse(html,{retrievedAt=new Date().toISOString()}={}){
  if(!out.size)throw Error('BOK_NO_RECOGNISED_RELEASES');
  return {source:'BOK',sourceUrl:SOURCE,retrievedAt,events:[...out.values()].sort((a,b)=>a.startsAt.localeCompare(b.startsAt))};
 }
-const api=Object.freeze({SOURCE,CATEGORIES,parse,classify});
+const api=Object.freeze({SOURCE,SOURCE_NEXT,CATEGORIES,parse,classify});
 if(typeof module==='object'&&module.exports)module.exports=api;else root.MYInvestBokStatsParser=api;
 })(globalThis);

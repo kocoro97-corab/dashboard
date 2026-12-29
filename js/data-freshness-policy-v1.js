@@ -162,12 +162,13 @@ function localClock(market,at){
  return {day:p.year+'-'+p.month+'-'+p.day,minute:Number(p.hour)*60+Number(p.minute)};
 }
 const shift=(day,n)=>new Date(Date.parse(day+'T00:00:00Z')+n*DAY).toISOString().slice(0,10);
+// 2027년 KRX 휴장일은 거래소 규정으로 뽑은 날(basis:'krx-rule')이라 공지 전이지만 다시 묻기를 아끼는 데에는 쓴다.
 const closures=new Map();
 function closedDays(market,year){
  const calendar=market==='KR'?root.MYInvestKoreanHolidays:root.MYInvestMarketHolidays,key=market+year,hit=closures.get(key);
  if(hit&&hit.calendar===calendar)return hit.days;
  const kind=market==='KR'?'closeKRX':'holidayUS';let days=new Set();
- try{days=new Set((calendar?.list?.(year)||[]).filter(e=>e?.verified===true&&e.category===kind).map(e=>e.date))}catch{}
+ try{days=new Set((calendar?.list?.(year)||[]).filter(e=>(e?.verified===true||e?.basis==='krx-rule')&&e.category===kind).map(e=>e.date))}catch{}
  closures.set(key,{calendar,days});return days;
 }
 function tradingDay(market,day){

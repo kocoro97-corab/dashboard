@@ -1,7 +1,7 @@
 // Operates only on operator-verified inputs; no defaults for account headroom
 // or claims about the exchange calendar. No Cloudflare administration here.
 import {createKrxCloseDueLoader} from '../krx-close-due-loader.mjs';
-import {krxPilotNewReadExpiresAt, krxPublicationPlan} from '../krx-publication-policy.mjs';
+import {krxPilotNewReadExpiresAt, krxPublicationPlan, krxCollectUntil} from '../krx-publication-policy.mjs';
 
 const day=86400000, kst=9*3600000;
 const sites={'^KS11':['INDEX:KOSPI','kospi_dd_trd'],'^KQ11':['INDEX:KOSDAQ','kosdaq_dd_trd']};
@@ -42,7 +42,7 @@ export function createKrxPilotHost({calendar,rights,budget,now=Date.now}={}){
   const a=structuredClone(provider),b=structuredClone(platform);
   const plan=krxPublicationPlan({now:at,...snapshot,rightsUntil:cutoff});
   if(!['ready','not-yet-published'].includes(plan.status)) return invalid();
-  const eligible=plan.eligible.filter(j=>at<j.dueAt+day);
+  const eligible=plan.eligible.filter(j=>at<krxCollectUntil(j));
   const usageUntil=hardCap?Infinity:Math.min(reading.sampledAt+300000,(Math.floor(at/day)+1)*day);
   const within=t=>integer(t)&&at<=t&&t<Math.min(cutoff,snapshot.schedule.validUntil,usageUntil);
   const jobTarget=t=>eligible.find(e=>same(e,t));

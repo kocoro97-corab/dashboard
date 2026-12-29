@@ -10,7 +10,22 @@ import {createAlerts} from './krx-alerts.mjs';
 import {createKrxEtfDaily} from './krx-etf-daily.mjs';
 import {createPublicSnap} from './public-snap.mjs';
 import {runStockNews} from './my-stock-news.mjs';
+import {krxRightsRenewedUntil} from '../krx-publication-policy.mjs';
+import {krxSchedule2027} from '../krx-schedule-2027.mjs';
 
+// 이용기간을 갱신했으면(krxRightsRenewedUntil) 설정에 적힌 12월 기한과 일정을 새 기한과 2027년 일정으로 바꿔 쓴다. 갱신 전에는 그대로 둔다.
+export function renewInputs(input,until=krxRightsRenewedUntil) {
+ if (!input || !Number.isSafeInteger(until) || !(until>input.rights.validUntil)) return input;
+ return {...input,rights:{...input.rights,validUntil:until},calendar:{schedule:krxSchedule2027(),requiredFrom:input.calendar?.requiredFrom}};
+}
+// 저장된 종가를 읽는 권한 표의 기한도 새 기한으로 맞춘다. 이미 맞으면 쓰지 않는다.
+export async function renewStoredRights(db,until=krxRightsRenewedUntil) {
+ if (!Number.isSafeInteger(until) || typeof db?.prepare!=='function') return 'none';
+ try {
+  await db.prepare("UPDATE ic5_rights SET valid_until=?1 WHERE epoch=1 AND valid_until<?1 AND json_extract(scope,'$[6]')='krx-approval-20261202'").bind(until).run();
+  return 'ok';
+ } catch { return 'failed'; }
+}
 export function readDeploymentInputs(env) {
  try {
   if (env?.MYINVEST_KRX_PERIODIC_MODE !== 'verified-krx-free-v1' ||
@@ -25,7 +40,7 @@ export function readDeploymentInputs(env) {
 }
 const closeRelay=composeKrxCloseRelay(active,{
  buildHost:(_,env)=> {
-  const input=readDeploymentInputs(env);
+  const input=renewInputs(readDeploymentInputs(env));
   return input ? createKrxPilotHost(input) : null;
  },
 });
@@ -101,7 +116,7 @@ export async function runPublicWarm(event,env,{now=Date.now,fetchImpl=globalThis
 export default Object.freeze(Object.create(Object.getPrototypeOf(closeRelay),{
  ...Object.getOwnPropertyDescriptors(closeRelay),
  scheduled:{enumerable:true,value:async(event,env,ctx)=>{
-  const [close,store,warm,news]=await Promise.allSettled([closeRelay.scheduled(event,env,ctx),runStockStore(event,env),runPublicWarm(event,env),runStockNews(event,env)]);
+  const [close,store,warm,news]=await Promise.allSettled([renewStoredRights(env?.MARKET_D1).then(()=>closeRelay.scheduled(event,env,ctx)),runStockStore(event,env),runPublicWarm(event,env),runStockNews(event,env)]);
   // Workers Logs(무료, 켜져 있을 때만 저장)에 실행당 한 줄: 상태 이름만, 값·비밀값 없음.
   try{console.log(JSON.stringify({kind:'scheduled',close:close.status==='fulfilled'?close.value?.status??null:'failed',store:store.status==='fulfilled'?store.value?.status??null:'failed',day:store.status==='fulfilled'?store.value?.day??null:null,etf:store.status==='fulfilled'?store.value?.etf??null:null,warm:warm.status==='fulfilled'?warm.value?.status??null:'failed',news:news.status==='fulfilled'?[news.value?.status,news.value?.disc,news.value?.alert,news.value?.news].filter(Boolean).join('/')||null:'failed',error:store.status==='rejected'?String(store.reason?.message||store.reason).slice(0,200):null}))}catch{}
   return {...(close.status==='fulfilled'&&close.value&&typeof close.value==='object'?close.value:{status:'failed'}),stockStore:store.status==='fulfilled'?store.value?.status:'failed',publicWarm:warm.status==='fulfilled'?warm.value?.status:'failed',stockNews:news.status==='fulfilled'?news.value?.status:'failed'};

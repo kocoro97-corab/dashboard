@@ -110,7 +110,8 @@ function extQuotePrev(quote,price,now=Date.now()){
  if(typeof quote?.diff!=='number'||!Number.isFinite(quote.diff)||quote.value===0)return null;
  const k=new Date(now+9*3600000),day=k.toISOString().slice(0,10),w=k.getUTCDay();
  if(quote.observedAt==null){
-  if(w===0||w===6||k.getUTCHours()<9)return null;
+  // 새해 첫 거래일은 10시에 연다.
+  if(w===0||w===6||k.getUTCHours()<(day==='2027-01-04'?10:9))return null;
   const cal=window.MYInvestKoreanHolidays,year=k.getUTCFullYear();
   if(cal?.coverage?.includes(year)?cal.list(year).some(x=>x.category==='closeKRX'&&x.date===day):window.MYInvestHoldingQuotesV1?.shared?.lastDay?.()!==day)return null;
  }

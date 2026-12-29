@@ -72,7 +72,7 @@ function collect({from=null,to=null,now=Date.now(),includeEarnings=true,horizonD
   for(const event of root.MYInvestBokPolicySchedule?.list(y)||[])add(event);
  }
  const events=[...out.values()].sort((a,b)=>a.date.localeCompare(b.date)||String(a.startsAt||'').localeCompare(String(b.startsAt||'')));
- const needed=['BLS','BEA','BOK_STAT'];if(root.MYInvestOfficialPolicyCalendar){needed.push('POLICY','FED','BOK_MPC');available.FED=[...years].every(y=>(root.MYInvestFomcSchedule?.list(y)||[]).length>0);available.BOK_MPC=[...years].every(y=>(root.MYInvestBokPolicySchedule?.list(y)||[]).length>0);}
+ const needed=['BLS','BEA','BOK_STAT'];if(root.MYInvestOfficialPolicyCalendar){needed.push('POLICY','FED','BOK_MPC');available.FED=[...years].every(y=>(root.MYInvestFomcSchedule?.list(y)||[]).length>0);available.BOK_MPC=[...years].every(y=>(root.MYInvestBokPolicySchedule?.list(y)||[]).some(e=>e.verified===true));}
  return {events,coverage:available,incomplete:needed.some(n=>!available[n]),from:start,to:end};
 }
 function assessment({mode='swing',now=Date.now(),symbols=[]}={}){

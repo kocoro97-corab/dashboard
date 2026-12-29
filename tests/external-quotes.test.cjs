@@ -442,7 +442,8 @@ test('NH 현재가의 전일대비로 전일 종가를 구해 공용 현재가�
   assert.equal(prev({diff:-50},day),1050);assert.equal(prev({diff:0,value:5},day),1000,'보합은 0%');
   for(const q of [{},{diff:null},{diff:'5'},{diff:NaN},{diff:0,value:0},{diff:1000},{diff:900}])assert.equal(prev(q,day),null,JSON.stringify(q));
   for(const at of ['2026-12-28T08:30:00','2026-12-27T12:00:00','2026-12-25T12:00:00','2026-12-31T12:00:00'])assert.equal(prev({diff:-50},at),null,at+'에는 전 거래일 등락률을 오늘 것으로 보지 않음');
-  assert.equal(prev({diff:-50},'2027-01-04T10:00:00'),null,'휴장일 목록에 없는 해');last='2027-01-04';assert.equal(prev({diff:-50},'2027-01-04T10:00:00'),1050,'오늘 5분 기록이 있으면 장이 열린 날');
+  assert.equal(prev({diff:-50},'2027-01-04T09:30:00'),null,'새해 첫 거래일은 10시에 연다');assert.equal(prev({diff:-50},'2027-01-04T10:00:00'),1050);assert.equal(prev({diff:-50},'2027-02-08T10:00:00'),null,'2027년 휴장일');
+  assert.equal(prev({diff:-50},'2028-01-04T10:00:00'),null,'휴장일 목록에 없는 해');last='2028-01-04';assert.equal(prev({diff:-50},'2028-01-04T10:00:00'),1050,'오늘 5분 기록이 있으면 장이 열린 날');
   ctx.window.MYInvestQuoteHubV1={read:()=>null,offer:(c,o)=>offered.push([c,o.price,'prev' in o,o.source])};
   ctx.extPost=async()=>({success:true,prices:{'900010':{price:1000,diff:-50}},errors:{},diagnostics:{}});
   await run("readAccountDomesticQuotes(['900010'],extQuoteScope())");assert.deepEqual(JSON.parse(JSON.stringify(offered)),[['900010',1000,true,'H']]);
