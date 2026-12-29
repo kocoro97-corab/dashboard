@@ -222,11 +222,15 @@ let checking=null,tried=0;
 function check(snap,{now=Date.now,store=shared}={}){
  const today=kstDay(now()),old=readNote();if(old?.day===today||checking||!token()||snap?.complete!==true||now()-tried<30*60000)return checking||Promise.resolve(false);
  const v=holdings(snap),rows=v.rows.filter(r=>r.market==='KR');if(!rows.length)return Promise.resolve(false);
- const C=root.MYInvestCashLedgerV1;if(!C?.ensure)return Promise.resolve(false);tried=now();const t=token();
+ tried=now();const t=token();
  checking=(async()=>{
-  let led=C.ensure();if(!led)led=await new Promise(r=>{const x=C.ensure(()=>r(C.current?.()||null));if(x)r(x)});
-  if(!led?.cashReady||!led.tradesReady||!led.data.events.length||token()!==t)return false;
+  // 장부 모듈은 게시본에서 계좌 메뉴를 열 때 받는다. 홈에서는 하루 한 번 이 확인을 할 때만 불러온다.
+  if(!root.MYInvestCashLedgerV1?.ensure||!root.MYInvestTradeLedgerV1?.bookOf)await root.MYInvestRouteAssetsV1?.ensure?.('accounts');
+  const C=root.MYInvestCashLedgerV1;if(!C?.ensure||token()!==t)return false;
   const stocks=stocksOf(rows);await store.load(stocks);if(token()!==t||store.pending(stocks))return false;
+  let led=C.ensure();if(!led)led=await new Promise(r=>{const x=C.ensure(()=>r(C.current?.()||null));if(x)r(x)});
+  if(!led?.cashReady||!led.tradesReady||token()!==t)return false;
+  // 장부가 비어 있으면 견줄 것이 없다. 화면을 열 때마다 장부를 다시 읽지 않게 오늘은 더 보지 않는다.
   saveNote({day:today,n:missing(rows,store.data(),led.data,today,links()).filter(x=>x.state==='missing').length});return true;
  })().catch(()=>false).finally(()=>{checking=null});
  return checking;

@@ -124,7 +124,14 @@ test('홈 알림: 하루 한 번만 확인하고, 있을 때만 건수로 한 �
  assert.deepEqual(JSON.parse(s.store.myinvest_dividend_check_v1),{day:'2026-12-30',n:1});go();await flush();assert.equal(n,1);
  host.children[0].listeners.click();assert.equal(s.ctx.location.hash,'#/accounts/trades');assert.equal(s.store['s:myinvest_trades_tab_once'],'dividend');
  s.listeners['myinvest:analysis-scope-cleared']();assert.equal(s.store.myinvest_dividend_check_v1,undefined);
- // 계좌를 다 읽지 못했거나 장부가 비었으면 확인했다고 적지 않는다.
- const p=screen({snap:SNAP,ledger:{...LED,data:{trades:[],events:[]}},post:paid});await p.ctx.MYInvestDividendsV1.check(SNAP,{now:NOW});assert.equal(p.store.myinvest_dividend_check_v1,undefined);assert.equal(await p.ctx.MYInvestDividendsV1.check({...SNAP,complete:false},{now:NOW}),false);
+ // 장부가 비었으면 알릴 것이 없고 오늘은 더 읽지 않는다. 계좌나 장부를 다 읽지 못했으면 기억하지 않고 나중에 다시 본다.
+ const p=screen({snap:SNAP,ledger:{...LED,data:{trades:[],events:[]}},post:paid});await p.ctx.MYInvestDividendsV1.check(SNAP,{now:NOW});assert.deepEqual(JSON.parse(p.store.myinvest_dividend_check_v1),{day:'2026-12-30',n:0});
+ const r=screen({snap:SNAP,ledger:{...LED,cashReady:false},post:paid});assert.equal(await r.ctx.MYInvestDividendsV1.check(SNAP,{now:NOW}),false);assert.equal(r.store.myinvest_dividend_check_v1,undefined);assert.equal(await p.ctx.MYInvestDividendsV1.check({...SNAP,complete:false},{now:NOW}),false);
+});
+test('홈 알림: 게시본처럼 장부 모듈이 아직 없으면 계좌 메뉴 파일을 불러온 뒤 확인하고, 못 받으면 확인했다고 적지 않는다',async()=>{
+ const s=screen({snap:SNAP,ledger:LED,post:paid}),C=s.ctx.MYInvestCashLedgerV1,asked=[];delete s.ctx.MYInvestCashLedgerV1;
+ s.ctx.MYInvestRouteAssetsV1={ensure:async p=>{asked.push(p);s.ctx.MYInvestCashLedgerV1=C;return true}};
+ assert.equal(await s.ctx.MYInvestDividendsV1.check(SNAP,{now:NOW}),true);assert.deepEqual(asked,['accounts']);assert.equal(JSON.parse(s.store.myinvest_dividend_check_v1).n,1);
+ const q=screen({snap:SNAP,ledger:LED,post:paid});delete q.ctx.MYInvestCashLedgerV1;assert.equal(await q.ctx.MYInvestDividendsV1.check(SNAP,{now:NOW}),false);assert.equal(q.store.myinvest_dividend_check_v1,undefined);
 });
 test('색인: 배당 모듈은 왜 움직였나 뒤, 화면 시작 전에 읽는다',()=>{const h=fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');assert.match(h,/js\/move-reasons-v1\.js\?v=\d+"><\/script>\n<script defer src="js\/dividends-v1\.js\?v=1"><\/script>/)});
