@@ -10,49 +10,73 @@ const err=c=>Object.assign(Error(c),{code:c});
 const fields=['id','date','kind','generatedAt','status','savedAt','utf8Bytes','sha256','partCount'];
 function meta(r,now){if(!r||!day(r.date)||r.status!=='VERIFIED'||!utc(r.savedAt)||kst(r.savedAt)!==r.date||Date.parse(r.savedAt)>now+300000||!Number.isInteger(r.utf8Bytes)||r.utf8Bytes<1||r.utf8Bytes>280000||!Number.isInteger(r.partCount)||r.partCount<1||r.partCount>12||typeof r.sha256!=='string'||!/^[a-f0-9]{64}$/.test(r.sha256))throw err('INVALID_RESPONSE');if(r.kind==='regular'?r.id!==`regular:${r.date}`||r.generatedAt!==null:!['intraday','pre_us'].includes(r.kind)||!rid(r.id)||!utc(r.generatedAt)||kst(r.generatedAt)!==r.date||Date.parse(r.generatedAt)>Date.parse(r.savedAt))throw err('INVALID_RESPONSE');return Object.fromEntries(fields.map(k=>[k,r[k]]));}
 function validate(v,mode,id,now){if(!v||v.success!==true||v.schemaVersion!==2||v.private!==true||v.cacheable!==false||!Array.isArray(v.records)||v.records.length>90)throw err('INVALID_RESPONSE');const records=v.records.map(r=>meta(r,now));if(new Set(records.map(r=>r.id)).size!==records.length||v.latestId!==(records[0]?.id??null))throw err('INVALID_RESPONSE');const sorted=[...records].sort((a,b)=>b.date.localeCompare(a.date)||Date.parse(b.generatedAt||b.date+'T07:00:00+09:00')-Date.parse(a.generatedAt||a.date+'T07:00:00+09:00')||a.id.localeCompare(b.id));if(JSON.stringify(records)!==JSON.stringify(sorted))throw err('INVALID_RESPONSE');let report=null;if(mode==='list'){if(v.report!==null)throw err('INVALID_RESPONSE');}else if(v.report){const r=v.report,m=meta(r,now),expected=records.find(x=>x.id===(mode==='latest'?v.latestId:id));if(!expected||JSON.stringify(m)!==JSON.stringify(expected)||typeof r.content!=='string'||r.content.length<1||r.content.length>280000||r.format!=='verbatim-text'||r.origin!=='scheduled-task-archive-unverified')throw err('INVALID_RESPONSE');report={...m,content:r.content,format:r.format,origin:r.origin};}else if(mode==='id'||records.length)throw err('INVALID_RESPONSE');return {records,latestId:v.latestId,report};}
-// Verified snapshots only, bounded in-memory cache shared by mounts of the
-// same authenticated host. Never persist or reuse across authorization scopes.
-function createSessionCache({now=Date.now,ttlMs=300000}={}){
- if(typeof now!=='function'||!Number.isSafeInteger(ttlMs)||ttlMs<1||ttlMs>300000)throw err('INVALID_CACHE_POLICY');
- let bound=null,entry=null,epoch=0;
+// 한 번 대조한 원문은 로그인(같은 세션 범위)이 이어지는 동안 메모리에만 둔다. 기기에 저장하지 않고, 로그아웃·세션 종료·계정이나
+// 연결 변경 때 모두 버린다. 서버에 다시 묻는 때는 마지막 확인에서 30분이 지났거나 아침 7시(KST)를 넘겼을 때뿐이다(due).
+const RECHECK_MS=1800000,RETRY_MS=600000,ASK_GAP_MS=60000,KEEP_BODIES=12;
+const period=t=>new Date(t+7200000).toISOString().slice(0,10); // KST 07:00 publication boundary
+// 다시 물을 때인가. 실패한 뒤 10분, 답을 못 받고 메뉴를 떠난 뒤 1분은 쉰다(메뉴를 열 때마다 되풀이해 묻지 않게).
+const recheckDue=({at,failedAt,askedAt},t)=>{const recent=(x,ms)=>Number.isFinite(x)&&t>=x&&t-x<ms;return !current(at,t)&&!recent(failedAt,RETRY_MS)&&!recent(askedAt,ASK_GAP_MS)};
+const current=(at,t)=>Number.isFinite(at)&&t>=at&&t-at<RECHECK_MS&&period(t)===period(at);
+function createSessionCache({now=Date.now}={}){
+ if(typeof now!=='function')throw err('INVALID_CACHE_POLICY');
+ let bound=null,index=null,side=null,epoch=0,askedAt=null,failed=null;const bodies=new Map();
  const clone=x=>JSON.parse(JSON.stringify(x));
- const period=t=>new Date(t+7200000).toISOString().slice(0,10); // KST 07:00 publication boundary
- function clear(){epoch++;bound=null;entry=null;}
+ function clear(){epoch++;bound=null;index=null;side=null;askedAt=null;failed=null;bodies.clear();}
  function bind(s){if(typeof s!=='string'||!s){clear();return false;}if(bound!==s){clear();bound=s;}return true;}
- function get(s,id){if(!bind(s)||!entry)return null;const t=now();if(!Number.isFinite(t)||t<entry.at||t-entry.at>=ttlMs||period(t)!==period(entry.at)){entry=null;return null;}const v=entry.value;if(id===undefined?v.report?.id!==v.latestId&&!(v.latestId===null&&v.report===null):v.report?.id!==id)return null;return clone(v);}
- function begin(s){if(!bind(s))return null;entry=null;return ++epoch;}
- function commit(s,ticket,v){if(bound!==s||ticket!==epoch)return false;const t=now();if(!Number.isFinite(t))return false;entry={at:t,value:clone(v)};return true;}
+ // 목록의 기록(글 길이·SHA-256·저장 시각)과 똑같은 원문만 쓴다. 기기 시계가 뒤로 갔으면 모두 버린다.
+ const same=(r,m)=>!!r&&!!m&&fields.every(k=>r[k]===m[k]);
+ function get(s,id){
+  if(!bind(s)||!index)return null;
+  const t=now();if(!Number.isFinite(t)||t<index.at||[...bodies.values()].some(b=>t<b.at)){clear();bound=s;return null;}
+  const want=id===undefined?index.latestId:id,base={records:index.records,latestId:index.latestId,checkedAt:index.at,failed:failed&&failed.at>=index.at&&t-failed.at<RETRY_MS?failed.code:null};
+  if(want===null)return clone({...base,report:null,lastVerifiedAt:null});
+  const body=bodies.get(want);if(!body||!same(body.report,index.records.find(r=>r.id===want)))return null;
+  return clone({...base,report:body.report,lastVerifiedAt:body.at});
+ }
+ const due=s=>bind(s)&&!!index&&recheckDue({at:index.at,failedAt:failed?.at,askedAt},now());
+ function begin(s){if(!bind(s))return null;askedAt=now();return ++epoch;}
+ function commit(s,ticket,v){
+  if(bound!==s||ticket!==epoch)return false;const t=now();if(!Number.isFinite(t))return false;
+  index={at:t,records:clone(v.records),latestId:v.latestId};failed=null;askedAt=null;
+  if(v.report){bodies.delete(v.report.id);bodies.set(v.report.id,{at:t,report:clone(v.report)});}
+  for(const [id,b] of bodies)if(!same(b.report,index.records.find(r=>r.id===id)))bodies.delete(id);
+  while(bodies.size>KEEP_BODIES)bodies.delete(bodies.keys().next().value);
+  return true;
+ }
+ // 잠깐의 혼잡·끊김이면 보관본을 두고 실패한 때만 적는다. 그 밖의 답(권한 거절·원문 바뀜·대조 실패)은 reject로 모두 버린다.
+ function defer(s,ticket,code){if(bound===s&&ticket===epoch){failed={at:now(),code};askedAt=null;}}
  function reject(s,ticket){if(bound===s&&ticket===epoch)clear();}
- return Object.freeze({get,begin,commit,reject,clear});
+ // 같은 세션 범위에 묶인 빈 자리 하나(AI 뉴스가 쓴다). 범위가 바뀌거나 지워지면 새것이 된다.
+ function aside(s){return bind(s)?(side??={}):null;}
+ return Object.freeze({get,due,begin,commit,defer,reject,aside,clear});
 }
-const FRESH_MS=300000,DISPLAY_MS=3600000;
 const transient=new Set(['READ_TIMEOUT','READ_QUEUE_FULL','READ_COOLDOWN','RELAY_BUSY','RELAY_RATE_LIMIT','RELAY_UPSTREAM_NETWORK','PRIVATE_BRIEFING_TIMEOUT']);
 function createController({scope,request,crypto,TextEncoder,now=Date.now,deadlineMs=25000,cache=null,
  sessionLeftMs=()=>Infinity,setTimer=setTimeout,clearTimer=clearTimeout,onChange=()=>{}}){
  if(typeof scope!=='function'||typeof request!=='function'||!crypto?.subtle||!TextEncoder||!Number.isFinite(deadlineMs)||deadlineMs<=0||deadlineMs>25000)throw err('PORTS_REQUIRED');
- const empty=(error=null)=>({records:[],latestId:null,report:null,loading:false,error,lastVerifiedAt:null});
+ const empty=(error=null)=>({records:[],latestId:null,report:null,loading:false,checking:false,error,lastVerifiedAt:null,checkedAt:null});
  const clone=x=>JSON.parse(JSON.stringify(x));
- let generation=0,active=null,bound=null,closed=false,state=empty(),displayTimer=null;
- const displayable=(s,t)=>!!s.report&&Number.isFinite(s.lastVerifiedAt)&&t>=s.lastVerifiedAt&&t<s.lastVerifiedAt+DISPLAY_MS;
+ let generation=0,active=null,running=null,bound=null,closed=false,state=empty(),displayTimer=null;
+ const displayable=(s,t)=>!!s.report&&Number.isFinite(s.lastVerifiedAt)&&t>=s.lastVerifiedAt&&sessionLeftMs()>0;
  function view(t=now()){
-  const displayUntil=state.report?Math.min(state.lastVerifiedAt+DISPLAY_MS,t+sessionLeftMs()):null;
-  const displayed=displayable(state,t),fresh=displayed&&!state.loading&&!state.error&&t-state.lastVerifiedAt<FRESH_MS;
+  const until=t+sessionLeftMs(),displayUntil=state.report&&Number.isFinite(until)?until:null; // 표시 끝은 로그인이 끝나는 때뿐이다
+  const displayed=displayable(state,t),fresh=displayed&&!state.loading&&!state.error&&current(state.checkedAt,t);
   return clone({...state,report:displayed?state.report:null,displayed,fresh,displayUntil:displayed?displayUntil:null,latest:fresh&&state.report.id===state.latestId});
  }
  function stopDisplayTimer(){if(displayTimer!==null){clearTimer(displayTimer);displayTimer=null;}}
  function armDisplay(){
   stopDisplayTimer();if(!state.report)return;
-  const t=now(),freshUntil=state.lastVerifiedAt+FRESH_MS;
-  const delay=Math.min(state.lastVerifiedAt+DISPLAY_MS-t,freshUntil>t?freshUntil-t:Infinity,sessionLeftMs());
-  if(Number.isFinite(delay)){displayTimer=setTimer(observeTime,Math.max(1,delay));displayTimer?.unref?.();}
+  const t=now(),freshUntil=state.checkedAt+RECHECK_MS;
+  const delay=Math.min(freshUntil>t?freshUntil-t:Infinity,sessionLeftMs());
+  if(Number.isFinite(delay)){displayTimer=setTimer(observeTime,Math.min(2147483647,Math.max(1,delay)));displayTimer?.unref?.();}
  }
  function publish(next){state=next;armDisplay();onChange(view());}
- function clear(code=null,preserveCache=false){generation++;active?.abort();active=null;bound=null;if(!preserveCache)cache?.clear();publish(empty(code));}
+ function clear(code=null,preserveCache=false){generation++;active?.abort();active=null;running=null;bound=null;if(!preserveCache)cache?.clear();publish(empty(code));}
  function checkScope(){const s=scope();if(!s||typeof s!=='string'||sessionLeftMs()<=0||(bound!==null&&s!==bound)){clear('SESSION_CHANGED');return null;}return s;}
  function observeTime(){
   if(closed||!state.report)return;
   if(!checkScope())return;
-  if(!displayable(state,now()))publish({...state,report:null,error:state.error||(!state.loading?'DISPLAY_EXPIRED':null)});
+  if(!displayable(state,now()))publish({...state,report:null,error:state.error||(!state.loading?'CLOCK_CHANGED':null)});
   else{armDisplay();onChange(view());}
  }
  async function verify(r){
@@ -73,18 +97,24 @@ function createController({scope,request,crypto,TextEncoder,now=Date.now,deadlin
   if(closed)return {ok:false,code:'CLOSED'};
   const s=checkScope();if(!s)return {ok:false,code:'SESSION_CHANGED'};bound=s;
   if(state.report&&!displayable(state,now()))observeTime();
-  const mode=id===undefined?'latest':'id';
-  if(reuse&&!active){
+  const mode=id===undefined?'latest':'id';let quiet=false;
+  if(reuse){
+   if(active&&running?.id===id)return running.work; // 같은 것을 이미 묻는 중이면 끊고 다시 묻지 않는다
    const saved=cache?.get(s,id);
-   if(saved&&scope()===s&&(!saved.report||displayable(saved,now()))){publish({...saved,loading:false,error:null});return {ok:true,reused:true};}
+   if(saved&&scope()===s&&(!saved.report||displayable(saved,now()))){
+    const {failed,...kept}=saved;generation++;active?.abort();active=null;running=null;
+    publish({...kept,loading:false,checking:false,error:failed});
+    if(!cache.due(s))return {ok:true,reused:true};
+    quiet=true; // 보이는 것은 그대로 두고 뒤에서 한 번 확인한다
+   }
   }
   if(mode==='id'&&!state.records.some(r=>r.id===id))return {ok:false,code:'NOT_FOUND'};
   active?.abort();
   const controller=new AbortController();active=controller;
   const ticket=++generation,cacheTicket=cache?.begin(s);
-  const previous=mode==='latest'&&state.report?.id===state.latestId&&displayable(state,now())?state:null;
-  publish({...state,report:previous?.report??null,loading:true,error:null});
-  const current=()=>!closed&&ticket===generation&&scope()===s&&sessionLeftMs()>0&&!controller.signal.aborted;
+  const previous=quiet||mode==='latest'&&state.report?.id===state.latestId&&displayable(state,now())?state:null;
+  publish({...state,report:previous?.report??null,loading:!quiet,checking:quiet,error:null});
+  const valid=()=>!closed&&ticket===generation&&scope()===s&&sessionLeftMs()>0&&!controller.signal.aborted;
   let timer,abortListener;
   const execute=async()=>{
    try{
@@ -92,27 +122,27 @@ function createController({scope,request,crypto,TextEncoder,now=Date.now,deadlin
     const timeout=new Promise((_,reject)=>{timer=setTimer(()=>{reject(err('READ_TIMEOUT'));controller.abort();},deadlineMs);});
     const work=async()=>{
      const data=await request({schemaVersion:2,mode,...(id===undefined?{}:{id})},{signal:controller.signal});
-     if(!current())throw err('SESSION_CHANGED');
+     if(!valid())throw err('SESSION_CHANGED');
      const next=validate(data,mode,id,now());
      if(next.report)await verify(next.report);
      return next;
     };
-    const next=await Promise.race([work(),timeout,cancelled]);if(!current())throw err('SESSION_CHANGED');
-    const verified={...next,lastVerifiedAt:next.report?now():null};
-    cache?.commit(s,cacheTicket,verified);publish({...verified,loading:false,error:null});return {ok:true};
+    const next=await Promise.race([work(),timeout,cancelled]);if(!valid())throw err('SESSION_CHANGED');
+    const at=now(),verified={...next,lastVerifiedAt:next.report?at:null,checkedAt:at};
+    cache?.commit(s,cacheTicket,verified);publish({...verified,loading:false,checking:false,error:null});return quiet?{ok:true,reused:true,checked:true}:{ok:true};
    }catch(e){
     const code=e?.code||'READ_FAILED';
     if(ticket===generation){
-     cache?.reject(s,cacheTicket);
+     if(transient.has(code))cache?.defer(s,cacheTicket,code);else cache?.reject(s,cacheTicket);
      if(scope()!==s||sessionLeftMs()<=0)clear('SESSION_CHANGED');
-     else if(previous&&displayable(previous,now())&&state.report===previous.report&&transient.has(code)){
-      publish({...previous,loading:false,error:code});return {ok:false,code,retained:true};
+     else if(previous&&(!previous.report||displayable(previous,now()))&&state.report===previous.report&&transient.has(code)){
+      publish({...previous,loading:false,checking:false,error:code});return {ok:false,code,retained:true};
      }else publish(empty(code));
     }
     return {ok:false,code};
-   }finally{clearTimer(timer);controller.signal.removeEventListener('abort',abortListener);if(active===controller)active=null;}
+   }finally{clearTimer(timer);controller.signal.removeEventListener('abort',abortListener);if(active===controller){active=null;running=null;}}
   };
-  return execute();
+  const work=execute();if(active===controller)running={id,work};return work;
  }
  return {refresh,peek,refreshIfNeeded:id=>refresh(id,{reuse:true}),observeTime,snapshot:()=>{
   if(bound!==null&&!checkScope())return view();
@@ -132,6 +162,7 @@ function mount(host,ports,{renderOriginal,css,addon}={}){
  const panel=node('section'),title=node('h3','AI 뉴스·투자전략 원문'),button=node('button','최신 저장 원문 새로고침'),
   list=node('div'),status=node('p'),meta=node('p'),body=node('article');
  const fmt=t=>new Date(t).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+' KST';
+ const checked=s=>'마지막 확인 '+(Number.isFinite(s.checkedAt)?new Date(s.checkedAt).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'없음');
  let rendered=null,listKey=null,busy=false,days=[],openDate=null,state=null,aiView=null,aiItems=[],openAi=null,extra=null;const buttons=new Map();
  panel.className='mipr1';status.className='mipr1-status';meta.className='mipr1-meta';body.className='mipr1-reader';
  if(typeof css==='string'&&d.head&&!d.getElementById?.('mipr-reader-css')){const st=d.createElement('style');st.id='mipr-reader-css';st.textContent=css;d.head.append(st);}
@@ -180,7 +211,7 @@ function mount(host,ports,{renderOriginal,css,addon}={}){
   timeBtn.textContent='시간 '+(aiView&&(!aiView.at||aiDay(aiView.at)===date)?aiView.label:sl?sl.time+' '+sl.label:(g?count+'건 중 선택':'-'))+' ▾';timeBtn.disabled=busy||!g;
   datePop.replaceChildren(...list.map(x=>option(x.date+' · '+(x.items.length?x.items.length+'건':'')+(x.ai.length?(x.items.length?' + ':'')+'AI '+x.ai.length+'건':''),x.date===date,()=>pickDate(x.date),undefined,true)));
   buttons.clear();
-  const rows=[...(g?g.items:[]).map(x=>{const v=slot(x),o=option(v.time+' '+v.label,x.id===cur,()=>{closePops();void controller.refresh(x.id);},v.hint);buttons.set(x.id,o);return [Date.parse(v.at),o];}),
+  const rows=[...(g?g.items:[]).map(x=>{const v=slot(x),o=option(v.time+' '+v.label,x.id===cur,()=>{closePops();void controller.refreshIfNeeded(x.id);},v.hint);buttons.set(x.id,o);return [Date.parse(v.at),o];}),
    ...(g?g.ai:[]).map(x=>[x.at,option(timeKst(x.at)+' '+x.label,aiView?.at===x.at,()=>{closePops();void openAi?.(x.at);},'AI가 만든 뉴스 · 생성 시각 (90일 보관)',true)])];
   timePop.replaceChildren(...rows.sort((a,b)=>a[0]-b[0]).map(x=>x[1]));
  }
@@ -192,7 +223,7 @@ function mount(host,ports,{renderOriginal,css,addon}={}){
  function leaveAi(){if(!aiView)return;aiView=null;if(state)paint(state);else{body.replaceChildren();meta.textContent='';draw();}}
  function pickDate(date){
   closePops();const g=allDays().find(x=>x.date===date);if(!g)return;
-  if(g.items.length+g.ai.length===1){openDate=null;extra?.cancelOpen?.();if(g.ai.length){void openAi?.(g.ai[0].at);return;}leaveAi();void controller.refresh(g.items[0].id);return;}
+  if(g.items.length+g.ai.length===1){openDate=null;extra?.cancelOpen?.();if(g.ai.length){void openAi?.(g.ai[0].at);return;}leaveAi();void controller.refreshIfNeeded(g.items[0].id);return;}
   openDate=date;draw();openPop(timeBtn,timePop);
  }
  function paint(s){
@@ -200,28 +231,30 @@ function mount(host,ports,{renderOriginal,css,addon}={}){
   const lk=s.records.map(r=>r.id+'|'+r.sha256).join(',');if(lk!==listKey){listKey=lk;days=groupByDate(s.records);}
   if(s.report&&openDate===s.report.date)openDate=null;
   // AI 뉴스 창에는 보유 종목 표시가 있을 수 있어, 세션이 끝나거나 바뀌면 원문과 똑같이 바로 치운다.
-  if(aiView&&!s.report&&['SESSION_CHANGED','AUTH_REQUIRED'].includes(s.error)){extra?.cancelOpen?.();aiView=null;rendered=null;body.replaceChildren();}
+  const ended=!s.report&&['SESSION_CHANGED','AUTH_REQUIRED'].includes(s.error);if(ended)extra?.forget?.();
+  if(aiView&&ended){extra?.cancelOpen?.();aiView=null;rendered=null;body.replaceChildren();}
   draw();
   button.disabled=s.loading;
   if(aiView)return;
-  status.textContent=s.loading?(s.report?'기존 검증본 표시 · 최신 확인 중…':'비공개 원문 확인 중…'):
-    s.error==='DISPLAY_EXPIRED'?'원문 표시 시간이 만료됐습니다. 날짜 옆 작성 시각을 누르거나 최신 저장 원문을 새로고침하세요.':
-    s.error?(s.report?'최신 조회 실패 · 기존 검증본 표시 · 최신 확인 아님 · ':'원문 조회 실패 · ')+s.error:
-    s.report?(s.fresh?'SHA-256 대조 완료 · 읽기 전용':'기존 검증 원문 · 최신 확인 아님'):(s.records.length?'날짜와 시간을 선택해 원문을 여세요':'검증된 원문 없음');
+  status.textContent=s.loading?(s.report?'받아 둔 원문 표시 · 새 원문 확인 중…':'비공개 원문 확인 중…'):
+    s.checking?'받아 둔 원문 표시 · 뒤에서 새 원문 확인 중 · '+checked(s):
+    s.error==='CLOCK_CHANGED'?'기기 시각이 바뀌어 원문을 치웠습니다. ↻ 최신을 눌러 주세요.':
+    s.error?(s.report?'새 원문을 확인하지 못해 받아 둔 원문을 표시 · '+checked(s)+' · ':'원문 조회 실패 · ')+s.error:
+    s.report?(s.fresh?'SHA-256 대조 완료 · 읽기 전용 · ':'받아 둔 원문 · 새 원문이 있을 수 있음 · ')+checked(s):(s.records.length?'날짜와 시간을 선택해 원문을 여세요':'검증된 원문 없음');
   const r=s.report;
   if(!r){meta.textContent='';if(rendered!==null){body.replaceChildren();rendered=null;}return;}
   const sl=slot(r);
   meta.textContent='브리핑 날짜 '+r.date+' · '+sl.label+' '+sl.time+' · 생성 시각 '+(r.generatedAt?fmt(r.generatedAt):'미확인')+
    ' · 시장 관측 시각 미확인 · 저장 기록 '+fmt(r.savedAt)+' · 최근 원문 대조 '+fmt(s.lastVerifiedAt)+
-   ' · 표시 만료 '+fmt(s.displayUntil)+' (세션 종료 시 즉시 제거)';
+   ' · 로그인 동안만 보관(로그아웃·세션 종료 시 즉시 제거)';
   const key=r.id+'|'+r.sha256;
   if(key!==rendered){rendered=key;try{body.replaceChildren(renderOriginal(d,r.content));}catch{body.replaceChildren(node('pre',r.content));}}
  }
  const controller=createController({...ports,onChange:paint});
- button.addEventListener('click',()=>{extra?.cancelOpen?.();openDate=null;leaveAi();void controller.refresh();});
- if(typeof addon==='function'){try{extra=addon({doc:d,bar,under,show:showAi,chip,archive:setAiItems,regular:(date,o)=>controller.peek('regular:'+date,o)})||null;}catch{extra=null;}}
+ button.addEventListener('click',()=>{extra?.cancelOpen?.();openDate=null;leaveAi();void controller.refresh();void extra?.refresh?.();});
+ if(typeof addon==='function'){try{extra=addon({doc:d,bar,under,show:showAi,chip,archive:setAiItems,hide:leaveAi,memo:ports.memo,due:recheckDue,regular:(date,o)=>controller.peek('regular:'+date,o)})||null;}catch{extra=null;}}
  root.addEventListener?.('focus',controller.observeTime);d.addEventListener?.('visibilitychange',controller.observeTime);
- return {...controller,destroy(){root.removeEventListener?.('focus',controller.observeTime);d.removeEventListener?.('visibilitychange',controller.observeTime);d.removeEventListener?.('keydown',onKey);unwatch?.();try{extra?.destroy?.();}catch{}controller.destroy();host.replaceChildren();}};
+ return {...controller,refreshAll(){void extra?.refresh?.();return controller.refresh();},destroy(){root.removeEventListener?.('focus',controller.observeTime);d.removeEventListener?.('visibilitychange',controller.observeTime);d.removeEventListener?.('keydown',onKey);unwatch?.();try{extra?.destroy?.();}catch{}controller.destroy();host.replaceChildren();}};
 }
 const api={createController,createSessionCache,validate,mount,groupByDate,slot};
 if(typeof module==='object'&&module.exports)module.exports=api;else root.MYInvestPrivateBriefingV2=Object.freeze(api);

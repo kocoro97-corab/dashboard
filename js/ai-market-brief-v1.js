@@ -132,10 +132,10 @@ const call=x=>(typeof extPost==='function'?extPost:root.extPost)('aiMarketBrief'
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 // bar: 버튼을 넣을 줄, under: 버튼 밑 안내 줄, show({meta,text,label,at,render}): 기존 뉴스 창에 요약 표시.
 // regular(date,{signal}): 그날 정기 뉴스 글(없으면 null). held(): 보유 종목 목록 또는 null. archive([{at,label}],open): 날짜·시간 목록에 지난 AI 뉴스 넣기.
-function attach({doc,bar,under,show,chip,post,usable:canUseOpt,now=Date.now,retryMs=2500,timeoutMs=45000,pollMs=3000,lateMs=30000,regular,regularMs=9000,held,openStock,archive}={}){
+function attach({doc,bar,under,show,chip,post,usable:canUseOpt,now=Date.now,retryMs=2500,timeoutMs=45000,pollMs=3000,lateMs=30000,regular,regularMs=9000,held,openStock,archive,memo,due,hide}={}){
  if(!doc||!bar||!under||typeof show!=='function')return null;
  const raw=post||call,canUse=canUseOpt||usable;// blocked: 만들 수 없는 까닭(키 없음·주인 계정 아님). 있으면 버튼을 켜지 않는다.
- let alive=true,busy=false,last=null,max=null,count=null,blocked='',waits=0,run=0,opening=0,keeps=null,blind='';const timers=new Set(),opened=new Map();
+ let alive=true,busy=false,last=null,max=null,count=null,blocked='',waits=0,run=0,opening=0,keeps=null,blind='',list=null,opened=new Map();const timers=new Set();
  const later=(f,ms)=>{const t=setTimeout(()=>{timers.delete(t);if(alive)f()},ms);timers.add(t)};
  // 화면 쪽 시간 제한: 중계 생성 마감(약 23초)보다 넉넉히. 넘으면 CLIENT_TIMEOUT으로 끝내고 버튼을 푼다.
  const send=(x,ms=timeoutMs)=>new Promise((ok,no)=>{let done=false;const t=setTimeout(()=>{if(!done){done=true;no(Object.assign(new Error('CLIENT_TIMEOUT'),{code:'CLIENT_TIMEOUT'}))}},ms);
@@ -164,18 +164,32 @@ function attach({doc,bar,under,show,chip,post,usable:canUseOpt,now=Date.now,retr
    if(text==null)return {noOutlook:'NONE'};const h=mine(),x=extractOutlook(text,date,h||[]);if(!x.outlook)return {noOutlook:x.missing};
    blind=!h?' 계좌를 아직 읽지 않아, 보낸 시장 전망에서 보유 종목 이름이 나온 문장은 빼지 못했습니다.':h.partial?' 계좌를 일부만 읽어, 보낸 시장 전망에 보유 종목 이름이 남았을 수 있습니다.':'';return {outlook:x.outlook}}
   catch{return {noOutlook:'UNREAD'}}finally{clearTimeout(t)}}
+ // 받아 둔 AI 뉴스: 로그인(원문과 같은 세션 범위) 동안 메모리에만 둔다(memo). 메뉴를 다시 열면 묻지 않고 바로 쓰고, 뒤에서 다시 묻는 때는 원문과 같다(due).
+ const mem=()=>{try{return typeof memo==='function'?memo()||null:null}catch{return null}};
+ function keep(m,r){if(!m||m!==mem())return;if(r?.reason==='OWNER_ONLY'){delete m.ai;return}
+  if(r?.status==='ok'&&!blocked)m.ai={at:now(),last,max,count,keeps,list,opened,failedAt:null,askedAt:null};else if(m.ai)Object.assign(m.ai,{last,max,count})}
+ function restore(a){last=a.last;max=a.max;count=kstDay(a.at)===kstDay(now())?a.count:null;keeps=a.keeps;list=a.list;opened=a.opened;if(list)tellArchive()}
+ function forget(){opening++;if(!last&&!opened.size&&!list)return;last=null;list=null;opened=new Map();keeps=null;max=null;count=null;view.hidden=true;info.textContent='';if(typeof archive==='function')archive([],open)}
+ function tellArchive(){if(typeof archive==='function')archive(list.filter(x=>Array.isArray(x)&&Number.isSafeInteger(x[0])&&x[0]>0).slice(0,1200).map(([at,m])=>({at,label:'AI '+(MODE[m]||'뉴스')})),open)}
  // sure: 저장본 조회의 답. 정상 답인데 보관 목록이 없으면 예전 중계다. 생성 거절 답에는 목록이 없으므로 그것으로는 판단하지 않는다.
  function note(r,sure=false){if(sure&&r?.status==='ok'&&keeps===null)keeps=false;if(Number.isFinite(r?.max))max=r.max;if(Number.isFinite(r?.count))count=r.count;const b=cleanBrief(r?.brief);if(b)last=b;
-  if(Array.isArray(r?.archive)){keeps=true;if(typeof archive==='function')archive(r.archive.filter(x=>Array.isArray(x)&&Number.isSafeInteger(x[0])&&x[0]>0).slice(0,1200).map(([at,m])=>({at,label:'AI '+(MODE[m]||'뉴스')})),open)}
-  if(r?.reason==='OWNER_ONLY')blocked='OWNER_ONLY';else if(r?.ai===false||r?.reason==='KEY_MISSING')blocked='KEY_MISSING';if(blocked)gen.disabled=true}
+  if(Array.isArray(r?.archive)){keeps=true;list=r.archive;tellArchive()}
+  if(r?.reason==='OWNER_ONLY'){if(last||list){forget();hide?.()}blocked='OWNER_ONLY'}else if(r?.ai===false||r?.reason==='KEY_MISSING')blocked='KEY_MISSING';if(blocked)gen.disabled=true}
  function offerLast(){view.hidden=!(last&&Number.isFinite(last.generatedAt)&&kstDay(last.generatedAt)===kstDay(now()))}
  view.addEventListener('click',()=>{if(last)showBrief(last)});
  // 연결 전에 만들어졌으면 연결될 때까지 잠깐씩 다시 보고(최대 약 2분), 연결되면 버튼을 켠다.
- async function load(){if(!alive)return;if(!canUse()){gen.disabled=true;info.textContent='AI 생성은 개발 연결 뒤에 쓸 수 있습니다.';if(waits++<40)later(load,pollMs);return}
+ // force: 새로고침. 받아 둔 것이 있어도 바로 묻는다. 묻는 동안과 실패한 뒤에도 받아 둔 것은 그대로 보인다.
+ const lastLine=()=>((view.hidden?'':'마지막 AI 요약 '+hhmm(last.generatedAt)+' 생성.')+left()).trim();
+ const missed=a=>(lastLine()+' 새 AI 뉴스가 있는지 확인하지 못했습니다(마지막 확인 '+kst(a.at)+').'+codeTag(a.code)).trim();
+ async function load(force=false){if(!alive||force&&busy)return;if(!canUse()){gen.disabled=true;info.textContent='AI 생성은 개발 연결 뒤에 쓸 수 있습니다.';if(waits++<40)later(()=>load(force),pollMs);return}
   if(!busy&&!blocked)gen.disabled=false;
-  try{const r=await send({});if(!alive)return;note(r,true);if(busy)return;offerLast();
-   info.textContent=blocked?REASON[blocked]:(view.hidden?'':'마지막 AI 요약 '+hhmm(last.generatedAt)+' 생성.')+left();info.textContent=info.textContent.trim()}
-  catch(e){if(alive&&!busy)info.textContent='저장된 AI 요약을 불러오지 못했습니다.'+codeTag(errorCode(e),Number(e?.diagnostic?.http)||0)}}
+  const m=mem(),a=m?.ai&&now()>=m.ai.at?m.ai:null;
+  if(a){if(!last&&!list)restore(a);if(!busy){offerLast();info.textContent=a.failedAt?missed(a):lastLine()}
+   if(!force&&typeof due==='function'&&!due(a,now()))return;a.askedAt=now()}
+  try{const r=await send({});if(!alive)return;note(r,true);keep(m,r);if(busy)return;offerLast();
+   info.textContent=blocked?REASON[blocked]:lastLine()}
+  catch(e){if(a&&m===mem()&&m.ai===a){a.failedAt=now();a.askedAt=null;a.code=errorCode(e);if(alive&&!busy)info.textContent=missed(a)}
+   else if(alive&&!busy)info.textContent='저장된 AI 요약을 불러오지 못했습니다.'+codeTag(errorCode(e),Number(e?.diagnostic?.http)||0)}}
  // 중계 혼잡(503 RELAY_BUSY)은 문지기가 요청을 받기 전에 거절한 것이라 생성·하루 횟수가 시작되지 않았다.
  // 그래서 그때만 조금씩 더 기다렸다가 두 번까지 다시 보낸다(중계가 알려 주는 대기 5초 안팎). 다른 오류는 바로 알린다.
  async function request(body,ms){
@@ -185,26 +199,26 @@ function attach({doc,bar,under,show,chip,post,usable:canUseOpt,now=Date.now,retr
     info.textContent='중계 서버가 바빠 '+(i+1)+'번째로 다시 시도합니다. 아래 뉴스는 그대로입니다.';await wait(retryMs*(i+1));if(!alive)throw e}
   }
  }
- gen.addEventListener('click',async()=>{if(busy||!canUse())return;busy=true;const turn=++run;let before=last?.generatedAt??now()-60000;gen.disabled=true;gen.textContent='생성 중…';view.hidden=true;
+ gen.addEventListener('click',async()=>{if(busy||!canUse())return;busy=true;const turn=++run,m=mem();let before=last?.generatedAt??now()-60000;gen.disabled=true;gen.textContent='생성 중…';view.hidden=true;
   info.textContent='시세·뉴스를 모아 요약하는 중입니다. 20초쯤 걸릴 수 있습니다. 그동안 아래 뉴스는 그대로입니다.';
   try{
    // 첫 조회가 실패했거나 아직이면 먼저 물어본다. 모르는 채 만들면 아침 전망이 조용히 빠지고 하루 횟수만 쓴다. 끝내 모르면 만들지 않는다.
-   if(keeps===null){let r=null,err=null;try{r=await request({},Math.min(timeoutMs,15000))}catch(e){err=e}if(!alive)return;note(r,true);
+   if(keeps===null){let r=null,err=null;try{r=await request({},Math.min(timeoutMs,15000))}catch(e){err=e}if(!alive)return;note(r,true);if(r)keep(m,r);
     if(keeps===null&&!blocked){const c=err?errorCode(err):safeCode(r?.reason);offerLast();
      info.textContent='중계 서버 상태를 확인하지 못해 만들기를 시작하지 않았습니다. 하루 횟수는 쓰지 않았습니다. '+(err&&c!=='CLIENT_TIMEOUT'&&c!=='RELAY_BUSY'&&TRANSPORT[c]||'잠시 뒤 다시 눌러 주세요.')+codeTag(c,Number(err?.diagnostic?.http)||0);return}
     if(blocked){info.textContent=REASON[blocked];return}
     before=last?.generatedAt??before}
-   const input=await outlookInput();if(!alive)return;const r=await request({generate:true,...input});if(!alive)return;note(r);const b=cleanBrief(r?.brief);
+   const input=await outlookInput();if(!alive)return;const r=await request({generate:true,...input});if(!alive)return;note(r);keep(m,r);const b=cleanBrief(r?.brief);
    if(b&&(r.status==='ok'||r.reason==='CACHED')){showBrief(b);offerLast();info.textContent=((r.status==='ok'?'AI 요약을 만들어 아래 뉴스 창에 띄웠습니다.':message(r))+left()+(r.status==='ok'?blind:'')).trim()}
    else{info.textContent=(failText(r)+left()).trim();offerLast()}}
   catch(e){if(alive){info.textContent=transportText(e);offerLast();
    // 기다리기를 멈춘 뒤에도 중계가 늦게 완성했을 수 있으니 30초 뒤 저장본을 한 번 다시 본다('보기'로 열 수 있게).
    // 그 사이 다시 눌렀으면 그쪽 결과를 덮지 않고, 멈추기 전 저장본보다 새것일 때만 알린다.
-   if(errorCode(e)==='CLIENT_TIMEOUT')later(async()=>{if(turn!==run)return;try{const r=await send({});if(!alive||turn!==run)return;note(r,true);offerLast();
+   if(errorCode(e)==='CLIENT_TIMEOUT')later(async()=>{if(turn!==run)return;try{const r=await send({});if(!alive||turn!==run)return;note(r,true);keep(m,r);offerLast();
     if(!view.hidden&&last.generatedAt>before)info.textContent+=' 늦게 완성된 요약이 있습니다.'}catch{}},lateMs)}}
   finally{busy=false;if(alive){gen.textContent='AI 생성';if(!blocked)gen.disabled=false}}});
  void load();
- return {destroy(){alive=false;for(const t of timers)clearTimeout(t);timers.clear();gen.remove?.();info.remove?.();view.remove?.()},refresh:()=>{waits=0;return load()},cancelOpen:()=>{opening++}};
+ return {destroy(){alive=false;for(const t of timers)clearTimeout(t);timers.clear();gen.remove?.();info.remove?.();view.remove?.()},refresh:()=>{waits=0;return load(true)},forget,cancelOpen:()=>{opening++}};
 }
 // 원문 보기(V2)가 없을 때 쓰는 따로 칸. 요약은 이 칸 안에만 보이고 아래 브리핑은 건드리지 않는다.
 function mount(host,opts={}){

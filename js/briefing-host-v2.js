@@ -18,7 +18,7 @@ function mount(host,{addon,fallback}={}){let current=null,old=null,kind=null,clo
  // 원문 보기(V2)가 없으면 AI 요약은 따로 칸으로(fallback), V2면 날짜·시간 버튼 옆(addon).
  if(next==='v1'){const top=d.createElement('div'),rest=d.createElement('div');host.append(top,rest);try{side=typeof fallback==='function'?fallback(top)||null:null;}catch{side=null;}current=legacy()?.mount(rest)||null;return current;}
  const main=d.createElement('div'),details=d.createElement('details'),summary=d.createElement('summary'),history=d.createElement('div');summary.textContent='기존 날짜별 원문 보관함 (TXT 포함)';details.append(summary,history);host.append(main,details);details.addEventListener('toggle',()=>{if(details.open&&!old&&!closed){old=legacy()?.mount(history);void old?.refreshIfNeeded();}});
- cache??=api().createSessionCache();current=api().mount(main,{scope,cache,crypto:root.crypto,TextEncoder:root.TextEncoder,sessionLeftMs:()=>typeof root.sessionLeftMs==='function'?root.sessionLeftMs():Infinity,request:async(input,{signal})=>{
+ cache??=api().createSessionCache();current=api().mount(main,{scope,cache,crypto:root.crypto,TextEncoder:root.TextEncoder,sessionLeftMs:()=>typeof root.sessionLeftMs==='function'?root.sessionLeftMs():Infinity,memo:()=>{const s=scope();return s?cache.aside(s):null},request:async(input,{signal})=>{
   const s=scope();if(!s)throw readError('AUTH_REQUIRED');
   let response;
   try{response=await root.DashboardTransport.post({action:'privateMorningBriefing',token:token(),...input},{signal,waitForCooldown:false});}
@@ -29,7 +29,7 @@ function mount(host,{addon,fallback}={}){let current=null,old=null,kind=null,clo
   if(v?.mustChangePassword===true)throw readError('AUTH_REQUIRED');
   if(!response.ok||v?.success!==true)throw readError(safe.has(v?.code)?v.code:'READ_FAILED');
   return v;}},{renderOriginal:(doc,body)=>root.MYInvestPrivateBriefingViewer.render(doc,body),css:legacy()?.css,addon});return current;}
- return {refresh:()=>ensure()?.refresh(),refreshIfNeeded:()=>ensure()?.refreshIfNeeded(),destroy(){closed=true;views.delete(invalidate);current?.destroy?.();old?.destroy?.();side?.destroy?.();host.replaceChildren();}};
+ return {refresh:()=>{const v=ensure();return v?.refreshAll?v.refreshAll():v?.refresh()},refreshIfNeeded:()=>ensure()?.refreshIfNeeded(),destroy(){closed=true;views.delete(invalidate);current?.destroy?.();old?.destroy?.();side?.destroy?.();host.replaceChildren();}};
 }
 root.MYInvestPrivateBriefingHost=Object.freeze({mount,available,clearSessionCache:clear});
 })(globalThis);

@@ -10,13 +10,55 @@ test('list has no body',()=>{const r=response();r.report=null;assert.equal(valid
 const {createReader}=require('./briefing-read-adapter.cjs'),contract=require('./briefing-multi-contract.cjs');
 test('end-to-end mock storage through real reader and browser digest',async()=>{const r=[date,'VERIFIED',regular.savedAt,...contract.encodeBody(content)],e=[extra.id,date,extra.kind,extra.generatedAt,'VERIFIED',extra.savedAt,...contract.encodeBody(content+' 추가')];let bodyReads=0;const reader=createReader({authorize:async()=>'session-a',readMetadata:async()=>({regularHeader:contract.REGULAR_HEADER,extraHeader:contract.EXTRA_HEADER,regular:[r.slice(0,6)],extra:[e.slice(0,9)]}),readSelected:async({kind})=>{bodyReads++;return kind==='regular'?r:e},now});const {c}=setup(q=>reader(q));assert.equal((await c.refresh()).ok,true);assert.equal(c.snapshot().report.content,content+' 추가');assert.equal((await c.refresh(regular.id)).ok,true);assert.equal(c.snapshot().report.content,content);assert.equal(bodyReads,2);});
 const {createSessionCache}=require('../../js/briefing-browser-v2.js');
-function cacheFixture(){let t=now(),scope='session-a',calls=0,fail=false;const clock=()=>t,cache=createSessionCache({now:clock});return {cache,advance:ms=>t+=ms,change:s=>scope=s,count:()=>calls,fail:()=>fail=true,make:()=>createController({scope:()=>scope,request:async q=>{calls++;if(fail)throw Object.assign(Error('READ_FAILED'),{code:'READ_FAILED'});return response(q.id)},crypto:webcrypto,TextEncoder,now:clock,cache})};}
+function cacheFixture(){let t=now(),scope='session-a',calls=0,fail=null;const clock=()=>t,cache=createSessionCache({now:clock});return {cache,advance:ms=>t+=ms,change:s=>scope=s,count:()=>calls,fail:(code='READ_FAILED')=>fail=code,make:()=>createController({scope:()=>scope,request:async q=>{calls++;if(fail)throw Object.assign(Error(fail),{code:fail});return response(q.id)},crypto:webcrypto,TextEncoder,now:clock,cache})};}
 test('menu remount uses verified latest without origin read',async()=>{const f=cacheFixture(),a=f.make();await a.refresh();a.destroy();const b=f.make();assert.deepEqual(await b.refreshIfNeeded(),{ok:true,reused:true});assert.equal(f.count(),1);assert.equal(b.snapshot().report.id,extra.id)});
 test('manual refresh always requests origin',async()=>{const f=cacheFixture(),a=f.make();await a.refresh();await a.refreshIfNeeded();await a.refresh();assert.equal(f.count(),2)});
-test('five minute TTL causes new read',async()=>{const f=cacheFixture(),a=f.make();await a.refresh();a.destroy();f.advance(300000);await f.make().refreshIfNeeded();assert.equal(f.count(),2)});
+const MIN=60000;
+test('로그인 동안은 메뉴에 돌아오면 조회 없이 바로 보이고, 30분이 지났으면 보이는 채로 뒤에서 한 번만 확인한다',async()=>{
+ const f=cacheFixture(),a=f.make();await a.refresh();a.destroy();
+ f.advance(29*MIN);const b=f.make();assert.deepEqual(await b.refreshIfNeeded(),{ok:true,reused:true});assert.equal(f.count(),1);b.destroy();
+ f.advance(MIN);const c=f.make(),p=c.refreshIfNeeded();
+ let v=c.snapshot();assert.equal(v.report.content,content,'묻는 동안에도 보인다');assert.equal(v.loading,false,'날짜·시간 버튼을 막지 않는다');assert.equal(v.checking,true);
+ assert.deepEqual(await p,{ok:true,reused:true,checked:true});assert.equal(f.count(),2);v=c.snapshot();assert.equal(v.checking,false);assert.equal(v.fresh,true);c.destroy();
+ await f.make().refreshIfNeeded();assert.equal(f.count(),2,'확인한 뒤로 다시 30분');
+});
+test('아침 7시(KST)를 넘기면 30분이 안 됐어도 뒤에서 한 번 확인한다',async()=>{
+ const f=cacheFixture();f.advance(14*60*MIN+50*MIN);const a=f.make();await a.refresh();a.destroy(); // 06:50 KST
+ f.advance(9*MIN);await f.make().refreshIfNeeded();assert.equal(f.count(),1);
+ f.advance(MIN);const c=f.make(),p=c.refreshIfNeeded();assert.equal(c.snapshot().report.content,content);await p;assert.equal(f.count(),2);
+});
+test('뒤에서 확인하다 막히면 보던 원문과 마지막 확인 시각을 두고, 10분 동안은 메뉴를 열어도 다시 묻지 않는다',async()=>{
+ const f=cacheFixture(),a=f.make();await a.refresh();const at=a.snapshot().checkedAt;a.destroy();f.advance(31*MIN);f.fail('RELAY_BUSY');
+ const b=f.make();assert.equal((await b.refreshIfNeeded()).retained,true);let v=b.snapshot();
+ assert.equal(v.report.content,content);assert.equal(v.error,'RELAY_BUSY');assert.equal(v.checkedAt,at);assert.equal(v.fresh,false);assert.equal(f.count(),2);b.destroy();
+ f.advance(9*MIN);const c=f.make();await c.refreshIfNeeded();v=c.snapshot();assert.equal(f.count(),2);assert.equal(v.report.content,content);assert.equal(v.error,'RELAY_BUSY','실패했다는 안내가 남는다');assert.equal(v.checkedAt,at);c.destroy();
+ f.advance(MIN);f.fail(null);const d=f.make();await d.refreshIfNeeded();assert.equal(f.count(),3);assert.equal(d.snapshot().error,null);
+});
+test('답이 오기 전에 메뉴를 떠나기를 되풀이해도 1분에 한 번만 묻고, 같은 것을 동시에 두 번 묻지 않는다',async()=>{
+ const f=cacheFixture(),a=f.make();await a.refresh();a.destroy();f.advance(31*MIN);
+ for(let i=0;i<4;i++){const x=f.make();void x.refreshIfNeeded();x.destroy();}
+ assert.equal(f.count(),2);f.advance(MIN);const y=f.make(),one=y.refreshIfNeeded(),two=y.refreshIfNeeded();await Promise.all([one,two]);assert.equal(f.count(),3);assert.equal(y.snapshot().report.content,content);
+ const g=cacheFixture(),z=g.make();await Promise.all([z.refreshIfNeeded(),z.refreshIfNeeded()]);assert.equal(g.count(),1,'첫 조회도 끊고 다시 묻지 않는다');
+});
+test('권한이 거절되거나 원문이 바뀌면 보관본을 버린다',async()=>{
+ for(const code of ['AUTH_REQUIRED','PRIVATE_BRIEFING_FORBIDDEN','PRIVATE_BRIEFING_INTEGRITY_FAILED']){
+  const f=cacheFixture(),a=f.make();await a.refresh();f.cache.aside('session-a').ai={x:1};a.destroy();f.advance(31*MIN);f.fail(code);const b=f.make();
+  assert.equal((await b.refreshIfNeeded()).ok,false,code);assert.equal(b.snapshot().report,null);assert.equal(f.cache.get('session-a'),null);assert.equal(f.cache.aside('session-a').ai,undefined,'AI 뉴스 보관본도 함께');}
+ // 서버 목록에서 글이 바뀌거나 빠지면 그 보관본은 쓰지 않는다
+ const cache=createSessionCache({now}),v={records:[extra,regular],latestId:extra.id};
+ cache.commit('s',cache.begin('s'),{...v,report:{...regular,content}});cache.commit('s',cache.begin('s'),{...v,report:{...extra,content}});assert.equal(cache.get('s',regular.id).report.content,content);
+ cache.commit('s',cache.begin('s'),{...v,records:[extra,{...regular,sha256:'0'.repeat(64)}],report:{...extra,content}});assert.equal(cache.get('s',regular.id),null);
+ cache.commit('s',cache.begin('s'),{...v,records:[extra],report:{...extra,content}});assert.equal(cache.get('s',regular.id),null);assert.ok(cache.get('s'));
+});
+test('보관은 메모리에만, 원문은 12건까지',()=>{
+ const src=require('node:fs').readFileSync(require.resolve('../../js/briefing-browser-v2.js'),'utf8')+require('node:fs').readFileSync(require.resolve('../../js/ai-market-brief-v1.js'),'utf8');assert.doesNotMatch(src,/localStorage|sessionStorage|indexedDB|caches\./);
+ const cache=createSessionCache({now}),ids=Array.from({length:14},(_,i)=>'12345678-1234-1234-1234-1234567890'+(10+i)),records=ids.map(id=>({...extra,id}));
+ for(const r of records)cache.commit('s',cache.begin('s'),{records,latestId:ids[0],report:{...r,content}});
+ assert.deepEqual(ids.filter(id=>cache.get('s',id)),ids.slice(2));
+});
 test('logout then new mount cannot reuse cache',async()=>{const f=cacheFixture(),a=f.make();await a.refresh();a.invalidate();a.destroy();const b=f.make();await b.refreshIfNeeded();assert.equal(f.count(),2)});
 test('new authorization scope requires new read',async()=>{const f=cacheFixture(),a=f.make();await a.refresh();a.destroy();f.change('session-b');await f.make().refreshIfNeeded();assert.equal(f.count(),2)});
-test('selected historical report does not masquerade as latest',async()=>{const f=cacheFixture(),a=f.make();await a.refresh();await a.refresh(regular.id);a.destroy();const b=f.make();await b.refreshIfNeeded();assert.equal(f.count(),3);assert.equal(b.snapshot().report.id,extra.id)});
+test('지난 원문을 보다가 돌아와도 최신 원문이 바로 나오고, 읽은 원문은 다시 묻지 않는다',async()=>{const f=cacheFixture(),a=f.make();await a.refresh();await a.refresh(regular.id);a.destroy();const b=f.make();await b.refreshIfNeeded();assert.equal(f.count(),2);assert.equal(b.snapshot().report.id,extra.id);assert.equal((await b.refreshIfNeeded(regular.id)).reused,true);assert.equal(b.snapshot().report.id,regular.id);assert.equal(f.count(),2)});
 test('failed manual refresh invalidates cache',async()=>{const f=cacheFixture(),a=f.make();await a.refresh();f.fail();await a.refresh();a.destroy();const b=f.make();assert.equal((await b.refreshIfNeeded()).ok,false);assert.equal(f.count(),3);assert.equal(b.snapshot().report,null)});
 test('clock rollback invalidates verified cache',async()=>{const f=cacheFixture(),a=f.make();await a.refresh();a.destroy();f.advance(-1000);await f.make().refreshIfNeeded();assert.equal(f.count(),2)});
 test('old in-flight response cannot replace newer shared cache entry',async()=>{let resolve;const cache=createSessionCache({now});const opts={scope:()=> 'session-a',crypto:webcrypto,TextEncoder,now,cache};const a=createController({...opts,request:()=>new Promise(r=>resolve=r)}),b=createController({...opts,request:async()=>response()});const p=a.refresh();await b.refresh();const old=response();old.report.content='old';old.report.sha256=createHash('sha256').update('old').digest('hex');old.report.utf8Bytes=3;old.records[0]={...old.records[0],sha256:old.report.sha256,utf8Bytes:3};resolve(old);await p;const c=createController({...opts,request:async()=>{throw Error('unexpected')}});assert.equal((await c.refreshIfNeeded()).reused,true);assert.equal(c.snapshot().report.content,content)});
@@ -37,16 +79,17 @@ function uiClock(){
  return {now:()=>at,setTimer:(fn,ms)=>{const id=++n;tasks.set(id,{fn,at:at+ms});return id},clearTimer:id=>tasks.delete(id),
   shift:ms=>{at+=ms;for(const [id,x] of [...tasks])if(x.at<=at&&tasks.delete(id))x.fn();},tasks};
 }
-test('v2: 5-minute freshness, unchanged cache observation, hard deadline and old route read',async()=>{
- const clock=uiClock(),cache=createSessionCache({now:clock.now});let calls=0,last;
- const ports={scope:()=> 'session-a',request:async q=>{calls++;return response(q.id)},crypto:webcrypto,TextEncoder,cache,...clock,onChange:s=>last=s};
+test('v2: 마지막 확인은 30분까지 최신으로 보고, 표시는 로그인이 끝날 때까지',async()=>{
+ const clock=uiClock(),cache=createSessionCache({now:clock.now});let calls=0,last;const end=clock.now()+8*3600000;
+ const ports={sessionLeftMs:()=>end-clock.now(),scope:()=> 'session-a',request:async q=>{calls++;return response(q.id)},crypto:webcrypto,TextEncoder,cache,...clock,onChange:s=>last=s};
  const a=createController(ports);await a.refresh();const verified=a.snapshot().lastVerifiedAt;a.destroy();
  clock.shift(240000);const b=createController(ports);assert.equal((await b.refreshIfNeeded()).reused,true);
- assert.equal(b.snapshot().lastVerifiedAt,verified);assert.equal(b.snapshot().displayUntil,verified+3600000);
- clock.shift(60000);assert.equal(last.fresh,false);assert.equal(last.displayed,true);
- clock.shift(3660000);assert.equal(last.report,null);assert.equal(last.error,'DISPLAY_EXPIRED');assert.equal(calls,1);
+ assert.equal(b.snapshot().lastVerifiedAt,verified);assert.equal(b.snapshot().displayUntil,end);
+ clock.shift(1560000);assert.equal(last.fresh,false);assert.equal(last.displayed,true);
+ clock.shift(3660000);assert.equal(last.report.content,content);assert.equal(last.error,null);assert.equal(calls,1,'시간이 지났다고 저절로 묻지 않는다');
  assert.equal((await b.refresh(regular.id)).ok,true);assert.equal(last.report.id,regular.id);
- assert.equal(last.lastVerifiedAt,clock.now());assert.equal(last.displayUntil,clock.now()+3600000);
+ assert.equal(last.lastVerifiedAt,clock.now());assert.equal(last.displayUntil,end);
+ clock.shift(end-clock.now());assert.equal(last.report,null);assert.equal(last.error,'SESSION_CHANGED');assert.equal(cache.get('session-a'),null,'로그인이 끝나면 보관본도 지운다');
  b.destroy();
 });
 test('v2: shorter authorization deadline clears an unattended mount',async()=>{
@@ -60,13 +103,13 @@ test('v2 exact host keeps previous verified DOM only for confirmed transient exc
  const vm=require('node:vm'),fs=require('node:fs');
  const el=tag=>({tag,textContent:'',children:[],append(...x){this.children.push(...x)},replaceChildren(...x){this.children=x},setAttribute(){},addEventListener(){},removeEventListener(){}});
  const doc={createElement:tag=>Object.assign(el(tag),{ownerDocument:doc}),addEventListener(){},removeEventListener(){}};const root=el('host');root.ownerDocument=doc;
- let failure=null,rendered=0,released=0,dropped=0,late=null;const events=new Map();
+ let posts=0,session='a'.repeat(64),left=9e9,failure=null,rendered=0,released=0,dropped=0,late=null;const events=new Map();
  const ctx=vm.createContext({
   Date:class extends Date{static now(){return now()}}, crypto:webcrypto,TextEncoder,setTimeout,clearTimeout,AbortController,addEventListener(name,fn){events.set(name,fn)},removeEventListener(name){events.delete(name)},
-  LS:key=>key==='invest_is_admin'?'true':key==='invest_session_token'?'a'.repeat(64):null,MYINVEST_TRANSPORT_CONFIG:{privateBriefingsV2:true},MYInvestPrivateOriginalBriefing:{available:()=>true,clearSessionCache(){dropped++},releaseMemory(){released++}},
+  LS:key=>key==='invest_is_admin'?'true':key==='invest_session_token'?session:null,sessionLeftMs:()=>left,MYINVEST_TRANSPORT_CONFIG:{privateBriefingsV2:true},MYInvestPrivateOriginalBriefing:{available:()=>true,clearSessionCache(){dropped++},releaseMemory(){released++}},
   MYInvestPrivateBriefingViewer:{render:(_d,body)=>{rendered++;return {...el('verified'),textContent:body}}},
   DashboardTransport:{post:async(payload,opts)=>{
-   assert.equal(payload.action,'privateMorningBriefing');assert.equal(payload.schemaVersion,2);assert.equal(opts.waitForCooldown,false);
+   posts++;assert.equal(payload.action,'privateMorningBriefing');assert.equal(payload.schemaVersion,2);assert.equal(opts.waitForCooldown,false);
    if(failure==='late')return new Promise(resolve=>{late=resolve});
    if(failure==='network')throw new TypeError('canary');
    if(failure==='bad-json')return {status:200,ok:true,json:async()=>{throw new SyntaxError('canary')}};
@@ -81,7 +124,7 @@ test('v2 exact host keeps previous verified DOM only for confirmed transient exc
  assert.equal((await m.refresh()).ok,true);
  failure='network';const transient=await m.refresh();assert.equal(transient.code,'RELAY_UPSTREAM_NETWORK');assert.equal(transient.retained,true);
  assert.equal(rendered,1,'visual is reused');assert.equal(panel().children.at(-1).children[0].textContent,content);
- assert.match(panel().children[4].textContent,/시장 관측 시각 미확인.*저장 기록.*최근 원문 대조.*표시 만료/);
+ assert.match(panel().children[4].textContent,/시장 관측 시각 미확인.*저장 기록.*최근 원문 대조.*로그인 동안만 보관/);
  for(const [name,code] of [['bad-json','INVALID_RESPONSE'],['forbidden','AUTH_REQUIRED'],['ambiguous','PRIVATE_BRIEFING_READ_FAILED']]){
   failure=null;await m.refresh();failure=name;
   assert.equal((await m.refresh()).code,code);
@@ -97,6 +140,13 @@ test('v2 exact host keeps previous verified DOM only for confirmed transient exc
  failure=null;assert.equal((await m.refreshIfNeeded()).ok,true);
  assert.equal(panel().children.at(-1).children[0].textContent,content);
  m.destroy();
+ // 다시 열기는 조회 0번, 로그아웃·다른 로그인·주인 아님이면 보관본을 쓰지 않는다
+ const open=async()=>{const n=posts,x=ctx.MYInvestPrivateBriefingHost.mount(root),r=await x.refreshIfNeeded(),t=panel()?.children.at(-1)?.children[0]?.textContent;x.destroy();return [posts-n,r?.ok,t]};
+ assert.deepEqual(await open(),[0,true,content]);
+ events.get('storage')({key:'invest_session_token'});assert.deepEqual(await open(),[1,true,content]);assert.deepEqual(await open(),[0,true,content]);
+ ctx.DevelopmentSession={getStatus:()=>({state:'SIGNED_OUT'})};events.get('myinvest:development-session')();assert.deepEqual(await open(),[1,true,content]);
+ session='b'.repeat(64);assert.deepEqual(await open(),[1,true,content]);assert.deepEqual(await open(),[0,true,content]);
+ left=0;assert.deepEqual((await open()).slice(0,2),[0,false]);left=9e9;assert.deepEqual(await open(),[1,true,content],'로그인이 끝났던 적이 있으면 새로 묻는다');
 });
 
 test('AI 생성 덧붙임: 버튼은 날짜·시간 줄에, 요약은 원문 자리에 글자로, 날짜·시간·새로고침을 누르면 원문으로 돌아간다',async()=>{

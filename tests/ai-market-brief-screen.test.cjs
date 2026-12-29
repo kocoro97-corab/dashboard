@@ -2,7 +2,7 @@
 // AI 뉴스 화면: 정기 뉴스에서 시장 전망만 추리기, 개인 내용이 섞이면 통째로 안 보내기, 지난 뉴스 골라 보기, 보유 종목은 화면 안에서만 표시.
 // 정기 뉴스 글·종목·계좌 값은 모두 지어낸 것이다.
 const {test}=require('node:test'),assert=require('node:assert/strict'),path=require('node:path'),{pathToFileURL}=require('node:url'),{webcrypto,createHash}=require('node:crypto');
-const AI=require('../js/ai-market-brief-v1.js'),{mount}=require('../js/briefing-browser-v2.js');
+const AI=require('../js/ai-market-brief-v1.js'),{mount,createSessionCache}=require('../js/briefing-browser-v2.js');
 const relay=()=>import(pathToFileURL(path.join(__dirname,'../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/ai-market-brief.mjs')).href);
 const NOW=Date.parse('2026-12-21T10:20:00+09:00'),DAY='2026-12-21';
 const HELD=[{code:'000990',name:'가상전자 (000990)',accounts:['예시계좌']},{code:'ZZQX',name:'Zeta Quux (ZZQX)',accounts:['예시계좌']}];
@@ -102,11 +102,11 @@ test('보유 종목은 화면 안에서만 맞춰 보고, 이름이 더 긴 다�
 });
 const id='regular:'+DAY,body=report(),rec={id,date:DAY,kind:'regular',generatedAt:null,status:'VERIFIED',savedAt:'2026-12-20T21:32:29.000Z',utf8Bytes:Buffer.byteLength(body),sha256:createHash('sha256').update(body).digest('hex'),partCount:1};
 const OLD=Date.parse('2026-12-19T22:40:00+09:00');
-function screen({post,reports=()=>body,held=()=>HELD}){
+function screen({post,reports=()=>body,held=()=>HELD,cache=null,at=()=>NOW,who=()=>'s'}){
  const doc=fakeDoc(),host=doc.createElement('host'),asked=[],calls=[];
- const m=mount(host,{scope:()=>'s',crypto:webcrypto,TextEncoder,now:()=>NOW,request:async q=>{asked.push(q);const content=reports(q);if(content===null)throw Object.assign(Error('x'),{code:'PRIVATE_BRIEFING_NOT_FOUND'});
+ const m=mount(host,{scope:who,crypto:webcrypto,TextEncoder,now:at,cache,memo:cache?()=>cache.aside(who()):undefined,request:async q=>{asked.push(q);const content=reports(q);if(content===null)throw Object.assign(Error('x'),{code:'PRIVATE_BRIEFING_NOT_FOUND'});
    return {success:true,schemaVersion:2,private:true,cacheable:false,records:[rec],latestId:id,report:{...rec,content,format:'verbatim-text',origin:'scheduled-task-archive-unverified'}}}},
-  {renderOriginal:(_d,t)=>Object.assign(doc.createElement('pre'),{textContent:t}),addon:o=>AI.attach({...o,held,openStock(){},usable:()=>true,now:()=>NOW,retryMs:0,post:async x=>{calls.push(x);return post(x)}})});
+  {renderOriginal:(_d,t)=>Object.assign(doc.createElement('pre'),{textContent:t}),addon:o=>AI.attach({...o,held,openStock(){},usable:()=>true,now:at,retryMs:0,post:async x=>{calls.push(x);return post(x)}})});
  const find=re=>all(host).find(n=>n.tagName==='button'&&re.test(n.textContent));
  return {m,host,asked,calls,find,article:()=>host.children[0].children.at(-1)};
 }
@@ -205,4 +205,32 @@ test('주인 계정이 아니면 까닭을 알리고 만들기 버튼을 켜지 
  assert.match(text(x.host),/주인 계정에서만/);assert.equal(x.find(/^AI 생성$/).disabled,true);x.m.destroy();
  let hold;const y=screen({post:async()=>hold?{success:true,status:'failed',reason:'OWNER_ONLY'}:(hold=true,Promise.reject(new Error('x')))});await y.m.refresh();await wait();
  y.find(/^AI 생성$/).click();await wait(40);assert.equal(once(y,q=>q.generate).length,0);assert.match(text(y.host),/주인 계정에서만/);assert.equal(y.find(/^AI 생성$/).disabled,true);y.m.destroy();
+});
+
+const MIN=60000;
+function session(post,extra={}){let t=NOW,s='s',fail=null;const cache=createSessionCache({now:()=>t}),all=[];
+ return {cache,all,advance:ms=>{t+=ms},login:v=>{s=v},fail:v=>{fail=v},now:()=>t,open:async(o={})=>{const x=screen({cache,at:()=>t,who:()=>s,post:async q=>{all.push(q);if(fail)throw Object.assign(new Error('x'),{diagnostic:{code:fail,http:503}});return post(q)},...extra,...o});await x.m.refreshIfNeeded();await wait();return x}}}
+const stored=q=>q.generate?{status:'ok',ai:true,brief,archive,count:4,max:12}:q.read?{status:'ok',brief:{...brief,text:'지난 미국장 글',generatedAt:OLD,mode:'us'}}:{status:'ok',ai:true,brief,archive,count:3,max:12};
+test('AI 뉴스도 메뉴에 돌아오면 조회 없이 바로 보이고, 지난 글도 다시 읽지 않는다',async()=>{
+ const f=session(stored),a=await f.open();assert.deepEqual(f.all,[{}]);a.find(/^날짜/).click();a.find(/^2026-12-19/).click();await wait();assert.equal(f.all.length,2);a.m.destroy();
+ f.advance(20*MIN);const b=await f.open();assert.equal(f.all.length,2);assert.match(text(b.host),/마지막 AI 요약 10:05 생성\. 오늘 3\/12회 사용/);assert.equal(b.asked.length,0,'원문도 묻지 않는다');
+ b.find(/^보기$/).click();assert.match(text(b.article()),/내 보유 종목 언급/);b.find(/^날짜/).click();b.find(/^2026-12-19/).click();await wait();assert.match(text(b.article()),/지난 미국장 글/);assert.equal(f.all.length,2);b.m.destroy();
+ assert.doesNotMatch(JSON.stringify(f.cache.aside('s')),/000990|ZZQX|예시계좌/,'보유 종목 목록은 보관하지 않는다');
+});
+test('AI 뉴스는 30분이 지났으면 보이는 채로 한 번 확인하고, 막히면 마지막 확인 시각을 적고 10분 쉰다',async()=>{
+ const f=session(stored);(await f.open()).m.destroy();f.advance(31*MIN);f.fail('RELAY_BUSY');
+ const a=await f.open();assert.equal(f.all.length,2);assert.match(text(a.host),/마지막 AI 요약 10:05 생성\..*확인하지 못했습니다\(마지막 확인 12\. 21\. 오전 10:20\).*RELAY_BUSY/);assert.equal(a.find(/^보기$/).hidden,false);a.m.destroy();
+ f.advance(5*MIN);const b=await f.open();assert.equal(f.all.length,2,'쉬는 동안은 묻지 않는다');assert.match(text(b.host),/확인하지 못했습니다\(마지막 확인/);b.m.destroy();
+ f.advance(6*MIN);f.fail(null);const c=await f.open();assert.equal(f.all.length,3);assert.doesNotMatch(text(c.host),/확인하지 못했습니다/);c.m.destroy();
+});
+test('새로고침과 AI 생성은 바로 묻고, 만든 글은 보관본이 된다',async()=>{
+ const f=session(stored),a=await f.open();a.find(/^↻ 최신$/).click();await wait();assert.deepEqual(f.all,[{},{}]);assert.equal(a.asked.length,2);
+ a.find(/^AI 생성$/).click();await wait();assert.equal(f.all.filter(q=>q.generate).length,1);const n=f.all.length;a.m.destroy();
+ const b=await f.open();assert.equal(f.all.length,n);assert.match(text(b.host),/오늘 4\/12회/);b.m.destroy();
+});
+test('로그아웃하거나 다른 계정이면 받아 둔 AI 뉴스를 쓰지 않고, 주인 계정이 아니라는 답이 오면 버린다',async()=>{
+ const f=session(stored);const a=await f.open();a.find(/^보기$/).click();a.m.invalidate();assert.equal(a.find(/^보기$/).hidden,true);assert.doesNotMatch(text(a.host),/마지막 AI 요약|AI 1건/);a.m.destroy();
+ (await f.open()).m.destroy();assert.equal(f.all.length,2);f.login('other');(await f.open()).m.destroy();assert.equal(f.all.length,3);
+ let owner=true;const g=session(q=>owner?stored(q):{success:true,status:'failed',reason:'OWNER_ONLY'});(await g.open()).m.destroy();g.advance(31*MIN);owner=false;
+ const b=await g.open();assert.match(text(b.host),/주인 계정에서만/);assert.equal(b.find(/^보기$/).hidden,true);assert.doesNotMatch(text(b.host),/AI 1건/);assert.equal(g.cache.aside('s').ai,undefined);b.m.destroy();
 });
