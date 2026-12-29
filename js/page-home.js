@@ -177,6 +177,8 @@ DashboardPages.register('home',()=>{
   api.render({hold,low},{snap,lead:shared?.state(),levels:code=>root.MYInvestAlertSettingsV1?.shared?.levels(code)??null,
    onPick:r=>root.MYInvestStockSelection?.open(r.code,{name:r.name,source:'home',...(r.market==='US'?{market:'US'}:{})}),onAccounts:()=>{root.location.hash='#/accounts'}});
   shared?.load().then(changed=>{if(changed&&active&&viewRef===view)render(view,ctx)});
+  // 안 들어온 배당: 하루 한 번, 화면이 한가할 때만 장부와 견준다. 있을 때만 한 줄이 나온다.
+  const div=view.querySelector('.homev4-today-dividend');if(div)root.MYInvestDividendsV1?.homeLine?.(div,snap,{redraw:()=>{if(active&&viewRef===view)renderToday(view,ctx,snapOf(ctx))}});
  }
  // 내 종목 소식: 서버가 모아 둔 것을 5분에 한 번까지만 읽는다. 켜 둔 동안에만 보유 목록(코드·이름)을 맞춘다.
  function renderMyNews(view,ctx,snap){
@@ -307,7 +309,7 @@ DashboardPages.register('home',()=>{
    const themes=node('section',null,'homev4-panel homev4-themes'),today=node('section',null,'homev4-panel homev4-agenda homev4-today tdw');
    themes.append(node('h3','테마 히트맵'),node('p','테마 자료 확인 중','homev4-muted homev4-themes-meta'),node('div',null,'homev4-heat'),node('div',null,'homev4-leaders'));
    // 오늘 볼 것: 일정 → 주도주 변화만 얇게. 손절선 점검은 '조회 자산' 카드 안, 자산 요약 밑(사용자 결정 2026-12-23).
-   assets.append(node('div',null,'homev4-assets-sum'),node('div',null,'homev4-today-hold tdw'));
+   assets.append(node('div',null,'homev4-assets-sum'),node('div',null,'homev4-today-hold tdw'),node('div',null,'homev4-today-dividend tdw'));
    const plan=node('div'),todayCols=node('div',null,'tdw-cols');plan.append(node('h4','오늘·내일 일정'),node('ul',null,'homev4-list homev4-agenda-list'));
    todayCols.append(plan,node('div',null,'homev4-today-lead'));
    today.append(node('style',root.MYInvestTodayWatchV1?.CSS||''),node('h3','오늘 볼 것'),todayCols);

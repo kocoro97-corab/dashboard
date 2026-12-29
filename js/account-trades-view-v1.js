@@ -48,18 +48,19 @@ function create({host,context,ledger=root.MYInvestTradeLedgerV1,now=Date.now}){
  const searchRow=el('div',null,'tv-row');searchRow.append(search);
  const sum=el('div',null,'tv-sum'),list=el('div',null,'tv-list'),pagerBox=el('div');
  const coach=el('p',null,'tv-msg'),coachLink=el('a','매매 패턴·실현손익 보러 가기');coachLink.href='#/coach/holding';coach.append(coachLink);
- // 탭: 매매 | 입출금·배당(현금 장부). 입출금 탭은 처음 열 때만 붙인다.
- const tabs=el('div',null,'tv-chips'),tradePart=el('div',null,'tv'),cashPart=el('div');let tab='trades',cashView=null;
- // 등록 화면의 '입출금·배당 보기'에서 왔으면 그 탭으로 연다(한 번만).
- try{if(root.sessionStorage?.getItem('myinvest_trades_tab_once')==='cash'){tab='cash';root.sessionStorage.removeItem('myinvest_trades_tab_once')}}catch{}
+ // 탭: 매매 | 입출금(현금 장부) | 배당(앞으로 받을 것과 안 들어온 것). 입출금·배당 탭은 처음 열 때만 붙인다.
+ const tabs=el('div',null,'tv-chips'),tradePart=el('div',null,'tv'),cashPart=el('div'),divPart=el('div');let tab='trades',cashView=null,divView=null;
+ // 등록 화면의 '입출금·배당 보기'나 홈의 배당 알림에서 왔으면 그 탭으로 연다(한 번만).
+ try{const once=root.sessionStorage?.getItem('myinvest_trades_tab_once');if(once==='cash'||once==='dividend'){tab=once;root.sessionStorage.removeItem('myinvest_trades_tab_once')}}catch{}
  tabs.setAttribute('role','tablist');
- function paintTabs(){tabs.replaceChildren();for(const [k,t] of [['trades','매매'],['cash','입출금·배당']]){const b=btn(t,()=>{tab=k;paintTabs()});b.setAttribute('role','tab');b.setAttribute('aria-selected',String(tab===k));b.setAttribute('aria-pressed',String(tab===k));tabs.append(b)}
-  tradePart.hidden=tab!=='trades';cashPart.hidden=tab!=='cash';
+ function paintTabs(){tabs.replaceChildren();for(const [k,t] of [['trades','매매'],['cash','입출금·배당'],['dividend','배당 캘린더']]){const b=btn(t,()=>{tab=k;paintTabs()});b.setAttribute('role','tab');b.setAttribute('aria-selected',String(tab===k));b.setAttribute('aria-pressed',String(tab===k));tabs.append(b)}
+  tradePart.hidden=tab!=='trades';cashPart.hidden=tab!=='cash';divPart.hidden=tab!=='dividend';
+  if(tab==='dividend'&&!divView){const D=root.MYInvestDividendsV1;if(D?.mount)divView=D.mount(divPart,{context,now});else divPart.append(el('p','배당 화면을 불러오지 못했어요.','tv-msg bad'))}
   if(tab==='cash'&&!cashView){const CL=root.MYInvestCashLedgerV1;if(CL?.mountList)cashView=CL.mountList(cashPart,{now});else cashPart.append(el('p','입출금 화면을 불러오지 못했어요.','tv-msg bad'))}}
  // 계좌별로 저장된 거래 날짜 범위(실제 거래가 있는 첫날~마지막날).
  const ranges=el('div',null,'tv-sub tv-ranges');
  tradePart.append(head,status,ranges,periodChips,accountChips,sideChips,searchRow,sum,list,pagerBox,coach);
- box.append(style,el('h2','매매내역'),tabs,tradePart,cashPart);host.replaceChildren(box);paintTabs();
+ box.append(style,el('h2','매매내역'),tabs,tradePart,cashPart,divPart);host.replaceChildren(box);paintTabs();
  const state={period:'3m',account:'all',side:'all',query:''};
  let data=null,page=1,realized=new Map(),serial=0,closed=false,lastUser,timer=null;
  const userKey=()=>{try{return context?.authenticated?.()?(typeof LS==='function'?LS('invest_session_token'):'session'):null}catch{return null}};
@@ -111,10 +112,10 @@ function create({host,context,ledger=root.MYInvestTradeLedgerV1,now=Date.now}){
   }catch(e){if(closed||ticket!==serial)return;status.textContent='매매내역을 불러오지 못했어요. 새로고침을 눌러 다시 시도해 주세요.';status.className='tv-msg bad'}
   finally{if(ticket===serial)refresh.disabled=false;paint()}
  }
- function check(){const u=userKey();if(u!==lastUser){const first=lastUser===undefined;lastUser=u;data=null;page=1;realized=new Map();void load(false);if(!first)cashView?.refresh?.()}}
+ function check(){const u=userKey();if(u!==lastUser){const first=lastUser===undefined;lastUser=u;data=null;page=1;realized=new Map();void load(false);if(!first){cashView?.refresh?.();divView?.refresh?.()}}divView?.check?.()}
  const off=typeof ledger?.source?.subscribe==='function'?ledger.source.subscribe(()=>{if(!closed)void load(true)}):null;
  check();
- return Object.freeze({check,refresh:()=>load(true),destroy(){closed=true;clearTimeout(timer);off?.();cashView?.destroy?.();host.replaceChildren()}});
+ return Object.freeze({check,refresh:()=>load(true),destroy(){closed=true;clearTimeout(timer);off?.();cashView?.destroy?.();divView?.destroy?.();host.replaceChildren()}});
 }
 root.MYInvestAccountTradesViewV1=Object.freeze({create,filter,unitPrice,money,stockName,since});
 })(globalThis);

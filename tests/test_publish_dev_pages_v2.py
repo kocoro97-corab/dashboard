@@ -226,7 +226,7 @@ class AddedScriptPublishTest(unittest.TestCase):
         with open(os.path.join(root, 'index.html'), encoding='utf-8') as f:
             lines = f.read().split('\n')
         paths = [m.group(1) if (m := tool.SCRIPT_LINE.fullmatch(line)) else None for line in lines]
-        for path in ('js/us-quote-v1.js', 'js/busy-notice-v1.js', 'js/asset-cache-v1.js', 'js/today-watch-v1.js', 'js/my-stock-news-v1.js'):
+        for path in ('js/us-quote-v1.js', 'js/busy-notice-v1.js', 'js/asset-cache-v1.js', 'js/today-watch-v1.js', 'js/my-stock-news-v1.js', 'js/dividends-v1.js'):
             before = paths[paths.index(path) - 1]
             self.assertIsNotNone(before, path)
             self.assertNotIn(before, menu_only, path)
