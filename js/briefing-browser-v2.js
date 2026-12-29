@@ -67,7 +67,8 @@ function createController({scope,request,crypto,TextEncoder,now=Date.now,deadlin
  function armDisplay(){
   stopDisplayTimer();if(!state.report)return;
   const t=now(),freshUntil=state.checkedAt+RECHECK_MS;
-  const delay=Math.min(freshUntil>t?freshUntil-t:Infinity,sessionLeftMs());
+  // 뒤에서 확인하다 잠깐 실패했으면 쉬는 시간이 지난 뒤 다시 확인하도록 건다(화면을 켜 둔 채 멈추지 않게).
+  const delay=Math.min(freshUntil>t?freshUntil-t:state.error&&!state.checking&&!state.loading?RETRY_MS:Infinity,sessionLeftMs());
   if(Number.isFinite(delay)){displayTimer=setTimer(()=>{observeTime();onStale();},Math.min(2147483647,Math.max(1,delay)));displayTimer?.unref?.();}
  }
  function publish(next){state=next;armDisplay();onChange(view());}

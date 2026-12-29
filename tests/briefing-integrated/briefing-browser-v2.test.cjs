@@ -92,6 +92,15 @@ test('v2: 마지막 확인은 30분까지 최신으로 보고, 표시는 로그�
  clock.shift(end-clock.now());assert.equal(last.report,null);assert.equal(last.error,'SESSION_CHANGED');assert.equal(cache.get('session-a'),null,'로그인이 끝나면 보관본도 지운다');
  b.destroy();
 });
+test('v2: 켜 둔 화면의 재확인이 한 번 잠깐 실패해도 10분 뒤 다시 확인하고, 성공하면 30분 간격으로 돌아간다',async()=>{
+ const clock=uiClock(),cache=createSessionCache({now:clock.now}),asked=[],start=clock.now();let fail=false,last,seen=true;
+ const c=createController({scope:()=>'session-a',request:async q=>{asked.push((clock.now()-start)/60000);if(fail)throw Object.assign(Error('x'),{code:'RELAY_BUSY'});return response(q.id)},crypto:webcrypto,TextEncoder,cache,...clock,onChange:s=>last=s,onStale:()=>{if(seen)void c.recheck()}});
+ await c.refresh();const wait=async(n,step=5)=>{for(let i=0;i<n;i+=step){clock.shift(step*60000);while(last.checking||last.loading)await new Promise(r=>setImmediate(r))}};
+ fail=true;await wait(30);assert.deepEqual(asked,[0,30]);assert.equal(last.error,'RELAY_BUSY');assert.equal(last.report.content,content);
+ await wait(10);assert.deepEqual(asked,[0,30,40],'10분 쉬고 다시');fail=false;await wait(10);assert.deepEqual(asked,[0,30,40,50]);assert.equal(last.error,null);
+ await wait(30);assert.deepEqual(asked,[0,30,40,50,80]);
+ fail=true;await wait(30);seen=false;const n=asked.length;await wait(60);assert.equal(asked.length,n,'가려진 동안에는 묻지 않음');c.destroy?.();
+});
 test('v2: shorter authorization deadline clears an unattended mount',async()=>{
  const clock=uiClock(),end=clock.now()+120000;let dom;
  const {c}=setup(undefined,{...clock,sessionLeftMs:()=>end-clock.now(),onChange:s=>dom=s});

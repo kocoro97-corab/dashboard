@@ -45,9 +45,9 @@ function mount(host,ctx,{now=Date.now,store=()=>root.MYInvestStockStoreV1?.share
   return {days,rule};
  }
  async function readResults(from,force){
-  let before=null;const out=new Map();
-  for(let i=0;i<MAX_PAGES;i++){const v=await store().review({market:'KR',days:PAGE,before,results:true,force}),rows=v.results;for(const [k,x] of C().parseResults(rows))out.set(k,x);const last=rows.at(-1)?.[0];if(rows.length<PAGE||!last||last<=from)break;before=last}
-  return out;
+  let before=null;const out=new Map(),missing=[];
+  for(let i=0;i<MAX_PAGES;i++){const v=await store().review({market:'KR',days:PAGE,before,results:true,force}),rows=v.results;missing.push(v.missing||[]);for(const [k,x] of C().parseResults(rows))out.set(k,x);const last=rows.at(-1)?.[0];if(rows.length<PAGE||!last||last<=from)break;before=last}
+  out.missing=C().parseMissing(missing);return out;
  }
  async function load(force=false){
   const my=++serial,r=range();data=null;news=null;newsNote='';draw();
@@ -55,7 +55,7 @@ function mount(host,ctx,{now=Date.now,store=()=>root.MYInvestStockStoreV1?.share
   const get=async f=>{try{return await f()}catch{return null}};
   const [kr,us,results]=await Promise.all([get(()=>readDays('KR',{from:r.from,force})),get(()=>readDays('US',{from:r.from,force})),get(()=>readResults(r.from,force))]);
   if(my!==serial||!alive())return {dataState:'unavailable'};
-  data={r,kr:kr&&{...kr,all:kr.days,days:C().inRange(kr.days,r)},us:us&&{...us,days:C().inRange(us.days,r)},results:results&&new Map([...results].filter(([k])=>k>=r.from&&k<=r.to))};
+  data={r,kr:kr&&{...kr,all:kr.days,days:C().inRange(kr.days,r)},us:us&&{...us,days:C().inRange(us.days,r)},results:results&&new Map([...results].filter(([k])=>k>=r.from&&k<=r.to)),missing:(results?.missing||[]).filter(k=>k>=r.from&&k<=r.to)};
   scoreKept();draw();void loadMine();
   return {dataState:kr||us||results?'ready':'unavailable'};
  }
@@ -115,7 +115,7 @@ function mount(host,ctx,{now=Date.now,store=()=>root.MYInvestStockStoreV1?.share
   for(const x of s.days){
    const q=x.slots[us?'close':'10'];if(!q)continue;const picks=q.picks.filter(k=>k.kind>0),det=el('details'),sum=el('summary',null,md(x.day)+(us?' 마감 ':' 10시 ')+picks.length+'개'+(fin(q.up)?', 오른 종목 '+Math.round(q.up)+'%':''));det.append(sum);
    const l=el('div','rvn-list');for(const k of picks){const r=el('div'),res=us?k.d1?.close:k.d0?.close,name=el('span');name.append(stock(k,m.market),' '+KIND[k.kind]);
-    r.append(name,el('b',tone(res),fin(res)?pct(res):'채점 전'),el('small',null,(us?'뽑힌 날 ':'뽑힐 때 ')+pct(k.rate)+', '+k.points+'점'+(us?(fin(k.d5?.close)?', 5거래일 뒤 '+pct(k.d5.close):''):k.d0?', 최고 '+pct(k.d0.high)+(hm(k.d0.highAt)?' ('+hm(k.d0.highAt)+')':'')+', 최저 '+pct(k.d0.low)+(hm(k.d0.lowAt)?' ('+hm(k.d0.lowAt)+')':''):'')));l.append(r)}
+    r.append(name,el('b',tone(res),fin(res)?pct(res):q[us?'d1Done':'d0Done']||x.day<C().shift(C().kstDay(now()),-C().GRADE_DAYS)?'채점 못 함':'채점 전'),el('small',null,(us?'뽑힌 날 ':'뽑힐 때 ')+pct(k.rate)+', '+k.points+'점'+(us?(fin(k.d5?.close)?', 5거래일 뒤 '+pct(k.d5.close):''):k.d0?', 최고 '+pct(k.d0.high)+(hm(k.d0.highAt)?' ('+hm(k.d0.highAt)+')':'')+', 최저 '+pct(k.d0.low)+(hm(k.d0.lowAt)?' ('+hm(k.d0.lowAt)+')':''):'')));l.append(r)}
    det.append(picks.length?l:el('p','mut','이날은 기준을 채운 종목이 없었어요.'));p.append(det);
   }
   p.append(el('p','mut',us?'미국은 마감 때 뽑고 다음 날부터 채점해요. 장중 5분 기록은 아직 없어요.':'5분마다 본 값으로 채점해서 실제 최고·최저와 조금 다를 수 있어요.'));
@@ -125,14 +125,15 @@ function mount(host,ctx,{now=Date.now,store=()=>root.MYInvestStockStoreV1?.share
   if(!data){p.append(el('p','mut','기록을 읽으면 보여 드려요.'));return}
   if(!s?.days.length){p.append(el('p',null,noDays(s)));return}
   const v=C().compare(s.days,m.market),l=el('div','rvn-list');
-  if(v.best)p.append(el('p',null,'이 기간에는 ‘'+v.best.name+'’가 평균 '+pct(v.best.mean)+'로 가장 나았어요.'));else p.append(el('p',null,'견줄 만큼 쌓이지 않았어요. 방법마다 5건부터 순위를 말씀드려요.'));
+  p.append(el('p',null,v.best?C().better(v.best):v.enough?'방법 사이에 말씀드릴 만큼 뚜렷한 차이는 없어요.':'견줄 만큼 쌓이지 않았어요. 같은 종목 '+C().PAIR.n+'건, '+C().PAIR.days+'거래일부터 견줘요.'));
   for(const x of v.rows){const r=el('div');r.append(el('span',v.best?.key===x.key?'best':null,x.name),el('b',tone(x.mean),x.n?pct(x.mean):'-'),el('small',null,x.n?x.n+'건, 오른 비율 '+share(x.win)+', 가장 나빴을 때 '+pct(x.worst)+(x.missed?', 눌림이 안 와 못 산 것 '+x.missed+'건':''):'아직 채점한 것이 없어요.'+(x.missed?' 눌림이 안 와 못 산 것 '+x.missed+'건':'')));l.append(r)}
-  p.append(l,el('p','mut',(m.market==='KR'?'눌림은 10시 값보다 3·6·9% 내릴 때마다 같은 금액씩 산 것으로 봐요. ':'')+'수수료와 세금은 빼지 않았어요. 뽑힌 종목이 적은 기간에는 우연일 수 있어요.'));
+  p.append(l,el('p','mut',(m.market==='KR'?'눌림은 그날 고점보다 3·6·9% 내릴 때마다 같은 금액씩 산 것으로 봐요. 방법끼리 견줄 때 눌림이 안 와 못 산 종목은 0%로 넣어요. ':'')+'수수료와 세금은 빼지 않았어요. 뽑힌 종목이 적은 기간에는 우연일 수 있어요.'));
  }
  function drawNews(){
   const p=parts.news;p.replaceChildren(el('h2',null,'아침 전망과 실제 결과'));
   if(!data){p.append(el('p','mut','기록을 읽으면 보여 드려요.'));return}
   if(!data.results){p.append(el('p',null,'그날 장 결과를 읽지 못했어요. 다시 조회를 눌러 주세요.'));return}
+  if(data.missing.length)p.append(el('p',null,data.missing.map(md).join(', ')+'은 장 결과를 받지 못해 채점할 수 없어요.'));
   if(!data.results.size){p.append(el('p',null,'이 기간에는 채점할 장 결과가 아직 없어요. 장이 끝나면 하루 한 번 남겨요.'));return}
   const left=waiting().length;
   if(news)p.append(tiles([['맞음',news.hit+'개'],['빗나감',news.miss+'개'],['애매함',news.flat+'개'],['맞은 비율',share(news.rate)]]));
@@ -142,7 +143,7 @@ function mount(host,ctx,{now=Date.now,store=()=>root.MYInvestStockStoreV1?.share
    for(const i of x.items){const r=el('div');r.append(el('span',null,i.line),el('b',i.verdict==='hit'?'best':null,VERDICT[i.verdict]));if(i.what)r.append(el('small',null,i.what+' '+pct(i.value)+(i.dir>0?', 오른다고 봄':i.dir<0?', 내린다고 봄':', 방향이 분명하지 않음')));l.append(r)}
    det.append(l);p.append(det)}
   const none=[...data.results.keys()].filter(k=>m.news.get(k)&&!m.news.get(k).outlook).length;if(none)p.append(el('p','mut',none+'일은 아침 뉴스가 없거나 전망 부분을 가려내지 못했어요.'));
-  p.append(el('p','mut','테마는 관련 테마 평균이 0.5% 넘게, 지수는 0.3% 넘게 움직였을 때만 세요. 조건이 붙거나 방향이 섞인 문장은 판단하지 않아요. 읽은 글은 이 화면 밖으로 보내지 않아요.'));
+  p.append(el('p','mut','테마는 관련 테마 평균이 0.5% 넘게, 지수는 0.3% 넘게 움직였을 때만 세요. 조건이 붙거나 방향이 섞인 문장, 지난 일을 적은 문장은 판단하지 않아요. 읽은 글은 이 화면 밖으로 보내지 않아요.'));
  }
  function drawMine(){
   const p=parts.mine;p.replaceChildren(el('h2',null,'내 투자 돌아보기'));

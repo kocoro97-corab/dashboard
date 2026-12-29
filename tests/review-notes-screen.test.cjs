@@ -26,10 +26,26 @@ test('기록 풀기와 방법 비교: 후보는 빼고, 눌림이 안 온 것은
  const v=C.parse(answer({days:[{day:'2027-01-05',slots:{'10':{picks:[...codes.map((code,i)=>({code,kind:i?1:2})),{code:'100009',kind:0,points:1}],grades:{d0:[...codes.map((c,i)=>d0(c,i-2,i===4?{fills:0,pullClose:null,pullRuled:null}:{})),d0('100009',20)]}},
   close:{picks:[{code:'100001',kind:1}],grades:{d1:[{code:'100001',open:1,high:3,low:-1,close:2}]}}}}]}));
  const L=C.leaders(v.days,'KR');assert.equal(L.picked,5);near(L.sameDay.mean,0);assert.equal(L.sameDay.win,.4);assert.deepEqual(L.kept,{n:5,share:.2});assert.equal(L.next.n,1);assert.equal(L.five.n,0);
- const r=C.compare(v.days,'KR'),get=k=>r.rows.find(x=>x.key===k);assert.equal(get('pull').n,4);assert.equal(get('pull').missed,1);near(get('hold').mean,0);near(get('ruled').mean,3);assert.equal(r.best.key,'ruled','5건이 안 되는 방법은 순위에 넣지 않음');
+ const r=C.compare(v.days,'KR'),get=k=>r.rows.find(x=>x.key===k);assert.equal(get('pull').n,4);assert.equal(get('pull').missed,1);near(get('hold').mean,0);near(get('ruled').mean,3);assert.equal(r.best,null,'표본이 적으면 어느 방법이 나았다고 말하지 않음');assert.equal(r.enough,false);
  assert.equal(v.days[0].slots['10'].picks[0].d0.highAt,'10:35');assert.deepEqual(C.peakTimes(v.days)[0],['10시대',5,5]);
  assert.deepEqual(C.compare(v.days,'US').rows.map(x=>x.key),['nextOpen','nextClose','five']);
  assert.equal(C.parse({}),null);assert.equal(C.parse({...answer({days:[]}),picks:[['2027-01-05','10','r',1,'{깨짐']]}).days.length,0);
+});
+test('방법 비교: 같은 종목끼리 견주고, 표본과 차이가 모자라면 나았다고 말하지 않는다',async()=>{
+ const code=i=>String(100000+i),mk=(days,per,f)=>C.parse(answer({days:Array.from({length:days},(_,d)=>({day:C.shift('2027-01-04',d),slots:{'10':{picks:Array.from({length:per},(_,i)=>({code:code(i),kind:1})),grades:{d0:Array.from({length:per},(_,i)=>d0(code(i),...f(d,i)))}}}}))})).days;
+ // 익절·손절이 같은 종목에서 늘 1%p 안팎 나음.
+ const good=C.compare(mk(6,5,(d,i)=>[d-2,{ruled:d-1+(i%2?.2:-.2),fills:0,pullClose:null,pullRuled:null}]),'KR');assert.equal(good.best.key,'ruled');assert.equal(good.best.base,'hold');assert.equal(good.best.n,30);near(good.best.diff,.96);
+ assert.match(C.feedback({rules:good}).good[0],/같은 종목 30건에서 ‘10시에 사서 3% 익절·5% 손절’ 방법이 ‘10시에 사서 마감까지’보다 평균 1\.0%p/);
+ for(const [d,n] of [[4,10],[5,3]]){const r=C.compare(mk(d,n,()=>[0,{ruled:2}]),'KR');assert.equal(r.best,null,d+'일 '+n+'개');assert.equal(r.enough,false)}
+ // 차이가 작거나, 하루만 크게 벌어진 것은 말하지 않는다.
+ assert.equal(C.compare(mk(8,5,()=>[1,{ruled:1.3,fills:0}]),'KR').best,null);assert.equal(C.compare(mk(8,5,d=>[0,{ruled:d?0:9,fills:0}]),'KR').best,null);
+ // 눌림이 안 온 종목은 빼지 않고 0%로 넣는다: 산 것만 보면 +3%로 좋아 보이지만, 못 산 종목이 크게 올라 전체로는 못하다.
+ const pull=C.compare(mk(8,5,(d,i)=>i?[6,{ruled:6,fills:0,pullClose:null,pullRuled:null}]:[0,{ruled:0,fills:1,pullClose:3,pullRuled:0}]),'KR');assert.equal(pull.rows.find(x=>x.key==='pull').mean,3);assert.equal(pull.best,null);assert.equal(pull.enough,true);
+ const m=await import('../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/review-notes.mjs');assert.equal(C.GRADE_DAYS,m.REVIEW.LOOK_BACK);
+ // 방법 사이에 실제 차이가 없는 지어낸 시장 400번: 나았다고 잘못 말하는 일이 드물다.
+ let seed=7,wrong=0;const rnd=()=>(seed=(seed*1103515245+12345)%2147483648)/2147483648,g=()=>rnd()+rnd()+rnd()+rnd()+rnd()+rnd()-3;
+ for(let k=0;k<400;k++){const mood=Array.from({length:20},()=>[g()*2,g(),g(),g()]);if(C.compare(mk(k%2?20:5,k%2?3:8,d=>{const x=mood[d],b=x[0]+g()*4;return [b,{ruled:b+x[1]+g()*2,fills:1,pullClose:b+x[2]+g()*2,pullRuled:b+x[3]+g()*2}]}),'KR').best)wrong++}
+ assert.ok(wrong<=12,'400번 중 '+wrong+'번');
 });
 test('20거래일 보고: 가장 새 기준으로 남긴 날만 견주고, 다 쌓이고 표본이 찼을 때만 살펴볼 점을 낸다',()=>{
  const day=i=>C.shift('2027-01-01',i),mk=(n,rule='leader-1')=>Array.from({length:n},(_,i)=>({day:day(n-i),up:i%2?70:30,slots:{'10':{rule,picks:[{code:'100001',hit:'rate',points:1},{code:'100002',hit:'mult',points:3}],grades:{d0:[d0('100001',-2),d0('100002',3)]}}}}));
@@ -47,6 +63,10 @@ test('아침 전망 채점: 방향이 분명한 줄만 세고, 조건이 붙거�
  assert.deepEqual([v.hit,v.miss,v.flat],[3,1,2]);near(v.rate,.5);assert.equal(v.items.length,9,'시나리오는 세지 않음');
  assert.deepEqual(C.matchThemes('AIDS 치료제',[['AI(인공지능)',1]]),[],'영문은 낱말이 같을 때만');
  assert.equal(C.outlook(o,null),null);assert.equal(C.parseResults([['2027-01-05',1,'{'],['2027-01-04',1,JSON.stringify(result)]]).size,1);
+});
+test('전망 방향: 뜻이 뒤집히거나 지난 일이거나 다른 것의 오르내림이면 판단하지 않는다',()=>{
+ for(const s of ['반도체 상승세가 꺾였습니다','코스피 하락 우려가 줄었습니다','환율 상승이 코스피 수급에 걸림돌','유가 상승으로 항공사는 비용이 늡니다','어제 코스피는 1% 하락','전일 미국 반도체지수 강세','금리 상승 우려','코스피는 0.8% 상승했습니다','방산 수혜 기대가 주춤','원화 약세로 수출주에 관심','코스닥 상승 폭이 감소할 전망','지난주 급락한 2차전지','조선 강세로 기자재도 관심','하락 압력 완화'])assert.equal(C.direction(s,1),0,s);
+ for(const [s,d] of [['코스피는 상승 출발이 예상됩니다.',1],['코스피는 강세로 출발할 전망',1],['정책 기대로 로봇 강세',1],['반등 가능성이 커졌습니다',1],['코스닥은 하락 압력이 큽니다.',-1],['하락 우려가 커졌습니다',-1],['바이오 약세 예상',-1],['줄기세포 관련주 강세',1],['로봇 | 정책',0]])assert.equal(C.direction(s,0),d,s);
 });
 test('내 투자: 기간 안의 매도와 매수만 세고, 주도주 기록과 그날 전망에 맞춰 본다',()=>{
  const box=vm.createContext({});vm.runInContext(read('js/trade-behavior-v1.js'),box);const match=box.MYInvestTradeBehaviorV1.match;
@@ -103,6 +123,12 @@ test('화면: 기준이 비어 있으면 안내하고, 못 읽은 것과 기록 
  const s=screen({post:okPost(null,[])}),v=s.open();await v.refresh();await settle();assert.match(s.text,/기준을 정하시면 그날부터/);
  const f=screen({post:async()=>{throw Error('x')}}),w=f.open();assert.equal((await w.refresh()).dataState,'unavailable');await settle();assert.match(f.text,/기록을 읽지 못했어요/);assert.ok(!f.text.includes('기준을 정하시면'),'못 읽은 것을 기록 없음으로 말하지 않음');
  const out=screen({auth:false,post:okPost()}),x=out.open();await x.refresh();assert.equal(out.calls.length,0);assert.match(out.text,/로그인하면/);
+});
+test('화면: 채점할 수 없는 기록과 못 받은 날을 채점 전과 가르고, 눌림 설명은 그날 고점 기준이다',async()=>{
+ const none=c=>({code:c,close:null}),day=(d,grades)=>({day:d,slots:{'10':{picks:[{code:'100001',kind:1}],...(grades?{grades}:{})}}}),base=okPost('leader-1',[day('2027-01-06'),day('2027-01-05',{d0:[none('100001')]})]);
+ const s=screen({post:async(a,b)=>({...await base(a,b),...(b.results?{missing:['2027-01-04']}:{})})}),v=s.open();await v.refresh();await settle();
+ const lead=s.host.all(x=>x.tag==='details').map(x=>x.textContent);assert.ok(lead.some(x=>x.includes('채점 전')));assert.ok(lead.some(x=>x.includes('채점 못 함')));
+ assert.match(s.text,/1월 4일은 장 결과를 받지 못해 채점할 수 없어요/);assert.match(s.text,/그날 고점보다 3·6·9%/);assert.ok(!s.text.includes('10시 값보다'));assert.match(s.text,/같은 종목 20건, 5거래일부터/);
 });
 test('화면: 시장 단추 하나로 한국·미국을 바꾸고, 보완 보고는 열 때만 읽는다',async()=>{
  const s=screen({post:okPost()}),v=s.open();await v.refresh();await settle();const n=s.calls.length;

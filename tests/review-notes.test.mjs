@@ -7,13 +7,16 @@ import {execFileSync} from 'node:child_process';
 import path from 'node:path';
 import {sqliteD1} from './helpers/sqlite-d1.mjs';
 import * as rule from '../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/review-rule.mjs';
-import {createReview,dayPlan,laterDays,parseYahooBars,PLAN,PICK_FIELDS} from '../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/review-notes.mjs';
+import {createReview,dayPlan,laterDays,parseYahooBars,PLAN,PICK_FIELDS,REVIEW,ODD_HOURS} from '../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/review-notes.mjs';
 import {usAfterClose,usNextDays,US_TOP,usTopGateOp} from '../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/us-top.mjs';
 import {createIntradayCollector} from '../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/krx-intraday-collect.mjs';
+import {krxSchedule2027} from '../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/krx-schedule-2027.mjs';
 import {createKrxStockHistory} from '../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/krx-stock-history.mjs';
 const require=createRequire(import.meta.url),at=s=>Date.parse(s+'+09:00');
 // 시험용 기준. 실제 기준 값이 아니다.
 const RULE={version:'test-1',gate:{rate:2,KR:1e11,US:1e9},points:{rate:10,mult:2,gap20:3,new60:true,gapDay:3},leaderAt:3,theme:{rise:0.5}};
+// 비어 있는 기준. 실제 기준이 채워진 뒤에도 '기준이 없을 때' 시험이 그대로 돌게 직접 넘긴다.
+const EMPTY={version:null,gate:{rate:null,KR:null,US:null},points:{},leaderAt:null,theme:{rise:null}};
 
 test('실제 기준은 비어 있어 기록을 만들지 않고, 화면과 중계의 기준은 같다',async()=>{
  assert.equal(rule.ruleReady(),rule.LEADER_RULE.version!==null);
@@ -22,7 +25,7 @@ test('실제 기준은 비어 있어 기록을 만들지 않고, 화면과 중�
  const body=s=>s.slice(s.indexOf('const LEADER_RULE'),s.lastIndexOf('return out;')).replace(/export /g,'');
  const here=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
  assert.equal(body(here('js/leader-rule-v1.js')),body(here('relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/review-rule.mjs')),'계산도 글자까지 같음');
- if(!rule.ruleReady()){const r=createReview({db:sqliteD1(),fetchImpl:()=>{throw Error('조회 없음')}});assert.equal(await r.inMarket({day:'2027-01-05',t:'1000'}),'no-rule')}
+ const r=createReview({db:sqliteD1(),fetchImpl:()=>{throw Error('조회 없음')},rule:EMPTY});assert.equal(await r.inMarket({day:'2027-01-05',t:'1000'}),'no-rule');
 });
 test('기준 검사: 빈 값·엉뚱한 값은 준비 안 됨',()=>{
  assert.equal(rule.ruleReady(RULE),true);
@@ -51,6 +54,15 @@ test('하루 규칙 비교: 종가 정리, 눌림 분할, +3% 절반 익절, −
  assert.equal(dayPlan(T(100,101,102,103),'1000',100),null,'마감 기록이 없으면 채점하지 않음');assert.equal(dayPlan([],'1000',100),null);
  assert.deepEqual([PLAN.pull,PLAN.take,PLAN.stop],[[3,6,9],3,5]);
  assert.deepEqual([...PLAN.pull],[...require('../js/leader-radar-v1.js').RULES.pullback],'레이더의 눌림 원칙과 같음');
+});
+test('눌림: 기준은 그날 고점이고, 장 마지막 값에서 산 것도 끝 수익률에 들어간다',()=>{
+ // 10시 앞의 고점 106에서 −3%(102.82) 아래로 내려온 102.8에서 한 번 산다(10시 값보다 비싸도 고점 기준이면 눌림).
+ const g=dayPlan([['0930',106],['1000',100],['1005',102.8],['1530',103]],'1000',100);assert.deepEqual(g.slice(6,9),[1,2.82,.18]);
+ // 마지막 값에서 두 번째 눌림에 닿으면 그 매입까지 넣은 평단으로 끝난다. 익절·손절이 없었으므로 '마감까지'와 같다.
+ const e=dayPlan([['1000',100],['1525',99],['1530',93.5]],'1000',100);assert.deepEqual(e.slice(6),[2,-4.5,-2.09,-2.09]);
+ // 앞에서 산 뒤 마지막 값에서 또 산 것, 절반 익절 뒤에는 더 사지 않는 것.
+ const n=dayPlan([['1000',100],['1005',97],['1530',93.9]],'1000',100);assert.equal(n[6],2);assert.equal(n[8],n[9]);
+ const h=dayPlan([['1000',100],['1005',96.9],['1010',100],['1530',93.9]],'1000',100);assert.equal(h[6],1);assert.equal(h[9],-.1);
 });
 test('다음 날·5일 뒤: 등락률을 이어 붙여 액면분할이 있어도 맞다',()=>{
  assert.deepEqual(laterDays([{open:101,high:112,low:99,close:110,prev:100}]),[1,12,-1,10]);
@@ -131,30 +143,69 @@ test('미국: 마감 뒤 한 번 기록, 다음 날부터 채점, 휴장·조기
  const us=(rows,t)=>createReview({db,fetchImpl:f,rule:RULE,usRead:async()=>({status:'ok',at:at(t),src:'Y',rows})});
  const rows=[{s:'AAAA',n:'가상 회사',p:112,c:12,v:3e7,av:1e7,t:'EQ',at:at('2027-01-06T06:00:00')},{s:'EEEE',n:'가상 ETF',p:112,c:12,v:3e7,t:'ETF'},{s:'BBBB',n:'작은 회사',p:10,c:9,v:1e6,t:'EQ'}];
  assert.equal(await us(rows,'2027-01-06T05:50:00').offMarket(at('2027-01-06T06:15:00')),'us-wait','장중에 받은 목록은 쓰지 않음');
- const r=us(rows,'2027-01-06T06:15:00');assert.equal(await r.offMarket(at('2027-01-06T06:16:00')),'us-picked:1');assert.equal(calls.length,1);
+ const r=us(rows,'2027-01-06T06:15:00');assert.equal(await r.offMarket(at('2027-01-06T06:16:00')),'us-list:1');assert.equal(calls.length,0,'첫 실행은 목록만');assert.equal(await r.offMarket(at('2027-01-06T06:21:00')),'us-picked:1');assert.equal(calls.length,1);
  const v=await r.read({market:'US'}),p=JSON.parse(v.picks[0][4]).picks;assert.equal(p.length,1);assert.equal(p[0][9],5);assert.equal(p[0][5],3.36);assert.equal(p[0][12],1,'미국은 대장주를 따로 정하지 않음');
- assert.equal(await r.offMarket(at('2027-01-06T06:20:00')),null);assert.equal(await r.offMarket(at('2027-01-06T06:30:00')),'us-none');
- const quiet=createReview({db,fetchImpl:f});assert.equal(await quiet.offMarket(at('2027-01-07T06:30:00')),'us-retry','다음 날 값이 아직 없으면 저장하지 않고 기다림');
+ assert.equal(await r.offMarket(at('2027-01-06T06:26:00')),null);assert.equal(await r.offMarket(at('2027-01-06T06:30:00')),'us-none');
+ const quiet=createReview({db,fetchImpl:f,rule:EMPTY});assert.equal(await quiet.offMarket(at('2027-01-07T06:30:00')),'us-retry','다음 날 값이 아직 없으면 저장하지 않고 기다림');
  extra=['2027-01-06'];assert.equal(await quiet.offMarket(at('2027-01-07T07:00:00')),'us-d1:2027-01-05','기준이 비어도 있는 기록의 채점은 이어 감');
  assert.deepEqual(JSON.parse((await r.read({market:'US'})).grades[0][4]).rows,[['AAAA',10,10,10,10]]);
  assert.equal(parseYahooBars({}),null);
 });
+function usMany(n=10){
+ const db=sqliteD1(),calls=[],bad=new Set(),days=[];for(let d=Date.parse('2026-09-01');d<=Date.parse('2027-01-06');d+=86400000){const x=new Date(d);if(x.getUTCDay()%6)days.push(x.toISOString().slice(0,10))}
+ const ctl={down:false,bad,upto:'2027-01-05'},f=async url=>{const s=/chart\/([A-Z]+)/.exec(url)[1];calls.push(s);if(ctl.down||bad.has(s))throw Error('끊김');const use=days.filter(d=>d<=ctl.upto),c=use.map(d=>d==='2027-01-05'?112:100);
+  return new Response(JSON.stringify({chart:{result:[{timestamp:use.map(d=>Date.parse(d+'T14:30:00Z')/1000),indicators:{quote:[{open:c,high:c,low:c,close:c,volume:c.map(()=>1e7)}]}}]}}))};
+ const rows=Array.from({length:n},(_,i)=>({s:'AA'+String.fromCharCode(65+i),n:'가상'+i,p:112,c:12,v:3e7+i,av:1e7,t:'EQ'}));let lists=0;
+ // 예약 실행처럼 매번 새로 만든다(중간 결과가 메모리가 아니라 D1에 남는지 본다).
+ const run=t=>createReview({db,fetchImpl:f,rule:RULE,usRead:async()=>{lists++;return {status:'ok',at:at(t.slice(0,11)+'06:15:00'),src:'Y',rows}}}).offMarket(at(t));
+ return {db,calls,ctl,run,get lists(){return lists},read:()=>createReview({db,rule:RULE}).read({market:'US'})};
+}
+test('미국 차트는 한 번에 4개씩 나눠 받고, 중간 결과를 이어 쓴 뒤 지운다',async()=>{
+ const u=usMany(10);assert.equal(REVIEW.CHARTS,4);
+ assert.equal(await u.run('2027-01-06T06:16:00'),'us-list:10');assert.equal(await u.run('2027-01-06T06:21:00'),'us-charts:4');assert.equal(await u.run('2027-01-06T06:26:00'),'us-charts:8');assert.equal(u.calls.length,8);
+ assert.equal((await u.read()).days.length,0,'다 받기 전에는 기록이 없음');assert.equal(await u.run('2027-01-06T06:31:00'),'us-picked:10');assert.equal(u.calls.length,10);assert.equal(new Set(u.calls).size,10,'받은 것은 다시 묻지 않음');assert.equal(u.lists,1);
+ assert.equal(u.db.raw.prepare('SELECT COUNT(*) n FROM review_work_v1').get().n,0);assert.ok(JSON.parse((await u.read()).picks[0][4]).picks.every(p=>p[11]===''),'모르는 값 없음');
+ // 채점도 나눠 받고, 시작했으면 30분 차례가 아니어도 이어 간다.
+ u.ctl.upto='2027-01-06';u.calls.length=0;assert.equal(await u.run('2027-01-07T06:16:00'),'us-list:10');u.db.raw.exec("INSERT INTO review_pick_v1 VALUES ('US','2027-01-06','close','test-1',1,'{\"picks\":[]}')");
+ assert.equal(await u.run('2027-01-07T06:21:00'),null);assert.equal(await u.run('2027-01-07T06:30:00'),'us-part:4');assert.equal(await u.run('2027-01-07T06:35:00'),'us-part:8');assert.equal(await u.run('2027-01-07T06:40:00'),'us-d1:2027-01-05');assert.equal(u.calls.length,10);
+});
+test('미국 차트가 끊긴 날: 30분씩 쉬며 묻고, 일부만 못 받았으면 마지막 차례에 모름으로 남긴다',async()=>{
+ const times=[];for(let m=375;m<530;m+=5)times.push('2027-01-06T'+String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0')+':10');
+ const u=usMany(10);u.ctl.down=true;const got=[];for(const t of times)got.push(await u.run(t));
+ assert.ok(u.calls.length<=24,'하루 '+u.calls.length+'번');assert.ok(got.includes('us-rest'));assert.equal((await u.read()).days.length,0,'하나도 못 받으면 남기지 않음');
+ const p=usMany(10);p.ctl.bad.add('AAC');const r=[];for(const t of times)r.push(await p.run(t));assert.ok(r.includes('us-picked:9'),String(r));assert.ok(p.calls.length<=16,'하루 '+p.calls.length+'번');
+ const row=JSON.parse((await p.read()).picks[0][4]).picks.find(x=>x[0]==='AAC');assert.equal(row[11],'mult,gap20,new60,gapDay');assert.equal(row[9],1);
+});
+test('장 시간이 다른 날: 새해 첫 거래일과 수능일의 뜻이 달라진 기록은 건너뛴다',async()=>{
+ for(const d of krxSchedule2027().days.filter(d=>d.status==='regular'&&d.openMinute!==540))assert.equal(ODD_HOURS[d.day]?.open,d.openMinute,d.day);
+ const q=market();await createIntradayCollector({db:q.db,fetchImpl:q.f}).watch(['100001']);const quiet=createReview({db:q.db,fetchImpl:()=>{throw Error('조회 없음')},rule:RULE});
+ assert.equal(await quiet.inMarket({day:'2027-01-04',t:'1000'}),'odd-hours');assert.equal(await quiet.inMarket({day:'2027-01-04',t:'1100'}),null);assert.equal(await quiet.inMarket({day:'2027-01-04',t:'1535'}),'no-ticks','15시 30분에 닫는 날의 마감 기록은 그대로');
+ assert.equal(await quiet.inMarket({day:'2027-11-18',t:'1010'}),'odd-hours');assert.equal(await quiet.inMarket({day:'2027-11-18',t:'1535'}),'odd-hours');
+ const m=market();await krSeed(m.db);const c=createIntradayCollector({db:m.db,fetchImpl:async url=>{const r=await m.f(url),t=await r.text();return new Response(t.replaceAll('2027-01-05','2027-11-18'))}});await c.watch(['100001']);m.set({'100001':[1140,14,5e11]});await c.collect(at('2027-11-18T15:35:10'));
+ const n=m.calls.length;assert.equal(await createReview({db:m.db,fetchImpl:m.f,rule:RULE}).offMarket(at('2027-11-18T15:40:00')),'kr-none');assert.equal(m.calls.length,n,'아직 장중인 값을 마감으로 남기지 않음');
+});
 test('그날 결과: 기준이 비어 있어도 마감 뒤 하루 한 줄 남기고, 지수가 그날 값이 아니면 기다린다',async()=>{
  const m=market();await krSeed(m.db);const c=createIntradayCollector({db:m.db,fetchImpl:m.f});await c.watch(['100001','100003']);
  let traded='2027-01-04';const J=o=>new Response(JSON.stringify(o)),f=async url=>url.includes('/index/')?J({datas:[{fluctuationsRatio:'1.20',compareToPreviousPrice:{code:url.endsWith('KOSDAQ')?'5':'2'},localTradedAt:traded+'T15:30:00+09:00'}]}):m.f(url);
- const r=createReview({db:m.db,fetchImpl:f});assert.equal(await r.offMarket(at('2027-01-05T16:10:00')),'kr-none','휴장일·기록 없는 날');
+ const r=createReview({db:m.db,fetchImpl:f,rule:EMPTY,now:()=>at('2027-01-08T10:00:00')});assert.equal(await r.offMarket(at('2027-01-05T16:10:00')),'kr-none','휴장일·기록 없는 날');
  m.set({'100001':[1140,14,5e11],'100003':[990,-1,5e11]});await c.collect(at('2027-01-05T15:35:10'));
  assert.equal(await r.offMarket(at('2027-01-05T15:40:00')),'kr-none','앞날 지수 값은 쓰지 않음');traded='2027-01-05';
  assert.equal(await r.offMarket(at('2027-01-05T16:10:00')),'kr-day');assert.equal(await r.recordDay('2027-01-05',1),'done');
  const v=await r.read({results:true});assert.equal(v.results.length,1);assert.deepEqual(JSON.parse(v.results[0][2]),{up:50,names:2,index:{KOSPI:1.2,KOSDAQ:-1.2},themes:[['가테마',4.1],['나테마',-1]]});
  assert.throws(()=>m.db.raw.exec("UPDATE review_day_v1 SET body='x'"),/REVIEW_LOCKED/);
+ // 5분 기록은 있는데 장 결과를 못 남긴 지난 날만 '못 받음'이다. 오늘과, 기록을 시작하기 전 날은 아니다.
+ assert.deepEqual(v.missing,[]);for(const d of ['2027-01-04','2027-01-06','2027-01-08'])m.db.raw.prepare('INSERT INTO krx_tick_day_v1 VALUES (?,1)').run(d);
+ assert.deepEqual((await r.read({results:true})).missing,['2027-01-06']);assert.deepEqual((await r.read({results:true,before:'2027-01-06'})).missing,[]);
  for(const bad of [{results:false},{results:true,market:'US'}])assert.equal((await r.read(bad)).status,'invalid');
 });
 test('읽기 범위 검사와 하루 단위 넘기기',async()=>{
- const db=sqliteD1(),r=createReview({db});for(const bad of [{market:'JP'},{days:0},{days:21},{days:'5'},{before:'1'}])assert.equal((await r.read(bad)).status,'invalid');
- assert.deepEqual((await r.read()).picks,[]);
+ const db=sqliteD1(),sent=[],spy={prepare:q=>{sent.push(q);return db.prepare(q)},batch:l=>db.batch(l)},r=createReview({db:spy});for(const bad of [{market:'JP'},{days:0},{days:21},{days:'5'},{before:'1'}])assert.equal((await r.read(bad)).status,'invalid');
+ assert.deepEqual((await r.read()).picks,[],'표가 아직 없으면 기록 없음');assert.deepEqual((await r.read({results:true})).results,[]);
+ await createReview({db,rule:EMPTY}).gradeKr('2027-01-06',true,1);
  for(const d of ['2027-01-04','2027-01-05','2027-01-06'])db.raw.prepare("INSERT INTO review_pick_v1 VALUES ('KR',?,'10','t',1,'{}')").run(d);
  const a=await r.read({days:2});assert.deepEqual([a.days,a.more],[['2027-01-06','2027-01-05'],true]);const b=await r.read({days:2,before:'2027-01-05'});assert.deepEqual([b.days,b.more],[['2027-01-04'],false]);
+ assert.ok(sent.length&&sent.every(q=>/^SELECT /.test(q)),'읽을 때는 읽기 문장만 보냄');
+ const broken=createReview({db:{prepare:()=>({bind(){return this},all:async()=>{throw Error('D1_ERROR: daily limit')}}),batch:async()=>[]}});await assert.rejects(broken.read(),/daily limit/,'읽지 못한 것을 기록 없음으로 말하지 않음');
 });
 test('장중에 받은 미국 목록은 장이 끝나면 다시 받는다',async()=>{
  const map=new Map(),st={get:async k=>map.get(k),put:async(k,v)=>void map.set(k,v)},open=Date.parse('2027-01-05T20:58:00Z');

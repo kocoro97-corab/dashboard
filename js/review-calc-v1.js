@@ -5,7 +5,9 @@
 const KST=9*3600000,DAY=86400000,fin=v=>typeof v==='number'&&Number.isFinite(v);
 const kstDay=ms=>new Date(ms+KST).toISOString().slice(0,10),shift=(d,n)=>new Date(Date.parse(d+'T00:00:00Z')+n*DAY).toISOString().slice(0,10);
 const mean=a=>a.length?a.reduce((s,x)=>s+x,0)/a.length:null;
-const MIN_N=5,REPORT_DAYS=20,GROUP_N=10,GAP=1;
+const MIN_N=5,REPORT_DAYS=20,GROUP_N=10,GAP=1,GRADE_DAYS=45; // GRADE_DAYS: 중계가 채점을 되돌아보는 날 수(REVIEW.LOOK_BACK와 같음)
+// 매입 방법끼리 '더 나았다'고 말하는 최소 조건(개발하면서 정한 값): 같은 종목 20건, 5거래일, 평균 차이 0.5%p, 날마다의 차이가 우연으로 보기 어려울 만큼 고름(t 3).
+const PAIR=Object.freeze({n:20,days:5,gap:.5,t:3});
 // 기간: 이번 주·지난주는 월요일부터, 이번 달·지난달은 1일부터.
 const PERIODS=Object.freeze({week:'이번 주',lastWeek:'지난주',month:'이번 달',lastMonth:'지난달'});
 function range(kind,now){
@@ -36,13 +38,23 @@ function leaders(days,market='KR'){
 // 10시에 뽑힌 종목이 마감에도 주도주로 남은 비율(두 기록이 다 있는 날만).
 function keptShare(days){let n=0,k=0;for(const d of days){const a=d.slots['10'],b=d.slots.close;if(!a||!b)continue;const s=new Set(b.picks.filter(p=>p.kind>0).map(p=>p.code));for(const p of a.picks)if(p.kind>0){n++;if(s.has(p.code))k++}}return n?{n,share:k/n}:null}
 const RULE_NAMES=Object.freeze({hold:'10시에 사서 마감까지',ruled:'10시에 사서 3% 익절·5% 손절',pull:'눌림에 나눠 사서 마감까지',pullRuled:'눌림에 나눠 사서 3% 익절·5% 손절',nextOpen:'마감에 사서 다음 날 시가까지',nextClose:'마감에 사서 다음 날 마감까지',five:'마감에 사서 5거래일 뒤까지'});
+// 같은 종목끼리 견준다. 같은 날 종목들은 함께 움직이므로 날마다 평균 차이를 낸 뒤 그 차이가 고른지 본다. 살 기회가 안 온 방법은 그 종목을 0%(안 삼)로 넣는다.
+function pairs(list,base,key){
+ const by=new Map();for(const p of list){const a=base(p),b=key(p);if(!fin(a)||!fin(b))continue;by.set(p.day,[...(by.get(p.day)||[]),b-a])}
+ const all=[...by.values()].flat(),d=[...by.values()].map(mean),m=mean(d),sd=d.length>1?Math.sqrt(d.reduce((s,x)=>s+(x-m)**2,0)/(d.length-1)):null;
+ const diff=mean(all),enough=all.length>=PAIR.n&&d.length>=PAIR.days;
+ return {n:all.length,days:d.length,diff,enough,clear:enough&&diff>=PAIR.gap&&m>0&&m>=PAIR.t*sd/Math.sqrt(d.length)};
+}
 function compare(days,market='KR'){
  const a=chosen(days,'10'),c=chosen(days,'close'),row=(key,v)=>({key,name:RULE_NAMES[key],...stat(v)}),out=[];
  if(market==='KR'){const done=a.filter(p=>p.d0&&fin(p.d0.close));
   out.push(row('hold',done.map(p=>p.d0.close)),row('ruled',done.map(p=>p.d0.ruled)),{...row('pull',done.map(p=>p.d0.pullClose)),missed:done.filter(p=>p.d0.fills===0).length},{...row('pullRuled',done.map(p=>p.d0.pullRuled)),missed:done.filter(p=>p.d0.fills===0).length})}
  out.push(row('nextOpen',c.map(p=>p.d1?.open)),row('nextClose',c.map(p=>p.d1?.close)),row('five',c.map(p=>p.d5?.close)));
- const able=out.filter(x=>x.n>=MIN_N&&x.key!=='five'),best=able.length>1?able.reduce((x,y)=>y.mean>x.mean?y:x):null;
- return {rows:out,best};
+ // 10시에 고른 종목은 '10시에 사서 마감까지'와, 마감에 고른 종목은 다음 날 시가와 마감끼리만 견준다(고른 때가 다르면 종목이 달라 견주지 않는다).
+ const buy=k=>p=>p.d0.fills===0?0:p.d0[k],sets=[...(market==='KR'?[['ruled',p=>p.d0.ruled],['pull',buy('pullClose')],['pullRuled',buy('pullRuled')]].map(([k,f])=>['hold',k,a.filter(p=>p.d0&&fin(p.d0.close)),p=>p.d0.close,f]):[]),
+  ['nextOpen','nextClose',c,p=>p.d1?.open,p=>p.d1?.close],['nextClose','nextOpen',c,p=>p.d1?.close,p=>p.d1?.open]];
+ const tried=sets.map(([base,key,list,f,g])=>({key,base,name:RULE_NAMES[key],baseName:RULE_NAMES[base],...pairs(list,f,g)})),clear=tried.filter(x=>x.clear);
+ return {rows:out,enough:tried.some(x=>x.enough),best:clear.length?clear.reduce((x,y)=>y.diff>x.diff?y:x):null};
 }
 // 하루 가운데 가장 높았던 때가 몇 시쯤이었나(10시에 뽑힌 종목). 오래 들고 갈지 일찍 팔지 볼 때 쓴다.
 const TIMES=[['10시대','10:00','11:00'],['11시~13시','11:00','13:00'],['13시~14시 30분','13:00','14:30'],['마감 앞(14시 30분 뒤)','14:30','24:00']];
@@ -83,7 +95,11 @@ function matchThemes(line,themes){
   got=themes.filter(([name])=>[...words].some(w=>norm(name).startsWith(w)))}
  return got.slice(0,8);
 }
-function direction(line,fallback){const u=UP.test(line),d=DOWN.test(line);if(IF.test(line)||u&&d)return 0;return u?1:d?-1:fallback}
+// 방향 낱말이 있어도 뜻이 뒤집히거나(꺾임·줄어듦·걸림돌), 지난 일이거나, 다른 것(유가·환율·비용)의 오르내림을 말하는 줄은 판단하지 않는다.
+const TURN=/꺾|줄(?=어|었|이|여|고|며|면|기(?!세포))|감소|완화|해소|진정|걸림돌|발목|주춤|멈[추췄춰]|그[치쳤칠]|(?:상승|반등|강세)[^,.]{0,3}(?:우려|압박)/;
+const PAST=/어제|전일|전날|간밤|지난\s*(?:주|달|밤|해|분기|\d)|(?:[했었았였렸랐됐갔냈]|(?<!커|높아)졌)(?:습니다|다|어요|으나|지만|고)|마감한/;
+const CAUSE=/(?:유가|금리|환율|달러|엔화|원화|물가|국채|운임|원자재|임금)[^,.]{0,6}(?:상승|하락|강세|약세|급등|급락|반등|둔화)|비용|원가|(?:상승|하락|강세|약세|급등|급락|반등|둔화|악화|부진)세?(?:으로|로|에\s*따|때문|탓)(?!\s*(?:출발|시작|전환|돌아|이어))/;
+function direction(line,fallback){const u=UP.test(line),d=DOWN.test(line);if(IF.test(line)||TURN.test(line)||PAST.test(line)||CAUSE.test(line)||u&&d)return 0;return u?1:d?-1:fallback}
 const verdict=(dir,v,edge)=>!dir||!fin(v)?'unknown':v*dir>=edge?'hit':v*dir<=-edge?'miss':'flat';
 function outlook(o,result){
  if(!o||!result?.index||!Array.isArray(result.themes))return null;const items=[],seen=new Set();
@@ -100,6 +116,7 @@ function outlook(o,result){
  return {date:o.date,items,...tally(items),index:result.index,up:result.up};
 }
 const tally=items=>{const c=k=>items.filter(x=>x.verdict===k).length,hit=c('hit'),miss=c('miss'),flat=c('flat');return {hit,miss,flat,unknown:c('unknown'),rate:hit+miss+flat?hit/(hit+miss+flat):null}};
+const parseMissing=pages=>[...new Set((Array.isArray(pages)?pages:[]).flat().filter(x=>/^\d{4}-\d\d-\d\d$/.test(x)))].sort();
 const parseResults=rows=>new Map((Array.isArray(rows)?rows:[]).flatMap(([day,,text])=>{try{const b=JSON.parse(text);return b&&b.index&&Array.isArray(b.themes)?[[day,b]]:[]}catch{return []}}));
 // ── 내 매매 맞춰 보기 ── 매도는 선입선출 손익(수수료·세금 반영), 매수는 그날과 앞 3일의 주도주 기록·그날 전망과 견준다.
 function trades(list,{from,to},{match,days=[],outlooks=new Map(),lateStop=-7,maxNames=3}={}){
@@ -124,10 +141,11 @@ function trades(list,{from,to},{match,days=[],outlooks=new Map(),lateStop=-7,max
 }
 // ── 기간 피드백 ── 잘된 것과 다음에 지킬 것(많아야 셋씩). 표본이 적으면 말하지 않는다.
 const pp=v=>(v>0?'+':'')+v.toFixed(1)+'%',ratio=v=>Math.round(v*100)+'%';
+const better=b=>'같은 종목 '+b.n+'건에서 ‘'+b.name+'’ 방법이 ‘'+b.baseName+'’보다 평균 '+b.diff.toFixed(1)+'%p 나았어요.';
 function feedback({lead,rules,news,mine,held}={}){
  const good=[],next=[];
  if(lead?.sameDay?.n>=MIN_N){const s=lead.sameDay;(s.mean>0?good:next).push('10시 주도주 '+s.n+'개가 마감까지 평균 '+pp(s.mean)+'였어요'+(s.mean>0?'.':'. 10시에 바로 따라 사기보다 눌림이나 마감을 기다리는 쪽을 살펴보세요.'))}
- const hold=rules?.rows.find(x=>x.key==='hold');if(rules?.best&&hold?.n>=MIN_N&&rules.best.key!=='hold'&&rules.best.mean-hold.mean>=.5)good.push('매입 방법은 ‘'+rules.best.name+'’가 평균 '+pp(rules.best.mean)+'로 가장 나았어요(10시 매입 '+pp(hold.mean)+').');
+ if(rules?.best)good.push(better(rules.best));
  if(news&&news.hit+news.miss+news.flat>=MIN_N)(news.rate>=.5?good:next).push('아침 전망은 견줄 수 있던 '+(news.hit+news.miss+news.flat)+'개 중 '+news.hit+'개가 맞았어요'+(news.rate>=.5?'.':'. 전망만 보고 사지 말고 장 초반 거래대금을 함께 확인하세요.'));
  const urgent=[];
  for(const [c,m] of Object.entries(mine||{})){const w=c==='USD'?'미국 ':'';
@@ -139,6 +157,6 @@ function feedback({lead,rules,news,mine,held}={}){
  if(held?.hit)urgent.push('지금 손절선 아래에 있는 보유 종목이 '+held.hit+'개예요. 계속 들고 갈 까닭이 있는지 다시 확인해 보세요.');
  return {good:good.slice(0,3),next:[...urgent,...next].slice(0,3)};
 }
-const api=Object.freeze({PERIODS,REPORT_DAYS,MIN_N,RULE_NAMES,range,parse,inRange,leaders,compare,peakTimes,report,parseResults,matchThemes,direction,outlook,tally,trades,feedback,kstDay,shift});
+const api=Object.freeze({PERIODS,REPORT_DAYS,MIN_N,PAIR,GRADE_DAYS,RULE_NAMES,better,parseMissing,range,parse,inRange,leaders,compare,peakTimes,report,parseResults,matchThemes,direction,outlook,tally,trades,feedback,kstDay,shift});
 if(typeof module==='object'&&module.exports)module.exports=api;else root.MYInvestReviewCalcV1=api;
 })(globalThis);
