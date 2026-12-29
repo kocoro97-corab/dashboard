@@ -45,15 +45,16 @@ const outlookDay=ms=>kstDay(ms-7*3600000);
 // 물결표 하나는 숫자 범위(10~12%)라 남기고 취소선(~~)만 뺀다.
 const plain=t=>t.normalize('NFC').replace(/[\u00ad\u200b-\u200f\u2060\ufeff]/g,'').replace(/!?\[([^\]]*)\]\([^)]*\)/g,'$1').replace(/https?:\/\/\S+|www\.\S+/gi,' ').replace(/<[^>]*>/g,' ').replace(/&(?:lt|gt|amp|nbsp|quot);/g,' ').replace(/~~/g,'').replace(/[*_`<>]/g,'').replace(/[\u0000-\u001f]/g,' ').replace(/\s+/g,' ').trim();
 // 핵심 판단·주도 테마·시나리오 장만 본다. 머리말·뉴스·지표·단타·스윙·일정 장은 읽지도 보내지도 않는다.
+// local: 이 화면 안에서만 쓰는 복기 채점용. 밖으로 보내지 않으므로 계좌·보유가 나온 줄만 빼고 나머지를 쓴다. 보낼 글에는 쓰지 않는다.
 // 이 장들 안에 계좌·보유를 뜻할 수 있는 말이 하나라도 있으면 그 정기 뉴스는 통째로 보내지 않는다. 매매 계획 문장과 보유 종목이 나온 문장은 그 문장만 뺀다.
-function extractOutlook(content,date,held=[]){
+function extractOutlook(content,date,held=[],{local=false}={}){
  const parts=String(content||'').slice(0,280000).split(/^##[ \t]+(?!#)/m).slice(1).map(x=>{const i=x.indexOf('\n');return {title:plain(i<0?x:x.slice(0,i)),body:i<0?'':x.slice(i+1)}});
  const got={points:[],themes:[],scenarios:[]},used=new Set();let size=0,left=0;
  if(parts.length<4||!/핵심\s*판단/.test(parts[0].title))return {missing:'FORMAT'};
  for(const {title,body} of parts){
   const key=SECTIONS.find(([,re])=>re.test(title))?.[0];if(!key)continue;
   if(used.has(key))return {missing:'FORMAT'};used.add(key);
-  if(flagOf(title)==='PRIVATE')return {missing:'PRIVATE'};
+  if(!local&&flagOf(title)==='PRIVATE')return {missing:'PRIVATE'};
   // 그림(svg)은 글자만, 차트 태그·코드 울타리·출처 목록은 뺀다.
   const lines=[];let cited=false;
   for(const raw of body.replace(/<svg[\s\S]*?<\/svg>/gi,m=>'\n'+[...m.matchAll(/<text[^>]*>([\s\S]*?)<\/text>/gi)].map(x=>'- '+x[1].replace(/\s+/g,' ')).join('\n')+'\n').replace(/<([A-Za-z]\w*)[^>]*\/>/g,' ').split('\n')){
@@ -62,7 +63,7 @@ function extractOutlook(content,date,held=[]){
    if(/^(?:#+\s*|[-*]\s*|\*\*)*(?:출처|자료\s*출처|참고\s*자료)/.test(t)){cited=true;continue}
    if(cited)continue;lines.push(t);
   }
-  if(lines.some(t=>flagOf(plain(t))==='PRIVATE'))return {missing:'PRIVATE'};
+  if(!local&&lines.some(t=>flagOf(plain(t))==='PRIVATE'))return {missing:'PRIVATE'};
   let header=true;
   for(const t of lines){
    if(/^#/.test(t)||/^\|?\s*:?-{2,}/.test(t))continue;

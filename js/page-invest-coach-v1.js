@@ -363,7 +363,14 @@ else {
   }).catch(()=>false).then(ok=>{if(!ok)reviewAsset=null;return ok;});
   return reviewAsset;
  }
- root.DashboardPages.register('coach',()=>{const legacy=create();let panel=null,ctx=null,host=null,scope=null,active=false,dormant=false,reviewTiming=null,reviewTarget=null,loadEpoch=0,pendingAttach=null,initialView='overview';
+ root.DashboardPages.register('coach',()=>{const legacy=create();let panel=null,ctx=null,host=null,scope=null,active=false,dormant=false,reviewTiming=null,reviewTarget=null,loadEpoch=0,pendingAttach=null,initialView='overview',notes=null;
+ // 맨 위 칸 고르기: 매매 습관(지금까지의 화면) | 복기. 복기 모듈이 없으면 예전 화면 그대로다.
+ function frame(container){
+  const N=root.MYInvestReviewNotesV1;if(typeof N?.mount!=='function')return container;
+  const d=container.ownerDocument,nav=d.createElement('nav'),inner=d.createElement('div'),style=d.createElement('style');style.textContent=N.NAV_CSS||'';nav.className='rvn-nav';nav.setAttribute('aria-label','투자코치 칸');
+  for(const [href,text,on] of [['#/coach','매매 습관',initialView!=='review'],['#/coach/review','복기',initialView==='review']]){const a=d.createElement('a');a.href=href;a.textContent=text;if(on)a.setAttribute('aria-current','page');nav.append(a)}
+  container.replaceChildren(style,nav,inner);return inner;
+ }
  const current=()=>{try{return active&&!dormant&&root.document.hidden!==true&&ctx?.authenticated?.()===true&&root.MYInvestReviewHostV1===host&&host?.enabled===true&&host.currentScope()===scope}catch{return false}};
  const cancelAttach=()=>{loadEpoch++;pendingAttach?.cancel();};
  const hide=()=>{dormant=true;cancelAttach();reviewTiming?.end('cancelled');reviewTiming=null;panel?.invalidate();};const wake=()=>{if(root.document.hidden!==true)dormant=false;};
@@ -379,7 +386,9 @@ else {
   reviewTarget.replaceChildren(node);
   return true;
  }
- return {setRoute(route){initialView=route?.tab||'overview'},mount(container,context){ctx=context;host=root.MYInvestReviewHostV1;active=true;
+ return {setRoute(route){initialView=route?.tab||'overview'},mount(container,context){container=frame(container);
+  if(initialView==='review'&&root.MYInvestReviewNotesV1){notes=root.MYInvestReviewNotesV1.mount(container,context);return}
+  ctx=context;host=root.MYInvestReviewHostV1;active=true;
   try{if(ctx.authenticated()===true&&host?.enabled===true&&typeof host.currentScope==='function'&&typeof host.readSaved==='function'&&typeof host.subscribeInvalidation==='function'&&(reviewUrl||root.MYInvestReviewPanelV1)){
     dormant=root.document.hidden===true;scope=host.currentScope();
     if(typeof scope==='string'&&scope.length>0&&scope.length<=256){
@@ -389,6 +398,7 @@ else {
    }}catch{panel?.unmount();panel=null;reviewTarget=null;}
   legacy.mount(container,context);
  },refresh(context,force=false){
+ if(notes)return notes.refresh(force);
  if(!panel){
   if(!reviewTarget)return legacy.refresh();
   if(!current())return {dataState:'unavailable'};
@@ -414,8 +424,8 @@ if(!current()){panel.invalidate();return {dataState:'unavailable'}}const request
   const ready=requestedPanel.isReady();if(ready)metric?.mark('firstDisplayMs');
   metric?.mark('finalDomMs');metric?.end(ready?'ready':'unavailable');
   return {dataState:ready?'ready':'unavailable'};
- }).catch(error=>{metric?.end(current()?'failed':'cancelled');throw error;}).finally(()=>{if(reviewTiming===metric)reviewTiming=null});},resume(){if(!panel)return reviewTarget?{dataState:'unavailable'}:legacy.resume();if(!current()){panel.invalidate();return {dataState:'unavailable'}}// Resume checks cached validity only; never forces an extra read.
- return {dataState:panel.isReady()?'ready':'unavailable'};},unmount(){active=false;cancelAttach();reviewTiming?.end('cancelled');reviewTiming=null;if(reviewTarget){lifecycle(false);panel?.unmount();panel=null;reviewTarget.replaceChildren();reviewTarget=null;}else legacy.unmount();ctx=host=scope=null;},getStatus(){return panel?{status:panel.isReady()?'ready':'unavailable'}:reviewTarget?{status:'unavailable'}:legacy.getStatus()}};
+ }).catch(error=>{metric?.end(current()?'failed':'cancelled');throw error;}).finally(()=>{if(reviewTiming===metric)reviewTiming=null});},resume(){if(notes)return notes.resume();if(!panel)return reviewTarget?{dataState:'unavailable'}:legacy.resume();if(!current()){panel.invalidate();return {dataState:'unavailable'}}// Resume checks cached validity only; never forces an extra read.
+ return {dataState:panel.isReady()?'ready':'unavailable'};},unmount(){if(notes){notes.destroy();notes=null;return}active=false;cancelAttach();reviewTiming?.end('cancelled');reviewTiming=null;if(reviewTarget){lifecycle(false);panel?.unmount();panel=null;reviewTarget.replaceChildren();reviewTarget=null;}else legacy.unmount();ctx=host=scope=null;},getStatus(){return notes?{status:'ready'}:panel?{status:panel.isReady()?'ready':'unavailable'}:reviewTarget?{status:'unavailable'}:legacy.getStatus()}};
 });
 }
 })(globalThis);

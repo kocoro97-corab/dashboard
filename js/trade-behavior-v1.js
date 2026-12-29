@@ -11,18 +11,19 @@ const days=(a,b)=>Math.round((Date.parse(kstDay(b))-Date.parse(kstDay(a)))/86400
 const n=v=>v===null||v===undefined||v===''?0:Number(v);
 const mean=a=>a.length?a.reduce((s,x)=>s+x,0)/a.length:null;
 
-function model(trades,currency){
+// 선입선출로 짝지은 매도와, 평단보다 3% 넘게 낮은 값에 더 산 것(물타기). 복기 화면도 같은 계산을 쓴다.
+function match(trades,currency){
  const rows=(Array.isArray(trades)?trades:[]).filter(t=>t&&t.currency===currency&&['BUY','SELL'].includes(t.side)&&Number.isSafeInteger(t.quantity)&&t.quantity>0&&Number.isSafeInteger(t.at))
   // 같은 날은 매수를 먼저 계산한다(시각이 없는 같은 날 단타에서 매도가 먼저 와 짝을 못 찾지 않게).
   .sort((a,b)=>a.at-b.at||(a.side==='BUY'?0:1)-(b.side==='BUY'?0:1)||String(a.id).localeCompare(String(b.id)));
- const book=new Map(),closed=[],perDay=new Map();let unmatched=0,addsBelow=0,buys=0;
+ const book=new Map(),closed=[],perDay=new Map(),adds=[];let unmatched=0,buys=0;
  for(const t of rows){
   const d=kstDay(t.at);perDay.set(d,(perDay.get(d)||0)+1);
   const q=book.get(t.listingId)||[];book.set(t.listingId,q);
   if(t.side==='BUY'){
    buys++;const unit=(n(t.grossMinor)+n(t.feeMinor))/t.quantity;
    const held=q.reduce((s,l)=>s+l.qty,0);
-   if(held>0){const avg=q.reduce((s,l)=>s+l.qty*l.unit,0)/held;if(unit<avg*RULES.addBelow)addsBelow++}
+   if(held>0){const avg=q.reduce((s,l)=>s+l.qty*l.unit,0)/held;if(unit<avg*RULES.addBelow)adds.push({listingId:t.listingId,at:t.at})}
    q.push({qty:t.quantity,unit,at:t.at});continue;
   }
   let left=t.quantity,cost=0,matched=0,first=null;
@@ -31,6 +32,10 @@ function model(trades,currency){
   const proceeds=(n(t.grossMinor)-n(t.feeMinor)-n(t.taxMinor))*matched/t.quantity;
   closed.push({listingId:t.listingId,at:t.at,hold:days(first,t.at),ret:cost>0?(proceeds-cost)/cost*100:0,pnl:proceeds-cost});
  }
+ return {rows,closed,perDay,adds,unmatched,buys,book};
+}
+function model(trades,currency){
+ const {rows,closed,perDay,adds,unmatched,buys,book}=match(trades,currency),addsBelow=adds.length;
  const wins=closed.filter(x=>x.pnl>0),losses=closed.filter(x=>x.pnl<0);
  const avgWin=mean(wins.map(x=>x.ret)),avgLoss=mean(losses.map(x=>x.ret));
  const late=losses.filter(x=>x.ret<=RULES.lateStop),lossSum=losses.reduce((s,x)=>s+x.pnl,0);
@@ -148,5 +153,5 @@ function panel(doc,ctx){
  return box;
 }
 
-root.MYInvestTradeBehaviorV1=Object.freeze({RULES,model,flags,render,renderPnl,panel});
+root.MYInvestTradeBehaviorV1=Object.freeze({RULES,match,model,flags,render,renderPnl,panel});
 })(globalThis);

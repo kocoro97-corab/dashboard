@@ -2,7 +2,7 @@
   'use strict';
   const routes=Object.freeze(['home','market','leaders','sectors','stocks','strategy','performance','coach','news','accounts','settings',...(root.MYINVEST_DEV_DIAGNOSTICS===true?['diagnostics']:[])]);
   const accountTabs=Object.freeze(['overview','nh','special','ocr','holdings','analysis','trades','register','settings']);
-  const coachTabs=Object.freeze(['overview','holding','performance','habits','risk','new']);
+  const coachTabs=Object.freeze(['overview','holding','performance','habits','risk','new','review']);
   function parse(hash){
     const match=/^#\/([a-z]+)(?:\/([a-z]+))?$/.exec(hash||'');
     if(!match||!routes.includes(match[1])||match[2]&&!(match[1]==='accounts'&&accountTabs.includes(match[2])||match[1]==='coach'&&coachTabs.includes(match[2])))return null;

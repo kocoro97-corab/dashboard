@@ -6,13 +6,14 @@
  * - syncWatch(): 관심 종목(myinvest_sector_watch_v2의 국내 종목, 최대 50)을 장중 수집 대상으로 보낸다(바뀐 경우만).
  * - saveThemes(top): 산업·테마 결과의 그날 요약을 30분에 한 번 저장(krxThemeSave).
  * - pinTrades(rows): 원장에 저장한 국내 매매의 (매매일, 종목) 장중 기록을 1년 보관하도록 고정.
+ * - review(): 주도주·대장주 선정 기록과 마감 채점, 그날 장 결과(leaderReview, 10분 보관. 지난 쪽은 1시간).
  * 공개 종목 코드·시세만 보낸다. 계좌번호·수량·금액은 보내지 않는다. */
 const CODE=/^[0-9][0-9A-Z]{5}$/,WATCH_KEY='myinvest_sector_watch_v2',SYNC_KEY='myinvest_stock_store_watch_v1';
-const LEADER_TTL=10*60000,INTRADAY_TTL=2*60000,FAIL_TTL=20000,THEME_GAP=30*60000,KST=9*3600000;
+const LEADER_TTL=10*60000,INTRADAY_TTL=2*60000,FAIL_TTL=20000,THEME_GAP=30*60000,REVIEW_TTL=10*60000,REVIEW_OLD=60*60000,KST=9*3600000;
 const kstDay=t=>new Date(t+KST).toISOString().slice(0,10);
 function create({post,now=()=>Date.now(),storage=()=>{try{return root.localStorage}catch{return null}}}={}){
  const send=()=>post||(typeof extPost==='function'?extPost:root.extPost);
- let leaderHit=null,leaderJob=null,themeAt=0;const intra=new Map();
+ let leaderHit=null,leaderJob=null,themeAt=0;const intra=new Map(),notes=new Map();
  async function call(action,body){const fn=send();if(typeof fn!=='function')throw Object.assign(Error('NO_TRANSPORT'),{code:'NO_TRANSPORT'});return fn(action,body)}
  // 코드 → {new20,new60,big,value20,days,high20,high60}. 실패하면 빈 Map(화면은 배지 없이 동작).
  async function leaders({force=false}={}){
@@ -74,7 +75,15 @@ function create({post,now=()=>Date.now(),storage=()=>{try{return root.localStora
   for(const [day,set] of byDay){const codes=[...set];for(let i=0;i<codes.length;i+=20){try{const d=await call('krxIntradayPin',{day,codes:codes.slice(i,i+20)});if(d?.success===true)pinned+=Math.min(20,codes.length-i)}catch{}}}
   return {ok:true,pinned};
  }
- return Object.freeze({leaders,intraday,syncWatch,saveThemes,pinTrades});
+ // 복기 기록 한 쪽. 실패하면 던진다(화면이 '못 읽음'과 '기록 없음'을 가를 수 있게).
+ function review({market='KR',days=10,before=null,results=false,force=false}={}){
+  const key=[market,days,before,results].join('|'),hit=notes.get(key),t=now();if(hit&&(hit.job||!force&&t-hit.at<(before?REVIEW_OLD:REVIEW_TTL)))return hit.job||Promise.resolve(hit.value);
+  const e={at:t,job:null,value:null};notes.set(key,e);if(notes.size>40)notes.delete(notes.keys().next().value);
+  e.job=(async()=>{const d=await call('leaderReview',{market,days,...(before?{before}:{}),...(results?{results:true}:{})});
+   if(d?.success!==true||d.market!==market||!Array.isArray(results?d.results:d.picks))throw Object.assign(Error('REVIEW_FORMAT'),{code:'REVIEW_FORMAT'});e.value=d;e.at=now();return d})();
+  e.job.then(()=>{e.job=null},()=>{if(notes.get(key)===e)notes.delete(key)});return e.job;
+ }
+ return Object.freeze({leaders,intraday,review,syncWatch,saveThemes,pinTrades});
 }
 const api={create};
 if(typeof module==='object'&&module.exports)module.exports=api;
