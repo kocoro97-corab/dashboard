@@ -82,3 +82,13 @@ test('홈 요약: 미국 시간에는 미국 목록의 주식 거래대금 상�
  assert.match(text(h2),/원천 형식이 바뀜/);
  const h3=mk('div');h3.ownerDocument=doc;R.renderHomeSummary(h3,{themes:[]});assert.match(text(h3),/돈 몰리는 테마/);
 });
+
+test('레이더 그리기: 비면 까닭과 다시 받기 단추, 일부면 받은 수를 적고 목록도 그린다',()=>{
+ class El{constructor(t){this.tagName=t;this.children=[];this.className='';this.style={};this.dataset={};this.textContent='';this.attrs={};this.on={}}append(...c){this.children.push(...c)}replaceChildren(...c){this.children=[...c]}addEventListener(k,f){this.on[k]=f}setAttribute(k,v){this.attrs[k]=v}}
+ const doc={createElement:t=>new El(t),createTextNode:t=>{const x=new El('#');x.textContent=t;return x},head:new El('head')},walk=n=>[n,...n.children.flatMap(walk)];
+ const draw=o=>{const host=new El('div');host.ownerDocument=doc;L.renderRadar(host,o);return walk(host)};
+ let hit=0;const empty=draw({themes:[],reason:'가상 까닭.',onRetry:()=>hit++});assert.ok(empty.some(e=>e.textContent==='가상 까닭.'));const b=empty.find(e=>e.textContent==='다시 받기');b.on.click();assert.equal(hit,1);
+ assert.ok(!draw({themes:[]}).some(e=>e.textContent==='다시 받기'));assert.ok(draw({themes:[{name:'가상',rows:[]}]}).some(e=>/종목이 없어요/.test(e.textContent)));
+ const part=draw({themes,partial:'2/12',onRetry:()=>{}});assert.ok(part.some(e=>/테마 2\/12개만 받아/.test(e.textContent)));assert.ok(part.some(e=>e.tagName==='table'));assert.ok(part.some(e=>e.textContent==='다시 받기'));
+ assert.ok(!draw({themes,onRetry:()=>{}}).some(e=>e.textContent==='다시 받기'),'온전히 받은 목록에는 단추가 없음');
+});

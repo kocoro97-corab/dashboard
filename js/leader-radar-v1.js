@@ -143,7 +143,7 @@ function portfolioRules(holdings,leaderCodes){
 }
 
 // ---- rendering ----
-const CSS='.ldr{border:1px solid #344158;border-radius:9px;background:#131d30;padding:8px 10px;margin:6px 0;color:#e7eef9}.ldr h3{margin:0 0 4px;font-size:14px}.ldr-note{font-size:11px;color:#9fb1c9;margin:3px 0}'+
+const CSS='.ldr{border:1px solid #344158;border-radius:9px;background:#131d30;padding:8px 10px;margin:6px 0;color:#e7eef9}.ldr h3{margin:0 0 4px;font-size:14px}.ldr-retry{min-height:36px;margin:4px 0 8px;padding:4px 12px;font-size:12px}.ldr-part{color:#e7bd70}.ldr-note{font-size:11px;color:#9fb1c9;margin:3px 0}'+
 '.ldr-grid{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:10px;align-items:start}@media(max-width:860px){.ldr-grid{grid-template-columns:1fr}}'+
 '.ldr-table{width:100%;border-collapse:collapse;font-size:12px;table-layout:fixed}.ldr-table th,.ldr-table td{padding:4px 5px;border-bottom:1px solid #2c3a52;text-align:left;vertical-align:top;overflow-wrap:anywhere}.ldr-table th{color:#9fb1c9;font-weight:600}'+
 '.ldr-table button{all:unset;cursor:pointer;color:#e7eef9;font-weight:700;border-bottom:1px dotted #72b5ff}.ldr-table button:focus-visible{outline:2px solid #72b5ff}.ldr-table small{display:block;color:#9fb1c9;font-size:11px;white-space:normal;overflow-wrap:anywhere}.ldr-table td{min-width:0}.ldr-table .ldr-badge{white-space:normal;overflow-wrap:anywhere}.ldr-table button{overflow-wrap:anywhere;white-space:normal}'+
@@ -162,13 +162,16 @@ const money=(v,c)=>finite(v)?v.toLocaleString('ko-KR',{maximumFractionDigits:c==
 function badge(el,f){const b=el('span','ldr-badge '+(f.ok===true?'ok':f.ok===false?'no':'na'),f.label+(f.ok===null?' ?':''));b.title=f.ok===true?'충족':f.ok===false?'미충족':'자료 부족으로 확인 불가';return b}
 function style(doc,host){if(!doc.getElementById?.('ldr-style')){const s=doc.createElement('style');s.id='ldr-style';s.textContent=CSS;(doc.head||host).append(s)}}
 
-function renderRadar(host,{themes,at=null,held=new Set(),onPick}={}){
+// partial: 일부 테마만 받은 경우 '받은 수/전체 수'. reason: 목록이 비었거나 일부일 때의 까닭. onRetry: '다시 받기' 단추(없으면 숨김).
+function renderRadar(host,{themes,at=null,held=new Set(),onPick,partial='',reason='',onRetry=null}={}){
  const doc=host?.ownerDocument||root.document;if(!doc||!host)return null;
  style(doc,host);const el=make(doc);
  const list=leaders(themes),flows=flow(themes);
  const wrap=el('section','ldr');wrap.dataset.module='leader-radar-v1';
  const when=at?new Date(at).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hour12:false})+' KST':'수신 시각 미확인';
- if(!list.length){wrap.append(el('h3',null,'주도주 레이더'),el('p','ldr-note','주도 테마 구성종목 수신 대기 · 홈 또는 산업·테마 조회 후 표시됩니다.'));host.replaceChildren(wrap);return wrap}
+ const retry=()=>{if(!onRetry)return [];const b=el('button','ldr-retry','다시 받기');b.type='button';b.setAttribute('aria-label','주도 테마 다시 받기');b.addEventListener('click',()=>onRetry());return [b]};
+ if(!list.length){const p=el('p','ldr-note',reason||(themes?.length?'받은 테마에 등락률이 확인된 종목이 없어요.':'주도 테마 구성종목 수신 대기 · 홈 또는 산업·테마 조회 후 표시됩니다.'));p.setAttribute('role','status');wrap.append(el('h3',null,'주도주 레이더'),p,...retry());host.replaceChildren(wrap);return wrap}
+ if(partial)wrap.append(el('p','ldr-note ldr-part','테마 '+partial+'개만 받아 만든 목록이에요. 빠진 테마가 있어 순위는 확정이 아니에요.'+(reason?' '+reason:'')),...retry());
  const grid=el('div','ldr-grid'),left=el('div'),right=el('div');
  left.append(el('h3',null,'주도주 레이더 · 테마별 대장주와 2등주'));
  const table=el('table','ldr-table'),head=el('tr');

@@ -27,7 +27,7 @@ function world(){
  const document={getElementById:()=>null,createElement:t=>new Node(t),createElementNS:(n,t)=>new Node(t),createTextNode:t=>{const x=new Node('t');x.textContent=t;return x}};
  const root=w.root={location:{hash:'#/stocks'},addEventListener(k,f){if(!w.on.has(k))w.on.set(k,new Set());w.on.get(k).add(f)},removeEventListener(k,f){w.on.get(k)?.delete(f)},dispatchEvent(e){for(const f of [...(w.on.get(e.type)||[])])f(e)},
   MYInvestPublicTechnicalIndicatorsV1:indicators.create(),InstrumentNames:{lookup:()=>null,node:s=>{const x=new Node('span');x.textContent=s;return x},label:s=>s,ingest:()=>true,load:async()=>{},search:()=>[]},
-  MYInvestLeaderRadarV1:{renderRadar:(el,o)=>{w.radar=o.onPick},plan:()=>null,renderPlan:()=>null}};
+  MYInvestLeaderRadarV1:{renderRadar:(el,o)=>{w.radar=o.onPick;w.shown=o;w.draws=(w.draws||0)+1},plan:()=>null,renderPlan:()=>null}};
  const master={byCode:new Map(['111110','111120','111130'].map(c=>[c,{code:c,market:'KOSPI',name:'가상'}]))};
  const set=(f,ms)=>{w.timers.push({f,ms});return w.timers.length},clear=i=>{if(w.timers[i-1])w.timers[i-1].f=null};
  const getTxt=async(u,o)=>{if(w.hold)await w.hold;if(w.fail){o.onReadError?.({code:'RELAY_UPSTREAM_NETWORK'});return null}return yahoo(/chart\/(\d{6})/.exec(u)?.[1]+'.KS')};
@@ -79,3 +79,32 @@ test('레이더·후보·다른 화면·다시 들어옴 어디서 와도 검색
   await w.page.refresh(w.ctx,true);await flush();assert.equal(box(w).value,'가상');assert.ok(w.text(/111120/),how);
  }
 });
+
+// 주도주 레이더: 종목 분석 화면이 테마 수신 상태를 레이더에 넘기는 부분. 테마·종목은 지어낸 값이다.
+async function radarLab(run){
+ const names=['THM','THM_AT','THM_MSG','THM_STATUS','THM_PARTIAL'],set=o=>{for(const n of names)delete globalThis[n];Object.assign(globalThis,{THM:[],THM_AT:0,THM_MSG:'',THM_STATUS:null,THM_PARTIAL:null},o)};
+ const w=world(),emit=[];w.on1=true;w.asks=[];w.ctx.publicConnected=()=>w.on1;w.ctx.subscribe=f=>{emit.push(f);return ()=>{}};w.emit=()=>emit.forEach(f=>f());w.root.MYInvestDataHub={need:id=>{w.asks.push(id);return w.answer()}};w.answer=async()=>true;w.set=set;set({});
+ try{await run(w)}finally{for(const n of names)delete globalThis[n]}
+}
+const theme=n=>({no:String(n),name:'가상테마'+n,rate:5-n,rows:[{code:'11111'+n,name:'가상'+n,rate:3}]});
+test('레이더: 일부 테마만 받아도 받은 만큼 보이고 몇 개만 받았는지 넘긴다',()=>radarLab(async w=>{
+ w.answer=async()=>{w.set({THM_STATUS:{kind:'partial',rows:[]},THM_MSG:'테마 구성종목 일부 수신 실패 · 순위 미확정',THM_PARTIAL:{at:NOW,total:12,rows:[theme(1),theme(2)]}});return 'partial'};
+ w.mount();await flush();assert.deepEqual(w.shown.themes.map(t=>t.name),['가상테마1','가상테마2']);assert.equal(w.shown.partial,'2/12');assert.equal(w.shown.at,NOW);assert.equal(typeof w.shown.onRetry,'function');
+ // 온전한 목록이 들어오면 그것으로 바뀐다.
+ w.set({THM:[theme(1),theme(2),theme(3)],THM_AT:NOW+1,THM_STATUS:{kind:'ready'}});w.emit();assert.equal(w.shown.themes.length,3);assert.equal(w.shown.partial,'');assert.equal(w.shown.reason,'');
+}));
+test('레이더: 받지 못하면 까닭과 다시 받기를 보이고, 다시 받는 동안에는 단추를 숨긴다',()=>radarLab(async w=>{
+ w.answer=async()=>{w.set({THM_STATUS:{kind:'failed',rows:[]},THM_MSG:'테마 데이터 수신 실패'});return false};
+ w.mount();await flush();assert.equal(w.shown.themes.length,0);assert.match(w.shown.reason,/테마 데이터 수신 실패/);
+ let go;const forced=[];w.ctx.sectors=f=>{forced.push(f);return new Promise(r=>{go=r})};w.shown.onRetry();await flush();
+ assert.deepEqual(forced,[true]);assert.match(w.shown.reason,/받는 중/);assert.equal(w.shown.onRetry,null);
+ w.set({THM:[theme(1)],THM_AT:NOW,THM_STATUS:{kind:'ready'}});go();await flush();assert.equal(w.shown.themes.length,1);
+ w.ctx.sectors=async()=>{throw Error('끊김')};w.shown.onRetry();await flush();assert.equal(typeof w.shown.onRetry,'function','실패해도 다시 누를 수 있음');
+ for(const [o,re] of [[{THM_STATUS:{kind:'ready'},THM_MSG:'현재 상승 중인 테마가 없습니다.'},/상승 중인 테마가 없습니다\.$/],[{THM_STATUS:{kind:'partial'}},/구성종목을 받지 못했어요/],[{},/아직 받지 않았어요/]]){w.set(o);w.emit();assert.match(w.shown.reason,re)}
+}));
+test('레이더: 연결 전에 화면이 열리면 연결된 뒤 한 번만 묻고, 상태가 같으면 다시 그리지 않는다',()=>radarLab(async w=>{
+ w.on1=false;w.mount();await flush();assert.equal(w.asks.length,0);assert.match(w.shown.reason,/로그인/);assert.equal(w.shown.onRetry,null);
+ w.on1=true;w.answer=async()=>'skipped';w.emit();await flush();assert.equal(w.asks.length,1);
+ w.answer=async()=>{w.set({THM:[theme(1)],THM_AT:NOW,THM_STATUS:{kind:'ready'}});return true};w.emit();await flush();assert.equal(w.asks.length,2,'건너뛴 것은 물은 것으로 치지 않음');assert.equal(w.shown.themes.length,1);
+ const n=w.draws;w.emit();w.emit();await flush();assert.equal(w.asks.length,2);assert.equal(w.draws,n);
+}));

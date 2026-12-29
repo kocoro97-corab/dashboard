@@ -405,23 +405,39 @@ function create(){
  function selectStock(sym,options={},force=false){if(!valid(sym))return;searchResults?.replaceChildren();selectedContext=root.InvestWorkflow.select(sym,{...options,name:options.name||verifiedName(sym)||sym,mode:options.mode||mode})||options;selector.show(sym,verifiedName(sym),selectedContext?.instrumentId);mode=options.mode==='day'?'day':options.mode==='swing'?'swing':mode;modeTabs?.querySelectorAll('button').forEach((b,i)=>b.setAttribute('aria-pressed',String(i===(mode==='day'?0:1))));const routeName=options.theme?'테마 '+options.theme:options.industry?'산업 '+options.industry:options.source==='holding'?'보유종목':options.source==='search'?'직접 검색':'종목 선택';const sourcePeriod=selectedContext?.mode==='swing'?({'5d':'5일','20d':'20일','60d':'60일'}[selectedContext.period]||'20일'):'1일';contextLine.textContent='선택 경로: '+routeName+' → '+stockLabel(sym)+' · '+(selectedContext?.mode==='swing'?'스윙':'단타')+' · 선택기간 '+sourcePeriod+' (기술지표 자체의 계산기간과 구분)';const chartChanged=symbol!==sym;void analyze(sym,force);if(detailChart?.open&&chartChanged)openDetailedChart()}
  function showMatches(matches){searchResults.replaceChildren();for(const item of matches){const b=btn('',()=>{searchResults.replaceChildren();pickStock(item.symbol,{name:item.nameKo||item.nameEn})});b.append(root.InstrumentNames.node(item.symbol,item.nameEn));searchResults.append(b)}}
  let cands=null,radar=null;
- // Leader radar above today's candidates: shared theme rows only (live, else today's stored record).
+ // Leader radar above today's candidates: shared theme rows only (live, else today's stored record, else the themes received so far).
+ // 아무것도 없으면 까닭과 '다시 받기'를 보인다.
  function leaderRadar(ctx){
   const api=root.MYInvestLeaderRadarV1;if(!api)return null;
   const element=el('div');element.dataset.module='leader-radar-host';
-  let alive=true,stored=null,asked=false,key=null;
+  let alive=true,stored=null,asked=false,key=null,wanted=false,busy=false;
+  const connected=()=>ctx?.publicConnected?.()!==false&&ctx?.authenticated?.()!==false;
+  // 화면이 먼저 열리고 연결이 나중에 되면 그때 한 번 묻는다. 받지 못해도 까닭을 보이도록 다시 그린다.
+  const want=()=>{if(wanted||!connected())return;const job=root.MYInvestDataHub?.need?.('themes.day');if(!job)return;wanted=true;job.then(r=>{if(r==='skipped')wanted=false;else draw()},()=>draw())};
+  const again=async()=>{if(busy||!connected())return;busy=true;draw();try{await ctx.sectors(true)}catch{}finally{busy=false;draw()}};
+  const reasonOf=st=>{
+   const msg=typeof THM_MSG==='string'?THM_MSG:'';
+   if(!connected())return '로그인하고 시세 서버에 연결되면 표시돼요.';
+   if(busy||st==='loading')return '주도 테마 구성종목을 받는 중이에요.';
+   if(st==='partial')return '테마 목록은 받았지만 구성종목을 받지 못했어요.';
+   if(st==='failed')return (msg||'테마 구성종목을 받지 못했습니다')+'.';
+   if(st==='ready')return (msg||'현재 상승 중인 테마가 없습니다').replace(/\.?$/,'.');
+   return '주도 테마 구성종목을 아직 받지 않았어요.';
+  };
   const draw=()=>{
-   if(!alive)return;
+   if(!alive)return;want();
    const live=typeof THM!=='undefined'&&Array.isArray(THM)&&THM.length?THM:null;
    if(!live&&!asked&&ctx?.development?.()===true){asked=true;const session=root.MYInvestDataFreshnessPolicyV1?.observationScope?.('KR',Date.now());
     Promise.resolve(session?root.MYInvestFinalPublicSeriesIdbV1?.readKrDay?.('theme',session):null).then(record=>{if(alive&&record&&root.MYInvestSectorPublicPreviewV1?.krDayFresh?.(record,session)===true&&Array.isArray(record.rows)){stored=record;draw()}}).catch(()=>{})}
-   const themes=live??stored?.rows??[],at=live&&typeof THM_AT!=='undefined'?THM_AT:stored?.received??null;
+   const part=!live&&!stored&&typeof THM_PARTIAL!=='undefined'&&THM_PARTIAL?.rows?.length?THM_PARTIAL:null,state=typeof THM_STATUS!=='undefined'?THM_STATUS?.kind??null:null;
+   const themes=live??stored?.rows??part?.rows??[],at=live&&typeof THM_AT!=='undefined'?THM_AT:stored?.received??part?.at??null;
+   const loading=busy||state==='loading',partial=part?part.rows.length+'/'+part.total:'',reason=themes.length&&!(partial&&loading)?'':reasonOf(state);
    let held=new Set();try{held=new Set(root.InvestWorkflow.holdings(ctx).map(h=>String(h.code)))}catch{}
-   const next=JSON.stringify([at,themes.length,held.size]);if(next===key)return;key=next;
-   api.renderRadar(element,{themes,at,held,onPick:(r,theme)=>{if(cands)cands.element.open=false;pickStock(r.code,{name:r.name,market:'KR',source:'theme',theme,mode})}});
+   const next=JSON.stringify([at,themes.length,held.size,partial,reason,loading]);if(next===key)return;key=next;
+   api.renderRadar(element,{themes,at,held,partial,reason,onRetry:loading||!connected()?null:()=>void again(),onPick:(r,theme)=>{if(cands)cands.element.open=false;pickStock(r.code,{name:r.name,market:'KR',source:'theme',theme,mode})}});
   };
   const off=ctx?.subscribe?.(()=>draw());root.addEventListener?.('myinvest:theme-preview',draw);
-  root.MYInvestDataHub?.need?.('themes.day').then(()=>draw(),()=>{});draw();
+  draw();
   return {element,destroy(){alive=false;off?.();root.removeEventListener?.('myinvest:theme-preview',draw);element.remove()}};
  }
  function mount(container,ctx){analysisJob=null;lastHoldingKey=null;active=true;ctxRef=ctx;unsubscribe=ctx.subscribe?.(()=>renderHolding());root.addEventListener('myinvest:stock-selection',onSelection);root.addEventListener('myinvest:analysis-scope-cleared',onScopeClear);view=el('section',undefined,'sva');const style=el('style');style.textContent=css;view.append(style);selector=root.InvestWorkflow.selector({ctx,searchId:'stockSearch',onSelect:selected=>pickStock(selected.symbol,selected)});cands=root.InvestWorkflow.candidates?.({ctx,onSelect:selected=>pickStock(selected.symbol,selected)})||null;radar=leaderRadar(ctx);view.append(...(radar?[radar.element]:[]),...(cands?[cands.element]:[]),selector.element);formInput=selector.input;searchResults=selector.results;const tabs=modeTabs=el('div',undefined,'sva-tabs');[['day','단타'],['swing','스윙']].forEach(([m,label])=>{const b=btn(label,()=>{mode=m;if(symbol)selectedContext=root.InvestWorkflow.select(symbol,{...selectedContext,mode});tabs.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));if(symbol)void analyze(symbol)});b.setAttribute('aria-pressed',String(mode===m));tabs.append(b)});view.append(tabs);contextLine=el('p','선택 경로: 직접 종목 검색','sva-muted');view.append(contextLine);status=el('p','종목을 입력하면 실제 일봉을 조회합니다.','sva-muted');results=el('div');holdingArea=el('section',undefined,'sva-alert');view.append(status);legacy.mount(container,ctx);const legacyView=container.firstElementChild;
