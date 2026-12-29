@@ -1111,7 +1111,7 @@ function validatePayload(body) {
     if (typeof body.wire !== "string" || body.wire.length > 9e3) throw failure("RELAY_BAD_REQUEST", 400);
   }
   if (action === "sectorPreviewRead") keys.push("key");
-  if (action === "leaderReview") for (const k of ["market", "days", "before"]) if (k in body) keys.push(k);
+  if (action === "leaderReview") for (const k of ["market", "days", "before", "results"]) if (k in body) keys.push(k);
   if (action === "krxThemes") for (const k of ["days", "no", "top"]) if (k in body) keys.push(k);
   // 기간별 후보(5d·20d·60d)·단타 재료·과거 채우기 진행률·텔레그램 알림 규칙. 값 검사는 각 모듈이 한다.
   if (action === "krxPeriodTop") for (const k of ["period", "minCap", "minValue", "near", "hiPct", "loPct", "rsPct", "top"]) if (k in body) keys.push(k);
@@ -1392,7 +1392,7 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
       else if (action === "leaderReview") {
         // 복기: 주도주·대장주 선정 기록과 마감 뒤 채점 읽기(공개 시세만, 쓰기 없음).
         if (await readWithin(() => publicSessionOk(body.token, gateway.post, marks, gate), readSignal) !== true) throw failure("AUTH_REQUIRED", 401);
-        const { status, ...value } = await readWithin(() => createReview({ db: env.MARKET_D1 }).read({ ...("market" in body ? { market: body.market } : {}), ...("days" in body ? { days: body.days } : {}), ...("before" in body ? { before: body.before } : {}) }), readSignal);
+        const { status, ...value } = await readWithin(() => createReview({ db: env.MARKET_D1 }).read({ ...("market" in body ? { market: body.market } : {}), ...("days" in body ? { days: body.days } : {}), ...("before" in body ? { before: body.before } : {}), ...("results" in body ? { results: body.results } : {}) }), readSignal);
         if (status === "invalid") throw failure("RELAY_BAD_REQUEST", 400);
         result = { success: true, ...value };
       }

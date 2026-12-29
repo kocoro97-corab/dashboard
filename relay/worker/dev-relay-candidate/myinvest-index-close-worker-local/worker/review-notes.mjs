@@ -4,7 +4,7 @@
 // - 선정 기준(review-rule.mjs)의 값이 비어 있으면 새 기록을 만들지 않는다. 이미 있는 기록의 채점은 이어 간다.
 import {LEADER_RULE,ruleReady,features,scoreLeader,orderLeaders,topOfThemes} from './review-rule.mjs';
 import {usAfterClose,usNextDays,usTradingDay} from './us-top.mjs';
-export const REVIEW=Object.freeze({KR_MAX:20,US_MAX:12,THEMES:6,PIN_MAX:20,STAT:90,US_WAIT:15,US_UNTIL_KST:530,GIVE_UP_DAYS:12,LOOK_BACK:45,CONC:4,DAYS_MAX:20,TIMEOUT:7000});
+export const REVIEW=Object.freeze({KR_MAX:20,US_MAX:12,THEMES:6,THEME_PAGES:4,PIN_MAX:20,STAT:90,US_WAIT:15,US_UNTIL_KST:530,GIVE_UP_DAYS:12,LOOK_BACK:45,CONC:4,DAYS_MAX:20,TIMEOUT:7000});
 // 매입·매도 규칙(leader-radar-v1.js의 원칙과 같은 값): 최근 고점에서 3·6·9% 눌림에 셋으로 나눠 매입, 평단 +3%에 절반 익절, 평단 −5%에 손절.
 export const PLAN=Object.freeze({pull:Object.freeze([3,6,9]),take:3,stop:5});
 export const PICK_FIELDS=Object.freeze(['code','name','price','rate','value','mult','gap20','new60','gapDay','points','hit','unknown','kind','themes']);
@@ -19,6 +19,7 @@ const lock=(t,key)=>[`CREATE TRIGGER IF NOT EXISTS ${t}_i BEFORE INSERT ON ${t} 
  `CREATE TRIGGER IF NOT EXISTS ${t}_u BEFORE UPDATE ON ${t} BEGIN SELECT RAISE(ABORT,'REVIEW_LOCKED'); END`,`CREATE TRIGGER IF NOT EXISTS ${t}_d BEFORE DELETE ON ${t} BEGIN SELECT RAISE(ABORT,'REVIEW_LOCKED'); END`];
 const SCHEMA=['CREATE TABLE IF NOT EXISTS review_pick_v1 (market TEXT NOT NULL, day TEXT NOT NULL, slot TEXT NOT NULL, rule TEXT NOT NULL, at INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(market, day, slot)) WITHOUT ROWID',
  'CREATE TABLE IF NOT EXISTS review_grade_v1 (market TEXT NOT NULL, day TEXT NOT NULL, slot TEXT NOT NULL, step TEXT NOT NULL, at INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(market, day, slot, step)) WITHOUT ROWID',
+ 'CREATE TABLE IF NOT EXISTS review_day_v1 (day TEXT NOT NULL PRIMARY KEY, at INTEGER NOT NULL, body TEXT NOT NULL) WITHOUT ROWID',...lock('review_day_v1',['day']),
  ...lock('review_pick_v1',['market','day','slot']),...lock('review_grade_v1',['market','day','slot','step'])];
 
 // ── 순수 계산 ──
@@ -57,6 +58,15 @@ export function laterDays(bars){
 }
 export function parseThemeList(j){
  return (Array.isArray(j?.groups)?j.groups:[]).map(g=>({no:String(g?.no??''),name:clean(g?.name,40),rate:num(g?.changeRate)})).filter(t=>/^\d{1,6}$/.test(t.no)&&t.name&&t.rate>0).sort((a,b)=>b.rate-a.rate);
+}
+// 그날 결과용: 테마 전체의 [이름, 등락률]. 내린 테마도 남긴다.
+export function parseThemeRates(j){
+ return (Array.isArray(j?.groups)?j.groups:[]).map(g=>[clean(g?.name,40),r2(num(g?.changeRate))]).filter(t=>t[0]&&t[1]!==null&&Math.abs(t[1])<=30);
+}
+// 지수 한 건: 그날 값만 받는다.
+export function parseIndexRate(j,day){
+ const o=(Array.isArray(j?.datas)?j.datas:[])[0];if(!o||typeof o.localTradedAt!=='string'||o.localTradedAt.slice(0,10)!==day)return null;
+ const rate=num(o.fluctuationsRatio);if(rate===null||Math.abs(rate)>30)return null;return r2(['4','5'].includes(String(o.compareToPreviousPrice?.code??''))?-Math.abs(rate):rate);
 }
 export function parseThemeStocks(j){
  const out=[];for(const o of Array.isArray(j?.stocks)?j.stocks:[]){const code=String(o?.itemCode??o?.stockCode??''),rate=num(o?.fluctuationsRatio);if(!CODE.test(code)||rate===null)continue;
@@ -120,6 +130,17 @@ export function createReview({db,fetchImpl=globalThis.fetch,now=Date.now,rule=LE
   await db.batch([save('KR',day,slot,{t:s.t,up,names:all.length,passed,themes:themes?themes.map(x=>[x.name,x.rate,x.up,x.count]):null,picks:list.map(packPick)},at),
    ...keep.map(x=>db.prepare('INSERT OR IGNORE INTO krx_pin_v1 (day,code) VALUES (?,?)').bind(day,x.code))]);
   return 'picked:'+list.filter(x=>x.kind>0).length;
+ }
+ // 그날 장 결과(뉴스 전망을 채점할 때 견줄 값): 코스피·코스닥 등락률, 오른 종목 비율, 테마 전체 등락률. 선정 기준과 상관없이 하루 한 줄.
+ async function recordDay(day,at){
+  await ensure();if(await db.prepare('SELECT 1 AS ok FROM review_day_v1 WHERE day=?').bind(day).first())return 'done';
+  const s=await db.prepare('SELECT t,last FROM krx_tick_sum_v1 WHERE day=?').bind(day).first();if(!s||s.t<'1530')return 'no-ticks';
+  const [KOSPI,KOSDAQ]=await each(['KOSPI','KOSDAQ'],async n=>parseIndexRate(await json('https://polling.finance.naver.com/api/realtime/domestic/index/'+n),day));
+  if(KOSPI===null||KOSDAQ===null)return 'retry';
+  const themes=[];try{for(let page=1;page<=REVIEW.THEME_PAGES;page++){const got=parseThemeRates(await json('https://m.stock.naver.com/api/stocks/theme?page='+page+'&pageSize=100'));themes.push(...got);if(got.length<90)break}}catch{return 'retry'}
+  if(!themes.length)return 'retry';
+  const all=Object.values(JSON.parse(s.last)).filter(x=>x[4]===s.t&&x[1]!==null),up=all.length?r2(all.filter(x=>x[1]>0).length/all.length*100):null;
+  await db.prepare('INSERT OR IGNORE INTO review_day_v1 (day,at,body) VALUES (?,?,?)').bind(day,at,JSON.stringify({up,names:all.length,index:{KOSPI,KOSDAQ},themes:[...new Map(themes).entries()]})).run();return 'saved';
  }
  const yahoo=async(symbol,range)=>parseYahooBars(await json('https://query1.finance.yahoo.com/v8/finance/chart/'+encodeURIComponent(symbol)+'?range='+range+'&interval=1d&includePrePost=false',{'User-Agent':'Mozilla/5.0'}));
  // 미국: 정규장 마감 값으로 하루 한 번. 5분 기록이 없어 장중 규칙은 비교하지 않는다.
@@ -193,12 +214,14 @@ export function createReview({db,fetchImpl=globalThis.fetch,now=Date.now,rule=LE
   if(!kr&&!(m%30>=10&&m%30<15&&m>=540))return null;
   const closed=m>=940,week=k.getUTCDay()>0&&k.getUTCDay()<6;
   if(ruled&&closed&&week){const r=await recordKr('close',day,{last:true,at});if(r.startsWith('picked'))return 'kr-'+r}
+  if(closed&&week&&await recordDay(day,at)==='saved')return 'kr-day';
   return 'kr-'+await gradeKr(day,closed,at);
  }
  // ── 읽기 ── 최근 기록일 days일(before가 있으면 그 앞). 본문은 글자 그대로 넘기고 화면이 푼다.
- async function read({market='KR',days=5,before}={}){
-  if(!['KR','US'].includes(market)||!Number.isInteger(days)||days<1||days>REVIEW.DAYS_MAX||before!==undefined&&!isDay(before))return {status:'invalid'};
+ async function read({market='KR',days=5,before,results}={}){
+  if(!['KR','US'].includes(market)||!Number.isInteger(days)||days<1||days>REVIEW.DAYS_MAX||before!==undefined&&!isDay(before)||results!==undefined&&(results!==true||market!=='KR'))return {status:'invalid'};
   await ensure();const end=before??'9999-12-31';
+  if(results){const r=(await db.prepare('SELECT day,at,body FROM review_day_v1 WHERE day<? ORDER BY day DESC LIMIT ?').bind(end,days).all())?.results||[];return {status:'ok',market,results:r.map(x=>[x.day,x.at,x.body])}}
   const list=(await db.prepare('SELECT DISTINCT day FROM review_pick_v1 WHERE market=? AND day<? ORDER BY day DESC LIMIT ?').bind(market,end,days).all())?.results?.map(x=>x.day)||[];
   const out={status:'ok',market,rule:ruled?rule.version:null,days:list,more:false,pickFields:PICK_FIELDS,gradeFields:GRADE_FIELDS,picks:[],grades:[]};
   if(!list.length)return out;
@@ -207,5 +230,5 @@ export function createReview({db,fetchImpl=globalThis.fetch,now=Date.now,rule=LE
    db.prepare('SELECT day FROM review_pick_v1 WHERE market=? AND day<? LIMIT 1').bind(market,list.at(-1))]);
   out.more=!!o?.results?.length;out.picks=(p?.results||[]).map(x=>[x.day,x.slot,x.rule,x.at,x.body]);out.grades=(g?.results||[]).map(x=>[x.day,x.slot,x.step,x.at,x.body]);return out;
  }
- return Object.freeze({inMarket,offMarket,read,recordKr,recordUs,gradeKr,gradeUs});
+ return Object.freeze({inMarket,offMarket,read,recordKr,recordDay,recordUs,gradeKr,gradeUs});
 }

@@ -139,6 +139,17 @@ test('미국: 마감 뒤 한 번 기록, 다음 날부터 채점, 휴장·조기
  assert.deepEqual(JSON.parse((await r.read({market:'US'})).grades[0][4]).rows,[['AAAA',10,10,10,10]]);
  assert.equal(parseYahooBars({}),null);
 });
+test('그날 결과: 기준이 비어 있어도 마감 뒤 하루 한 줄 남기고, 지수가 그날 값이 아니면 기다린다',async()=>{
+ const m=market();await krSeed(m.db);const c=createIntradayCollector({db:m.db,fetchImpl:m.f});await c.watch(['100001','100003']);
+ let traded='2027-01-04';const J=o=>new Response(JSON.stringify(o)),f=async url=>url.includes('/index/')?J({datas:[{fluctuationsRatio:'1.20',compareToPreviousPrice:{code:url.endsWith('KOSDAQ')?'5':'2'},localTradedAt:traded+'T15:30:00+09:00'}]}):m.f(url);
+ const r=createReview({db:m.db,fetchImpl:f});assert.equal(await r.offMarket(at('2027-01-05T16:10:00')),'kr-none','휴장일·기록 없는 날');
+ m.set({'100001':[1140,14,5e11],'100003':[990,-1,5e11]});await c.collect(at('2027-01-05T15:35:10'));
+ assert.equal(await r.offMarket(at('2027-01-05T15:40:00')),'kr-none','앞날 지수 값은 쓰지 않음');traded='2027-01-05';
+ assert.equal(await r.offMarket(at('2027-01-05T16:10:00')),'kr-day');assert.equal(await r.recordDay('2027-01-05',1),'done');
+ const v=await r.read({results:true});assert.equal(v.results.length,1);assert.deepEqual(JSON.parse(v.results[0][2]),{up:50,names:2,index:{KOSPI:1.2,KOSDAQ:-1.2},themes:[['가테마',4.1],['나테마',-1]]});
+ assert.throws(()=>m.db.raw.exec("UPDATE review_day_v1 SET body='x'"),/REVIEW_LOCKED/);
+ for(const bad of [{results:false},{results:true,market:'US'}])assert.equal((await r.read(bad)).status,'invalid');
+});
 test('읽기 범위 검사와 하루 단위 넘기기',async()=>{
  const db=sqliteD1(),r=createReview({db});for(const bad of [{market:'JP'},{days:0},{days:21},{days:'5'},{before:'1'}])assert.equal((await r.read(bad)).status,'invalid');
  assert.deepEqual((await r.read()).picks,[]);
