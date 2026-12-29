@@ -111,6 +111,17 @@ test('미국일 때 기간별 후보는 숨지만 시장 버튼은 같은 자리
  t.swap.listeners.click();assert.equal(t.panel.className,'t2p');assert.equal(t.page.getStatus().market,'KR');
  t.page.unmount();
 });
+// 2026-12-14부터 있던 멈춤: 평일 09시 뒤 '전 종목(KRX)' 기준에서 장중 순위를 받지 못하면 그리기와 받기가 쉬지 않고 서로를 불렀다.
+test('장중 순위를 받지 못해도 쉬지 않고 되묻지 않아 화면이 굳지 않는다',async()=>{
+ for(const fail of [()=>({ok:false,message:'가상 실패'}),()=>{throw Error('가상 끊김')}]){
+  const t=load({...base,market:'KR',basis:'krx'},async()=>payload);let n=0;t.ctx.window=t.ctx;t.ctx.__t=Date.parse('2026-12-29T05:00:00Z');
+  vm.runInContext('Date=class extends Date{constructor(...a){super(...(a.length?a:[globalThis.__t]))}static now(){return globalThis.__t}}',t.ctx);
+  // 고치기 전 코드가 시험을 영영 붙들지 않도록 50번째부터는 답하지 않는다.
+  t.ctx.MYInvestKrxStockDailyV1={shared:{load:async()=>({ok:true,tradingDay:'2026-12-28',rows:[],counts:{}}),loadIntradayTop:async()=>{if(++n>50)return new Promise(()=>{});return fail()}}};
+  const page=t.factory(),host=t.ctx.document.createElement('div');page.mount(host,{subscribe:()=>()=>{},authenticated:()=>true});await wait();
+  assert.ok(n>=1,'장중 순위를 묻는 상황이어야 함');assert.ok(n<=2,'되물은 횟수 '+n);page.unmount();
+ }
+});
 test('자동에서는 지금 보이는 시장을 적고, 시장 버튼을 누르면 반대 시장으로 고정된다',async()=>{
  for(const [at,now,next] of [['2026-12-29T05:00:00Z','한국','US'],['2026-12-29T15:00:00Z','미국','KR']]){
   const t=withPanel({...base,market:'KR'},async()=>payload);t.ctx.window=t.ctx;vm.runInContext(fs.readFileSync(path.join(__dirname,'../js/home-market-policy.js'),'utf8'),t.ctx);t.ctx.__t=Date.parse(at);vm.runInContext('Date=class extends Date{constructor(...a){super(...(a.length?a:[globalThis.__t]))}static now(){return globalThis.__t}}',t.ctx);

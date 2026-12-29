@@ -112,10 +112,13 @@ function create(){
  function tag(text,kind){basisTag.textContent=text;basisTag.className='ldt-basis '+kind;basisTag.hidden=!text}
  // 평일 09:00 이후이고 오늘 KRX 확정치가 아직 없으면 장중 기록을 쓴다(장 마감 후에도 확정치가 들어올 때까지 마지막 5분 기록).
  function wantLive(){const k=kstNow();return mkt()==='KR'&&prefs.basis==='krx'&&k.wd>0&&k.wd<6&&k.m>=540&&!(krx.value?.ok&&krx.value.tradingDay>=k.day)}
+ // 실패한 답에는 받은 시각이 없다. 시각이 없으면 '5분 지남'으로 보여 그리기→조회→그리기가 쉬지 않고 돌아 화면이 굳으므로,
+ // 받은 답에는 성공이든 실패든 시각을 꼭 남긴다(실패도 5분 붙들고, 장중 1분 주기 갱신과 조회 버튼은 그대로 새로 묻는다).
+ const stamp=(v,message)=>({...(v&&typeof v==='object'?v:{ok:false,message}),receivedAt:finite(v?.receivedAt)?v.receivedAt:Date.now()});
  function loadLive(force){
   const svc=root.MYInvestKrxStockDailyV1?.shared;if(!svc?.loadIntradayTop||live.state==='loading')return;
   live={state:'loading',value:live.value};
-  svc.loadIntradayTop({force}).then(v=>{live={state:'done',value:v};if(view)draw(true)},()=>{live={state:'done',value:{ok:false,message:'장중 순위 조회 실패'}};if(view)draw(true)});
+  svc.loadIntradayTop({force}).then(v=>{live={state:'done',value:stamp(v,'장중 순위 조회 실패')};if(view)draw(true)},()=>{live={state:'done',value:stamp(null,'장중 순위 조회 실패')};if(view)draw(true)});
  }
  function themes(){
   const live=typeof THM!=='undefined'&&Array.isArray(THM)&&THM.length?THM:null;
@@ -149,10 +152,10 @@ function create(){
   method.body.replaceChildren(...lines.map(x=>node('li',x)));
  }
  function usLoad(force){
-  const api=usApi();if(!api){us={state:'done',value:{ok:false,message:'미국 목록 모듈을 불러오지 못했어요.'}};return Promise.resolve()}
+  const api=usApi();if(!api){us={state:'done',value:stamp(null,'미국 목록 모듈을 불러오지 못했어요.')};return Promise.resolve()}
   if(us.state==='loading')return Promise.resolve();
   us={state:'loading',value:us.value};
-  return api.shared.load({force}).then(v=>{us={state:'done',value:v}},()=>{us={state:'done',value:{ok:false,message:'미국 목록을 받지 못했어요.'}}}).finally(()=>{if(view)draw(true)});
+  return api.shared.load({force}).then(v=>{us={state:'done',value:stamp(v,'미국 목록을 받지 못했어요.')}},()=>{us={state:'done',value:stamp(null,'미국 목록을 받지 못했어요.')}}).finally(()=>{if(view)draw(true)});
  }
  const fmtUsd=n=>Number.isFinite(n)?'$'+n.toLocaleString('en-US',{minimumFractionDigits:n<10?2:0,maximumFractionDigits:2}):'—';
  function drawUs(){
