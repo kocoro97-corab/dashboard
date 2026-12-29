@@ -11,7 +11,7 @@ const FILTERS=Object.freeze({all:'전체',up:'상승 종목',leader:'테마 대�
 const LAYOUTS=Object.freeze({cards:'카드형',table:'목록형'});
 const BASES=Object.freeze({theme:'상위 테마 구성종목(당일)',krx:'거래대금 상위(장중 실시간·마감 후 KRX 확정치)'});
 // 시장: 자동(장 시간)은 홈과 같은 규칙(한국 시간 07~21시 한국, 그 밖 미국). 전에 저장한 선택(mv 없음)은 자동으로 옮긴다.
-const MARKETS=Object.freeze({AUTO:'자동(장 시간)',KR:'한국',US:'미국'});
+const MARKETS=Object.freeze({AUTO:'자동',KR:'한국',US:'미국'});
 const DEFAULTS=Object.freeze({market:'AUTO',metric:'turnover',filter:'all',usFilter:'all',layout:'cards',basis:'theme'});
 const usApi=()=>root.MYInvestUsTopV1||null,US_FILTERS=()=>usApi()?.FILTERS||{all:'전체'};
 // 한국 목록 선정 방식(화면 '선정 방식' 펼침).
@@ -93,7 +93,7 @@ const CSS='.ldt{display:grid;gap:8px;min-width:0}.ldt-controls{display:flex;flex
 '.ldt-card{border:1px solid #465775;border-radius:8px;background:#172238;padding:7px 9px;min-width:0;display:grid;gap:3px}.ldt-card button.ldt-name{all:unset;cursor:pointer;font-weight:700;font-size:13px;overflow-wrap:anywhere}.ldt-card button.ldt-name:focus-visible{outline:2px solid #9bd8ff}'+
 '.ldt-line{display:flex;justify-content:space-between;gap:6px;font-variant-numeric:tabular-nums;font-size:13px}.ldt-up{color:#ff6b6b}.ldt-down{color:#5ea8ff}.ldt-themes{font-size:11px;color:#b6c5d9;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'+
 '.ldt-badges{display:flex;flex-wrap:wrap;gap:3px}.ldt-badges span{font-size:10px;border:1px solid #2e6b4b;background:#142a20;border-radius:5px;padding:0 4px}.ldt-badges span.lead{border-color:#b88935;background:#2a2213}'+
-'.ldt-table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:12px;font-variant-numeric:tabular-nums}.ldt-table :is(th,td){border-bottom:1px solid #2c3a52;padding:4px;text-align:right;overflow-wrap:anywhere}.ldt-table :is(th,td):nth-child(2){text-align:left;width:38%}.ldt-table tr:hover td{background:#1b2944}.ldt-table td{padding:5px 4px}.ldt-view{display:flex;gap:0;align-self:end}.ldt-view button{min-height:40px;border:1px solid #465775;background:#172238;color:#e7eef9;padding:4px 12px;font-size:12px}.ldt-market{display:grid;gap:4px}.ldt-market .ldt-view button{flex:1;min-width:0;min-height:44px;font-size:14px}.ldt-market .ldt-view button+button{border-left:0}.ldt-view button:first-child{border-radius:7px 0 0 7px}.ldt-view button:last-child{border-radius:0 7px 7px 0;border-left:0}.ldt-view button[aria-pressed="true"]{background:#264365;border-color:#72b5ff;font-weight:700}.ldt-rows{list-style:none;margin:0;padding:0;display:grid;font-size:12px;font-variant-numeric:tabular-nums}.ldt-row{display:grid;grid-template-columns:28px minmax(0,1fr) 78px 64px 96px;gap:6px;align-items:center;padding:5px 4px;border-bottom:1px solid #2c3a52}.ldt-row>span{text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ldt-row>.ldt-rank{text-align:center;color:#b6c5d9}.ldt-row>.ldt-rname{text-align:left;display:flex;gap:6px;align-items:baseline;min-width:0}.ldt-rname button{all:unset;cursor:pointer;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:1;min-width:0}.ldt-rname button:focus-visible{outline:2px solid #9bd8ff}.ldt-rname small{color:#b6c5d9;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}.ldt-view button{white-space:nowrap}#appContainer .ldt-rows button,.ldt-rows button{min-height:0;padding:0}.ldt-head{color:#b6c5d9;font-size:11px;padding-top:2px}.ldt-head>span:nth-child(2){text-align:left}.ldt-row:not(.ldt-head):hover{background:#1b2944}@media(max-width:519px){.ldt-row{grid-template-columns:22px minmax(0,1fr) 58px 78px;gap:4px}.ldt-row>.ldt-price{display:none}.ldt-rname{flex-direction:column;gap:0!important}.ldt-view button{min-height:34px;padding:3px 8px}}.ldt-table :is(th,td):first-child{width:9%;text-align:center}.ldt-table button{all:unset;cursor:pointer;font-weight:600}'+
+'.ldt-table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:12px;font-variant-numeric:tabular-nums}.ldt-table :is(th,td){border-bottom:1px solid #2c3a52;padding:4px;text-align:right;overflow-wrap:anywhere}.ldt-table :is(th,td):nth-child(2){text-align:left;width:38%}.ldt-table tr:hover td{background:#1b2944}.ldt-table td{padding:5px 4px}.ldt-view{display:flex;gap:0;align-self:end}.ldt-view button{min-height:40px;border:1px solid #465775;background:#172238;color:#e7eef9;padding:4px 12px;font-size:12px}.ldt-market button{white-space:nowrap;font-size:12px;padding:4px 8px}.ldt-view button:first-child{border-radius:7px 0 0 7px}.ldt-view button:last-child{border-radius:0 7px 7px 0;border-left:0}.ldt-view button[aria-pressed="true"]{background:#264365;border-color:#72b5ff;font-weight:700}.ldt-rows{list-style:none;margin:0;padding:0;display:grid;font-size:12px;font-variant-numeric:tabular-nums}.ldt-row{display:grid;grid-template-columns:28px minmax(0,1fr) 78px 64px 96px;gap:6px;align-items:center;padding:5px 4px;border-bottom:1px solid #2c3a52}.ldt-row>span{text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ldt-row>.ldt-rank{text-align:center;color:#b6c5d9}.ldt-row>.ldt-rname{text-align:left;display:flex;gap:6px;align-items:baseline;min-width:0}.ldt-rname button{all:unset;cursor:pointer;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:1;min-width:0}.ldt-rname button:focus-visible{outline:2px solid #9bd8ff}.ldt-rname small{color:#b6c5d9;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}.ldt-view button{white-space:nowrap}#appContainer .ldt-rows button,.ldt-rows button{min-height:0;padding:0}.ldt-head{color:#b6c5d9;font-size:11px;padding-top:2px}.ldt-head>span:nth-child(2){text-align:left}.ldt-row:not(.ldt-head):hover{background:#1b2944}@media(max-width:519px){.ldt-row{grid-template-columns:22px minmax(0,1fr) 58px 78px;gap:4px}.ldt-row>.ldt-price{display:none}.ldt-rname{flex-direction:column;gap:0!important}.ldt-view button{min-height:34px;padding:3px 8px}}.ldt-table :is(th,td):first-child{width:9%;text-align:center}.ldt-table button{all:unset;cursor:pointer;font-weight:600}'+
 '.ldt-spark{height:22px;min-width:0}.ldt-spark svg{display:block;width:100%;height:22px}'+
 '.ldt-head{display:grid;gap:4px;min-width:0}.ldt-basis{margin:0;font-size:15px;font-weight:700;padding:6px 10px;border-radius:8px;border:1px solid #465775;background:#13233d;justify-self:start;max-width:100%}.ldt-basis.live{border-color:#2fbf71;color:#7be0a6}.ldt-basis.final{border-color:#b88935;color:#ffd37a}.ldt-basis[hidden]{display:none}'+
 '.ldt-method{font-size:12px;color:#b6c5d9}.ldt-method summary{cursor:pointer;min-height:32px;display:flex;align-items:center}.ldt-method ul{margin:4px 0;padding-left:18px;display:grid;gap:3px}'+
@@ -136,12 +136,15 @@ function create(){
  // 시장에 맞춰 컨트롤·기간 후보·선정 방식을 바꾼다(미국은 목록 기준·기간 후보 없음, 종목 유형이 다름).
  function sync(M){
   const c=ctlRef;if(!c)return;
-  c.basis.hidden=M==='US';if(periodHost)periodHost.hidden=M==='US';
+  c.basis.hidden=M==='US';if(periodPanel?.leadOnly)periodPanel.leadOnly(M==='US');else if(periodHost)periodHost.hidden=M==='US';
   const entries=M==='US'?US_FILTERS():FILTERS,k=M==='US'?'usFilter':'filter';
   if(c.filter.dataset.market!==M){c.filter.replaceChildren(...Object.entries(entries).map(([v,t])=>{const o=node('option',t);o.value=v;return o}));c.filter.dataset.market=M}
   c.filter.value=Object.hasOwn(entries,prefs[k])?prefs[k]:'all';
-  for(const b of c.market.children)b.setAttribute('aria-pressed',String(b.dataset.market===prefs.market));
-  c.auto.textContent=prefs.market==='AUTO'?'지금 '+(M==='US'?'미국':'한국')+' 목록 · 한국 시간 07~21시 한국, 그 밖 미국':'';
+  // '자동' 하나와, 지금 시장을 보이고 누를 때마다 한국↔미국으로 바뀌는 단추 하나.
+  const [auto,swap]=c.market.children,other=M==='US'?'KR':'US';
+  auto.setAttribute('aria-pressed',String(prefs.market==='AUTO'));
+  swap.textContent=MARKETS[M]+' ⇄';swap.dataset.market=M;swap.setAttribute('aria-pressed',String(prefs.market!=='AUTO'));swap.setAttribute('aria-label','지금 '+MARKETS[M]+' 목록, 누르면 '+MARKETS[other]+'으로 바꾸기');swap.title='누르면 '+MARKETS[other]+' 목록';
+  c.auto.textContent=prefs.market==='AUTO'?'자동: 지금 '+MARKETS[M]+' 목록 · 한국 시간 07~21시 한국, 그 밖 미국':'';
   const lines=M==='US'?(usApi()?.METHOD||[]):[...KR_METHOD[prefs.basis==='krx'?'krx':'theme'],...KR_METHOD.common];
   method.body.replaceChildren(...lines.map(x=>node('li',x)));
  }
@@ -301,18 +304,19 @@ function create(){
   const pick=(label,entries,k)=>{const wrap=node('label',label),s=node('select');s.setAttribute('aria-label',label);s.dataset.pref=k;
    for(const [v,t] of Object.entries(entries)){const o=node('option',t);o.value=v;s.append(o)}s.value=prefs[k];
    s.addEventListener('change',()=>{const key2=k==='filter'&&mkt()==='US'?'usFilter':k;prefs={...prefs,[key2]:s.value};savePrefs(root.localStorage,prefs);draw(true)});wrap.append(s);box.append(wrap);return {wrap,s}};
-  // 시장은 화면 맨 위에 늘 보이는 버튼으로 고른다(폰에서 선택 칸이 눈에 띄지 않았음). 고른 값은 저장한다.
-  const market=node('div',null,'ldt-view');market.setAttribute('role','group');market.setAttribute('aria-label','시장');
-  for(const [v,t] of Object.entries(MARKETS)){const b=button(t,()=>{
-    // 이미 고른 시장을 다시 누르면, 미국 목록을 받지 못한 때만 새로 받는다.
-    if(prefs.market===v){if(mkt()==='US'&&us.state==='done'&&!us.value?.ok)void reload();return}
-    prefs={...prefs,market:v};savePrefs(root.localStorage,prefs);draw(true)});b.dataset.market=v;market.append(b)}
+  // 시장은 '일반 종목' 왼쪽의 작은 버튼으로 고른다. 고른 값은 저장한다.
+  const market=node('div',null,'t2p-seg ldt-market');market.setAttribute('role','group');market.setAttribute('aria-label','시장');
+  // 미국으로 바꿀 때 지난번에 목록을 받지 못했으면 새로 받는다. '자동'을 다시 눌러도 같다.
+  const choose=v=>{const same=prefs.market===v;if(!same){prefs={...prefs,market:v};savePrefs(root.localStorage,prefs)}
+   if(mkt()==='US'&&us.state==='done'&&!us.value?.ok){if(!same)draw(true);void reload()}else if(!same)draw(true)};
+  const auto=button(MARKETS.AUTO,()=>choose('AUTO'));auto.title='한국 시간 07~21시는 한국, 그 밖은 미국';
+  market.append(auto,button('',()=>choose(mkt()==='US'?'KR':'US')));
   const basis=pick('목록 기준',BASES,'basis');pick('순위 기준',METRICS,'metric');const filter=pick('종목 유형',FILTERS,'filter');
   ctlRef={market,basis:basis.wrap,filter:filter.s,auto:node('p','','ldt-status')};// 카드형·목록형은 눈에 띄게 바로 누르는 두 버튼으로 고른다(마지막 선택은 저장).
   const seg=node('div',null,'ldt-view');seg.setAttribute('role','group');seg.setAttribute('aria-label','보기 방식');
   for(const [v,t] of Object.entries(LAYOUTS)){const b=button(t,()=>{if(prefs.layout===v)return;prefs={...prefs,layout:v};savePrefs(root.localStorage,prefs);for(const x of seg.children)x.setAttribute('aria-pressed',String(x.dataset.view===prefs.layout));draw(true)});b.dataset.view=v;b.setAttribute('aria-pressed',String(prefs.layout===v));seg.append(b)}
   box.append(seg);
-  const go=button('조회',()=>reload());go.className='ldt-query';go.setAttribute('aria-label','선택한 조건으로 다시 조회');box.append(go);
+  const go=button('조회',()=>reload());go.className='ldt-query';go.setAttribute('aria-label','선택한 조건으로 다시 조회');box.append(go,ctlRef.auto);
   return box;
  }
  function readStored(ctx){
@@ -338,9 +342,9 @@ function create(){
    const intro=node('p','주도주 매매 기준: 거래대금이 몰린 테마의 1등(대장주)에 집중합니다. 종목 이름을 누르면 차트 미리보기(그 안에서 종목 분석), 투자전략은 매매 계획으로 이동합니다.','ldt-status'),bar=controls();
    view.append(style,intro,bar,head,method.d,output,links);
    // 기간별 주도주 후보(일반/ETF, 단타·5·20·60일)를 맨 위에. 아래 기존 목록은 당일 거래대금·테마 기준.
-   periodPanel=root.MYInvestTop20PeriodV1?.create(ctx)||null;periodHost=periodPanel?.mount(view)||null;
-   // 시장 버튼은 기간별 후보보다도 위, 화면 맨 처음에 둔다.
-   const marketBar=node('div',null,'ldt-market');marketBar.append(ctlRef.market,ctlRef.auto);view.prepend(marketBar);
+   periodPanel=root.MYInvestTop20PeriodV1?.create(ctx)||null;periodHost=periodPanel?.mount(view,{lead:ctlRef.market})||null;
+   // 시장 버튼은 그 안의 '일반 종목' 왼쪽에 둔다(미국일 때도 남음). 기간별 후보를 못 띄우면 화면 맨 처음에 둔다.
+   if(!periodHost||!periodPanel.leadOnly)view.prepend(ctlRef.market);
    // 장중 1분 주기는 live-refresh-v1(로그인·화면 표시 중일 때만)이 refresh()를 불러 처리한다.
    const movers=root.MYInvestMountSectorMovers;let holder=null;
    if(typeof movers==='function'){holder=node('div');view.append(holder);moversPanel=movers(holder,ctx,mkt,()=>({mode:'day',period:'1d'}),'승인 수신 전체 시장 순위 (연결 시 표시)')}

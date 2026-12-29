@@ -140,14 +140,14 @@ function create(ctx,{post,storage=()=>{try{return root.localStorage}catch{return
    const why=el('div',null,'t2p-why');for(const w of r.why)why.append(el('span',w));li.append(top,why);ol.append(li)});
   body.append(ol);
  }
- function controls(){
+ function controls(lead){
   const bar=el('div',null,'t2p-bar'),tabs=el('div',null,'t2p-seg'),per=el('div',null,'t2p-seg'),sort=el('div',null,'t2p-seg');
   const seg=(box,items,cur,on)=>{box.replaceChildren();for(const [k,label] of items){const b=el('button',label);b.type='button';b.setAttribute('aria-pressed',String(k===cur));b.addEventListener('click',()=>on(k));box.append(b)}};
   const redraw=()=>{seg(tabs,[['stock','일반 종목'],['etf','ETF']],prefs.tab,k=>{prefs={...prefs,tab:k};savePrefs(storage(),prefs);redraw();void load()});
    seg(per,Object.entries(PERIODS).map(([k,v])=>[k,prefs.tab==='etf'&&k==='day'?'당일':v]),prefs.period,k=>{prefs={...prefs,period:k};savePrefs(storage(),prefs);redraw();void load()});
    if(prefs.tab==='etf')seg(sort,Object.entries(ETF_SORTS),prefs.sort,k=>{prefs={...prefs,sort:k};savePrefs(storage(),prefs);redraw();void load()});else sort.replaceChildren();
    sort.hidden=prefs.tab!=='etf'};
-  redraw();bar.append(tabs,per,sort);
+  redraw();bar.append(...(lead?[lead]:[]),tabs,per,sort);
   const det=el('details',null,'t2p-crit'),form=el('div',null,'t2p-form');det.append(el('summary','기준 숫자'),form);
   for(const [k,label] of Object.entries(LABELS)){const w=el('label',label+' '),i=el('input');i.type='number';i.dataset.key=k;i.value=String(prefs.criteria[k]);i.min=String(LIMITS[k][0]);i.max=String(LIMITS[k][1]);
    i.addEventListener('change',()=>{const v=Number(i.value),[lo,hi]=LIMITS[k];if(!(v>=lo&&v<=hi)){i.value=String(prefs.criteria[k]);return}prefs={...prefs,criteria:{...prefs.criteria,[k]:v}};savePrefs(storage(),prefs);void load(true)});w.append(i);form.append(w)}
@@ -158,20 +158,23 @@ function create(ctx,{post,storage=()=>{try{return root.localStorage}catch{return
  // 선정 방식(기본 접힘). 탭·기간·기준 숫자가 바뀌면 다시 쓴다.
  function drawMethod(){if(!methodList)return;methodList.replaceChildren(...methodLines(prefs.tab,prefs.period,prefs.criteria).map(x=>el('li',x)))
  }
- const CSS='.t2p{margin:0 0 10px;padding:8px 10px;border:1px solid var(--line,#2a3550);border-radius:12px}.t2p h3{margin:0 0 6px;font-size:15px}.t2p-bar{display:flex;flex-wrap:wrap;gap:6px 10px;margin-bottom:6px}.t2p-seg{display:flex;gap:4px}.t2p-seg button[aria-pressed=true]{background:var(--accent,#2563eb);color:#fff}'+
+ const CSS='.t2p{margin:0 0 10px;padding:8px 10px;border:1px solid var(--line,#2a3550);border-radius:12px}.t2p h3{margin:0 0 6px;font-size:15px}.t2p-bar{display:flex;flex-wrap:wrap;gap:6px 10px;margin-bottom:6px}.t2p-seg{display:flex;gap:4px}.t2p-lead-only{border:0;padding:0;margin:0}.t2p-lead-only>:not(.t2p-bar),.t2p-lead-only .t2p-bar>:not(:first-child){display:none!important}.t2p-lead-only .t2p-bar{margin:0}.t2p-seg button[aria-pressed=true]{background:var(--accent,#2563eb);color:#fff}'+
   '.t2p-muted{color:var(--muted,#8a94a6);font-size:12px;margin:4px 0}.t2p-list{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:6px}.t2p-row{padding:6px 8px;border:1px solid var(--line,#2a3550);border-radius:9px}'+
   '.t2p-top{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}.t2p-name{font-weight:600;background:none;border:0;color:inherit;padding:0;cursor:pointer;text-align:left}.t2p-price{margin-left:auto}.t2p-up{color:#ef4444}.t2p-down{color:#3b82f6}.t2p-val{color:var(--muted,#8a94a6);font-size:12px}'+
   '.t2p-why{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}.t2p-why span{font-size:11px;padding:1px 6px;border-radius:8px;background:rgba(148,163,184,.12)}.t2p-form{display:flex;flex-wrap:wrap;gap:6px 12px;font-size:12px;margin:6px 0}.t2p-form input{width:80px}.t2p-how{margin:4px 0;padding-left:18px;font-size:12px;display:grid;gap:3px;color:var(--muted,#8a94a6)}';
- function mount(container){
+ // lead: 탭 왼쪽에 함께 둘 단추 묶음(시장주도 TOP20의 시장 선택).
+ function mount(container,{lead=null}={}){
   host=el('section',null,'t2p');host.dataset.module='top20-period';
   if(!document.getElementById('t2p-style')){const st=el('style');st.id='t2p-style';st.textContent=CSS;document.head.append(st)}
-  const {bar,det}=controls();body=el('div');foot=el('p','','t2p-muted');
+  const {bar,det}=controls(lead);body=el('div');foot=el('p','','t2p-muted');
   const how=el('details',null,'t2p-crit');methodList=el('ul',null,'t2p-how');how.append(el('summary','선정 방식'),methodList);drawMethod();
   host.append(el('h3','주도주 후보 · 기간별'),bar,body,det,how,foot);container.prepend(host);void load();
   return host;
  }
+ // 기간 후보가 없는 시장(미국)에서는 왼쪽에 넣은 단추만 남기고 나머지를 숨긴다. 단추를 옮기지 않아 누르던 자리가 그대로다.
+ function leadOnly(on){if(host)host.className=on?'t2p t2p-lead-only':'t2p'}
  function unmount(){if(retryTimer!==null){clearTimeout(retryTimer);retryTimer=null}failures=0;host?.remove();host=body=foot=methodList=null}
- return {mount,unmount,refresh:(force)=>load(!!force)};
+ return {mount,unmount,leadOnly,refresh:(force)=>load(!!force)};
 }
 const api=Object.freeze({PERIODS,DEFAULTS,LIMITS,loadPrefs,periodRows,dayRows,etfRows,etfNetNote,methodLines,create});
 if(typeof module==='object'&&module.exports)module.exports=api;

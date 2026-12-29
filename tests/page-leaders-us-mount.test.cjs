@@ -80,23 +80,52 @@ test('미국: 받은 지 5분 지나면 refresh가 새로 받고, 자동 모드�
  assert.ok(timers.some(t=>t.ms===60000),'1분 시장 확인 타이머');
  p2.unmount();assert.ok(cleared>=1,'화면을 떠나면 타이머 정리');
 });
-test('자동·한국·미국 버튼이 화면 맨 위에 있고, 미국을 누르면 미국 목록을 받아 보여 주며 고른 시장을 기억한다',async()=>{
- const calls=[];let ok=true;const {ctx,factory,store}=load({mv:2,market:'KR',metric:'turnover',filter:'all',usFilter:'all',layout:'cards',basis:'theme'},async a=>{calls.push(a);return ok?payload:{status:'failed',reason:'FORMAT'}});
- ctx.MYInvestTop20PeriodV1={create:()=>({mount:v=>{const h=ctx.document.createElement('section');h.textContent='기간별';v.prepend(h);return h},refresh(){},unmount(){}})};
- const page=factory(),host=ctx.document.createElement('div');page.mount(host,{subscribe:()=>()=>{},authenticated:()=>true});
- const view=host.children[0],bar=view.children[0],group=bar.children[0],[auto,kr,us]=group.children,on=()=>group.children.filter(b=>b.attrs['aria-pressed']==='true').map(b=>b.textContent),wait=()=>new Promise(r=>setTimeout(r,10));
- assert.equal(bar.className,'ldt-market');assert.equal(view.children[1].textContent,'기간별','기간별 후보보다 위');
- assert.deepEqual([auto,kr,us].map(b=>b.textContent),['자동(장 시간)','한국','미국']);assert.equal(group.attrs['aria-label'],'시장');assert.deepEqual(on(),['한국']);
- assert.ok(!walk(view).some(e=>e.tagName==='SELECT'&&e.dataset.pref==='market'),'같은 선택 칸을 두 곳에 두지 않음');
- await wait();assert.deepEqual(calls,[]);
- us.listeners.click();await wait();assert.deepEqual(calls,['usTop']);assert.deepEqual(on(),['미국']);assert.equal(walk(view).filter(e=>e.className==='ldt-card').length,3);
- assert.equal(JSON.parse(store.get('myinvest_leaders_top20_v1')).market,'US');assert.equal(page.getStatus().market,'US');
- us.listeners.click();await wait();assert.equal(calls.length,1,'목록이 있으면 다시 눌러도 새로 받지 않음');
- auto.listeners.click();assert.deepEqual(on(),['자동(장 시간)']);assert.match(bar.children[1].textContent,/^지금 (미국|한국) 목록/);
- kr.listeners.click();assert.deepEqual(on(),['한국']);assert.equal(bar.children[1].textContent,'');
- page.unmount();
- // 받지 못한 때 미국을 다시 누르면 새로 받는다.
- ok=false;const b=load({mv:2,market:'US',metric:'turnover',filter:'all',usFilter:'all',layout:'cards',basis:'theme'},async a=>{calls.push(a);return ok?payload:{status:'failed',reason:'FORMAT'}});
- const p2=b.factory(),h2=b.ctx.document.createElement('div');p2.mount(h2,{subscribe:()=>()=>{}});await wait();const before=calls.length;ok=true;
- h2.children[0].children[0].children[0].children[2].listeners.click();await wait();assert.ok(calls.length>before);assert.equal(walk(h2).filter(e=>e.className==='ldt-card').length,3);p2.unmount();
+// 실제 기간별 후보 패널까지 함께 띄운다(버튼이 '일반 종목' 왼쪽에 놓이는지 보려고).
+function withPanel(prefs,post){
+ const r=load(prefs,post);r.ctx.setTimeout=()=>0;r.ctx.clearTimeout=()=>{};
+ vm.runInContext(fs.readFileSync(path.join(__dirname,'../js/top20-period-v1.js'),'utf8'),r.ctx);
+ const page=r.factory(),host=r.ctx.document.createElement('div');page.mount(host,{subscribe:()=>()=>{},authenticated:()=>true});
+ const view=host.children[0],panel=view.children[0],bar=panel.children.find(e=>e.className==='t2p-bar'),group=bar.children[0],[auto,swap]=group.children;
+ return {...r,page,view,panel,bar,group,auto,swap,on:()=>group.children.filter(b=>b.attrs['aria-pressed']==='true').map(b=>b.textContent),cards:()=>walk(view).filter(e=>e.className==='ldt-card').length};
+}
+const base={mv:2,metric:'turnover',filter:'all',usFilter:'all',layout:'cards',basis:'theme'},wait=()=>new Promise(r=>setTimeout(r,10));
+test('시장 버튼은 일반 종목 왼쪽에 둘뿐이고, 한 버튼을 누를 때마다 한국과 미국이 번갈아 바뀌며 기억된다',async()=>{
+ const calls=[],t=withPanel({...base,market:'KR'},async a=>{calls.push(a);return payload}),us=()=>calls.filter(a=>a==='usTop').length;
+ assert.equal(t.group.attrs['aria-label'],'시장');assert.equal(t.group.children.length,2);
+ assert.equal(t.bar.children[1].children[0].textContent,'일반 종목','바로 오른쪽이 일반 종목');
+ assert.equal(t.auto.textContent,'자동');assert.equal(t.swap.textContent,'한국 ⇄');assert.deepEqual(t.on(),['한국 ⇄']);assert.match(t.swap.attrs['aria-label'],/누르면 미국으로/);
+ assert.ok(!walk(t.view).some(e=>e.tagName==='SELECT'&&e.dataset.pref==='market'),'같은 선택 칸을 두 곳에 두지 않음');
+ await wait();assert.equal(us(),0);
+ t.swap.listeners.click();await wait();
+ assert.equal(us(),1);assert.equal(t.swap.textContent,'미국 ⇄');assert.deepEqual(t.on(),['미국 ⇄']);assert.equal(t.cards(),3);
+ assert.equal(JSON.parse(t.store.get('myinvest_leaders_top20_v1')).market,'US');assert.equal(t.page.getStatus().market,'US');
+ t.swap.listeners.click();await wait();assert.equal(t.swap.textContent,'한국 ⇄');assert.equal(t.page.getStatus().market,'KR');
+ t.swap.listeners.click();await wait();assert.equal(t.page.getStatus().market,'US');assert.equal(us(),1,'받아 둔 목록이 있으면 새로 받지 않음');
+ t.page.unmount();
+});
+test('미국일 때 기간별 후보는 숨지만 시장 버튼은 같은 자리에 남아 한국으로 돌아올 수 있다',async()=>{
+ const t=withPanel({...base,market:'US'},async()=>payload);await wait();
+ assert.equal(t.panel.hidden,false);assert.equal(t.panel.className,'t2p t2p-lead-only');assert.equal(t.bar.children[0],t.group);
+ const css=t.ctx.document.head.children.map(e=>e.textContent).join('');
+ assert.match(css,/\.t2p-lead-only>:not\(\.t2p-bar\),\.t2p-lead-only \.t2p-bar>:not\(:first-child\)\{display:none!important\}/,'버튼 묶음 말고는 숨김');
+ t.swap.listeners.click();assert.equal(t.panel.className,'t2p');assert.equal(t.page.getStatus().market,'KR');
+ t.page.unmount();
+});
+test('자동에서는 지금 보이는 시장을 적고, 시장 버튼을 누르면 반대 시장으로 고정된다',async()=>{
+ for(const [at,now,next] of [['2026-12-29T05:00:00Z','한국','US'],['2026-12-29T15:00:00Z','미국','KR']]){
+  const t=withPanel({...base,market:'KR'},async()=>payload);t.ctx.window=t.ctx;vm.runInContext(fs.readFileSync(path.join(__dirname,'../js/home-market-policy.js'),'utf8'),t.ctx);t.ctx.__t=Date.parse(at);vm.runInContext('Date=class extends Date{constructor(...a){super(...(a.length?a:[globalThis.__t]))}static now(){return globalThis.__t}}',t.ctx);
+  t.auto.listeners.click();assert.deepEqual(t.on(),['자동']);assert.equal(t.swap.textContent,now+' ⇄');assert.match(text(t.view),new RegExp('자동: 지금 '+now+' 목록'));
+  t.swap.listeners.click();assert.equal(t.page.getStatus().market,next);assert.deepEqual(t.on(),[(next==='US'?'미국':'한국')+' ⇄']);assert.doesNotMatch(text(t.view),/자동: 지금/);
+  t.page.unmount();
+ }
+});
+test('미국 목록을 받지 못했으면 다시 미국으로 바꿀 때 새로 받는다',async()=>{
+ let ok=false,n=0;const t=withPanel({...base,market:'US'},async a=>{if(a==='usTop')n++;return ok?payload:{status:'failed',reason:'FORMAT'}});await wait();
+ assert.equal(t.cards(),0);const before=n;ok=true;
+ t.swap.listeners.click();await wait();assert.equal(n,before,'한국으로 갈 때는 묻지 않음');
+ t.swap.listeners.click();await wait();assert.ok(n>before);assert.equal(t.cards(),3);t.page.unmount();
+});
+test('기간별 후보를 띄우지 못해도 시장 버튼은 화면 맨 처음에 남는다',()=>{
+ const {ctx,factory}=load({...base,market:'KR'},async()=>payload),page=factory(),host=ctx.document.createElement('div');page.mount(host,{subscribe:()=>()=>{},authenticated:()=>true});
+ assert.equal(host.children[0].children[0].attrs['aria-label'],'시장');page.unmount();
 });
