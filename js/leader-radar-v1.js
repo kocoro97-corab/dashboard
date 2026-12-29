@@ -143,7 +143,7 @@ function portfolioRules(holdings,leaderCodes){
 }
 
 // ---- rendering ----
-const CSS='.ldr{border:1px solid #344158;border-radius:9px;background:#131d30;padding:8px 10px;margin:6px 0;color:#e7eef9}.ldr h3{margin:0 0 4px;font-size:14px}.ldr-retry{min-height:36px;margin:4px 0 8px;padding:4px 12px;font-size:12px}.ldr-part{color:#e7bd70}.ldr-note{font-size:11px;color:#9fb1c9;margin:3px 0}'+
+const CSS='.ldr{border:1px solid #344158;border-radius:9px;background:#131d30;padding:8px 10px;margin:6px 0;color:#e7eef9}.ldr h3{margin:0 0 4px;font-size:14px}.ldr-retry{min-height:36px;margin:4px 0 8px;padding:4px 12px;font-size:12px}.ldr-market{display:flex;gap:6px;justify-content:flex-end;margin:6px 0 0}.ldr-market button{min-height:36px;padding:3px 12px;font-size:12px}.ldr-market button[aria-pressed=true]{background:var(--accent,#2563eb);color:#fff}.ldr-grid.ldr-us{grid-template-columns:repeat(2,minmax(0,1fr))}@media(max-width:860px){.ldr-grid.ldr-us{grid-template-columns:1fr}}.ldr-part{color:#e7bd70}.ldr-note{font-size:11px;color:#9fb1c9;margin:3px 0}'+
 '.ldr-grid{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:10px;align-items:start}@media(max-width:860px){.ldr-grid{grid-template-columns:1fr}}'+
 '.ldr-table{width:100%;border-collapse:collapse;font-size:12px;table-layout:fixed}.ldr-table th,.ldr-table td{padding:4px 5px;border-bottom:1px solid #2c3a52;text-align:left;vertical-align:top;overflow-wrap:anywhere}.ldr-table th{color:#9fb1c9;font-weight:600}'+
 '.ldr-table button{all:unset;cursor:pointer;color:#e7eef9;font-weight:700;border-bottom:1px dotted #72b5ff}.ldr-table button:focus-visible{outline:2px solid #72b5ff}.ldr-table small{display:block;color:#9fb1c9;font-size:11px;white-space:normal;overflow-wrap:anywhere}.ldr-table td{min-width:0}.ldr-table .ldr-badge{white-space:normal;overflow-wrap:anywhere}.ldr-table button{overflow-wrap:anywhere;white-space:normal}'+
@@ -204,6 +204,48 @@ function renderRadar(host,{themes,at=null,held=new Set(),onPick,partial='',reaso
  for(const line of ['대장주만 매매 · 2등주·소외주는 제외','거래대금 1천억↑(강세장 2~3천억) 확인','장대양봉·20봉/60일 신고가 동반이면 우선','09:50~10:00 판단 · 갭 상승은 1시간 관찰','뉴스는 가격·거래대금 반응을 보고 판단'])rules.append(el('li',null,line));
  right.append(el('h3','ldr-gap','오늘 점검할 원칙'),rules);
  grid.append(left,right);wrap.append(grid);host.replaceChildren(wrap);return wrap;
+}
+
+// 레이더 시장 단추 둘: '자동'(한국 시간 07~21시 한국, 그 밖 미국)과 누를 때마다 바뀌는 한국/미국. 시장주도 TOP20과 같은 모양이다.
+function marketButtons(host,{setting='AUTO',market='KR',onChoose}={}){
+ const doc=host?.ownerDocument||root.document;if(!doc||!host)return null;
+ style(doc,host);const el=make(doc),now=market==='US'?'미국':'한국',other=market==='US'?'한국':'미국';
+ const auto=el('button',null,'자동'),swap=el('button',null,now+' ⇄');
+ auto.type=swap.type='button';auto.title='한국 시간 07~21시는 한국, 그 밖은 미국';
+ auto.setAttribute('aria-pressed',String(setting==='AUTO'));swap.setAttribute('aria-pressed',String(setting!=='AUTO'));
+ swap.setAttribute('aria-label','지금 '+now+' 목록, 누르면 '+other+'으로 바꾸기');
+ auto.addEventListener('click',()=>onChoose?.('AUTO'));swap.addEventListener('click',()=>onChoose?.(market==='US'?'KR':'US'));
+ host.className='ldr-market';host.setAttribute('role','group');host.setAttribute('aria-label','레이더 시장');host.replaceChildren(auto,swap);return host;
+}
+
+// 미국 레이더: 중계의 공개 목록(us-top-v1) 안에서 거래대금 상위와 급등 상위를 나란히. 미국은 테마 자료가 없어 테마별 대장주·2등주를 나누지 않는다.
+// note: 새로 받지 못해 앞서 받은 목록을 보일 때의 까닭.
+const US_ROWS=8;
+function renderUsRadar(host,{us,value=null,loading=false,held=new Set(),note='',onPick,onRetry=null}={}){
+ const doc=host?.ownerDocument||root.document;if(!doc||!host||!us)return null;
+ style(doc,host);const el=make(doc),wrap=el('section','ldr');wrap.dataset.module='leader-radar-us-v1';
+ const retry=()=>{if(!onRetry)return [];const b=el('button','ldr-retry','다시 받기');b.type='button';b.setAttribute('aria-label','미국 목록 다시 받기');b.addEventListener('click',()=>onRetry());return [b]};
+ const title='주도주 레이더 · 미국';
+ if(!value?.ok||!value.rows.length){const p=el('p','ldr-note',note||(loading||!value?'미국 목록을 받는 중이에요.':value.ok?'받은 미국 목록이 비어 있어요.':value.message||'미국 목록을 받지 못했어요.'));p.setAttribute('role','status');wrap.append(el('h3',null,title),p,...retry());host.replaceChildren(wrap);return wrap}
+ const when=value.at?new Date(value.at).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})+' KST':'시각 미확인';
+ const sess={open:'정규장',pre:'장 전(지난 정규장 값)',post:'장 후',closed:'휴장(지난 정규장 값)'}[value.session]||'';
+ wrap.append(el('h3',null,title),el('p','ldr-note',(value.stale?'지난 목록 · ':'')+(sess?sess+' · ':'')+when+' 기준'));
+ if(note)wrap.append(el('p','ldr-note ldr-part',note),...retry());
+ const grid=el('div','ldr-grid ldr-us');
+ const list=(name,rows,empty)=>{
+  const box=el('div');box.append(el('h3',null,name));if(!rows.length){box.append(el('p','ldr-note',empty));grid.append(box);return}
+  const table=el('table','ldr-table'),head=el('tr');for(const [h,w] of [['종목','58%'],['등락률 · 거래대금','42%']]){const th=el('th',null,h);th.style.width=w;head.append(th)}table.append(head);
+  rows.forEach((x,i)=>{const tr=el('tr'),a=el('td'),b=el('td'),pick=el('button',null,(held.has(x.code)?'◆ ':'')+x.name);pick.type='button';pick.title=x.name+' ('+x.code+') · 눌러서 종목 분석과 매매 계획 보기';pick.addEventListener('click',()=>onPick?.(x));
+   a.append(doc.createTextNode((i+1)+'. '),pick,el('small',null,x.code));
+   b.append(el('span',x.rate>0?'ldr-up':x.rate<0?'ldr-down':null,pct(x.rate)),el('small',null,us.usd(x.usd)));
+   if(finite(x.ratio)&&x.ratio>=2){const bs=el('div','ldr-badges');bs.append(el('span','ldr-badge ok','거래량 평소의 '+x.ratio.toFixed(1)+'배'));b.append(bs)}
+   tr.append(a,b);table.append(tr)});
+  box.append(table);grid.append(box);
+ };
+ list('거래대금 상위',us.rank(value.rows,{metric:'turnover',filter:'stock'}).slice(0,US_ROWS),'목록에 주식이 없어요.');
+ list('급등 상위',us.rank(value.rows.filter(x=>x.rate>0),{metric:'rate',filter:'stock'}).slice(0,US_ROWS),'오른 종목이 없어요.');
+ wrap.append(grid,el('p','ldr-note',us.sourceText(value)+' '+value.rows.length+'종목 안의 순위예요. 미국 전체 순위가 아니고 ETF는 뺐어요. 미국은 테마 자료가 없어 테마별 대장주는 나누지 않아요. ◆ 보유. 매수 신호가 아닙니다.'));
+ host.replaceChildren(wrap);return wrap;
 }
 
 function renderPlan(doc,p){
@@ -278,6 +320,6 @@ function renderHomeSummary(host,{themes,trend=[],us=null,onPick,onOpen,onUs}={})
  host.replaceChildren(wrap);return wrap;
 }
 function tone(x){return root.MYInvestMarketTrendV1?.tone?.(x)??{cls:'',text:''}}
-const api=Object.freeze({renderHomeSummary,RULES,PHASES,amountWon,leaders,flow,plan,session,portfolioRules,renderRadar,renderPlan,renderSession,rulesBox,tick,round});
+const api=Object.freeze({renderHomeSummary,RULES,PHASES,amountWon,leaders,flow,plan,session,portfolioRules,renderRadar,renderUsRadar,marketButtons,renderPlan,renderSession,rulesBox,tick,round});
 if(typeof module==='object'&&module.exports)module.exports=api;else root.MYInvestLeaderRadarV1=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

@@ -108,3 +108,34 @@ test('레이더: 연결 전에 화면이 열리면 연결된 뒤 한 번만 묻�
  w.answer=async()=>{w.set({THM:[theme(1)],THM_AT:NOW,THM_STATUS:{kind:'ready'}});return true};w.emit();await flush();assert.equal(w.asks.length,2,'건너뛴 것은 물은 것으로 치지 않음');assert.equal(w.shown.themes.length,1);
  const n=w.draws;w.emit();w.emit();await flush();assert.equal(w.asks.length,2);assert.equal(w.draws,n);
 }));
+// 미국 레이더: 시각에 따라 바뀌는 시장, 받기 횟수, 누르기.
+const usLab=run=>radarLab(async w=>{
+ const store=new Map();w.now='US';w.loads=0;w.usAnswer=async()=>({ok:true,at:1,rows:[{code:'AAA',name:'가상미국'}]});w.ticks=[];w.cleared=[];
+ Object.assign(w.root,{localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v)},HomeMarketPolicy:{regionAt:()=>w.now},setInterval:(f,ms)=>{w.ticks.push({f,ms});return 77},clearInterval:i=>w.cleared.push(i),
+  MYInvestUsTopV1:{shared:{peek:()=>null,load:async()=>{w.loads++;return w.usAnswer()}}}});
+ Object.assign(w.root.MYInvestLeaderRadarV1,{renderUsRadar:(el,o)=>{w.us=o;w.shown=null;w.usDraws=(w.usDraws||0)+1},marketButtons:(el,o)=>{w.bar=o}});
+ w.store=store;await run(w);
+});
+test('레이더: 자동이면 밤에는 미국 목록이 나오고 테마를 묻지 않으며, 누르면 미국 종목으로 연다',()=>usLab(async w=>{
+ w.mount();await flush();assert.equal(w.bar.market,'US');assert.equal(w.bar.setting,'AUTO');assert.equal(w.us.value.rows[0].code,'AAA');assert.equal(w.us.loading,false);assert.equal(w.loads,1);assert.equal(w.asks.length,0,'미국일 때 한국 테마를 묻지 않음');
+ const opened=[],real=w.root.InvestWorkflow.select;w.root.InvestWorkflow.select=(c,o)=>{opened.push([c,o?.market]);return real(c,o)};w.us.onPick({code:'AAA',name:'가상미국'});await flush();assert.deepEqual(opened[0],['AAA','US']);
+ // 아침이 되면 1분 시계가 한국으로 바꾼다.
+ w.now='KR';w.answer=async()=>{w.set({THM:[theme(1)],THM_AT:NOW,THM_STATUS:{kind:'ready'}});return true};w.ticks[0].f();await flush();assert.equal(w.ticks[0].ms,60000);assert.equal(w.bar.market,'KR');assert.equal(w.asks.length,1);assert.equal(w.shown.themes.length,1);
+ w.page.unmount();assert.deepEqual(w.cleared,[77]);
+}));
+test('레이더: 단추로 고른 시장은 기억되고 자동으로 되돌릴 수 있다',()=>usLab(async w=>{
+ w.now='KR';w.mount();await flush();assert.equal(w.bar.market,'KR');assert.equal(w.loads,0);
+ w.bar.onChoose('US');await flush();assert.equal(w.bar.market,'US');assert.equal(w.store.get('myinvest_radar_market_v1'),'US');assert.equal(w.loads,1);
+ w.bar.onChoose('KR');w.bar.onChoose('US');await flush();assert.equal(w.loads,1,'5분 안에는 다시 받지 않음');
+ w.bar.onChoose('AUTO');await flush();assert.equal(w.bar.market,'KR');assert.equal(w.store.get('myinvest_radar_market_v1'),'AUTO');
+ const x=world();Object.assign(x.root,{localStorage:w.root.localStorage});x.mount();assert.equal(typeof x.shown.onPick,'function','미국 모듈이 없으면 한국 레이더 그대로');
+}));
+test('레이더: 미국 목록을 못 받아도 되풀이해 묻지 않고, 다시 받기를 누를 때만 묻는다',()=>usLab(async w=>{
+ w.usAnswer=async()=>({ok:false,message:'가상 실패',rows:[]});w.mount();await flush();assert.equal(w.loads,1);assert.equal(w.us.value.ok,false);assert.equal(typeof w.us.onRetry,'function');
+ for(let i=0;i<5;i++)w.emit();w.ticks[0].f();await flush();assert.equal(w.loads,1);
+ w.usAnswer=async()=>{throw Error('가상 끊김')};w.us.onRetry();await flush();assert.equal(w.loads,2);assert.equal(w.us.loading,false);
+ w.usAnswer=async()=>({ok:true,at:2,rows:[{code:'BBB',name:'가상'}]});w.us.onRetry();await flush();assert.equal(w.us.value.ok,true);assert.equal(w.us.onRetry,null);
+}));
+test('레이더: 연결 전이면 미국 목록을 묻지 않고, 연결되면 한 번 묻는다',()=>usLab(async w=>{
+ w.on1=false;w.mount();await flush();assert.equal(w.loads,0);assert.match(w.us.note,/로그인/);assert.equal(w.us.onRetry,null);w.on1=true;w.emit();await flush();assert.equal(w.loads,1);assert.equal(w.us.value.ok,true);w.emit();await flush();assert.equal(w.loads,1);
+}));

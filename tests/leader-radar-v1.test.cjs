@@ -92,3 +92,26 @@ test('레이더 그리기: 비면 까닭과 다시 받기 단추, 일부면 받�
  const part=draw({themes,partial:'2/12',onRetry:()=>{}});assert.ok(part.some(e=>/테마 2\/12개만 받아/.test(e.textContent)));assert.ok(part.some(e=>e.tagName==='table'));assert.ok(part.some(e=>e.textContent==='다시 받기'));
  assert.ok(!draw({themes,onRetry:()=>{}}).some(e=>e.textContent==='다시 받기'),'온전히 받은 목록에는 단추가 없음');
 });
+test('미국 레이더 그리기: 거래대금 상위와 급등 상위 두 표, ETF 제외, 누르면 그 종목, 못 받으면 까닭과 다시 받기',()=>{
+ const U=require('../js/us-top-v1.js');
+ class El{constructor(t){this.tagName=t;this.children=[];this.className='';this.style={};this.dataset={};this.textContent='';this.attrs={};this.on={}}append(...c){this.children.push(...c)}replaceChildren(...c){this.children=[...c]}addEventListener(k,f){this.on[k]=f}setAttribute(k,v){this.attrs[k]=v}}
+ const doc={createElement:t=>new El(t),createTextNode:t=>{const x=new El('#');x.textContent=t;return x},head:new El('head')},walk=n=>[n,...n.children.flatMap(walk)];
+ const draw=o=>{const host=new El('div');host.ownerDocument=doc;L.renderUsRadar(host,{us:U,...o});return walk(host)},say=a=>a.map(e=>e.textContent).join(' ');
+ const src=[{s:'AAA',n:'Alpha',p:100,c:-2,v:3e7,av:1e7,t:'EQ'},{s:'ETFX',n:'Fund',p:600,c:1,v:9e7,t:'ETF'},{s:'BBB',n:'Beta',p:10,c:25,v:1e7,av:1e7,t:'EQ'},...Array.from({length:12},(_,i)=>({s:'C'+String.fromCharCode(65+i),n:'Co'+i,p:5,c:i/10+.1,v:1e6,t:'EQ'}))];
+ const value={ok:true,at:Date.parse('2026-12-29T15:00:00Z'),session:'open',stale:false,src:'Y',rows:U.rows({rows:src})},picks=[];
+ const all=draw({value,held:new Set(['AAA']),onPick:r=>picks.push(r.code)}),tables=all.filter(e=>e.tagName==='table'),names=t=>walk(t).filter(e=>e.tagName==='button').map(e=>e.textContent);
+ assert.equal(tables.length,2);assert.equal(names(tables[0]).length,8);assert.deepEqual(names(tables[0]).slice(0,2),['◆ Alpha','Beta']);assert.equal(names(tables[1])[0],'Beta');assert.ok(!names(tables[1]).includes('◆ Alpha'),'내린 종목은 급등에 없음');
+ assert.doesNotMatch(say(all),/Fund/);assert.match(say(all),/정규장 · 12\. 30\. 00:00 KST 기준/);assert.match(say(all),/거래량 평소의 3\.0배/);assert.match(say(all),/미국 전체 순위가 아니고/);assert.ok(!all.some(e=>e.textContent==='다시 받기'));
+ walk(tables[1]).find(e=>e.tagName==='button').on.click();assert.deepEqual(picks,['BBB']);
+ let hit=0;const bad=draw({value:{ok:false,message:'가상 까닭'},onRetry:()=>hit++});assert.match(say(bad),/가상 까닭/);bad.find(e=>e.textContent==='다시 받기').on.click();assert.equal(hit,1);
+ const old=draw({value:{...value,stale:true},note:'새로 받지 못함',onRetry:()=>{}});assert.match(say(old),/지난 목록/);assert.match(say(old),/새로 받지 못함/);assert.equal(old.filter(e=>e.tagName==='table').length,2);assert.ok(old.some(e=>e.textContent==='다시 받기'));
+ assert.match(say(draw({value:null,loading:true})),/받는 중/);assert.match(say(draw({value:{ok:true,rows:[]}})),/비어 있어요/);
+});
+test('레이더 시장 단추: 자동과 누를 때마다 바뀌는 단추 둘',()=>{
+ class El{constructor(t){this.tagName=t;this.children=[];this.className='';this.attrs={};this.on={};this.dataset={};this.textContent=''}append(...c){this.children.push(...c)}replaceChildren(...c){this.children=[...c]}addEventListener(k,f){this.on[k]=f}setAttribute(k,v){this.attrs[k]=v}}
+ const doc={createElement:t=>new El(t),head:new El('head')},host=new El('div'),got=[];host.ownerDocument=doc;
+ L.marketButtons(host,{setting:'AUTO',market:'US',onChoose:v=>got.push(v)});let [auto,swap]=host.children;
+ assert.equal(swap.textContent,'미국 ⇄');assert.equal(auto.attrs['aria-pressed'],'true');assert.equal(swap.attrs['aria-pressed'],'false');assert.match(swap.attrs['aria-label'],/누르면 한국으로/);swap.on.click();auto.on.click();
+ L.marketButtons(host,{setting:'KR',market:'KR',onChoose:v=>got.push(v)});[auto,swap]=host.children;assert.equal(host.children.length,2);assert.equal(swap.textContent,'한국 ⇄');assert.equal(swap.attrs['aria-pressed'],'true');swap.on.click();
+ assert.deepEqual(got,['KR','AUTO','US']);
+});
