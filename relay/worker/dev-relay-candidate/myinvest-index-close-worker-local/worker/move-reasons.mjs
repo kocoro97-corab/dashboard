@@ -13,7 +13,7 @@ import {READER_AGENT,RSS_HEADERS,fetchNoRedirect,readRss,rssArticles,plainText} 
 
 export const REASONS_OBJECT='move-reasons-v1';
 export const REASONS=Object.freeze({DAYS_MAX:6,BACK_DAYS:130,NAME_MAX:40,NAMES_MAX:4,DISC_MAX:6,NEWS_MAX:4,DISC_FRESH_MS:20*60000,NEWS_FRESH_MS:30*60000,NEWS_SETTLED_DAYS:3,STALE_MS:7*86400000,
- MAP_FRESH_MS:30*86400000,MAP_RETRY_MS:24*3600000,NEWS_REST_MS:10*60000,NEWS_WAIT_MS:6000,NEWS_ITEMS:100,NEWS_EXTRA:2,SOURCE_REST_MS:10*60000,QUOTA_REST_MS:60*60000,TOTAL_MS:14000,ZIP_MAX:12*1024*1024,JSON_MAX:6*1024*1024,KEEP_MS:140*86400000,KEEP_MAX:Object.freeze({'news:':1500,'disc:':200,'pool:':150,'evn:':0,'evd:':300,'rest:news:':200}),PRUNE_MS:86400000});
+ MAP_FRESH_MS:30*86400000,MAP_RETRY_MS:24*3600000,NEWS_REST_MS:10*60000,NEWS_WAIT_MS:6000,NEWS_ITEMS:100,NEWS_EXTRA:2,SOURCE_REST_MS:10*60000,QUOTA_REST_MS:60*60000,TOTAL_MS:14000,ZIP_MAX:12*1024*1024,JSON_MAX:6*1024*1024,KEEP_MS:140*86400000,KEEP_MAX:Object.freeze({'news:':1500,'disc:':200,'pool:':150,'evn:':0,'evd:':300,'div2:':300,'divdoc:':900,'rest:news:':200}),PRUNE_MS:86400000});
 const DAY=/^\d{4}-\d\d-\d\d$/,KR=/^[0-9][0-9A-Z]{5}$/,US=/^[A-Z][A-Z0-9.\-]{0,9}$/;
 const NAME=/^[0-9A-Za-z가-힣][0-9A-Za-z가-힣 .&'()\-·+]*$/;
 export const dayMs=d=>{if(!DAY.test(d||''))return NaN;const t=Date.parse(d+'T00:00:00Z');return Number.isFinite(t)&&new Date(t).toISOString().slice(0,10)===d?t:NaN};
@@ -46,6 +46,16 @@ export function eventsShape(v,now=Date.now()){
  if(!v||typeof v!=='object'||Array.isArray(v)||!keysAre(v,'events|market|names|symbol')||v.events!==true)return null;
  const day=kstDay(now),q=reasonsShape({symbol:v.symbol,market:v.market,names:v.names,days:[[addDays(day,-1),day]]},now);
  return q&&{symbol:q.symbol,market:q.market,names:q.names,events:true,...(v.force?{force:true}:{})};
+}
+
+// 배당 캘린더 재료: 종목 1~5개의 지난 2년 배당락(Yahoo)과 최근 배당 결정 공시(DART, 국내). 종목코드와 시장 말고는 받지 않는다.
+export const DIVIDENDS=Object.freeze({CODES_MAX:5,PAST_MAX:60,DOC_MAX:4,DOC_BYTES:3*1024*1024,DOC_RETRY_MS:12*3600000,BUDGET_MS:13000,MIN_MS:2500});
+export function dividendsShape(v){
+ if(!v||typeof v!=='object'||Array.isArray(v)||Object.keys(v).join('|')!=='dividends'||!Array.isArray(v.dividends)||!v.dividends.length||v.dividends.length>DIVIDENDS.CODES_MAX)return null;
+ const seen=new Set(),out=[];for(const x of v.dividends){
+  if(!x||typeof x!=='object'||Object.keys(x).sort().join('|')!=='code|market'||typeof x.code!=='string'||!(x.market==='KR'?KR:x.market==='US'?US:/$^/).test(x.code)||seen.has(x.code))return null;
+  seen.add(x.code);out.push({code:x.code,market:x.market})}
+ return {dividends:out};
 }
 
 // ── 공통 ──
@@ -81,8 +91,8 @@ export const rssOnly=xml=>{if(!/<(?:rss|channel)[\s>]/.test(xml))throw fail('FOR
 
 // ── DART ──
 export const dartKey=env=>{const k=typeof env?.DART_API_KEY==='string'?env.DART_API_KEY.trim():'';return !k?null:/^[0-9A-Za-z]{40}$/.test(k)?k:false};
-// 고유번호 파일(ZIP 안의 XML 하나)에서 상장사만 'KRX코드6+고유번호8' 14글자씩 이어 붙인 한 줄로 만든다.
-export async function corpMap(zip){
+// ZIP의 첫 파일을 읽는 통로(순수). 형식이 다르면 FORMAT.
+function zipFirst(zip){
  const v=new DataView(zip.buffer,zip.byteOffset,zip.byteLength);let e=-1;
  for(let i=zip.byteLength-22;i>=0&&i>=zip.byteLength-22-65535;i--)if(v.getUint32(i,true)===0x06054b50){e=i;break}
  if(e<0)throw fail('FORMAT');
@@ -91,7 +101,11 @@ export async function corpMap(zip){
  if(h+30>zip.byteLength||v.getUint32(h,true)!==0x04034b50)throw fail('FORMAT');
  const from=h+30+v.getUint16(h+26,true)+v.getUint16(h+28,true);if(from+size>zip.byteLength||![0,8].includes(method))throw fail('FORMAT');
  let stream=new Blob([zip.subarray(from,from+size)]).stream();if(method===8)stream=stream.pipeThrough(new DecompressionStream('deflate-raw'));
- const reader=stream.getReader(),dec=new TextDecoder(),seen=new Map();let s='',total=0;
+ return stream;
+}
+// 고유번호 파일(ZIP 안의 XML 하나)에서 상장사만 'KRX코드6+고유번호8' 14글자씩 이어 붙인 한 줄로 만든다.
+export async function corpMap(zip){
+ const reader=zipFirst(zip).getReader(),dec=new TextDecoder(),seen=new Map();let s='',total=0;
  for(;;){const {done,value}=await reader.read();
   if(value){total+=value.byteLength;if(total>80*1024*1024){try{await reader.cancel()}catch{}throw fail('TOO_LARGE')}s+=dec.decode(value,{stream:true})}
   for(let i=s.indexOf('<stock_code>');i>=0;i=s.indexOf('<stock_code>',i+12)){
@@ -140,6 +154,26 @@ export function dartRows(j){
  return {rows,pages:Math.min(DART_PAGES,total),cut:total>DART_PAGES};
 }
 
+// 배당 결정 공시의 제목(순수). 자회사 것을 대신 낸 공시, 주주명부 기준일 공시, 주식배당은 여기서 다루지 않는다.
+const DIV_TITLE=/^(?:[[(][^\])]*[\])])*현금[^가-힣]?현물배당결정$/;
+export const dividendTitle=t=>DIV_TITLE.test(String(t||'').replace(/\s/g,''));
+// 공시 본문(ZIP 안의 글) → 배당 내용(순수). 정정 공시는 앞에 '정정 전·후' 표가 붙으므로 마지막 '배당구분'부터 읽는다.
+// 금액·기준일을 못 읽으면 null로 두고 짐작하지 않는다.
+export async function dividendDoc(zip){
+ const parts=[],reader=zipFirst(zip).getReader();let size=0;
+ for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>DIVIDENDS.DOC_BYTES){try{await reader.cancel()}catch{}throw fail('TOO_LARGE')}parts.push(value)}
+ const all=new Uint8Array(size);let at=0;for(const p of parts){all.set(p,at);at+=p.byteLength}
+ let text;try{text=new TextDecoder('utf-8',{fatal:true}).decode(all)}catch{try{text=new TextDecoder('euc-kr').decode(all)}catch{throw fail('FORMAT')}}
+ return dividendText(text);
+}
+export function dividendText(html){
+ const flat=String(html).replace(/<(?:style|script)\b[^>]*>[\s\S]*?<\/(?:style|script)>/gi,'').replace(/<[^>]*>/g,'|').replace(/&nbsp;|&#160;/g,' ').replace(/&cr;/gi,'').replace(/\s+/g,'').replace(/\|+/g,'|');
+ const from=[...flat.matchAll(/배당구분\|[가-힣]{2,6}배당\|/g)].at(-1)?.index??-1;if(from<0)throw fail('FORMAT');const s=flat.slice(from,from+4000);
+ const won=v=>{const n=v==null?NaN:Number(v.replace(/,/g,''));return n>0&&n<1e8?n:null};
+ const date=re=>{const m=re.exec(s);if(!m)return null;const d=m[1]+'-'+m[2].padStart(2,'0')+'-'+m[3].padStart(2,'0');return Number.isFinite(dayMs(d))?d:null};
+ const N='([\\d,]+(?:\\.\\d+)?|-)',D='\\|(\\d{4})[-./년](\\d{1,2})[-./월](\\d{1,2})',per=new RegExp('1주당배당금\\(원\\)\\|보통주식\\|'+N+'(?:\\|종류주식\\|'+N+')?').exec(s);
+ return {kind:/^배당구분\|([가-힣]{2,6}배당)\|/.exec(s)?.[1]||null,common:won(per?.[1]),other:won(per?.[2]),record:date(new RegExp('배당기준일'+D)),pay:date(new RegExp('배당금지급예정일자'+D))};
+}
 const oldest=rows=>rows.reduce((d,r)=>!d||r.d<d?r.d:d,null);
 
 // ── SEC ──
@@ -264,24 +298,33 @@ export const gasWhy=r=>r?.code==='DEV_NEWS_UPSTREAM_HTTP'&&r.upstreamHttp>=100&&
 
 const nyDay=ms=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(ms));
 // Yahoo 일봉 응답 → 배당락일(순수). 자료가 열흘 넘게 묵었으면(다른 시장 기호의 껍데기) null.
-export function dividendRows(j,now){
+export function dividendRows(j,now,max=12){
  const x=j?.chart?.result?.[0];if(!x||!x.meta)throw fail('FORMAT');
  const last=Array.isArray(x.timestamp)&&x.timestamp.length?x.timestamp.at(-1)*1000:Number(x.meta.regularMarketTime)*1000;if(!(now-last<10*86400000))return null;
  const off=Number.isFinite(x.meta.gmtoffset)?x.meta.gmtoffset*1000:0,cur=/^[A-Z]{3}$/.test(x.meta.currency||'')?x.meta.currency:null,out=new Map();
  for(const v of Object.values(x.events?.dividends||{})){const at=Number(v?.date)*1000,a=Number(v?.amount);if(!Number.isFinite(at)||at<=0||!(a>0))continue;const d=new Date(at+off).toISOString().slice(0,10);out.set(d,{d,a,...(cur?{c:cur}:{})})}
- return [...out.values()].sort((a,b)=>a.d<b.d?1:-1).slice(0,12);
+ return [...out.values()].sort((a,b)=>a.d<b.d?1:-1).slice(0,max);
 }
 
 // ── 모으기(별도 객체 안) ──
 // via: 중계가 구글 스크립트로 읽어 온 것 [{day:null|날짜, xml}|{day, fail}]. 이때는 외부를 부르지 않고 뉴스 칸만 돌려준다.
-export async function moveReasonsOp({storage,env,input,inflight=new Map(),fetchImpl=fetch,now=Date.now}){
- const {via=null,...ask0}=input||{},q=eventsShape(ask0,now())||reasonsShape(ask0,now());if(!q||via&&!Array.isArray(via))return null;
+export async function moveReasonsOp({storage,env,input,inflight=new Map(),fetchImpl=fetch,now=Date.now,total=REASONS.TOTAL_MS,one=null}){
+ const many=!one&&input&&'dividends' in input?dividendsShape(input):null;if(!one&&input&&'dividends' in input){
+  if(!many)return null;
+  // 한 종목씩 차례로 읽는다(고유번호 파일을 여러 번 받지 않게). 시간이 모자라 못 본 종목은 WAIT로 두고 화면이 다시 묻는다.
+  const start=now(),stocks=[];for(const x of many.dividends){
+   const rest=DIVIDENDS.BUDGET_MS-(now()-start);
+   stocks.push(rest<DIVIDENDS.MIN_MS?{...x,past:{state:'WAIT',rows:[]},decided:{state:'WAIT',rows:[]}}:await moveReasonsOp({storage,env,inflight,fetchImpl,now,total:rest,one:{symbol:x.code,market:x.market,dividend:true}}));
+  }
+  return {status:'ok',at:now(),stocks};
+ }
+ const {via=null,...ask0}=input||{},q=one||eventsShape(ask0,now())||reasonsShape(ask0,now());if(!q||via&&!Array.isArray(via))return null;
  if(via)return run();
  const key=JSON.stringify(q);if(inflight.has(key))return inflight.get(key);
  const job=run().finally(()=>inflight.delete(key));inflight.set(key,job);return job;
 
  async function run(){
-  const t0=now(),left=()=>REASONS.TOTAL_MS-(now()-t0);
+  const t0=now(),left=()=>total-(now()-t0);
   const read=async k=>{try{return await storage.get(k)}catch{return null}},write=async(k,v)=>{try{await storage.put(k,v)}catch{}};
   // 쉬는 동안에도 처음 막힌 사유와 넘겨준 곳을 그대로 돌려준다. 어디로 넘겨줬는지 적지 않던 때의 기록이면 쉬지 않고 다시 물어 적는다.
   const resting=async src=>{const r=await read('rest:'+src);return r&&r.until>now()&&!(r.why==='REDIRECT'&&r.detail===undefined)?r:null};
@@ -337,7 +380,7 @@ export async function moveReasonsOp({storage,env,input,inflight=new Map(),fetchI
   }
   // ── 뉴스 ──
   const POOL='pool:'+q.market+':'+q.symbol,SOFT='news:'+q.market+':'+q.symbol,asks=[];
-  const sameNames=c=>!!c&&JSON.stringify(c.names)===JSON.stringify(q.names),about=titleTest(q.names,q.symbol,q.market);
+  const sameNames=c=>!!c&&JSON.stringify(c.names)===JSON.stringify(q.names),about=q.names?titleTest(q.names,q.symbol,q.market):null;
   const poolRange=()=>[addDays(kstDay(now()),-REASONS.BACK_DAYS),kstDay(now())];
   // 막힌 것은 모든 종목이 함께 쉬고, 시간 초과 같은 실패는 그 종목만 쉰다. '다시 확인'은 뒤의 것만 건너뛴다.
   const newsRest=async()=>await resting('news')||(q.force?null:await resting(SOFT));
@@ -398,17 +441,45 @@ export async function moveReasonsOp({storage,env,input,inflight=new Map(),fetchI
    return {state:'ok',rows,...(f.stale?{stale:true,why:f.why,detail:f.detail}:{})};
   }
   // 배당락일: Yahoo 공개 일봉의 배당 기록(지난 것만). 국내는 코스피(.KS)로 묻고 없으면 코스닥(.KQ)으로 묻는다.
-  async function dividends(){
-   const k='evd:'+q.market+':'+q.symbol,c=await read(k),age=c?now()-c.at:Infinity;if(c&&age>=0&&age<EVENTS.DIV_FRESH_MS)return {state:'ok',rows:c.rows};
+  async function dividends(range='6mo',prefix='evd:',max=12){
+   const k=prefix+q.market+':'+q.symbol,c=await read(k),age=c?now()-c.at:Infinity;if(c&&age>=0&&age<EVENTS.DIV_FRESH_MS)return {state:'ok',rows:c.rows};
    let {why,detail}=await resting('yahoo')||{};
    if(!why)try{
     let rows=null;for(const s of q.market==='KR'?[q.symbol+'.KS',q.symbol+'.KQ']:[q.symbol.replace(/\./g,'-')]){
-     try{rows=dividendRows(json(await get(fetchImpl,'https://query1.finance.yahoo.com/v8/finance/chart/'+encodeURIComponent(s)+'?interval=1d&range=6mo&events=div',{headers:{Accept:'application/json','User-Agent':'Mozilla/5.0'},max:REASONS.JSON_MAX,ms:left()})),now())}catch(e){if(codeOf(e)!=='HTTP_404')throw e}
+     try{rows=dividendRows(json(await get(fetchImpl,'https://query1.finance.yahoo.com/v8/finance/chart/'+encodeURIComponent(s)+'?interval=1d&range='+range+'&events=div',{headers:{Accept:'application/json','User-Agent':'Mozilla/5.0'},max:REASONS.JSON_MAX,ms:left()})),now(),max)}catch(e){if(codeOf(e)!=='HTTP_404')throw e}
      if(rows)break}
     if(!rows)throw fail('NO_COMPANY');
     await write(k,{at:now(),rows});return {state:'ok',rows};
    }catch(e){why=codeOf(e);detail=detailOf(e);if(/^HTTP_(?:401|403|429|5\d\d)$|^REDIRECT$/.test(why))await rest('yahoo',e,REASONS.SOURCE_REST_MS)}
    return c&&age<REASONS.STALE_MS?{state:'ok',stale:true,rows:c.rows}:{state:why,detail,rows:[]};
+  }
+  // 배당 결정 공시(국내): 최근 130일 목록에서 고르고 본문은 공시마다 한 번만 읽어 둔다. 정정이 나오면 앞의 것은 버린다.
+  async function decided(){
+   if(q.market!=='KR')return {state:'NOT_COVERED',rows:[]};
+   const disc=await dart();if(disc.state!=='ok')return {state:disc.state,...told(disc),rows:[]};
+   const list=disc.rows.filter(r=>dividendTitle(r.t)).sort((a,b)=>a.u<b.u?1:-1),rows=[],amended=[];
+   for(const r of list.slice(0,DIVIDENDS.DOC_MAX)){
+    const no=r.u.slice(-14),row={no,filed:r.d,...await doc(no)},amend=/^[[(][^\])]*정정/.test(r.t);
+    // 정정 공시보다 앞선 같은 배당(기준일이나 구분이 같은 것, 읽지 못했으면 바로 앞의 것)은 버린다. 정정이 이어지면 처음 것까지 버린다.
+    const same=amended.findIndex(x=>x.record&&x.record===row.record),i=same>=0?same:amended.findIndex(x=>!x.kind||!row.kind||x.kind===row.kind);
+    if(i>=0){if(!amend)amended.splice(i,1);continue}
+    rows.push(row);if(amend)amended.push(row);
+   }
+   return {state:'ok',...told(disc),...(disc.base?{base:disc.base}:{}),rows};
+  }
+  async function doc(no){
+   const k='divdoc:'+no,c=await read(k),pick=v=>({kind:v.kind,amount:/0$/.test(q.symbol)?v.common:v.other,record:v.record,pay:v.pay});
+   if(c?.v)return pick(c.v);if(c&&now()-c.at<DIVIDENDS.DOC_RETRY_MS)return {why:c.why};
+   const held=await resting('dart');if(held)return {why:held.why};
+   try{
+    const b=await get(fetchImpl,'https://opendart.fss.or.kr/api/document.xml?crtfc_key='+dartKey(env)+'&rcept_no='+no,{headers:DART_HEADERS,max:DIVIDENDS.DOC_BYTES,ms:left()});
+    if(b.byteLength<4||b[0]!==0x50||b[1]!==0x4b){const s=/<status>(\d{3})<\/status>/.exec(new TextDecoder().decode(b.subarray(0,2000)))?.[1];throw fail(DART_STATUS[s]||(s?'SOURCE_'+s:'FORMAT'))}
+    const v=await dividendDoc(b);await write(k,{at:now(),v});return pick(v);
+   }catch(e){
+    // 본문 하나를 못 읽은 것은 그 공시만 12시간 쉬고, 키·한도 문제는 공시 전체가 쉰다.
+    const why=codeOf(e);if(/^KEY_|^QUOTA$|^HTTP_(?:403|429)$/.test(why))await restFor('dart',e);else if(!/^(?:TIMEOUT|NETWORK)$/.test(why))await write(k,{at:now(),why});
+    return {why};
+   }
   }
   // 왜 못 받았는지: 저장본을 보여 줄 때도(stale) 새로 받지 못한 사유(why)와 표시(detail)를 함께 준다.
   const told=x=>({...(x.stale?{stale:true}:{}),...(x.stale&&x.why?{why:x.why}:{}),...(x.detail?{detail:x.detail}:{})});
@@ -421,6 +492,10 @@ export async function moveReasonsOp({storage,env,input,inflight=new Map(),fetchI
    const bad=via.find(x=>typeof x?.fail==='string');if(bad&&!via.some(x=>x?.xml))await write('rest:newsgas',{at:now(),until:now()+REASONS.NEWS_REST_MS,why:codeOf({code:bad.fail}),detail:''});
    const part=q.events?{news:newsPart(await newsDays())}:{days:(await allNews()).map((n,i)=>({day:q.days[i][1],...dayPart(n)}))};
    return {status:'ok',via:true,...part,...await gasPart()};
+  }
+  if(q.dividend){
+   const past=await dividends('2y','div2:',DIVIDENDS.PAST_MAX),plan=await decided();await prune();
+   return {code:q.symbol,market:q.market,past:{state:past.state,...told(past),rows:past.rows},decided:plan};
   }
   if(q.events){
    const [disc,news,div]=await Promise.all([q.market==='KR'?dart():sec(),newsDays(),dividends()]);await prune();
@@ -449,7 +524,7 @@ export async function moveReasonsOp({storage,env,input,inflight=new Map(),fetchI
 export function reasonsCaller(namespace){
  return async input=>{
   try{const res=await namespace.get(namespace.idFromName(REASONS_OBJECT)).fetch('https://gate/move-reasons',{method:'POST',body:JSON.stringify(input),signal:AbortSignal.timeout(REASONS.TOTAL_MS+4000)});
-   const v=res.ok?await res.json():null;return v?.status==='ok'&&(Array.isArray(v.days)||input?.events===true&&(v.disclosure||input.via&&v.news))?v:{status:'failed',reason:'READER'}}catch(e){return {status:'failed',reason:e?.name==='TimeoutError'?'TIMEOUT':'READER'}}
+   const v=res.ok?await res.json():null;return v?.status==='ok'&&(Array.isArray(v.days)||Array.isArray(input?.dividends)&&Array.isArray(v.stocks)||input?.events===true&&(v.disclosure||input.via&&v.news))?v:{status:'failed',reason:'READER'}}catch(e){return {status:'failed',reason:e?.name==='TimeoutError'?'TIMEOUT':'READER'}}
  };
 }
 // Worker 쪽: 직접 읽기가 막혔으면 사용자의 구글 스크립트(TEST GAS)로 한 번 대신 읽어 뉴스 칸만 바꿔 넣는다.

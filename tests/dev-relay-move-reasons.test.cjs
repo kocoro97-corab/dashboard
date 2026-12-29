@@ -303,3 +303,49 @@ test('연결 실패는 갈래 이름만, 안내 화면이 오면 HTML이라고 �
  const page='<!DOCTYPE html><html><body>'+KEY+'</body></html>',h=await op({f:net({'list.json':()=>new Response(page),'news.google.com':()=>new Response(page)}).f});assert.equal(h.disclosure.state,'FORMAT');assert.equal(h.disclosure.detail,'HTML');assert.equal(h.days[0].newsDetail,'HTML');assert.ok(!JSON.stringify(h).includes(KEY));
  const storage=store();await op({f:net().f,storage});const later=await op({f:net({'opendart':()=>new Response(null,{status:301,headers:{Location:'/x'}})}).f,storage,now:()=>NOW+3600000});assert.equal(later.disclosure.stale,true);assert.equal(later.disclosure.why,'REDIRECT');assert.equal(later.disclosure.detail,'301 opendart.fss.or.kr/x');
 });
+// ── 배당 캘린더 재료(2026-12-30 승인 묶음) ──
+// 거래소 배당 결정 공시의 표 모양을 흉내 낸 글. 금액·날짜는 모두 지어낸 것.
+const divDoc=({kind='분기배당',common='361',other='362',record='2026-12-31',pay='2027-01-20',before=''}={})=>'<?xml version="1.0" encoding="utf-8"?><DOCUMENT><BODY>'+before+'<TABLE><TR><TD>1. 배당구분</TD><TD><SPAN>'+kind+'</SPAN></TD></TR><TR><TD>2. 배당종류</TD><TD>현금배당</TD></TR><TR><TD>3. 1주당 배당금(원)</TD><TD>보통주식</TD><TD>'+common+'</TD></TR><TR><TD>종류주식</TD><TD>'+other+'</TD></TR><TR><TD>5. 배당금총액(원)</TD><TD>1,000,000</TD></TR><TR><TD>6. 배당기준일</TD><TD>'+record+'</TD></TR><TR><TD>7. 배당금지급 예정일자</TD><TD>'+pay+'</TD></TR></TABLE></BODY></DOCUMENT>';
+const DIVS=(...a)=>({dividends:a.map(c=>({code:c,market:/^\d/.test(c)?'KR':'US'}))});
+test('배당 공시 본문 읽기: 정정 표에 속지 않고, 못 읽은 칸은 비워 두며, 옛 글자 방식도 읽는다',async()=>{
+ const {dividendText,dividendDoc,dividendTitle}=await import(RE);
+ const amend='<TABLE><TR><TD>정정항목</TD><TD>정정전</TD><TD>정정후</TD></TR><TR><TD>3. 1주당 배당금(원)</TD><TD>보통주식</TD><TD>100</TD></TR><TR><TD>1. 배당구분</TD><TD>중간배당</TD></TR><TR><TD>배당기준일</TD><TD>2026-01-01</TD></TR></TABLE>';
+ assert.deepEqual(dividendText(divDoc({common:'1,444',before:amend})),{kind:'분기배당',common:1444,other:362,record:'2026-12-31',pay:'2027-01-20'});
+ assert.deepEqual(dividendText(divDoc({common:'-',other:'-',pay:'-',record:'2026-02-31'})),{kind:'분기배당',common:null,other:null,record:null,pay:null},'없는 날짜와 빈칸은 짐작하지 않음');
+ assert.throws(()=>dividendText('<P>배당에 관한 안내</P>'),e=>e.code==='FORMAT');
+ assert.equal((await dividendDoc(zip(divDoc()))).common,361);
+ const euc=Buffer.concat([Buffer.from('<TD>'),Buffer.from([0xb9,0xe8,0xb4,0xe7,0xb1,0xb8,0xba,0xd0]),Buffer.from('</TD><TD>'),Buffer.from([0xb0,0xe1,0xbb,0xea,0xb9,0xe8,0xb4,0xe7]),Buffer.from('</TD>')]);assert.equal((await dividendDoc(zip(euc))).kind,'결산배당');
+ for(const t of ['현금ㆍ현물배당결정','[기재정정]현금ㆍ현물배당결정','(기재정정)현금ㆍ현물배당결정','현금·현물 배당 결정'])assert.equal(dividendTitle(t),true,t);
+ for(const t of ['현금ㆍ현물배당결정(자회사의 주요경영사항)','현금ㆍ현물배당을위한주주명부폐쇄(기준일)결정','주식배당결정','',null])assert.equal(dividendTitle(t),false,String(t));
+});
+test('배당 재료: 지난 배당락과 확정 공시를 종목별로 주고, 정정이 나오면 앞의 것을 버리며, 본문은 한 번만 읽는다',async()=>{
+ const list=[dartItem('2026-12-20','[기재정정]현금ㆍ현물배당결정',9),dartItem('2026-12-15','현금ㆍ현물배당결정(자회사의 주요경영사항)',8),dartItem('2026-12-10','현금ㆍ현물배당결정',4),dartItem('2026-10-10','현금ㆍ현물배당결정',2)];
+ const docs={'20261220000009':divDoc({common:'500'}),'20261210000004':divDoc(),'20261010000002':divDoc({record:'2026-09-30',pay:'2026-11-20'})};
+ const n=net({'list.json':()=>Response.json({status:'000',total_page:1,list}),'document.xml':u=>new Response(zip(docs[new URL(u).searchParams.get('rcept_no')])),'finance.yahoo.com':u=>u.includes('AAPL')?yahoo({meta:{currency:'USD',gmtoffset:-18000}}):yahoo()}),storage=store();
+ const r=await op({f:n.f,storage,input:DIVS('000010','AAPL','069990')});assert.equal(r.status,'ok');assert.deepEqual(r.stocks.map(x=>[x.code,x.past.state,x.decided.state]),[['000010','ok','ok'],['AAPL','ok','NOT_COVERED'],['069990','ok','NO_COMPANY']]);
+ assert.deepEqual(r.stocks[0].decided.rows.map(x=>[x.no,x.amount,x.record,x.pay]),[['20261220000009',500,'2026-12-31','2027-01-20'],['20261010000002',361,'2026-09-30','2026-11-20']]);
+ assert.deepEqual(r.stocks[0].past.rows,[{d:'2026-12-10',a:361,c:'KRW'}]);assert.ok(n.seen.some(x=>x.u.includes('range=2y')));
+ assert.ok(!JSON.stringify([r,[...storage.rows]]).includes(KEY));assert.ok(n.seen.every(x=>x.opts.redirect==='manual'));assert.equal(n.seen.filter(x=>x.u.includes('corpCode')).length,1);
+ const calls=n.seen.length;await op({f:n.f,storage,input:DIVS('000010','AAPL')});assert.equal(n.seen.length,calls,'저장본이 있으면 다시 부르지 않음');
+});
+test('배당 재료: 우선주는 종류주식 금액을 쓰고, 본문을 못 읽으면 금액을 비우고 12시간 쉬며, 원천이 막히면 까닭을 준다',async()=>{
+ const list=[dartItem('2026-12-10','현금ㆍ현물배당결정',4)],doc=body=>({'list.json':()=>Response.json({status:'000',total_page:1,list}),'document.xml':body,'finance.yahoo.com':()=>yahoo()});
+ const pref=await op({f:net(doc(()=>new Response(zip(divDoc())))).f,input:DIVS('000015')});assert.equal(pref.stocks[0].decided.rows[0].amount,362);assert.equal(pref.stocks[0].decided.base,'000010');
+ const storage=store(),bad=net(doc(()=>new Response('<result><status>014</status></result>'))),b=await op({f:bad.f,storage,input:DIVS('000010')});assert.deepEqual(b.stocks[0].decided.rows,[{no:'20261210000004',filed:'2026-12-10',why:'SOURCE_014'}]);
+ const n=net(doc(()=>new Response(zip(divDoc()))));await op({f:n.f,storage,input:DIVS('000010'),now:()=>NOW+3600000});assert.ok(!n.seen.some(x=>x.u.includes('document.xml')));await op({f:n.f,storage,input:DIVS('000010'),now:()=>NOW+13*3600000});assert.ok(n.seen.some(x=>x.u.includes('document.xml')));
+ // 정정 공시를 읽지 못했으면 바로 앞의 옛 금액을 확정으로 보여 주지 않는다.
+ const two=[dartItem('2026-12-20','[기재정정]현금ㆍ현물배당결정',9),...list],hide=await op({f:net({'list.json':()=>Response.json({status:'000',total_page:1,list:two}),'document.xml':u=>new Response(u.includes('0000009')?'x':zip(divDoc())),'finance.yahoo.com':()=>yahoo()}).f,input:DIVS('000010')});assert.deepEqual(hide.stocks[0].decided.rows.map(x=>[x.no,x.why]),[['20261220000009','FORMAT']]);
+ const off=await op({f:net({'finance.yahoo.com':()=>new Response('',{status:429})}).f,env:{},input:DIVS('000010')});assert.equal(off.stocks[0].past.state,'HTTP_429');assert.equal(off.stocks[0].decided.state,'KEY_MISSING');
+ // 시간이 모자라면 남은 종목은 비운 채 '아직'으로 준다.
+ let t=NOW;const slow=net({'finance.yahoo.com':()=>{t+=6000;return yahoo()}}),w=await op({f:slow.f,env:{},input:DIVS('000010','000020','000030'),now:()=>t});assert.deepEqual(w.stocks.map(x=>x.past.state),['ok','ok','WAIT']);
+});
+test('배당 재료: 종목코드와 시장 말고는 받지 않고, 중계는 로그인한 요청만 넘긴다',async()=>{
+ const {dividendsShape}=await import(RE);assert.ok(dividendsShape(DIVS('000010','BRK.B')));
+ for(const v of [null,{},{dividends:[]},{dividends:[{code:'000010',market:'KR',qty:3}]},{dividends:[{code:'000010',market:'US'}]},{dividends:[{code:'../x',market:'KR'}]},DIVS('000010','000010'),DIVS('000010','000020','000030','000040','000050','000060'),{...DIVS('000010'),names:['x']}])assert.equal(dividendsShape(v),null,JSON.stringify(v));
+ const orig=globalThis.fetch,n=net({'finance.yahoo.com':()=>yahoo({last:Date.now()})});globalThis.fetch=n.f;
+ try{
+  const h=await harness(),a=await h.send({action:'moveReasons',...DIVS('000010')});assert.equal(a.http,200,a.text);assert.equal(a.stocks[0].past.state,'ok');assert.ok(!a.text.includes(KEY));
+  const calls=n.seen.length;for(const x of [{names:['x']},{symbol:'000010'},{force:true}])assert.ok((await h.send({action:'moveReasons',...DIVS('000010'),...x})).http>=400);
+  assert.notEqual((await (await harness(undefined,{session:false})).send({action:'moveReasons',...DIVS('000010')})).status,'ok');assert.equal(n.seen.length,calls);
+ }finally{globalThis.fetch=orig}
+});
