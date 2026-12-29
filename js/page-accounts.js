@@ -267,14 +267,14 @@
       const {page,pages}=L.clampPage(state.pages?.[name]||1,list.length,PAGE);
       const rows=list.slice((page-1)*PAGE,page*PAGE).map(x=>{
         // 국내·미국 종목은 이름을 누르면 차트 미리보기(국내: 서버 저장 일봉·5분 기록, 미국: 종목 분석과 같은 일봉)를 연다.
-        // 미국 여부는 위험표와 같은 판단(검증된 US 식별자 또는 증권사가 준 국가 미국·통화 달러)을 쓴다. 줄의 나머지를 누르면 상세가 펼쳐진다.
+        // 미국 여부는 위험표와 같은 판단(검증된 US 식별자 또는 증권사가 준 국가)을 쓴다. 줄의 나머지를 누르면 상세가 펼쳐진다.
         const R=window.MYInvestPortfolioRiskV1,code=R?.peekCode?R.peekCode(x.peek||{}):/^[0-9][0-9A-Z]{5}$/.test(String(x.code||''))?String(x.code):null,label=node(code?'button':'span',null,code?'al-link':null);
-        // 오늘 등락률: 이미 받아 둔 값만(새 조회 없음). 모르면 —.
-        let today=null;try{today=R?.todayOf?R.todayOf(x.peek||{}):null}catch{}
+        // 오늘 등락률: 이미 받아 둔 값만(새 조회 없음). 모르면 —, 해외 종목은 까닭을 줄 상세와 목록 아래에 적는다.
+        let today=null,why=null;try{today=R?.todayOf?R.todayOf(x.peek||{}):null;why=R?.todayWhy?.(x.peek||{})||null}catch{}
         if(code){label.type='button';label.setAttribute('data-stock',code+'|'+(typeof x.name==='string'?x.name:code));label.title='눌러서 차트 보기'}
         if(x.name&&typeof x.name==='object'&&x.name.nodeType)label.append(x.name);else label.textContent=x.name==null?'':String(x.name);
         if(x.warn)label.append(node('span',x.warn,'al-tag warn'));
-        const detail=[x.total,x.extra,Number.isFinite(x.profit)?'평가손익 '+signed(x.profit)+'원':''].filter(Boolean).join(' · ');
+        const detail=[x.total,x.extra,Number.isFinite(x.profit)?'평가손익 '+signed(x.profit)+'원':'',why?'오늘 등락률: '+why:''].filter(Boolean).join(' · ');
         return {cells:{name:label,value:format(x.value),ret:pct(x.ret),qty:format(x.qty),avg:price(x.avg,x.cur),price:price(x.price,x.cur),today:R?.todayText?R.todayText(today):'—',share:Number.isFinite(x.share)?x.share.toFixed(1)+'%':'—'},
           tones:{ret:toneOf(x.profit).replace('hv-','al-'),today:today?toneOf(today.rate).replace('hv-','al-'):''},detail,open:!!state.open?.[x.key],onToggle:on=>{state.open=state.open||{};if(on)state.open[x.key]=true;else delete state.open[x.key]}};
       });
@@ -283,6 +283,7 @@
     }
     if(!items.length)box.append(node('p',snap.status==='empty'||snap.complete?'이 조건에 맞는 보유종목이 없어요.':'아직 보유종목을 불러오지 못했어요. 새로고침을 눌러 보세요.','hv-msg'));
     else box.append(wrapGroups);
+    try{for(const text of window.MYInvestPortfolioRiskV1?.todayNotes?.(items.map(x=>({name:typeof x.name==='string'?x.name:x.peek?.code,row:x.peek||{}})))||[])box.append(node('p',text,'hv-msg'))}catch{}
     if(returns&&items.some(x=>x.total))box.append(node('p','실현손익·배당을 더한 총수익은 종목 줄을 누르면 보여요.','hv-msg'));
     {const how=window.MYInvestMethodNoteV1?.make?.(document,'accountsHoldings');if(how)box.append(how)}
     const more=node('p',null,'hv-msg'),nhLink=node('a','NH 일반계좌 원본 화면'),spLink=node('a','ISA·연금·IRP 원본 표');nhLink.href='#/accounts/nh';spLink.href='#/accounts/special';more.append(nhLink,node('span',' · '),spLink);box.append(more);

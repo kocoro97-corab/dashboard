@@ -177,10 +177,10 @@ test('알림 확인표: 알림 기능이 있을 때만, 고른 종목만 한 번
 test('위험표: 증권사가 준 거래 국가가 미국이고 달러인 해외 종목은 식별자 없이도 미리보기 단추',()=>{
  const R=require('../js/portfolio-risk-v1.js'),target=fakeDoc();
  const r=(name,code,country,currency='USD')=>({identity:null,name,code,market:'overseas',currency,country,valueKrw:100,avgPrice:10,currentPrice:11,verified:false});
- R.render(target,{complete:true,combined:[r('합성미국1','TSTA','미국'),r('합성미국2','TSTB','USA'),r('합성일본','TSTC','일본'),r('합성국가없음','TSTD',null),r('합성원화','TSTE','미국','KRW'),r('합성숫자','900011','미국')]},{format:v=>String(v)});
+ R.render(target,{complete:true,combined:[r('합성미국1','TSTA','미국'),r('합성미국2','TSTB','USA'),r('합성일본','TSTC','일본'),r('합성국가없음','TSTD',null),r('합성원화','TSTE','미국','KRW'),r('합성숫자','900011','미국'),r('합성유로','TSTG','미국','EUR'),r('합성미국령','TSTH','미국령 가상섬')]},{format:v=>String(v)});
  const all=walk(target),buttons=all.filter(e=>e.tagName==='button'&&e.className==='prk-link');
- assert.deepEqual(buttons.map(b=>b.attrs['data-stock']).sort(),['TSTA|합성미국1','TSTB|합성미국2']);
- for(const n of ['합성일본','합성국가없음','합성원화','합성숫자'])assert.ok(all.some(e=>e.tagName==='span'&&e.textContent===n),n+'은 추측하지 않고 글자로');
+ assert.deepEqual(buttons.map(b=>b.attrs['data-stock']).sort(),['TSTA|합성미국1','TSTB|합성미국2','TSTE|합성원화'],'해외 잔고를 원화 기준으로 물어 통화가 KRW로 와도 증권사가 준 국가가 미국이면 미국 종목');
+ for(const n of ['합성일본','합성국가없음','합성숫자','합성유로','합성미국령'])assert.ok(all.some(e=>e.tagName==='span'&&e.textContent===n),n+'은 추측하지 않고 글자로');
 });
 test('위험표: 아직 평가액이 없는 미국 종목도 국가 정보를 잃지 않음',()=>{
  const R=require('../js/portfolio-risk-v1.js');
@@ -205,6 +205,34 @@ test('오늘 등락률: 받아 둔 값만(국내 공용 현재가, 미국은 공
  assert.equal(R.todayText(null),'—');
  assert.equal(R.peekCode({code:'test',market:'overseas',currency:'USD',country:'미국'}),'TEST');
  assert.equal(R.peekCode({code:'TEST',market:'overseas',currency:'USD',country:''}),null,'국가 모르면 추측하지 않음');
+});
+test('미국 종목 판단: 증권사가 준 국가가 미국이면 표기·통화가 조금 달라도 인정하고, 국가 없이 종목코드만으로는 정하지 않는다',()=>{
+ const R=require('../js/portfolio-risk-v1.js'),f=(country,currency='USD',code='TSTA')=>R.peekCode({code,market:'overseas',currency,country});
+ for(const c of ['미국',' 미 국 ','미국(나스닥)','미국 NYSE','미합중국','US','u.s.a.','United States of America','NASDAQ'])assert.equal(f(c),'TSTA',c);
+ for(const m of ['USD','KRW',null,undefined,''])assert.equal(R.peekCode({code:'TSTA',market:'overseas',currency:m,country:'미국'}),'TSTA','통화 '+m);
+ for(const c of ['',null,'일본','중국','미국령 가상섬','US Virgin Islands','RUSSIA','AUSTRALIA','CYPRUS'])assert.equal(f(c),null,String(c));
+ for(const m of ['JPY','HKD','EUR'])assert.equal(f('미국',m),null,m);
+ assert.equal(R.peekCode({code:'TSTA',market:'domestic',currency:'USD',country:'미국'}),null);
+});
+test('해외 종목의 오늘 등락률이 비면 까닭을 알려 주고, 값이 있거나 국내 종목이면 적지 않는다',()=>{
+ const R=require('../js/portfolio-risk-v1.js'),now=Date.parse('2026-12-22T02:00:00Z'),opt=(state,rate=null)=>({hold:{usState:()=>state},hub:{read:()=>rate===null?null:{rate,observedAt:now}},us:null,now});
+ const row=(over={})=>({code:'TSTA',market:'overseas',currency:'USD',country:'미국',...over}),why=(r,o=opt('wait'))=>R.todayWhy(r,o);
+ assert.match(why(row({country:''})),/국가가 비어/);assert.match(why(row({country:'일본',currency:'JPY'})),/미국 종목만.*일본/);assert.match(why(row({currency:'EUR'})),/통화\(EUR\)/);assert.match(why(row({code:'900011'})),/종목코드/);
+ assert.equal(new Set(['off','none','wait','busy','failed'].map(s=>why(row(),opt(s)))).size,5,'상태마다 다른 글');assert.match(why(row(),opt('failed')),/받지 못했어요/);
+ assert.equal(why(row(),{...opt('wait'),hold:{usState:()=>{throw Error('x')}}}),why(row()),'상태를 못 읽어도 멈추지 않음');
+ assert.equal(why(row(),opt('failed',1.5)),null);assert.equal(why({code:'900010',market:'domestic'}),null);assert.equal(R.todayWhy(null),null);
+ const notes=R.todayNotes(['가','나','다','라','라'].map((x,i)=>({name:'가상'+x,row:row({code:'TST'+'ABCDD'[i]})})).concat({name:'가상국가없음',row:row({country:''})}),opt('failed'));
+ assert.equal(notes.length,2);assert.match(notes[0],/가상가, 가상나, 가상다 외 1종목: 시세를 받지 못했어요/);assert.match(notes[1],/가상국가없음: 증권사/);
+});
+test('위험표: 빈 해외 등락률의 까닭이 표 아래 글로 보이고, 평가액이 아직 없는 미국 종목도 받은 등락률은 보인다',()=>{
+ const R=require('../js/portfolio-risk-v1.js'),target=fakeDoc(),keep=[globalThis.MYInvestHoldingQuotesV1,globalThis.MYInvestQuoteHubV1];
+ globalThis.MYInvestHoldingQuotesV1={shared:{usState:()=>'failed'},krOpen:()=>false};globalThis.MYInvestQuoteHubV1={read:k=>k==='TSTB'?{rate:2,observedAt:Date.now()}:null};
+ try{
+  const r=(name,code,valueKrw,country='미국')=>({identity:null,name,code,market:'overseas',currency:'USD',country,valueKrw,avgPrice:10,currentPrice:11,verified:false});
+  R.render(target,{complete:true,combined:[r('가상실패','TSTA',100),r('가상대기','TSTB',null),r('가상국가없음','TSTC',100,'')]},{format:v=>String(v)});
+  const text=walk(target).map(e=>e.textContent||'');
+  assert.ok(text.some(t=>/가상실패: 시세를 받지 못했어요/.test(t)));assert.ok(text.some(t=>/가상국가없음: 증권사 자료에 국가가 비어/.test(t)));assert.ok(text.includes('+2.00%'));assert.ok(!text.some(t=>/등락률이 빈.*가상대기/.test(t)));
+ }finally{[globalThis.MYInvestHoldingQuotesV1,globalThis.MYInvestQuoteHubV1]=keep}
 });
 test('오늘 등락률: 공용 현재가에 등락률이 없으면 서버 저장본을 쓰고, 오늘 값이 아니면 날짜를, 거래가 없던 종목은 —를 보인다',()=>{
  const R=require('../js/portfolio-risk-v1.js'),now=Date.parse('2026-12-22T07:22:00Z'),at=Date.parse('2026-12-22T06:35:00Z'),H={

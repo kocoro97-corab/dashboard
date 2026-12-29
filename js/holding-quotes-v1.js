@@ -10,7 +10,7 @@
  */
 (function(root){
 'use strict';
-const CODE=/^[0-9][0-9A-Z]{5}$/,US=/^[A-Z]{1,5}$/,INTRA_TTL=10*60000,CLOSE_TTL=20*3600000,REFRESH_OPEN=5*60000,REFRESH_CLOSED=3600000,US_RETRY=2,INTRA_KEEP=7*86400000,MAX=50,US_MAX=20;
+const CODE=/^[0-9][0-9A-Z]{5}$/,US=/^[A-Z]{1,5}$/,INTRA_TTL=10*60000,CLOSE_TTL=20*3600000,REFRESH_OPEN=5*60000,REFRESH_CLOSED=3600000,US_RETRY=2,US_SOON=1500,US_LATER=5000,US_LATER_FOR=2*60000,INTRA_KEEP=7*86400000,MAX=50,US_MAX=20;
 const kst=t=>new Date(t+9*3600000);
 function krOpen(at){const k=kst(at),w=k.getUTCDay(),m=k.getUTCHours()*60+k.getUTCMinutes();return w>0&&w<6&&m>=540&&m<=935}
 const dayOf=t=>kst(t).toISOString().slice(0,10);
@@ -43,9 +43,9 @@ function merge(day,close,at){
  }
  return out;
 }
-function create({post,now=()=>Date.now(),daily=()=>root.MYInvestKrxStockDailyV1?.shared,usFill=codes=>typeof fillQuotes==='function'?fillQuotes(codes,null):null}={}){
+function create({post,now=()=>Date.now(),daily=()=>root.MYInvestKrxStockDailyV1?.shared,usFill=codes=>typeof fillQuotes==='function'?fillQuotes(codes,null):null,delay=(fn,ms)=>setTimeout(fn,ms)}={}){
  const send=()=>post||(typeof extPost==='function'?extPost:root.extPost);
- let intra={},closes={},busy=false,lastSig='',lastPhase='',retryAt=0,usCodes=[],usBusy=false,usAt=0,usSig='',usKey='',usRetry=0;
+ let intra={},closes={},busy=false,lastSig='',lastPhase='',retryAt=0,usCodes=[],usBusy=false,usAt=0,usSig='',usKey='',usRetry=0,usAsked=new Set(),started=false,usTimer=false,usUntil=0;
  // 가장 새로운 거래일의 저장본. 같은 날이면 확정 종가를 쓴다.
  function newest(code){
   const a=intra[code],b=closes[code];
@@ -67,21 +67,45 @@ function create({post,now=()=>Date.now(),daily=()=>root.MYInvestKrxStockDailyV1?
  // 서버 5분 기록이 있는 가장 최근 거래일(그날 장이 열렸다는 증거).
  const lastDay=()=>Object.values(intra).reduce((d,e)=>e.day>d?e.day:d,'')||null;
  // 미국 보유 종목코드(계좌 화면이 그린 것). 장중 5분, 그 밖에는 구간이 바뀔 때 한 번만 묻고(등락률이 빈 종목이 남으면 5분 간격으로 두 번까지 더), 다른 읽기가 있으면 다음 차례로 미룬다.
- function holdUs(list){usCodes=[...new Set((list||[]).filter(c=>typeof c==='string'&&US.test(c)))].sort().slice(0,US_MAX);return usCodes.length}
+ // 새 종목이 들어오면 1분 주기를 기다리지 않고 곧 묻는다(화면이 그려진 뒤에야 미국 종목을 알 수 있어, 화면을 연 순간의 조회에는 빠진다).
+ function holdUs(list){const before=usCodes.join(',');usCodes=[...new Set((list||[]).filter(c=>typeof c==='string'&&US.test(c)))].sort().slice(0,US_MAX);if(usCodes.length&&usCodes.join(',')!==before)askUs(US_SOON);return usCodes.length}
+ // 곧 묻기. 다른 읽기가 있어 미뤄지면 5초마다 다시 보고, 2분이 지나면 1분 주기에 맡긴다.
+ function askUs(ms){if(!started)return;usUntil=now()+US_LATER_FOR;soonUs(ms)}
+ function soonUs(ms){
+  if(usTimer)return;usTimer=true;
+  delay(()=>{usTimer=false;if(!/^#\/accounts/.test(String(root.location?.hash||'')))return;
+   void fillUs().then(r=>{if(['later','cut'].includes(r.status)&&now()<usUntil)soonUs(US_LATER)})},ms);
+ }
+ const usLacks=c=>{const hub=root.MYInvestQuoteHubV1;try{return !(hub.fresh(c,REFRESH_OPEN)&&usKnown(c))}catch{return true}};
+ function usKnown(c){try{return num(root.MYInvestQuoteHubV1.read(c)?.rate)}catch{return false}}
+ // 조회를 시작한 화면. 도중에 메뉴를 옮기면 공용 시세 읽기가 스스로 그만둔다.
+ const usScope=()=>{let g=null;try{g=root.DashboardTransport.readState?.()?.generation??null}catch{}return String(root.location?.hash||'')+'|'+g};
+ // 등락률이 아직 없는 미국 종목의 조회 상태: off(이 연결에서는 안 받음) · none(대상 아님) · wait(차례 기다림) · busy(받는 중) · failed(물었지만 못 받음).
+ function usState(code){
+  if(root.DashboardTransport?.isRelay?.()!==true)return 'off';
+  if(!usCodes.includes(code))return US.test(code)&&usCodes.length<US_MAX?'wait':'none';
+  return usBusy?'busy':usAsked.has(code)?'failed':'wait';
+ }
  async function fillUs(){
-  if(usBusy||!usCodes.length||root.DashboardTransport?.isRelay?.()!==true||root.document?.hidden===true)return {status:'skipped'};
+  if(usBusy)return {status:'later'};
+  if(!usCodes.length||root.DashboardTransport?.isRelay?.()!==true||root.document?.hidden===true)return {status:'skipped'};
   const t=now(),p=usPhase(t),sig=usCodes.join(',');
   const same=sig===usSig&&p.key===usKey;
   if(same&&(t-usAt<REFRESH_OPEN||!p.open&&!usRetry))return {status:'fresh'};
   const live=root.MYInvestLiveRefreshV1;let state=null;try{state=root.DashboardTransport.readState?.()}catch{}
   if(live?.transportIdle&&!live.transportIdle(state))return {status:'later'};
   // 다른 화면이 방금 받은 종목은 다시 묻지 않는다.
-  const hub=root.MYInvestQuoteHubV1,known=c=>{try{return num(hub.read(c)?.rate)}catch{return false}},want=usCodes.filter(c=>{try{return !(hub.fresh(c,REFRESH_OPEN)&&known(c))}catch{return true}});
-  const left=same&&usRetry?usRetry-1:US_RETRY;
-  usBusy=true;usAt=t;usSig=sig;usKey=p.key;
-  try{if(want.length){const job=usFill(want);if(!job){usSig='';return {status:'skipped'}}await job;root.dispatchEvent?.(new CustomEvent('myinvest:holding-quotes',{detail:{count:want.length,market:'US'}}))}return {status:'ok',count:want.length}}
-  catch{return {status:'failed'}}
-  finally{usBusy=false;usRetry=want.some(c=>!known(c))?left:0}
+  const want=usCodes.filter(usLacks),left=same&&usRetry?usRetry-1:US_RETRY,scope=usScope();
+  let status='ok';usBusy=true;usAt=t;usSig=sig;usKey=p.key;
+  try{if(want.length){const job=usFill(want);if(!job)status='skipped';else await job}}
+  catch{status='failed'}
+  usBusy=false;usRetry=want.some(c=>!usKnown(c))?left:0;
+  if(status==='skipped'){usSig='';return {status}}
+  // 받는 도중 메뉴를 옮겨 끊긴 것은 물은 것으로 치지 않고, 5분을 기다리지 않고 다시 묻는다.
+  if(scope!==usScope()&&want.some(usLacks)){usSig='';status='cut'}
+  else for(const c of want)usAsked.add(c);
+  if(want.length)root.dispatchEvent?.(new CustomEvent('myinvest:holding-quotes',{detail:{count:want.length,market:'US'}}));
+  return {status,count:want.length};
  }
  // 빠진 종목만 서버에서 채운다. force가 아니면 장중 5분, 장 밖엔 한 시간 또는 종목 구성·구간이 바뀔 때.
  async function fill({force=false,missing}={}){
@@ -112,10 +136,11 @@ function create({post,now=()=>Date.now(),daily=()=>root.MYInvestKrxStockDailyV1?
   finally{busy=false}
  }
  function start(){
-  root.addEventListener?.('myinvest:page-refreshed',e=>{const p=e?.detail?.page;if(['accounts','home'].includes(p))void fill();if(p==='accounts')void fillUs()});
+  started=true;
+  root.addEventListener?.('myinvest:page-refreshed',e=>{const p=e?.detail?.page;if(['accounts','home'].includes(p))void fill();if(p==='accounts')askUs(0)});
   setInterval(()=>{const h=String(root.location?.hash||'');if(root.document?.hidden===true)return;if(/#\/(accounts|home)?/.test(h))void fill();if(/^#\/accounts/.test(h))void fillUs()},60000);
  }
- return {fill,prices,rate,lastDay,holdUs,fillUs,codes,start};
+ return {fill,prices,rate,lastDay,holdUs,fillUs,usState,codes,start};
 }
 const api={create,merge,codes,krOpen,phase,usPhase};
 if(typeof module==='object'&&module.exports)module.exports=api;

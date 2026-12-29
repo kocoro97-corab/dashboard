@@ -172,13 +172,18 @@ function priceBasisNote(list){
 // 종목 이름: 국내·미국 종목 코드면 누를 수 있는 단추로 만든다. 누르면 공용 종목 미리보기(stock-peek-v1)가
 // data-stock 표시를 보고 저장된 일봉 차트·현황 창을 연다. 새 조회를 더하지 않고 기존 창을 재사용한다.
 // 코드 모양만으로 국내·미국을 정하지 않는다(해외 6자리 숫자 코드가 같은 번호의 국내 종목 차트로 열리는 것 방지).
-const PEEK_KR=/^[0-9][0-9A-Z]{5}$/,PEEK_US=/^[A-Z]{1,5}(?:[.-][A-Z])?$/,US_COUNTRY=/^(?:미국|USA?|U\.S\.?A?\.?|United States(?: of America)?)$/i;
+const PEEK_KR=/^[0-9][0-9A-Z]{5}$/,PEEK_US=/^[A-Z]{1,5}(?:[.-][A-Z])?$/;
+// 증권사가 준 국가 값이 미국을 가리키는지(띄어쓰기·점·괄호 무시, 뒤에 거래소 이름이 붙어도 인정). '미국령 …'처럼 다른 말이 이어지면 아니다.
+const US_PLACE=/^(?:(?:미국|미합중국|USA?|UNITEDSTATES(?:OFAMERICA)?)(?:주식|시장)?(?:나스닥|뉴욕|아멕스|NASDAQ|NYSE|AMEX)?|나스닥|NASDAQ|NYSE|AMEX)$/;
+const usPlace=v=>US_PLACE.test(String(v||'').toUpperCase().replace(/[\s.()\-_/·]/g,''));
+// 통화: 달러이거나, 비었거나, 원화. 해외 잔고를 원화 기준으로 물어 통화가 비거나 KRW로 올 수 있다. 그 밖의 통화는 국가와 어긋난 것으로 본다.
+const US_MONEY=new Set(['USD','KRW','']);
 // 미리보기를 열 수 있는 종목 코드(없으면 null). 보유종목 목록도 같은 판단을 쓴다. 순수 함수.
 function peekCode(r){
  const code=typeof r?.code==='string'?r.code.trim().toUpperCase():'';
- // 미국 종목: 검증된 미국 식별자(US:…)이거나, 증권사(NH)가 준 거래 국가가 미국이고 통화가 달러인 경우만.
- // 국가가 비었거나 다른 나라면 추측하지 않고 열지 않는다.
- const us=/^US:/.test(r?.identity||'')||r?.currency==='USD'&&US_COUNTRY.test(String(r?.country||'').trim());
+ // 미국 종목: 검증된 미국 식별자(US:…)이거나, 증권사(NH)가 준 거래 국가가 미국이고 통화가 그와 어긋나지 않는 경우만.
+ // 국가가 비었거나 다른 나라면 종목코드만 보고 추측하지 않는다.
+ const us=/^US:/.test(r?.identity||'')||usPlace(r?.country)&&US_MONEY.has(String(r?.currency||''));
  return r?.market==='domestic'&&PEEK_KR.test(code)||r?.market==='overseas'&&us&&PEEK_US.test(code)?code:null;
 }
 // 오늘 등락률: 이미 받아 둔 값만 쓴다(새 조회 없음). 모르면 null(0으로 두지 않음).
@@ -215,9 +220,32 @@ function todayOf(r,{hub=root.MYInvestQuoteHubV1,us=root.MYInvestUsTopV1,hold=roo
  const x=list?.ok&&Array.isArray(list.rows)?list.rows.find(y=>y&&y.code===code):null;
  return x&&finite(x.rate)?pack(x.rate,x.at,'Yahoo 미국 목록'):p;
 }
+// 해외 종목의 오늘 등락률이 빈 까닭(짧은 글, 값이 있거나 국내 종목이면 null). 순수 함수.
+const US_WHY={off:'지금 연결에서는 미국 시세를 받지 않아요',none:'시세를 받을 수 있는 종목코드가 아니거나 한 번에 받는 20종목을 넘었어요',wait:'시세 차례를 기다리는 중이에요',busy:'시세를 받는 중이에요',failed:'시세를 받지 못했어요. 잠시 뒤 다시 받아요'};
+function todayWhy(r,{hold=root.MYInvestHoldingQuotesV1?.shared,...rest}={}){
+ if(r?.market!=='overseas')return null;
+ const code=peekCode(r);
+ if(!code){
+  const place=String(r.country||'').trim().slice(0,16),money=String(r.currency||'').slice(0,8);
+  if(!/^US:/.test(r.identity||'')){
+   if(!place)return '증권사 자료에 국가가 비어 있어 미국 종목인지 확인하지 못했어요';
+   if(!usPlace(place))return '미국 종목만 시세를 받아요(증권사 자료의 국가: '+place+')';
+   if(!US_MONEY.has(money))return '증권사 자료의 국가(미국)와 통화('+money+')가 서로 달라요';
+  }
+  return '종목코드가 미국 종목 모양이 아니에요';
+ }
+ if(finite(todayOf(r,{hold,...rest})?.rate))return null;
+ let state=null;try{state=hold?.usState?.(code)}catch{}
+ return US_WHY[state]||US_WHY.wait;
+}
+// 등락률이 빈 해외 종목을 까닭별로 묶은 글. [{name,row}]. 이름은 까닭마다 셋까지.
+function todayNotes(list,opt){
+ const by=new Map();for(const {name,row} of list||[]){const why=todayWhy(row,opt);if(why)by.set(why,(by.get(why)||new Set()).add(String(name||row.code||'이름 없는 종목')))}
+ return [...by].map(([why,set])=>{const names=[...set];return '오늘 등락률이 빈 해외 종목 · '+names.slice(0,3).join(', ')+(names.length>3?' 외 '+(names.length-3)+'종목':'')+': '+why+'.'});
+}
 function todayText(t){if(!t||!finite(t.rate))return '—';const s=(t.rate>0?'+':'')+t.rate.toFixed(2)+'%';return t.today?(t.late?s+' ('+hhmm(t.at)+')':s):t.day?s+' ('+t.day.slice(5).replace('-','/')+')':s+' (시각 미확인)'}
 // 오늘 등락률 칸. 값이 없으면 —, 오늘 값이 아니면 날짜를 붙이고 출처·시각을 title에 둔다.
-function todayCell(el,r){const t=r.pending?null:todayOf(r),c=el('td',t&&t.rate>0?'prk-up':t&&t.rate<0?'prk-down':null,todayText(t));if(t?.source)c.title='오늘 등락률 · '+t.source;return c}
+function todayCell(el,r){const why=todayWhy(r),t=r.pending&&r.market!=='overseas'?null:todayOf(r),c=el('td',t&&t.rate>0?'prk-up':t&&t.rate<0?'prk-down':null,todayText(t));if(t?.source)c.title='오늘 등락률 · '+t.source;else if(why)c.title=why;return c}
 function stockLabel(el,r){
  const code=peekCode(r);
  if(!code){const n=el('span','prk-name',r.label);n.title=r.label;return n}
@@ -335,6 +363,7 @@ function render(target,snap,{format=v=>String(v)}={}){
   // 아직 표에 없는 계좌를 알린다. 조회 중·실패·미연결을 여기서는 구분할 수 없어 사실만 적는다(조회 상태는 각 계좌 칸에 있음).
   const waitFor=[];if(snap?.nhLoaded===false)waitFor.push('NH 일반계좌');if(snap?.externalLoaded===false)waitFor.push('업로드 계좌(ISA·연금 등)');
   if(waitFor.length)riskBox.append(el('p','prk-note',waitFor.join('·')+' 자료는 아직 이 표에 없어요. 들어오면 자동으로 더해요.'));
+  for(const text of todayNotes(m.risk.map(r=>({name:r.label,row:r}))))riskBox.append(el('p','prk-note',text));
   const basis=priceBasisNote(m.holdings);if(basis)riskBox.append(el('p','prk-note',basis));
   riskBox.append(el('p','prk-note','규칙 기반 참고값입니다. 평단 대비 고정 비율로 계산하며 매수·매도 지시가 아닙니다. 기준 비율은 통합보유종목 탭의 평균단가 대응 지도에서 바꿔 볼 수 있습니다.'));
   const alerts=root.MYInvestAlertSettingsV1?.shared;
@@ -344,6 +373,6 @@ function render(target,snap,{format=v=>String(v)}={}){
  target.append(wrap);return wrap;
 }
 
-const api=Object.freeze({DEFAULTS,holdings,position,model,layout,color,priceBasisNote,alertPlan,render,peekCode,todayOf,todayText});
+const api=Object.freeze({DEFAULTS,holdings,position,model,layout,color,priceBasisNote,alertPlan,render,peekCode,todayOf,todayText,todayWhy,todayNotes});
 if(typeof module==='object'&&module.exports)module.exports=api;else root.MYInvestPortfolioRiskV1=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

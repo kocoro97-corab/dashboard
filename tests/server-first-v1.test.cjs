@@ -67,6 +67,33 @@ test('미국 보유 종목: 종목코드만 기존 시세 경로로 묻고, 장�
   assert.equal(inst.holdUs(Array.from({length:40},(_,i)=>'A'+String.fromCharCode(65+i%26)+String.fromCharCode(65+(i/26|0)))),20,'한 번에 20종목까지');
  }finally{[globalThis.MYInvestQuoteHubV1,globalThis.MYInvestLiveRefreshV1]=keep}
 });
+// 화면이 켜진 상태(start)를 흉내 낸다: 예약된 일을 손으로 돌리고, 1분 주기는 돌리지 않는다.
+async function usLab(run){
+ const names=['MYInvestQuoteHubV1','MYInvestLiveRefreshV1','DashboardTransport','location','addEventListener','dispatchEvent','setInterval','CustomEvent'],keep=names.map(n=>Object.getOwnPropertyDescriptor(globalThis,n));
+ const set=(n,value)=>Object.defineProperty(globalThis,n,{value,configurable:true,writable:true});
+ const L={t:Date.parse('2026-12-14T15:00:00Z'),idle:true,relay:true,rates:{},asked:[],jobs:[],events:[],on:null,usFill:async()=>{}};
+ set('location',{hash:'#/accounts/overview'});set('addEventListener',(n,fn)=>{if(n==='myinvest:page-refreshed')L.on=fn});set('dispatchEvent',e=>L.events.push(e.detail));set('setInterval',()=>0);set('CustomEvent',class{constructor(n,o){this.type=n;this.detail=o?.detail}});
+ set('DashboardTransport',{isRelay:()=>L.relay,readState:()=>({generation:1})});set('MYInvestLiveRefreshV1',{transportIdle:()=>L.idle});set('MYInvestQuoteHubV1',{fresh:c=>c in L.rates,read:c=>c in L.rates?{rate:L.rates[c]}:null});
+ L.step=async()=>{const [fn,ms]=L.jobs.shift();L.t+=ms;fn();for(let i=0;i<8;i++)await new Promise(r=>setImmediate(r))};
+ L.inst=H.create({now:()=>L.t,post:async()=>null,daily:()=>null,delay:(fn,ms)=>L.jobs.push([fn,ms]),usFill:c=>{L.asked.push(c);return L.usFill(c)}});L.inst.start();
+ try{await run(L)}finally{names.forEach((n,i)=>keep[i]?Object.defineProperty(globalThis,n,keep[i]):delete globalThis[n])}
+}
+test('미국 보유 종목: 화면이 새 종목을 알려 주면 1분 주기를 기다리지 않고 곧 묻고, 다른 읽기 중이면 5초마다 다시 보되 2분에서 그친다',()=>usLab(async L=>{
+ L.inst.holdUs(['TSTA']);assert.equal(L.jobs.length,1,'곧 물을 일을 예약');assert.equal(L.inst.usState('TSTA'),'wait');
+ L.idle=false;await L.step();assert.equal(L.asked.length,0);assert.deepEqual(L.jobs.map(j=>j[1]),[5000]);
+ L.idle=true;L.usFill=async()=>{assert.equal(L.inst.usState('TSTA'),'busy');L.rates.TSTA=1};await L.step();assert.deepEqual(L.asked,[['TSTA']]);assert.equal(L.jobs.length,0);
+ L.inst.holdUs(['TSTA']);assert.equal(L.jobs.length,0,'같은 종목이면 다시 예약하지 않음');
+ L.idle=false;L.inst.holdUs(['TSTA','TSTB']);let n=0;while(L.jobs.length&&n<100){await L.step();n++}assert.ok(n>20&&n<30,'2분 뒤에는 1분 주기에 맡김: '+n);assert.equal(L.asked.length,1);
+}));
+test('미국 보유 종목: 받는 도중 메뉴를 옮겨 끊기면 5분을 기다리지 않고 다시 묻고, 못 받으면 failed, 계좌 화면이 아니면 묻지 않는다',()=>usLab(async L=>{
+ L.usFill=async()=>{globalThis.location.hash='#/accounts/holdings'};L.inst.holdUs(['TSTA']);await L.step();
+ assert.equal(L.asked.length,1);assert.equal(L.inst.usState('TSTA'),'wait','끊긴 것은 실패로 치지 않음');assert.equal(L.jobs.length,1);
+ L.usFill=async()=>{};await L.step();assert.equal(L.asked.length,2);assert.equal(L.inst.usState('TSTA'),'failed');assert.equal(L.events.length,2,'못 받아도 까닭을 다시 그리게 알림');assert.equal(L.jobs.length,0);
+ assert.equal(L.inst.usState('TST.B'),'none');L.relay=false;assert.equal(L.inst.usState('TSTA'),'off');L.relay=true;
+ globalThis.location.hash='#/home';L.inst.holdUs(['TSTC']);await L.step();assert.equal(L.asked.length,2);assert.equal(L.jobs.length,0);
+ globalThis.location.hash='#/accounts/holdings';L.on({detail:{page:'accounts'}});await L.step();assert.deepEqual(L.asked[2],['TSTC'],'계좌로 돌아오면 묻음');
+ L.usFill=async()=>{throw Error('끊김')};L.inst.holdUs(['TSTD']);await L.step();assert.equal(L.inst.usState('TSTD'),'failed');
+}));
 test('미국 보유 종목: 장 밖에서 등락률을 못 받은 종목이 남으면 5분 간격으로 두 번까지만 더 묻고, 받으면 그친다',async()=>{
  let t=Date.parse('2026-12-14T22:00:00Z'),got=false;const asked=[],keep=[globalThis.MYInvestQuoteHubV1,globalThis.MYInvestLiveRefreshV1];
  globalThis.MYInvestLiveRefreshV1=undefined;globalThis.MYInvestQuoteHubV1={fresh:()=>got,read:()=>got?{rate:1}:{rate:null}};
