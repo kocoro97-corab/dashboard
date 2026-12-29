@@ -59,3 +59,82 @@ test('ETF 순자산이 그날 값이 아니면 며칠 값인지 알리고, 예�
  assert.match(n({...d,netDay:'2026-12-17',netBase:null},'netGrowth'),/계산하지 못했습니다/);assert.match(n({...d,netDay:null,netBase:null},'ret'),/받지 못했습니다/);
  assert.ok(T.etfRows({rows:[{code:'122630',name:'가상ETF',ret:1,net:null,gap:0}]},'5d')[0].why.includes('순자산 확인 못 함'));
 });
+
+// ---- 미국 단타·5일 (종목·시세는 지어낸 값) ----
+const US_NOW=Date.parse('2026-12-29T15:30:00Z');// 뉴욕 10:30, 정규장 중
+const usItem=(code,o={})=>({code,name:'가상'+code,price:100,rate:6,volume:4e6,usd:4e8,mcap:5e9,ratio:2,etf:false,exchange:'',at:US_NOW,...o});
+// 앞 평일 n개의 일봉. up이면 꾸준히 올라 5일 조건에 맞는다.
+function usChart(symbol,{n=30,up=true,last='2026-12-28',meta={},today=false}={}){
+ const days=[];for(let d=Date.parse(last+'T14:30:00Z');days.length<n;d-=86400000){const w=new Date(d).getUTCDay();if(w&&w<6)days.unshift(d/1000)}
+ if(today)days.push(Date.parse('2026-12-29T14:30:00Z')/1000);
+ const c=days.map((_,i)=>today&&i===days.length-1?999:up?80+i:200-i),v=days.map((_,i)=>1e6+i*1e5);
+ return JSON.stringify({chart:{result:[{meta:{symbol,currency:'USD',exchangeTimezoneName:'America/New_York',regularMarketPrice:100,regularMarketDayHigh:101,regularMarketTime:US_NOW/1000,...meta},timestamp:days,indicators:{quote:[{close:c,high:c.map(x=>x+1),volume:v}]}}]}});
+}
+test('미국 일봉: 끝난 정규장까지만 쓰고, 종목·통화·시간대가 다르면 쓰지 않는다',()=>{
+ for(const [at,day] of [['2026-12-29T15:30:00Z','2026-12-28'],['2026-12-29T21:20:00Z','2026-12-29'],['2026-12-29T21:10:00Z','2026-12-28'],['2026-12-28T12:00:00Z','2026-12-25'],['2026-12-27T12:00:00Z','2026-12-25'],['2026-07-06T20:20:00Z','2026-07-06']])assert.equal(T.usDoneDay(Date.parse(at)),day,at);
+ assert.equal(T.usChartUrl('BRK.B'),'https://query1.finance.yahoo.com/v8/finance/chart/BRK-B?interval=1d&range=3mo');
+ const e=T.usParse(usChart('AAA',{today:true}),'AAA',US_NOW);assert.equal(e.want,'2026-12-28');assert.equal(e.stat.day,'2026-12-28');assert.equal(e.stat.n,30,'진행 중인 오늘 봉은 뺌');assert.equal(e.stat.close,109);assert.equal(e.stat.c5,104);assert.equal(e.stat.ma5,107);assert.equal(e.stat.h20p,109);assert.equal(e.hi,101);assert.equal(e.hiDay,'2026-12-29');
+ for(const [code,meta] of [['BBB',{}],['AAA',{currency:'KRW'}],['AAA',{exchangeTimezoneName:'Asia/Seoul'}]])assert.equal(T.usParse(usChart('AAA',{meta}),code,US_NOW),null);
+ for(const x of ['','{}','<html>','{"chart":{"result":null}}'])assert.equal(T.usParse(x,'AAA',US_NOW),null);
+});
+test('미국 5일 후보: 한국과 같은 조건, 시총·평균 거래대금 하한, ETF·일봉이 묵은 종목 제외',()=>{
+ const pool=T.usPool([usItem('AAA'),usItem('BBB'),usItem('ETF',{etf:true}),usItem('TINY',{mcap:1e9}),usItem('THIN',{ratio:20}),usItem('NEWS',{mcap:null,ratio:null}),usItem('OLD')]);
+ assert.deepEqual(pool.map(x=>x.code).sort(),['AAA','BBB','NEWS','OLD']);
+ const bars=new Map([['AAA',usChart('AAA')],['BBB',usChart('BBB',{up:false})],['NEWS',usChart('NEWS',{n:9})],['OLD',usChart('OLD',{last:'2026-12-23'})]].map(([k,v])=>[k,T.usParse(v,k,US_NOW)]));
+ const r=T.usSwingRows(pool,bars);assert.equal(r.day,'2026-12-28');assert.equal(r.read,4);assert.deepEqual(r.rows.map(x=>x.code),['AAA']);
+ assert.match(r.rows[0].why.join('|'),/^5일 \+4\.8%\|5일선 위\|거래대금 직전 5일의 1\.\d배\|20일 고점 /);
+ assert.equal(T.usSwingRows(pool,bars,{...T.US_DEFAULTS,minValue:1e5}).rows.length,0);
+});
+test('미국 단타 후보: 거래량 배수를 지난 시간으로 환산하고, 당일 고가에서 밀린 종목은 뺀다',()=>{
+ const rows=[usItem('AAA'),usItem('LOW',{rate:3}),usItem('DROP'),usItem('SLOW',{ratio:.3}),usItem('NOHI')],base=T.usBase({at:US_NOW,rows});
+ assert.equal(base.live,true);assert.equal(base.day,'2026-12-29');assert.ok(Math.abs(base.elapsed-60/390)<1e-9);
+ const pool=T.usDayPool(rows,base);assert.deepEqual(pool.map(x=>x.code),['AAA','DROP','NOHI']);
+ const bars=new Map([['AAA',{hi:100,hiDay:base.day,px:100,stat:{}}],['DROP',{hi:120,hiDay:base.day,px:100,stat:{}}],['NOHI',{hi:90,hiDay:'2026-12-28',px:100,stat:{}}]]);
+ const out=T.usDayRows(pool,bars,base);assert.deepEqual(out.map(x=>x.code),['AAA','NOHI']);assert.deepEqual(out[0].why,['거래량 3개월 평균의 13.0배(시간 환산)','+6.0%','당일 고가']);assert.match(out[1].why.join('|'),/고가 확인 못 함/);
+ // 장 전에는 지난 정규장 하루치로 보고 시간 환산을 하지 않는다.
+ const pre=T.usBase({at:Date.parse('2026-12-29T12:00:00Z'),rows:[usItem('AAA',{at:Date.parse('2026-12-28T21:00:00Z')})]});assert.deepEqual(pre,{day:'2026-12-28',live:false,elapsed:1});
+ // 휴일(뉴욕 1월 1일 낮)에도 목록의 거래일을 따른다.
+ const off=T.usBase({at:Date.parse('2027-01-01T16:00:00Z'),rows:[usItem('AAA',{at:Date.parse('2026-12-31T21:00:00Z')})]});assert.equal(off.live,false);assert.equal(off.day,'2026-12-31');
+});
+function usScreen({list,read,saved=null,post}){
+ const mk=tag=>({tagName:tag,dataset:{},style:{},attrs:{},childNodes:[],append(...x){this.childNodes.push(...x)},prepend(...x){this.childNodes.unshift(...x)},replaceChildren(...x){this.childNodes=[...x]},remove(){},setAttribute(k,v){this.attrs[k]=v},addEventListener(k,f){this['on'+k]=f},querySelector:()=>null});
+ const w={asks:[],urls:[],live:0,peak:0,t:US_NOW,store:new Map(saved?[['myinvest_top20_period_v1',JSON.stringify(saved)]]:[]),bars:new Map()};
+ globalThis.document={hidden:false,createElement:mk,getElementById:()=>null,head:mk()};
+ w.panel=T.create({},{now:()=>w.t,bars:w.bars,storage:()=>({getItem:k=>w.store.get(k)??null,setItem:(k,v)=>w.store.set(k,v)}),post:async a=>{w.asks.push(a);return post?.(a)??{success:false}},
+  usTop:()=>({usd:n=>'$'+n,shared:{load:async o=>{w.lists=(w.lists||0)+1;w.force=o.force;return list()}}}),
+  read:async(u,o)=>{const s=/chart\/([^?]+)\?/.exec(u)[1];w.urls.push(s);w.peak=Math.max(w.peak,++w.live);await Promise.resolve();w.live--;return read(s,o)}});
+ w.root=mk('div');w.settle=async()=>{for(let i=0;i<400;i++)await Promise.resolve()};
+ w.nodes=n=>[n,...(n.childNodes||[]).flatMap(w.nodes)];w.text=()=>w.nodes(w.root).map(n=>n.textContent||'').join('|');w.find=s=>w.nodes(w.root).find(n=>n.textContent===s);w.names=()=>w.nodes(w.root).filter(n=>n.className==='t2p-name').map(n=>n.textContent);
+ return w;
+}
+const abc=i=>'A'+String.fromCharCode(65+Math.floor(i/26))+String.fromCharCode(65+i%26),many=n=>Array.from({length:n},(_,i)=>usItem(abc(i),{usd:1e9-i}));
+const onScreen=async f=>{const had=Object.hasOwn(globalThis,'document'),old=globalThis.document;try{await f()}finally{if(had)globalThis.document=old;else delete globalThis.document}};
+test('미국 화면: 5일은 60종목까지 12개씩 차례로 받고, 받은 일봉은 다시 묻지 않으며, 한국 서버 기능을 부르지 않는다',()=>onScreen(async()=>{
+ const w=usScreen({list:()=>({ok:true,at:US_NOW,rows:many(75)}),read:async s=>usChart(s),saved:{tab:'etf',period:'60d',usPeriod:'5d'}});
+ w.panel.mount(w.root,{market:'US'});await w.settle();
+ assert.equal(w.urls.length,60);assert.ok(w.peak<=12,'한 번에 '+w.peak);assert.deepEqual(w.asks,[]);assert.equal(w.names().length,20);assert.match(w.names()[0],/^1\. 가상A.. \(A..\)$/);assert.match(w.text(),/2026-12-28\(뉴욕\) 확정 일봉까지/);assert.match(w.text(),/거래대금 상위 60개/);assert.match(w.text(),/매수 신호가 아닙니다/);
+ await w.panel.refresh(true);await w.settle();assert.equal(w.urls.length,60);
+ // 기준과 기간은 따로 저장되고 한국에서 고른 것은 그대로다.
+ w.find('단타').onclick();await w.settle();const p=JSON.parse(w.store.get('myinvest_top20_period_v1'));assert.equal(p.usPeriod,'day');assert.equal(p.tab,'etf');assert.equal(p.period,'60d');assert.equal(p.criteria.minCapEok,1000);
+ w.panel.unmount();
+}));
+test('미국 화면: 서버가 붐비면 거기서 멈추고 까닭과 다시 조회를 보이며, 저절로 되묻지 않는다',()=>onScreen(async()=>{
+ let busy=true;const w=usScreen({list:()=>({ok:true,at:US_NOW,rows:many(40)}),read:async(s,o)=>{if(busy&&w.urls.length>12){o.onReadError({code:'RELAY_BUSY'});return null}return usChart(s)},saved:{usPeriod:'5d'}});
+ w.panel.mount(w.root,{market:'US'});await w.settle();assert.equal(w.urls.length,24,'둘째 묶음에서 멈춤');assert.equal(w.names().length,12,'받은 만큼은 보임');assert.match(w.text(),/서버가 붐벼 일봉을 다 받지 못했습니다/);
+ await w.panel.refresh(false);await w.settle();assert.equal(w.urls.length,24);
+ busy=false;w.find('다시 조회').onclick();await w.settle();assert.equal(w.urls.length,24+28);assert.equal(w.force,true);assert.equal(w.names().length,20);assert.equal(w.find('다시 조회'),undefined);w.panel.unmount();
+}));
+test('미국 화면: 목록을 못 받으면 까닭만, 한 종목만 이상하면 나머지는 보이고 그 종목은 잠시 묻지 않는다',()=>onScreen(async()=>{
+ const x=usScreen({list:()=>({ok:false,message:'가상 까닭'}),read:async()=>null});x.panel.mount(x.root,{market:'US'});await x.settle();assert.match(x.text(),/가상 까닭/);assert.equal(x.urls.length,0);assert.ok(x.find('다시 조회'));x.panel.unmount();
+ const w=usScreen({list:()=>({ok:true,at:US_NOW,rows:many(5)}),read:async s=>s==='AAB'?'깨진 답':usChart(s),saved:{usPeriod:'5d'}});w.panel.mount(w.root,{market:'US'});await w.settle();assert.equal(w.names().length,4);assert.equal(w.find('다시 조회'),undefined);
+ w.t+=60000;await w.panel.refresh(true);await w.settle();assert.equal(w.urls.length,5);w.panel.unmount();
+}));
+test('시장을 바꾸면 늦게 온 앞 시장의 답은 버리고, 한국으로 오면 고르던 한국 기간을 그대로 묻는다',()=>onScreen(async()=>{
+ let go;const w=usScreen({list:()=>new Promise(r=>{go=r}),read:async s=>usChart(s),saved:{period:'20d',usPeriod:'5d'},post:a=>a==='krxPeriodTop'?{day:'2026-12-28',days:233,fields:F,rows:[r({code:'111110',name:'가상한국',close:10,ret:.1})]}:null});
+ w.panel.mount(w.root,{market:'US'});await w.settle();w.panel.setMarket('KR');await w.settle();assert.ok(w.asks.includes('krxPeriodTop'));assert.deepEqual(w.names(),['1. 가상한국']);
+ go({ok:true,at:US_NOW,rows:many(3)});await w.settle();assert.deepEqual(w.names(),['1. 가상한국']);assert.equal(w.urls.length,0);w.panel.unmount();
+}));
+test('미국 기준 숫자: 범위 밖 값은 기본값이고 한국 기준과 섞이지 않는다',()=>{
+ const p=T.loadPrefs({getItem:()=>JSON.stringify({usPeriod:'60d',criteria:{near:7},usCriteria:{near:99,minCap:50}})});assert.equal(p.usPeriod,'day');assert.deepEqual(p.usCriteria,{...T.US_DEFAULTS,minCap:50});assert.equal(p.criteria.near,7);
+ assert.match(T.usMethodLines('5d').join('\n'),/미국 전체 종목에서 고른 것이 아닙니다[\s\S]*20일·60일 후보는 아직 없습니다/);
+});

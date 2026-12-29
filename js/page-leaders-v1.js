@@ -136,10 +136,10 @@ function create(){
   return '국내 상위 테마 구성종목을 아직 불러오지 않았습니다. 조회 버튼을 누르세요.';
  }
  const mkt=()=>marketOf(prefs);
- // 시장에 맞춰 컨트롤·기간 후보·선정 방식을 바꾼다(미국은 목록 기준·기간 후보 없음, 종목 유형이 다름).
+ // 시장에 맞춰 컨트롤·기간 후보·선정 방식을 바꾼다(미국은 목록 기준이 없고 기간 후보는 단타·5일만, 종목 유형이 다름).
  function sync(M){
   const c=ctlRef;if(!c)return;
-  c.basis.hidden=M==='US';if(periodPanel?.leadOnly)periodPanel.leadOnly(M==='US');else if(periodHost)periodHost.hidden=M==='US';
+  c.basis.hidden=M==='US';if(periodPanel?.setMarket)periodPanel.setMarket(M);else if(periodHost)periodHost.hidden=M==='US';
   const entries=M==='US'?US_FILTERS():FILTERS,k=M==='US'?'usFilter':'filter';
   if(c.filter.dataset.market!==M){c.filter.replaceChildren(...Object.entries(entries).map(([v,t])=>{const o=node('option',t);o.value=v;return o}));c.filter.dataset.market=M}
   c.filter.value=Object.hasOwn(entries,prefs[k])?prefs[k]:'all';
@@ -345,9 +345,9 @@ function create(){
    const intro=node('p','주도주 매매 기준: 거래대금이 몰린 테마의 1등(대장주)에 집중합니다. 종목 이름을 누르면 차트 미리보기(그 안에서 종목 분석), 투자전략은 매매 계획으로 이동합니다.','ldt-status'),bar=controls();
    view.append(style,intro,bar,head,method.d,output,links);
    // 기간별 주도주 후보(일반/ETF, 단타·5·20·60일)를 맨 위에. 아래 기존 목록은 당일 거래대금·테마 기준.
-   periodPanel=root.MYInvestTop20PeriodV1?.create(ctx)||null;periodHost=periodPanel?.mount(view,{lead:ctlRef.market})||null;
+   periodPanel=root.MYInvestTop20PeriodV1?.create(ctx)||null;periodHost=periodPanel?.mount(view,{lead:ctlRef.market,market:mkt()})||null;
    // 시장 버튼은 그 안의 '일반 종목' 왼쪽에 둔다(미국일 때도 남음). 기간별 후보를 못 띄우면 화면 맨 처음에 둔다.
-   if(!periodHost||!periodPanel.leadOnly)view.prepend(ctlRef.market);
+   if(!periodHost||!periodPanel.setMarket)view.prepend(ctlRef.market);
    // 장중 1분 주기는 live-refresh-v1(로그인·화면 표시 중일 때만)이 refresh()를 불러 처리한다.
    const movers=root.MYInvestMountSectorMovers;let holder=null;
    if(typeof movers==='function'){holder=node('div');view.append(holder);moversPanel=movers(holder,ctx,mkt,()=>({mode:'day',period:'1d'}),'승인 수신 전체 시장 순위 (연결 시 표시)')}
@@ -364,7 +364,7 @@ function create(){
   },
   async refresh(ctx,force=false){
    // 미국: 받은 지 5분이 지났으면 새로 받는다(중계가 저장본을 주므로 원천 호출은 늘지 않음).
-   if(mkt()==='US'){const age=Date.now()-(us.value?.receivedAt||0);if(force||!us.value||age>5*60000)await usLoad(force);else draw();return}
+   if(mkt()==='US'){const age=Date.now()-(us.value?.receivedAt||0);if(force||!us.value||age>5*60000)await usLoad(force);else draw();void periodPanel?.refresh(force);return}
    if(wantLive())loadLive(force);
    void periodPanel?.refresh(force);
    if(typeof THM!=='undefined'&&Array.isArray(THM)&&THM.length&&!force){draw();return}

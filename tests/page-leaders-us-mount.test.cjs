@@ -1,5 +1,5 @@
 'use strict';
-// 시장주도 TOP20 화면: 미국 시장일 때 중계 usTop 목록으로 카드를 그리고, 한국용 목록 기준·기간 후보를 숨기며 선정 방식을 미국 설명으로 바꾼다.
+// 시장주도 TOP20 화면: 미국 시장일 때 중계 usTop 목록으로 카드를 그리고, 한국용 목록 기준을 숨기며 선정 방식을 미국 설명으로 바꾼다.
 const test=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 function fakeDom(){
@@ -103,12 +103,13 @@ test('시장 버튼은 일반 종목 왼쪽에 둘뿐이고, 한 버튼을 누�
  t.swap.listeners.click();await wait();assert.equal(t.page.getStatus().market,'US');assert.equal(us(),1,'받아 둔 목록이 있으면 새로 받지 않음');
  t.page.unmount();
 });
-test('미국일 때 기간별 후보는 숨지만 시장 버튼은 같은 자리에 남아 한국으로 돌아올 수 있다',async()=>{
- const t=withPanel({...base,market:'US'},async()=>payload);await wait();
- assert.equal(t.panel.hidden,false);assert.equal(t.panel.className,'t2p t2p-lead-only');assert.equal(t.bar.children[0],t.group);
- const css=t.ctx.document.head.children.map(e=>e.textContent).join('');
- assert.match(css,/\.t2p-lead-only>:not\(\.t2p-bar\),\.t2p-lead-only \.t2p-bar>:not\(:first-child\)\{display:none!important\}/,'버튼 묶음 말고는 숨김');
- t.swap.listeners.click();assert.equal(t.panel.className,'t2p');assert.equal(t.page.getStatus().market,'KR');
+test('미국일 때 기간별 후보는 단타와 5일만 보이고, 시장 버튼은 같은 자리에 남아 한국으로 돌아올 수 있다',async()=>{
+ const asks=[],t=withPanel({...base,market:'US'},async()=>payload);t.ctx.extPost=async a=>{asks.push(a);return {success:false}};await wait();
+ const names=()=>t.bar.children.slice(1).filter(e=>!e.hidden).flatMap(e=>e.children.map(b=>b.textContent));
+ assert.equal(t.panel.hidden,false);assert.equal(t.panel.className,'t2p');assert.equal(t.bar.children[0],t.group);assert.deepEqual(names(),['일반 종목','단타','5일']);assert.match(text(t.panel),/미국 전체 순위가 아닙니다/);
+ assert.deepEqual(asks.filter(a=>/^krx/.test(a)),[],'미국일 때 한국 후보를 묻지 않음');
+ t.swap.listeners.click();await wait();assert.equal(t.bar.children[0],t.group);assert.deepEqual(names(),['일반 종목','ETF','단타','5일','20일','60일']);assert.equal(t.page.getStatus().market,'KR');assert.ok(asks.includes('krxDayTop'));
+ t.swap.listeners.click();await wait();assert.deepEqual(names(),['일반 종목','단타','5일']);
  t.page.unmount();
 });
 // 2026-12-14부터 있던 멈춤: 평일 09시 뒤 '전 종목(KRX)' 기준에서 장중 순위를 받지 못하면 그리기와 받기가 쉬지 않고 서로를 불렀다.
