@@ -218,7 +218,7 @@ const expected={freshTestEnvironment:true,testEnvironment:'nh-staging',gatewayVe
 async function harness(actorEnv={DART_API_KEY:KEY},{session=true,gas=null}={}){
  const mod=await import(MOD),st=store();st.transaction=async fn=>fn(st);const actors=new Map(),names=[];
  const gate={idFromName:n=>n,get:n=>{names.push(n);if(!actors.has(n))actors.set(n,new mod.RelayGate({storage:st},actorEnv));return {fetch:async(u,o)=>actors.get(n).fetch(new Request(u,o))}}};
- const fetcher=async(u,o)=>{const b=JSON.parse(o.body),v=b.action==='appVersion'?{success:true,...expected,...(gas?{developmentStockNews:1}:{})}:b.action==='devNewsRss'&&gas?gas(b):session?{success:true,mustChangePassword:false}:{success:false,message:'로그인이 필요합니다.'};return Response.json(v)};
+ const fetcher=async(u,o)=>{const b=JSON.parse(o.body),v=b.action==='appVersion'?{success:true,...expected,...(gas?{developmentNewsRss:1}:{})}:b.action==='devNewsRss'&&gas?gas(b):session?{success:true,mustChangePassword:false}:{success:false,message:'로그인이 필요합니다.'};return Response.json(v)};
  const env={MYINVEST_ENABLED:'true',MYINVEST_EXPECTED_METADATA:JSON.stringify(expected),MYINVEST_GAS_URL:GAS,MYINVEST_PUBLIC_HOST:HOST,MYINVEST_PUBLIC_MARKET:'true',MYINVEST_PUBLIC_FUTURES:'true',MYINVEST_ACCOUNT_READS:'false',MYINVEST_EXTERNAL_STORE:'false',MYINVEST_KRX_DISPLAY_ENABLED:'true',GATE:gate,
   get MARKET_DB(){throw Error('D1을 쓰면 안 됨')}};
  const handler=mod.createHandler({fetcher});
@@ -240,6 +240,7 @@ test('중계: 구글 스크립트로 읽기는 로그인한 요청에서, 그 �
   const asked=[],at=Date.now()-2*86400000,gas=b=>{asked.push(b);return {success:true,body:rss([item('가상전자 급등',at)]),fetchedAt:1,cached:false}},body={action:'moveReasons',...input({days:recent()})};
   const h=await harness(undefined,{gas}),v=await h.send(body);assert.equal(v.http,200,v.text);assert.equal(v.days[0].newsState,'ok',v.text);assert.equal(asked.length,1);assert.equal(asked[0].token,'c'.repeat(64));assert.deepEqual(Object.keys(asked[0]).filter(k=>k!=='stagingBinding').sort(),['action','q','stock','token']);assert.ok(!v.text.includes('"ask"')&&!v.text.includes('"via"'));
   const off=await (await harness(undefined,{gas,session:false})).send(body);assert.notEqual(off.status,'ok');assert.equal(asked.length,1,'로그인하지 않았으면 부르지 않음');
+  const past=await (await harness(undefined,{gas:()=>({success:false,code:'DEV_NEWS_BAD_REQUEST',layer:'gas'})})).send(body);assert.equal(past.status,'ok','종목 검색을 모르는 이전 구글 스크립트면 원래 까닭 그대로');assert.notEqual(past.days[0].newsState,'ok');
   const old=await (await harness()).send(body);assert.equal(old.status,'ok');assert.equal(old.days[0].newsState,'HTTP_429');assert.ok(!old.text.includes('"ask"'));
  }finally{globalThis.fetch=orig}
 });

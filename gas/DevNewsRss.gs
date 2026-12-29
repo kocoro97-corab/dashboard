@@ -91,8 +91,6 @@ function createDevNewsRssReader_(deps){
 function devNewsRssEnabled_(){
   try{return PropertiesService.getScriptProperties().getProperty('MYINVEST_DEV_NEWS_RSS')==='true'}catch(e){return false}
 }
-// Same switch as above. A separate flag tells the relay that this version takes stock searches.
-function devStockNewsEnabled_(){return devNewsRssEnabled_()}
 function devNewsRssRead_(body){
   // The doPost caller has already required a valid session that needs no password change.
   try{return createDevNewsRssReader_({

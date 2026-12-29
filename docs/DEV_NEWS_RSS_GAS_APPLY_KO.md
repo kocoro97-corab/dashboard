@@ -44,9 +44,9 @@
 
 ## 종목 뉴스 검색 추가(2026-12-30 승인분)
 
-`DevNewsRss.gs` 전체와 `Security.gs`의 `appVersion` 줄을 저장소와 같게 반영하면, 같은 스위치(`MYINVEST_DEV_NEWS_RSS`)로 종목 뉴스 검색도 켜집니다.
+`DevNewsRss.gs` 한 파일만 저장소와 같게 바꾸면(`Security.gs`는 그대로), 같은 스위치(`MYINVEST_DEV_NEWS_RSS`)로 종목 뉴스 검색도 켜집니다.
 
-- `appVersion`에 `developmentStockNews:1`이 나와야 relay가 이 길을 씁니다. 없으면 지금처럼 직접 조회만 합니다.
+- relay는 지금도 나오는 `developmentNewsRss:1`을 보고 이 길을 씁니다. 이전 판의 스크립트는 종목 검색을 구글에 묻지 않고 `DEV_NEWS_BAD_REQUEST`로 거절하므로, 반영 전에는 지금처럼 직접 조회만 되는 것과 같습니다.
 - 요청은 `action, q, stock`(`ko` 또는 `en`)만 받고, 검색말은 relay가 만드는 모양(따옴표로 묶은 이름, 정해 둔 낱말, 날짜 범위)일 때만 읽습니다. 그 밖은 `DEV_NEWS_QUERY_DENIED`입니다.
 - 로그인 확인과 비밀번호 변경 확인 뒤에만 실행되는 것은 기존 경로와 같습니다. 검색말에는 종목 이름이 들어가므로 기록(log)에 남기지 않습니다.
-- 되돌리려면 두 파일을 이전 버전으로 되돌립니다. 스위치를 끄면 AI 뉴스가 쓰는 기존 경로도 함께 꺼집니다.
+- 되돌리려면 이 파일을 이전 버전으로 되돌립니다. 스위치를 끄면 AI 뉴스가 쓰는 기존 경로도 함께 꺼집니다.

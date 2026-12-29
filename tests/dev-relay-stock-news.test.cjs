@@ -247,7 +247,7 @@ const expected={freshTestEnvironment:true,testEnvironment:'nh-staging',gatewayVe
 async function harness(actorEnv={DART_API_KEY:KEY,...TG},{session=true,admin=true,gas=null}={}){
  const mod=await import(MOD),stores={},actors=new Map(),names=[];const open=n=>stores[n]??=(()=>{const st=store();st.transaction=async fn=>fn(st);return st})();
  const gate={idFromName:n=>n,get:n=>{names.push(n);if(!actors.has(n))actors.set(n,new mod.RelayGate({storage:open(n)},actorEnv));return {fetch:async(u,o)=>actors.get(n).fetch(new Request(u,o))}}};
- const fetcher=async(u,o)=>{const b=JSON.parse(o.body),v=b.action==='appVersion'?{success:true,...expected,...(gas?{developmentStockNews:1}:{})}:b.action==='devNewsRss'&&gas?gas(b):session?{success:true,mustChangePassword:false,isAdmin:admin}:{success:false,message:'로그인이 필요합니다.'};return Response.json(v)};
+ const fetcher=async(u,o)=>{const b=JSON.parse(o.body),v=b.action==='appVersion'?{success:true,...expected,...(gas?{developmentNewsRss:1}:{})}:b.action==='devNewsRss'&&gas?gas(b):session?{success:true,mustChangePassword:false,isAdmin:admin}:{success:false,message:'로그인이 필요합니다.'};return Response.json(v)};
  const env={MYINVEST_ENABLED:'true',MYINVEST_EXPECTED_METADATA:JSON.stringify(expected),MYINVEST_GAS_URL:GAS,MYINVEST_PUBLIC_HOST:HOST,MYINVEST_PUBLIC_MARKET:'true',MYINVEST_PUBLIC_FUTURES:'true',MYINVEST_ACCOUNT_READS:'false',MYINVEST_EXTERNAL_STORE:'false',MYINVEST_KRX_DISPLAY_ENABLED:'true',GATE:gate,
   get MARKET_DB(){throw Error('D1을 쓰면 안 됨')},get MARKET_D1(){throw Error('D1을 쓰면 안 됨')}};
  const handler=mod.createHandler({fetcher});

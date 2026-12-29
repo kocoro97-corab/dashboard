@@ -123,5 +123,4 @@ test('stock searches: anything else is refused before a fetch, and answers are c
  for(const stock of ['kr','',null,1])assert.equal(read('"가상전자"'+tail,stock).code,'DEV_NEWS_BAD_REQUEST');assert.equal(read('"가상전자"'+tail,'ko',{url:'x'}).code,'DEV_NEWS_BAD_REQUEST');assert.equal(state.fetches.length,0);
  assert.equal(reader.read(ask({q:'"가상전자"'+tail})).code,'DEV_NEWS_QUERY_DENIED','the fixed form still takes only the fixed queries');
  assert.equal(read('"Synth"'+tail,'ko').cached,false);assert.equal(read('"Synth"'+tail,'en').cached,false);assert.equal(read('"Synth"'+tail,'en').cached,true);assert.equal(state.fetches.length,2);
- assert.match(fs.readFileSync('gas/Security.gs','utf8'),/devStockNewsEnabled_\(\)\?\{developmentStockNews:1\}/);
 });

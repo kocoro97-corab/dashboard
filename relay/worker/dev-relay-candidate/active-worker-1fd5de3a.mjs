@@ -1479,7 +1479,7 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
         if ("dividends" in body) result = { success: true, ...await reasonsCaller(env.GATE)({ dividends: body.dividends }) };
         else {
         // 뉴스가 막히면 이 기능을 아는 TEST GAS로 한 번 대신 읽는다(검색말은 객체가 만들고, TEST GAS가 형식을 다시 검사한다).
-        const readGas = metadata?.developmentStockNews === 1 ? (a) => gateway.post({ action: "devNewsRss", token: body.token, q: a.q, stock: a.lang }) : null;
+        const readGas = metadata?.developmentNewsRss === 1 ? (a) => gateway.post({ action: "devNewsRss", token: body.token, q: a.q, stock: a.lang }) : null;
         result = { success: true, ...await withGas({ call: reasonsCaller(env.GATE), readGas, left: () => started + 22e3 - Date.now() })({ symbol: body.symbol, market: body.market, names: body.names, ...(body.events === true ? { events: true } : { days: body.days }), ...(body.force === true ? { force: true } : {}) }) };
         }
       }
@@ -1491,7 +1491,7 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
           if (who !== true) throw failure("AUTH_REQUIRED", 401);
           const call = newsCallerFor(env.GATE);
           // fill: 막힌 종목 뉴스를 TEST GAS로 대신 읽어 채운다(최대 3종목). 이 기능을 모르는 TEST GAS면 읽기와 같다.
-          if (body.op === "fill") result = { success: true, ...await fillNews({ call, readGas: metadata?.developmentStockNews === 1 ? (a) => gateway.post({ action: "devNewsRss", token: body.token, q: a.q, stock: a.lang }) : null, left: () => started + 22e3 - Date.now() }) };
+          if (body.op === "fill") result = { success: true, ...await fillNews({ call, readGas: metadata?.developmentNewsRss === 1 ? (a) => gateway.post({ action: "devNewsRss", token: body.token, q: a.q, stock: a.lang }) : null, left: () => started + 22e3 - Date.now() }) };
           else result = { success: true, ...await call({ op: body.op, ...("code" in body ? { code: body.code } : {}), ...("list" in body ? { alert: body.alert, list: body.list } : {}) }) };
         }
       }
