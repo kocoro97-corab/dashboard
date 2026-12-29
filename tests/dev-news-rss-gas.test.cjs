@@ -106,3 +106,22 @@ test('old v1 plain entries are not read and the two queries never share an entry
  assert.equal(state.fetches.length,2);assert.equal(state.store.size,2);
  for(const k of state.store.keys())assert.match(k,/^dev-news-rss-v2:[0-9a-f]{64}$/);
 });
+
+const W='../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/move-reasons.mjs',T0=Date.parse('2026-12-28T01:00:00Z');
+test('stock searches: every query the relay can build is accepted, in both regions, without descriptions',async()=>{
+ const {newsUrl,askOf}=await import(W),M=require('../js/move-reasons-v1.js'),p=['2026-08-20','2026-12-28'];
+ const {reader,state}=fixture({now:T0,body:'<rss version="2.0"><channel><title>t</title><item><title>a</title><description>&lt;a&gt;x&lt;/a&gt;</description></item></channel></rss>'});
+ let count=0;for(const [name,code,market] of [['가상전자','000010','KR'],['NAVER','035420','KR'],['KT&G','033780','KR'],['대상','001680','KR'],['Target Corporation','TGT','US'],['엔비디아','NVDA','US'],["Lowe's Companies Inc.",'LOW','US'],['Micron Technology Inc.','MU','US']]){
+  const a=askOf(newsUrl(M.searchNames(name,code,market),p,code,market)),r=reader.read({action:'devNewsRss',q:a.q,stock:a.lang});assert.equal(r.success,true,a.q);assert.ok(!r.body.includes('description'));count++;
+  const u=new URL(state.fetches.at(-1).url);assert.equal(u.origin+u.pathname,'https://news.google.com/rss/search');assert.equal(u.searchParams.get('q'),a.q);assert.equal(u.searchParams.get('hl'),a.lang==='en'?'en-US':'ko');
+ }
+ assert.equal(state.fetches.length,count);
+});
+test('stock searches: anything else is refused before a fetch, and answers are cached apart',()=>{
+ const {reader,state}=fixture({now:T0}),tail=' after:2026-12-20 before:2026-12-29',read=(q,stock='ko',x={})=>reader.read({action:'devNewsRss',q,stock,...x});
+ for(const q of ['가상전자'+tail,'"가상전자"','"가상전자" site:evil.example'+tail,'"a" OR "b"'+tail,'"가상전자" after:2025-01-01 before:2026-12-29','"가상전자" after:2026-12-29 before:2026-12-20','"가상전자" after:2026-12-20 before:2027-02-01','("a"'+tail,'"'+'가'.repeat(61)+'"'+tail,Q,['"가상전자"'+tail],null])assert.equal(read(q).code,'DEV_NEWS_QUERY_DENIED',String(q));
+ for(const stock of ['kr','',null,1])assert.equal(read('"가상전자"'+tail,stock).code,'DEV_NEWS_BAD_REQUEST');assert.equal(read('"가상전자"'+tail,'ko',{url:'x'}).code,'DEV_NEWS_BAD_REQUEST');assert.equal(state.fetches.length,0);
+ assert.equal(reader.read(ask({q:'"가상전자"'+tail})).code,'DEV_NEWS_QUERY_DENIED','the fixed form still takes only the fixed queries');
+ assert.equal(read('"Synth"'+tail,'ko').cached,false);assert.equal(read('"Synth"'+tail,'en').cached,false);assert.equal(read('"Synth"'+tail,'en').cached,true);assert.equal(state.fetches.length,2);
+ assert.match(fs.readFileSync('gas/Security.gs','utf8'),/devStockNewsEnabled_\(\)\?\{developmentStockNews:1\}/);
+});

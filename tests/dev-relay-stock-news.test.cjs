@@ -200,6 +200,19 @@ test('뉴스: 한 번에 두 종목씩 돌아가며 찾고, 같은 기사는 다
  const list=[A,B,stock('000030','가상제약')],w=world({news:q=>rss(item((/"([^"]+)"/.exec(q)[1])+' 급등',NOW-7200000),item('다른회사 급등',NOW-7200000))});await w.on(list);await w.run();assert.equal(w.seen.filter(u=>u.includes('news.google')).length,2);await w.run();assert.equal(w.seen.filter(u=>u.includes('news.google')).length,3);await w.run(5);assert.equal(w.seen.filter(u=>u.includes('news.google')).length,3,'45분 간격');await w.run(6);assert.ok(w.seen.filter(u=>u.includes('news.google')).length>3);
  const v=await w.op({op:'read'});assert.deepEqual(v.stocks.map(x=>x.n.map(r=>r.t)),[['가상전자 급등'],['가상화학 급등'],['가상제약 급등']]);assert.equal(v.stocks[0].n[0].m,1);
 });
+test('뉴스가 막히면 화면이 부를 때 구글 스크립트로 한 번에 3종목씩 채우고, 45분 안에 받은 종목은 묻지 않는다',async()=>{
+ const m=await import(SN),list=[A,B,stock('000030','가상제약'),stock('000040','가상건설')],w=world({news:()=>new Response('',{status:429})}),asked=[];await w.on(list);await w.run();
+ const good=async a=>{asked.push(a);return {success:true,body:await rss(item((/"([^"]+)"/.exec(a.q)[1])+' 급등',NOW-7200000)).text()}},fill=readGas=>m.fillNews({call:w.op,readGas,left:()=>20000});
+ const a=await fill(good);assert.equal(asked.length,3);assert.equal(a.more,true);assert.equal(a.stocks.filter(x=>x.news.state==='ok').length,3);assert.ok(!('ask' in a));
+ const b=await fill(good);assert.equal(asked.length,4);assert.equal(b.more,false);assert.ok(b.stocks.every(x=>x.news.state==='ok'&&x.n.length===1));await fill(good);assert.equal(asked.length,4);
+ assert.equal(new Set(asked.map(x=>x.q)).size,4);assert.ok(asked.every(x=>x.lang==='ko'));
+});
+test('채우기: 구글 스크립트도 막히면 10분 쉬고, 막히지 않았거나 꺼 두었거나 옛 TEST GAS면 부르지 않는다',async()=>{
+ const m=await import(SN),w=world({news:()=>new Response('',{status:429})});let n=0;const bad=async()=>{n++;return {success:false,code:'DEV_NEWS_UPSTREAM_HTTP',upstreamHttp:429}},fill=(g=bad)=>m.fillNews({call:w.op,readGas:g,left:()=>20000});
+ assert.equal((await fill()).on,false);await w.on();await w.run();const v=await fill();assert.equal(n,2);assert.equal(v.more,false);assert.equal(v.news.state,'HTTP_429');await fill();assert.equal(n,2);w.now+=11*MIN;await fill();assert.equal(n,3,'쉬는 시간이 끝나면 지난번에 실패한 종목만');
+ assert.equal((await fill(null)).on,true);const ok=world();await ok.on();await ok.run();let k=0;await m.fillNews({call:ok.op,readGas:async()=>{k++},left:()=>20000});assert.equal(k,0);
+ for(const op of ['fill','ask','feed'])assert.equal(m.newsShape({op,list:[]}),null);assert.deepEqual(m.newsShape({op:'fill'}),{op:'fill'});
+});
 test('도는 사이에 끄면 옛 목록으로 저장하거나 보내지 않고, 겹친 실행은 한 번만 돈다',async()=>{
  const w=world({list:{'2026-12-28':[disc('000010','감자결정')]}});await w.on();const f=w.fetch;let once=true;w.fetch=async(u,o)=>{const r=await f(u,o);if(once&&String(u).includes('opendart')){once=false;await w.op({op:'off'})}return r};
  await w.run();assert.equal(w.sent.length,0);assert.equal(w.storage.rows.size,0,'지운 자료가 되살아나지 않음');
@@ -231,10 +244,10 @@ test('위험 공시 고르기: 이름에 드러난 위험만, 풀린 것·결과
 // ── 중계 동작 ──
 const HOST='relay-test.synthetic.workers.dev',GAS='https://script.google.com/macros/s/SYNTHETIC_TEST_DEPLOYMENT/exec';
 const expected={freshTestEnvironment:true,testEnvironment:'nh-staging',gatewayVersion:2,storeEngine:'account-store-v2',scriptHash:'1'.repeat(64),sheetHash:'2'.repeat(64),sourceDigest:'3'.repeat(64)};
-async function harness(actorEnv={DART_API_KEY:KEY,...TG},{session=true,admin=true}={}){
+async function harness(actorEnv={DART_API_KEY:KEY,...TG},{session=true,admin=true,gas=null}={}){
  const mod=await import(MOD),stores={},actors=new Map(),names=[];const open=n=>stores[n]??=(()=>{const st=store();st.transaction=async fn=>fn(st);return st})();
  const gate={idFromName:n=>n,get:n=>{names.push(n);if(!actors.has(n))actors.set(n,new mod.RelayGate({storage:open(n)},actorEnv));return {fetch:async(u,o)=>actors.get(n).fetch(new Request(u,o))}}};
- const fetcher=async(u,o)=>{const b=JSON.parse(o.body),v=b.action==='appVersion'?{success:true,...expected}:session?{success:true,mustChangePassword:false,isAdmin:admin}:{success:false,message:'로그인이 필요합니다.'};return Response.json(v)};
+ const fetcher=async(u,o)=>{const b=JSON.parse(o.body),v=b.action==='appVersion'?{success:true,...expected,...(gas?{developmentStockNews:1}:{})}:b.action==='devNewsRss'&&gas?gas(b):session?{success:true,mustChangePassword:false,isAdmin:admin}:{success:false,message:'로그인이 필요합니다.'};return Response.json(v)};
  const env={MYINVEST_ENABLED:'true',MYINVEST_EXPECTED_METADATA:JSON.stringify(expected),MYINVEST_GAS_URL:GAS,MYINVEST_PUBLIC_HOST:HOST,MYINVEST_PUBLIC_MARKET:'true',MYINVEST_PUBLIC_FUTURES:'true',MYINVEST_ACCOUNT_READS:'false',MYINVEST_EXTERNAL_STORE:'false',MYINVEST_KRX_DISPLAY_ENABLED:'true',GATE:gate,
   get MARKET_DB(){throw Error('D1을 쓰면 안 됨')},get MARKET_D1(){throw Error('D1을 쓰면 안 됨')}};
  const handler=mod.createHandler({fetcher});
@@ -244,10 +257,19 @@ test('중계: 주인만 켜고 읽고 끌 수 있다. 다른 계정에는 켰는
  const save={action:'stockNews',op:'save',alert:true,list:[A]},h=await harness(),a=await h.send(save);assert.equal(a.http,200,a.text);assert.equal(a.on,true,a.text);assert.equal(a.stocks.length,1);
  assert.deepEqual([...h.stores['my-stock-news-v1'].rows.keys()],['hold'],'보유 종목은 이 기능의 저장소에만 있음');assert.ok(!JSON.stringify([...Object.entries(h.stores).filter(([k])=>k!=='my-stock-news-v1').map(([,s])=>[...s.rows])]).includes('가상전자'));
  assert.equal((await h.send({action:'stockNews',op:'read'})).stocks[0].name,'가상전자');assert.equal((await h.send({action:'stockNews',op:'one',code:'000010'})).stocks.length,1);
- for(const bad of [{op:'run'},{op:'read',memo:1},{...save,list:[{...A,quantity:1}]},{}])assert.ok((await h.send({action:'stockNews',...bad})).http>=400,JSON.stringify(bad));
+ for(const bad of [{op:'run'},{op:'ask'},{op:'feed',list:[]},{op:'fill',list:[]},{op:'read',memo:1},{...save,list:[{...A,quantity:1}]},{}])assert.ok((await h.send({action:'stockNews',...bad})).http>=400,JSON.stringify(bad));
  assert.equal((await h.send({action:'stockNews',op:'off'})).on,false);assert.equal(h.stores['my-stock-news-v1'].rows.size,0);
  const n=await harness(undefined,{admin:false}),d=await n.send({action:'stockNews',op:'read'});assert.deepEqual([d.status,d.reason,d.on],['failed','OWNER_ONLY',undefined]);await n.send(save);assert.ok(!n.names.includes('my-stock-news-v1'));
  const o=await harness(undefined,{session:false}),e=await o.send({action:'stockNews',op:'read'});assert.notEqual(e.status,'ok');assert.ok(!o.names.includes('my-stock-news-v1'));
+});
+test('중계: 채우기도 주인만 할 수 있고, 다른 계정이면 구글 스크립트를 부르지 않는다',async()=>{
+ const orig=globalThis.fetch;globalThis.fetch=async u=>String(u).includes('news.google')?new Response('',{status:429}):Response.json({status:'013'});
+ try{
+  const m=await import(SN),asked=[],gas=b=>{asked.push(b);return {success:true,body:'<rss version="2.0"><channel><title>q</title></channel></rss>'}};
+  const h=await harness(undefined,{gas});await h.send({action:'stockNews',op:'save',alert:false,list:[A]});await m.runStockNews({cron:'*/5 * * * *',scheduledTime:NOW},h.env);
+  const v=await h.send({action:'stockNews',op:'fill'});assert.equal(v.http,200,v.text);assert.equal(asked.length,1);assert.equal(v.stocks[0].news.state,'ok');assert.equal(v.more,false);
+  const n=await harness(undefined,{gas,admin:false}),d=await n.send({action:'stockNews',op:'fill'});assert.equal(d.reason,'OWNER_ONLY');assert.equal(asked.length,1);
+ }finally{globalThis.fetch=orig}
 });
 test('예약 실행: 정해 둔 5분 예약에서만 돌고, 객체가 고장 나도 던지지 않는다',async()=>{
  const m=await import(SN),h=await harness(),ev={cron:'*/5 * * * *',scheduledTime:NOW};assert.deepEqual(await m.runStockNews(ev,h.env),{status:'off'});

@@ -74,7 +74,7 @@ function searchNames(name,symbol,market){
  return out;
 }
 const WHY=Object.freeze({KEY_MISSING:'DART 인증키를 아직 넣지 않아 공시는 확인하지 못했어요',KEY_INVALID:'DART 인증키가 맞지 않아 공시는 확인하지 못했어요',KEY_BLOCKED:'DART가 이 서버의 접속을 허용하지 않아 공시는 확인하지 못했어요',QUOTA:'DART 하루 조회 한도를 넘어 공시는 잠시 뒤 다시 확인해요',
- CONTACT_MISSING:'미국 공시(SEC)는 접속 연락처를 정하기 전이라 아직 조회하지 않아요',NO_COMPANY:'공시를 내는 회사로 찾지 못했어요(ETF 등)',TIMEOUT:'시간 안에 받지 못했어요',NETWORK:'연결하지 못했어요',FORMAT:'자료 형식이 바뀌어 읽지 못했어요',TOO_LARGE:'자료가 너무 커서 읽지 못했어요',REDIRECT:'원천이 다른 주소로 넘겨서 읽지 못했어요'});
+ CONTACT_MISSING:'미국 공시(SEC)는 접속 연락처를 정하기 전이라 아직 조회하지 않아요',NO_COMPANY:'공시를 내는 회사로 찾지 못했어요(ETF 등)',TIMEOUT:'시간 안에 받지 못했어요',NETWORK:'연결하지 못했어요',FORMAT:'자료 형식이 바뀌어 읽지 못했어요',PART:'기사가 많아 이 날 것까지 받지 못했어요',TOO_LARGE:'자료가 너무 커서 읽지 못했어요',REDIRECT:'원천이 다른 주소로 넘겨서 읽지 못했어요'});
 // 서버가 준 짧은 표시(넘겨준 곳의 호스트·경로나 갈래 이름)만 받는다. '?'가 든 주소처럼 정해 둔 모양이 아니면 버린다.
 const DETAIL=Object.freeze({TLS:'보안 연결 실패',DNS:'주소 찾기 실패',CONNECTION:'연결 끊김',HTML:'자료 대신 안내 화면이 옴'});
 const cleanDetail=x=>typeof x==='string'&&x.length<=100&&(Object.hasOwn(DETAIL,x)||/^(?:3\d\d)?(?:(?:^| )(?:http:\/\/)?[a-z0-9.-]{1,60}(?:\/[A-Za-z0-9…._~-]*)*)?$/.test(x))?x:'';
@@ -106,7 +106,7 @@ function clean(v){
   const news=(Array.isArray(d.news)?d.news:[]).filter(r=>r&&str(r.t,1)).slice(0,4).map(r=>({t:str(r.t,140),s:str(r.s,20),at:fin(r.at)?r.at:null,u:safeUrl(r.u,'news')}));
   days.set(d.day,{day:d.day,disclosures,news,more:Number.isSafeInteger(d.more)&&d.more>0?d.more:0,newsState:str(d.newsState,20)||'NETWORK',newsStale:d.newsStale===true,newsWhy:str(d.newsWhy,20)||null,newsDetail:cleanDetail(d.newsDetail),discPart:d.discPart===true});
  }
- return {...(v.stockOnly===true?{stockOnly:true}:{}),disclosure:{state:str(v.disclosure?.state,20)||'NETWORK',stale:v.disclosure?.stale===true,why:str(v.disclosure?.why,20)||null,detail:cleanDetail(v.disclosure?.detail),base:/^[0-9A-Z]{6}$/.test(v.disclosure?.base||'')?v.disclosure.base:null},days};
+ return {...(v.stockOnly===true?{stockOnly:true}:{}),disclosure:{state:str(v.disclosure?.state,20)||'NETWORK',stale:v.disclosure?.stale===true,why:str(v.disclosure?.why,20)||null,detail:cleanDetail(v.disclosure?.detail),base:/^[0-9A-Z]{6}$/.test(v.disclosure?.base||'')?v.disclosure.base:null},gas:str(v.gas?.why,20)||null,days};
 }
 // ── 차트 표시: 공시·뉴스·배당락이 있던 날 ──
 // 응답 검사(순수). '왜 움직였나'와 달리 크게 움직이지 않은 날까지 최근 석 달을 한 번에 받는다.
@@ -116,6 +116,7 @@ function cleanEvents(v){
  return {...(v.stockOnly===true?{stockOnly:true}:{}),
   disclosure:{...state(v.disclosure),since:DAY.test(v.disclosure.since||'')?v.disclosure.since:null,rows:rows(v.disclosure,r=>str(r.t,1)?{d:r.d,t:str(r.t,140),u:safeUrl(r.u,'disclosure'),z:str(r.z,20)||null}:null)},
   news:{...state(v.news),rows:rows(v.news,r=>str(r.t,1)?{d:r.d,t:str(r.t,140),s:str(r.s,20),at:fin(r.at)?r.at:null,u:safeUrl(r.u,'news'),n:Number.isSafeInteger(r.n)&&r.n>1?r.n:1}:null)},
+  gas:str(v.gas?.why,20)||null,
   dividend:{...state(v.dividend),rows:rows(v.dividend,r=>fin(r.a)&&r.a>0?{d:r.d,a:r.a,c:str(r.c,3)}:null)}};
 }
 // 받은 자료를 차트의 봉에 붙인다(순수). 쉬는 날 것은 다음 봉에 붙이고, 마지막 봉보다 뒤의 것은 after로 센다. 첫 봉보다 앞의 것은 버린다.
@@ -139,25 +140,26 @@ function create({post,now=()=>Date.now()}={}){
   if(root.DashboardTransport?.isRelay?.()===false)return {ok:false,message:'공시·뉴스는 개발 중계로 연결했을 때만 볼 수 있어요.'};
   if(!names?.length)return {ok:false,message:'종목 이름을 확인하지 못해 조회하지 않았어요.'};
   const body={symbol,market,names,days:want},key=JSON.stringify(body),hit=memo.get(key);
-  if(!force&&hit&&now()-hit.at<(hit.full?10*60000:60000))return hit.value;
+  // 받은 답은 일부를 못 받았어도 10분 동안 다시 묻지 않는다(서버도 막힌 곳은 10분 쉼). 답 자체를 못 받았을 때만 1분.
+  if(!force&&hit&&now()-hit.at<(hit.value.ok?10*60000:60000))return hit.value;
   if(pending.has(key))return pending.get(key);
   const job=(async()=>{
-   let value,full=false;
-   try{const d=await (post||(typeof extPost==='function'?extPost:root.extPost))('moveReasons',body),v=clean(d);
-    if(v){value={ok:true,...v};full=!failed(v.disclosure.state)&&!v.disclosure.stale&&[...v.days.values()].every(x=>x.newsState==='ok'&&!x.newsStale)}
+   let value;
+   try{const d=await (post||(typeof extPost==='function'?extPost:root.extPost))('moveReasons',force?{...body,force:true}:body),v=clean(d);
+    if(v)value={ok:true,...v};
     else value={ok:false,message:'공시·뉴스를 받지 못했어요. 잠시 뒤 다시 확인해 주세요.'};
    }catch(e){const c=String(e?.diagnostic?.code||e?.code||e?.message||'');value={ok:false,message:/SCOPE_BLOCKED/.test(c)?'서버(중계)에 이 기능이 아직 배포되지 않았어요.':/BAD_REQUEST/.test(c)?'이 종목의 조회 내용을 서버(중계)가 받아들이지 않아 공시·뉴스를 확인하지 못했어요.':/AUTH/.test(c)?'로그인 확인이 필요해요.':'공시·뉴스를 받지 못했어요. 잠시 뒤 다시 확인해 주세요.'}}
-   if(memo.size>40)memo.clear();memo.set(key,{at:now(),value,full});return value;
+   if(memo.size>40)memo.clear();memo.set(key,{at:now(),value});return value;
   })().finally(()=>pending.delete(key));
   pending.set(key,job);return job;
  }
- // 차트 표시용 석 달 자료. 같은 종목은 10분 동안 다시 부르지 않는다(일부를 못 받았으면 1분).
+ // 차트 표시용 석 달 자료. 같은 종목은 10분 동안 다시 부르지 않는다(답을 못 받았으면 1분).
  async function events({symbol,market,names},{force=false}={}){
   if(root.DashboardTransport?.isRelay?.()===false||!names?.length)return {ok:false};
-  const body={symbol,market,names,events:true},key=JSON.stringify(body),hit=memo.get(key);if(!force&&hit&&now()-hit.at<(hit.full?10*60000:60000))return hit.value;if(pending.has(key))return pending.get(key);
-  const n=epoch,job=(async()=>{let value={ok:false},full=false;
-   try{const v=cleanEvents(await (post||(typeof extPost==='function'?extPost:root.extPost))('moveReasons',body));if(v){value={ok:true,...v};full=[v.disclosure,v.news,v.dividend].every(x=>!failed(x.state)&&!x.stale)}}catch{}
-   if(n===epoch){if(memo.size>40)memo.clear();memo.set(key,{at:now(),value,full})}return value})().finally(()=>{if(pending.get(key)===job)pending.delete(key)});
+  const body={symbol,market,names,events:true},key=JSON.stringify(body),hit=memo.get(key);if(!force&&hit&&now()-hit.at<(hit.value.ok?10*60000:60000))return hit.value;if(pending.has(key))return pending.get(key);
+  const n=epoch,job=(async()=>{let value={ok:false};
+   try{const v=cleanEvents(await (post||(typeof extPost==='function'?extPost:root.extPost))('moveReasons',force?{...body,force:true}:body));if(v)value={ok:true,...v}}catch{}
+   if(n===epoch){if(memo.size>40)memo.clear();memo.set(key,{at:now(),value})}return value})().finally(()=>{if(pending.get(key)===job)pending.delete(key)});
   pending.set(key,job);return job;
  }
  return Object.freeze({read,events,clear(){memo.clear();pending.clear();epoch++}});
@@ -203,6 +205,8 @@ function panel(doc,{symbol,market,name,reader=shared,opened:before=[]}={}){
    if(failed(v.disclosure.state))notes.push((Object.hasOwn(WHY,v.disclosure.state)&&/공시/.test(WHY[v.disclosure.state])?'':'공시는 ')+whyText(v.disclosure.state,v.disclosure.detail)+'.');
    if(v.disclosure.stale)notes.push('공시는 이전에 받은 자료예요'+again(v.disclosure.why,v.disclosure.detail)+'.');
    if(bad.length)notes.push((bad.length<all.length?'일부 뉴스는 ':'뉴스는 ')+whyText(bad[0].newsState,bad[0].newsDetail)+'.');
+   if(bad.some(d=>d.newsState==='PART'))notes.push('다시 확인을 누르면 그날 것만 따로 찾아요.');
+   if(v.gas&&bad.length)notes.push('구글 스크립트로도 받지 못했어요.');
    if(old.length)notes.push('일부 뉴스는 이전에 받은 자료예요'+again(old[0].newsWhy,old[0].newsDetail)+'.');
   }
   else if(result)notes.push(result.message);else if(days.length)notes.push('공시와 뉴스를 확인하고 있어요.');

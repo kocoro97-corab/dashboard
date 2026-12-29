@@ -15,8 +15,8 @@ async function collectStatus(env, history) {
 import {createPublicSnap, snapKey} from "./myinvest-index-close-worker-local/worker/public-snap.mjs";
 import {createAiMarketBrief, egressCaller, geminiEgressOp, aiBriefGateOp, newsOp, newsCaller, outlookShape, OUTLOOK_MISSING} from "./myinvest-index-close-worker-local/worker/ai-market-brief.mjs";
 import {createUsTop, usTopGateOp} from "./myinvest-index-close-worker-local/worker/us-top.mjs";
-import {moveReasonsOp, reasonsCaller, eventsShape, reasonsShape} from "./myinvest-index-close-worker-local/worker/move-reasons.mjs";
-import { myNewsOp, newsCallerFor, newsShape } from './myinvest-index-close-worker-local/worker/my-stock-news.mjs';
+import {moveReasonsOp, reasonsCaller, withGas, eventsShape, reasonsShape} from "./myinvest-index-close-worker-local/worker/move-reasons.mjs";
+import { fillNews, myNewsOp, newsCallerFor, newsShape } from './myinvest-index-close-worker-local/worker/my-stock-news.mjs';
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -1136,6 +1136,8 @@ function validatePayload(body) {
     // events:true 는 차트 아래 '공시·뉴스·배당락' 줄(최근 석 달치), days 는 크게 움직인 날. 둘 중 하나만 받는다.
     const ev = "events" in body, base = { symbol: body.symbol, market: body.market, names: body.names };
     keys.push("symbol", "market", "names", ev ? "events" : "days");
+    // force:true 는 '다시 확인'을 눌렀다는 표시.
+    if ("force" in body) { keys.push("force"); base.force = body.force; }
     if (!(ev ? eventsShape({ ...base, events: body.events }) : reasonsShape({ ...base, days: body.days }))) throw failure("RELAY_BAD_REQUEST", 400);
   }
   // 내 종목 소식(주인 전용): 읽기·켜기(종목코드와 이름만)·끄기. 정해 둔 값 말고는 받지 않는다.
@@ -1465,7 +1467,9 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
       else if (action === "moveReasons") {
         // 크게 움직인 날의 공시·뉴스. 외부 읽기와 저장은 별도 이름 객체가 맡고, 실패해도 사유만 돌려준다.
         if (await readWithin(() => publicSessionOk(body.token, gateway.post, marks, gate), readSignal) !== true) throw failure("AUTH_REQUIRED", 401);
-        result = { success: true, ...await reasonsCaller(env.GATE)({ symbol: body.symbol, market: body.market, names: body.names, ...(body.events === true ? { events: true } : { days: body.days }) }) };
+        // 뉴스가 막히면 이 기능을 아는 TEST GAS로 한 번 대신 읽는다(검색말은 객체가 만들고, TEST GAS가 형식을 다시 검사한다).
+        const readGas = metadata?.developmentStockNews === 1 ? (a) => gateway.post({ action: "devNewsRss", token: body.token, q: a.q, stock: a.lang }) : null;
+        result = { success: true, ...await withGas({ call: reasonsCaller(env.GATE), readGas, left: () => started + 22e3 - Date.now() })({ symbol: body.symbol, market: body.market, names: body.names, ...(body.events === true ? { events: true } : { days: body.days }), ...(body.force === true ? { force: true } : {}) }) };
       }
       else if (action === "stockNews") {
         // 보유 종목 이름이 들어 있어 읽기·켜기·끄기 모두 주인 계정만. 다른 계정에는 켰는지도 알려 주지 않는다.
@@ -1473,7 +1477,10 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
         if (who === "NOT_OWNER") result = { success: true, status: "failed", reason: "OWNER_ONLY" };
         else {
           if (who !== true) throw failure("AUTH_REQUIRED", 401);
-          result = { success: true, ...await newsCallerFor(env.GATE)({ op: body.op, ...("code" in body ? { code: body.code } : {}), ...("list" in body ? { alert: body.alert, list: body.list } : {}) }) };
+          const call = newsCallerFor(env.GATE);
+          // fill: 막힌 종목 뉴스를 TEST GAS로 대신 읽어 채운다(최대 3종목). 이 기능을 모르는 TEST GAS면 읽기와 같다.
+          if (body.op === "fill") result = { success: true, ...await fillNews({ call, readGas: metadata?.developmentStockNews === 1 ? (a) => gateway.post({ action: "devNewsRss", token: body.token, q: a.q, stock: a.lang }) : null, left: () => started + 22e3 - Date.now() }) };
+          else result = { success: true, ...await call({ op: body.op, ...("code" in body ? { code: body.code } : {}), ...("list" in body ? { alert: body.alert, list: body.list } : {}) }) };
         }
       }
       else if (action === "krxIntradayTop") {

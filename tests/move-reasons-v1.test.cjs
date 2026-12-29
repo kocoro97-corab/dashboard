@@ -61,9 +61,9 @@ test('조회: 거래가 15일 넘게 멈췄던 날은 그날 앞 15일부터로 
  const bad=M.create({post:async()=>{throw Object.assign(Error('x'),{code:'RELAY_BAD_REQUEST'})},now:()=>NOW}),v=await bad.read({symbol:'000010',market:'KR',names:['가상전자'],days:days()});
  assert.equal(v.ok,false);assert.ok(!/배포/.test(v.message));assert.match(v.message,/받아들이지 않아/);
 });
-test('조회: 지난 자료로 온 답은 1분만 기억한다',async()=>{
- let n=0,t=NOW;const c=M.create({post:async()=>{n++;return res(days().map(d=>R(d.day,d.prev)),{state:'ok',stale:true})},now:()=>t}),q={symbol:'000010',market:'KR',names:['가상전자'],days:days()};
- await c.read(q);t+=61000;await c.read(q);assert.equal(n,2);
+test('조회: 일부를 못 받은 답도 10분 동안 다시 묻지 않고, 다시 확인은 바로 묻는다고 알린다',async()=>{
+ const sent=[];let n=0,t=NOW;const c=M.create({post:async(a,b)=>{n++;sent.push(b.force);return res(days().map(d=>R(d.day,d.prev)),{state:'ok',stale:true})},now:()=>t}),q={symbol:'000010',market:'KR',names:['가상전자'],days:days()};
+ await c.read(q);t+=9*60000;await c.read(q);assert.equal(n,1);await c.read(q,{force:true});assert.equal(n,2);await c.read(q);assert.equal(n,2,'다시 확인한 답을 이어 씀');t+=11*60000;await c.read(q);assert.deepEqual(sent,[undefined,true,undefined]);
 });
 test('조회: 종목코드·시장·이름·날짜만 보내고, 같은 요청은 한 번만, 실패는 1분 뒤 다시',async()=>{
  const sent=[];let t=NOW,answer=()=>res(days().map(d=>R(d.day,d.prev)));const c=M.create({post:async(a,b)=>{sent.push([a,b]);return answer()},now:()=>t}),q={symbol:'000010',market:'KR',names:['가상전자'],days:days()};
@@ -160,4 +160,9 @@ test('칸: 공시와 뉴스가 막힌 까닭을 응답 번호와 넘겨준 곳�
  assert.equal(M.whyText('NETWORK','TLS'),'연결하지 못했어요(보안 연결 실패)');assert.equal(M.whyText('FORMAT','HTML'),'자료 형식이 바뀌어 읽지 못했어요(자료 대신 안내 화면이 옴)');assert.equal(M.whyText('TIMEOUT','TLS'),'시간 안에 받지 못했어요');
  const old=(await panelWith({ok:true,...M.clean(res(days().map(d=>R(d.day,d.prev,{newsStale:true,newsWhy:'HTTP_503'})),{state:'ok',stale:true,why:'REDIRECT',detail:'302 a.example/x'}))})).all();
  assert.ok(old.includes('공시는 이전에 받은 자료예요(새로 받지 못한 까닭: 원천이 다른 주소로 넘겨서 읽지 못했어요(응답 302 a.example/x)).'));assert.ok(old.includes('일부 뉴스는 이전에 받은 자료예요(새로 받지 못한 까닭: 잠시 막혀 있어요(응답 503)).'));
+});
+
+test('칸: 기사가 많아 못 받은 날과 구글 스크립트까지 막힌 것을 말로 알리고 다시 확인 단추를 보인다',async()=>{
+ const x=await panelWith({ok:true,...M.clean({...res([R(dayOf(10),dayOf(9),{news:[art]}),R(dayOf(20),dayOf(19),{newsState:'PART'})]),gas:{why:'HTTP_429'}})}),s=x.all();
+ assert.match(s,/기사가 많아 이 날 것까지 받지 못했어요/);assert.match(s,/그날 것만 따로 찾아요/);assert.match(s,/구글 스크립트로도 받지 못했어요/);assert.match(s,/다시 확인/);assert.doesNotMatch(s,/확인된 이유 없음/);
 });

@@ -186,7 +186,7 @@ DashboardPages.register('home',()=>{
   api.render(box,{store,combined:snap?.combined,complete:snap?.complete===true,isEtf,levels:code=>root.MYInvestAlertSettingsV1?.shared?.levels(code)??null,sort:api.readSort(storage()),now:Date.now(),
    onSort:v=>api.saveSort(storage(),v),onPick:r=>root.MYInvestStockSelection?.open(r.code,{name:r.name,source:'home',...(r.market==='US'?{market:'US'}:{})}),onAccounts:()=>{root.location.hash='#/accounts'},redraw:again});
   panel.hidden=box.hidden===true;
-  void store.load().then(changed=>{if(changed)again();const cur=snapOf(ctx);if(active&&viewRef===view&&cur?.combined)return store.sync(api.listFrom(cur.combined,{isEtf}),cur.complete===true).then(done=>{if(done)again()})});
+  void store.load().then(changed=>{if(changed)again();const cur=snapOf(ctx);if(active&&viewRef===view&&cur?.combined)return store.sync(api.listFrom(cur.combined,{isEtf}),cur.complete===true).then(done=>{if(done)again();return store.fill()}).then(done=>{if(done)again()})});
  }
  const snapOf=ctx=>{try{return ctx.snapshot()}catch{return null}};
  function renderFlow(view){

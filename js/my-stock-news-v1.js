@@ -38,7 +38,7 @@ function plan(saved,{list:rows=[],unsure=[]}={},complete=false){
 function newsUrl(u){try{const x=new URL(String(u));return x.protocol==='https:'&&!x.username&&!x.port&&x.hostname==='news.google.com'?x.href:null}catch{return null}}
 function clean(v){
  if(v?.status!=='ok'||typeof v.on!=='boolean')return null;
- const base={on:v.on,telegram:v.telegram===true};if(!v.on)return {...base,dart:str(v.dart,20)||null};
+ const base={on:v.on,telegram:v.telegram===true,...(v.more===true?{more:true}:{})};if(!v.on)return {...base,dart:str(v.dart,20)||null};
  if(!Array.isArray(v.stocks))return null;const ms=x=>fin(x)&&x>0?x:null;
  return {...base,alert:v.alert===true,start:ms(v.start),
   disclosure:{state:str(v.disclosure?.state,20)||'NETWORK',detail:str(v.disclosure?.detail,100),okAt:ms(v.disclosure?.okAt),wait:Number.isSafeInteger(v.disclosure?.wait)?Math.max(0,v.disclosure.wait):null,from:DAY.test(v.disclosure?.from||'')?v.disclosure.from:null},
@@ -101,8 +101,8 @@ function failText(e){
 }
 function create({post,now=Date.now,ready=()=>true,scope=()=>''}={}){
  const send=()=>post||(typeof extPost==='function'?extPost:root.extPost);
- let data=null,at=0,failedAt=0,error=null,busy=null,working=false,syncAt=0,full=new Map(),owner=scope(),epoch=0;
- function clear(){data=null;at=failedAt=syncAt=0;error=null;busy=null;working=false;full=new Map();owner=scope();epoch++}
+ let data=null,at=0,failedAt=0,error=null,busy=null,working=false,syncAt=0,fillAt=0,filling=false,turn=0,full=new Map(),owner=scope(),epoch=0;
+ function clear(){data=null;at=failedAt=syncAt=fillAt=0;error=null;busy=null;working=filling=false;turn++;full=new Map();owner=scope();epoch++}
  const check=()=>{if(owner!==scope())clear()};
  async function call(body){
   const n=epoch,fn=send();if(typeof fn!=='function'||!ready())throw Object.assign(Error('NO_TRANSPORT'),{code:'NO_TRANSPORT'});
@@ -118,12 +118,20 @@ function create({post,now=Date.now,ready=()=>true,scope=()=>''}={}){
  }
  // 저장·끄기는 한 번에 하나만. 실패하면 화면의 상태를 바꾸지 않고 이유를 남긴다.
  async function write(body){
-  check();if(working)return false;working=true;const n=epoch;
+  check();if(working)return false;working=true;turn++;const n=epoch;
   try{if(busy)await busy.catch(()=>{});const v=await call(body);data=v;at=now();error=null;failedAt=0;full=new Map();return true}catch(e){fail(e);return false}finally{if(n===epoch)working=false}
  }
  return {load,clear,state(){check();return {data,error,working,loading:!!busy,full,ready:ready()}},
   save:(list,alert)=>list?.length?write({op:'save',alert:alert===true,list}):Promise.resolve(false),off:()=>write({op:'off'}),
   async more(code){check();try{const v=await call({op:'one',code});if(v.stocks?.[0])full.set(code,v.stocks[0]);return true}catch(e){fail(e);return false}},
+  // 뉴스가 막혀 있으면 구글 스크립트로 대신 채워 달라고 한다. 한 번에 3종목, 더 남았으면 1분 뒤, 아니면 10분 뒤에 다시.
+  // 실패해도 화면의 자료와 안내는 그대로 두고(옛 중계는 이 요청을 모름), 그 사이 저장·끄기를 눌렀으면 늦게 온 답은 버린다.
+  async fill(){
+   check();if(!data?.on||working||filling||error||fillAt>now())return false;
+   if(data.news.state==='ok'&&data.stocks.every(s=>['ok','WAIT'].includes(s.news.state)))return false;
+   filling=true;fillAt=now()+SYNC_MS;const n=epoch,mine=turn;
+   try{const v=await call({op:'fill'});if(mine!==turn)return false;if(v.more)fillAt=now()+60000;data=v;at=now();return true}catch{return false}finally{if(n===epoch)filling=false}
+  },
   // 켜 둔 동안 보유가 바뀌면 10분에 한 번까지 자동으로 맞춘다.
   async sync(current,complete){check();if(!data?.on||working||busy||error)return false;const p=plan(data.stocks,current,complete);if(!p.list||syncAt&&now()-syncAt<SYNC_MS)return false;syncAt=now();return write({op:'save',alert:data.alert,list:p.list})}};
 }

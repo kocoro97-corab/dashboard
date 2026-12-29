@@ -17,6 +17,7 @@ const dartItem=(d,t,n)=>({corp_name:'가상전자',report_nm:t,rcept_no:d.replac
 const item=(t,at,s='가상일보')=>`<item><title>${t} - ${s}</title><link>https://news.google.com/rss/articles/x${encodeURIComponent(t)}</link><pubDate>${new Date(at).toUTCString()}</pubDate><source url="https://a.example">${s}</source></item>`;
 const rss=items=>`<?xml version="1.0"?><rss version="2.0"><channel><title>q</title>${items.join('')}</channel></rss>`;
 const store=()=>{const rows=new Map(),st={writes:0,rows,get:async k=>structuredClone(rows.get(k)),put:async(k,v)=>{st.writes++;rows.set(k,structuredClone(v))},delete:async k=>{for(const x of [k].flat())rows.delete(x)},list:async({prefix})=>new Map([...rows].filter(([k])=>k.startsWith(prefix)))};return st};
+const google=n=>n.hosts().filter(h=>h==='news.google.com').length,many=(n,day,t='가상전자 소식')=>Array.from({length:n},(_,i)=>item(t+i,Date.parse(day+'T01:00:00Z')+i*1000));
 const input=(x={})=>({symbol:'000010',market:'KR',names:['가상전자'],days:[['2026-12-21','2026-12-22'],['2026-12-04','2026-12-07']],...x});
 const LIST=[dartItem('2026-12-22','임원ㆍ주요주주특정증권등소유상황보고서',1),dartItem('2026-12-22','단일판매ㆍ공급계약체결',2),dartItem('2026-12-21','기업설명회(IR)개최',3),dartItem('2026-12-10','현금ㆍ현물배당결정',4)];
 // 원천별 응답을 바꿔 끼우는 가짜 접속. 부른 주소를 남긴다.
@@ -115,11 +116,11 @@ test("이름 뒤에 '&'나 다른 상장사 이름이 이어지면 빼고, 빠�
  assert.equal(titleTest('Synthetic','SYNT','US')('Synthetic&Sons opens'),false);
  for(const j of ['와의','로부터','뿐','였다','조차','에서의','로서','라며','라는','에게는','만의','까지도','부터는','보다도','처럼','이고','랑','하고'])assert.equal(kr('삼성전자','삼성전자'+j+' 계약'),true,j);
 });
-test('뉴스 검색말: 이름이 여럿이어도 하루에 한 번만 찾고, 흔한 낱말은 주식 말을 붙인다',async()=>{
+test('뉴스 검색말: 이름과 날이 여럿이어도 종목당 한 번만 찾고, 흔한 낱말은 주식 말을 붙인다',async()=>{
  const {newsUrl}=await import(RE),p=['2026-12-21','2026-12-22'],tail=' after:2026-12-20 before:2026-12-24',q=(...a)=>new URL(newsUrl(...a)).searchParams.get('q');
  assert.equal(q(['NAVER','네이버'],p,'035420','KR'),'("NAVER" OR "네이버")'+tail);assert.equal(q(['Micron Technology','Micron'],p,'MU','US'),'("Micron Technology" OR "Micron" OR "MU stock" OR "MU shares")'+tail);
  assert.equal(q(['Target'],p,'TGT','US'),'("Target stock" OR "Target shares" OR "Target earnings" OR "TGT stock" OR "TGT shares")'+tail);assert.match(q(['대상'],p,'001680','KR'),/^"대상" \(주가 OR /);
- const n=net(),v=await op({f:n.f,input:input({names:['가상전자','가상일렉','SYN전자','에스와이엔전자']})});assert.equal(v.days.length,2);assert.equal(n.hosts().filter(h=>h==='news.google.com').length,2,'이름 4개, 이틀이면 두 번');
+ const n=net(),v=await op({f:n.f,input:input({names:['가상전자','가상일렉','SYN전자','에스와이엔전자']})});assert.equal(v.days.length,2);assert.equal(n.hosts().filter(h=>h==='news.google.com').length,1,'이름 4개, 이틀이어도 한 번');
 });
 test("'찾은 이름'으로 적는 이름은 국내외 전체에서 모두 실제 검색말에 들어 있다",async()=>{
  const {newsUrl}=await import(RE),M=require('../js/move-reasons-v1.js'),p=['2026-12-21','2026-12-22'],gone=[],long=[];
@@ -172,13 +173,52 @@ test('같은 요청이 겹치면 한 번만 부르고, 오래된 저장본은 �
  storage.rows.set('news:KR:000020:2026-01-02:2026-01-01',{at:NOW-200*86400000,rows:[]});
  await Promise.all([one(),one()]);assert.equal(n.hosts().filter(h=>h==='opendart.fss.or.kr').length,2);assert.equal(inflight.size,0);assert.ok(!storage.rows.has('news:KR:000020:2026-01-02:2026-01-01'));
 });
+// ── 종목당 한 번, 막히면 구글 스크립트 ──
+test('뉴스는 차트 표시와 이유 칸을 합쳐 종목당 한 번만 묻는다(동시에 와도, 이어서 와도)',async()=>{
+ const m=await import(RE),n=net(),storage=store(),inflight=new Map(),go=(i,t=NOW)=>m.moveReasonsOp({storage,env:{DART_API_KEY:KEY},input:i,inflight,fetchImpl:n.f,now:()=>t});
+ const six=input({days:[['2026-12-21','2026-12-22'],['2026-12-04','2026-12-07'],['2026-11-19','2026-11-20'],['2026-11-05','2026-11-06'],['2026-10-05','2026-10-06'],['2026-09-21','2026-09-22']]});
+ const [a]=await Promise.all([go(six),go(EV)]);assert.equal(google(n),1);assert.ok(a.days.every(d=>d.newsState==='ok'));await go(EV,NOW+5*60000);await go(six,NOW+5*60000);assert.equal(google(n),1);
+});
+test("기사가 많아 잘린 날은 '없음'이 아니라 PART로 남기고, 다시 확인 때만 그날 것을 따로 묻는다",async()=>{
+ const storage=store(),n=net({'news.google.com':u=>{const q=new URL(u).searchParams.get('q');return new Response(rss(q.includes('after:2026-12-03')?[item('가상전자 급락',Date.parse('2026-12-07T01:00:00Z'))]:many(100,'2026-12-22')))}});
+ const v=await op({f:n.f,storage});assert.equal(v.days[0].newsState,'ok');assert.deepEqual([v.days[1].newsState,v.days[1].news],['PART',[]]);assert.equal(google(n),1);
+ assert.equal((await op({f:n.f,storage})).days[1].newsState,'PART');assert.equal(google(n),1,'그냥 다시 열면 묻지 않음');
+ const w=await op({f:n.f,storage,input:input({force:true})});assert.equal(google(n),2);assert.deepEqual([w.days[1].newsState,w.days[1].news.map(x=>x.t)],['ok',['가상전자 급락']]);
+ await op({f:n.f,storage,input:input({force:true})});assert.equal(google(n),2,'확정된 날은 저장본');
+});
+test('시간 초과는 그 종목만 10분 쉬고 다시 확인은 바로 묻는다. 429는 모든 종목이 쉬고 다시 확인도 묻지 않는다',async()=>{
+ const slow=()=>{throw Object.assign(Error('t'),{name:'TimeoutError'})},storage=store(),n=net({'news.google.com':slow});
+ assert.equal((await op({f:n.f,storage})).days[0].newsState,'TIMEOUT');assert.equal(google(n),1);await op({f:n.f,storage,now:()=>NOW+9*60000});assert.equal(google(n),1);
+ const other=net();await op({f:other.f,storage,input:input({symbol:'0012A0',names:['가상신주']})});assert.equal(google(other),1,'다른 종목은 바로 물음');
+ const ok=net();assert.equal((await op({f:ok.f,storage,input:input({force:true})})).days[0].newsState,'ok');assert.equal(google(ok),1);
+ const s2=store(),b=net({'news.google.com':()=>new Response('',{status:429})});await op({f:b.f,storage:s2});for(const i of [input({force:true}),input({symbol:'0012A0',names:['가상신주']})])assert.equal((await op({f:b.f,storage:s2,input:i})).days[0].newsState,'HTTP_429');assert.equal(google(b),1);
+});
+test('구글 스크립트에 물을 말은 원래 검색과 같고, 받은 것은 같은 칸에 담아 다음에는 묻지 않는다',async()=>{
+ const m=await import(RE),storage=store(),b=net({'news.google.com':()=>new Response('',{status:429})}),asked=[],good=rss([item('가상전자 급등',Date.parse('2026-12-22T02:00:00Z'))]);
+ const run=(i,readGas,t=NOW)=>m.withGas({call:x=>op({f:b.f,storage,input:x,now:()=>t}),readGas,left:()=>20000})(i);
+ const v=await run(input(),async a=>{asked.push(a);return {success:true,body:good}});assert.equal(asked.length,1);assert.deepEqual(Object.keys(asked[0]).sort(),['lang','q']);assert.equal(asked[0].lang,'ko');assert.equal(asked[0].q,new URL(b.seen.find(x=>x.u.includes('news.google')).u).searchParams.get('q'));
+ assert.deepEqual([v.days[0].newsState,v.days[0].news[0].t,v.days[1].newsState],['ok','가상전자 급등','ok']);assert.ok(!('ask' in v)&&!('via' in v));assert.equal(v.disclosure.state,'ok');
+ const e=await run(EV,async()=>{throw Error('부르면 안 됨')});assert.equal(e.news.state,'ok');assert.equal(e.news.rows.length,1);
+});
+test('구글 스크립트도 실패하면 뉴스만 확인하지 못함으로 두고 10분 쉬며, 이 기능을 모르는 판이면 부르지 않는다',async()=>{
+ const m=await import(RE),storage=store(),b=net({'news.google.com':()=>new Response('',{status:429})});let n=0;
+ const run=(i,readGas,t=NOW)=>m.withGas({call:x=>op({f:b.f,storage,input:x,now:()=>t}),readGas,left:()=>20000})(i),bad=async()=>{n++;return {success:false,code:'DEV_NEWS_UPSTREAM_HTTP',upstreamHttp:429}};
+ const none=await run(input(),null);assert.equal(none.days[0].newsState,'HTTP_429');assert.ok(!('ask' in none));
+ const v=await run(input(),bad);assert.equal(n,1);assert.equal(v.days[0].newsState,'HTTP_429');assert.deepEqual(v.gas,{why:'HTTP_429'});assert.equal(v.disclosure.state,'ok');
+ await run(EV,bad);await run(input({force:true}),bad);assert.equal(n,1,'막힌 동안은 다시 확인도 쉼');await run(input(),bad,NOW+11*60000);assert.equal(n,2);
+ assert.equal(m.gasWhy({code:'DEV_NEWS_NOT_RSS'}),'FORMAT');assert.equal(m.gasWhy({code:'x'}),'NETWORK');assert.equal(m.gasWhy({code:'DEV_NEWS_UPSTREAM_HTTP',upstreamHttp:'429<'}),'NETWORK');
+});
+test('다시 확인 표시(force)는 true만 받고, 중계 안에서만 쓰는 값은 바깥에서 받지 않는다',async()=>{
+ const m=await import(RE);assert.equal(m.reasonsShape(input({force:true})).force,true);for(const force of [false,1,'true',null])assert.equal(m.reasonsShape(input({force})),null);assert.equal(m.eventsShape({...EV,force:true}).force,true);
+ const orig=globalThis.fetch,n=net();globalThis.fetch=n.f;try{const h=await harness();for(const x of [{via:[]},{ask:[]},{force:false}])assert.ok((await h.send({action:'moveReasons',...input({days:recent()}),...x})).http>=400);assert.equal(n.seen.length,0)}finally{globalThis.fetch=orig}
+});
 // ── 중계 동작 ──
 const HOST='relay-test.synthetic.workers.dev',GAS='https://script.google.com/macros/s/SYNTHETIC_TEST_DEPLOYMENT/exec';
 const expected={freshTestEnvironment:true,testEnvironment:'nh-staging',gatewayVersion:2,storeEngine:'account-store-v2',scriptHash:'1'.repeat(64),sheetHash:'2'.repeat(64),sourceDigest:'3'.repeat(64)};
-async function harness(actorEnv={DART_API_KEY:KEY},{session=true}={}){
+async function harness(actorEnv={DART_API_KEY:KEY},{session=true,gas=null}={}){
  const mod=await import(MOD),st=store();st.transaction=async fn=>fn(st);const actors=new Map(),names=[];
  const gate={idFromName:n=>n,get:n=>{names.push(n);if(!actors.has(n))actors.set(n,new mod.RelayGate({storage:st},actorEnv));return {fetch:async(u,o)=>actors.get(n).fetch(new Request(u,o))}}};
- const fetcher=async(u,o)=>{const b=JSON.parse(o.body),v=b.action==='appVersion'?{success:true,...expected}:session?{success:true,mustChangePassword:false}:{success:false,message:'로그인이 필요합니다.'};return Response.json(v)};
+ const fetcher=async(u,o)=>{const b=JSON.parse(o.body),v=b.action==='appVersion'?{success:true,...expected,...(gas?{developmentStockNews:1}:{})}:b.action==='devNewsRss'&&gas?gas(b):session?{success:true,mustChangePassword:false}:{success:false,message:'로그인이 필요합니다.'};return Response.json(v)};
  const env={MYINVEST_ENABLED:'true',MYINVEST_EXPECTED_METADATA:JSON.stringify(expected),MYINVEST_GAS_URL:GAS,MYINVEST_PUBLIC_HOST:HOST,MYINVEST_PUBLIC_MARKET:'true',MYINVEST_PUBLIC_FUTURES:'true',MYINVEST_ACCOUNT_READS:'false',MYINVEST_EXTERNAL_STORE:'false',MYINVEST_KRX_DISPLAY_ENABLED:'true',GATE:gate,
   get MARKET_DB(){throw Error('D1을 쓰면 안 됨')}};
  const handler=mod.createHandler({fetcher});
@@ -192,6 +232,15 @@ test('중계: 로그인 세션에서만 별도 객체로 넘기고, 형식이 �
   const calls=n.seen.length,bad=await h.send({action:'moveReasons',...input({days:recent()}),memo:'x'});assert.ok(bad.http>=400);assert.equal(n.seen.length,calls);
   const out=await (await harness({}, {session:false})).send({action:'moveReasons',...input({days:recent()})});assert.notEqual(out.status,'ok');assert.equal(n.seen.length,calls,'세션이 없으면 원천을 부르지 않음');
   const nokey=await (await harness({})).send({action:'moveReasons',...input({days:recent()})});assert.equal(nokey.status,'ok');assert.equal(nokey.disclosure.state,'KEY_MISSING');
+ }finally{globalThis.fetch=orig}
+});
+test('중계: 구글 스크립트로 읽기는 로그인한 요청에서, 그 기능을 아는 TEST GAS일 때만 한다',async()=>{
+ const orig=globalThis.fetch,n=net({'news.google.com':()=>new Response('',{status:429})});globalThis.fetch=n.f;
+ try{
+  const asked=[],at=Date.now()-2*86400000,gas=b=>{asked.push(b);return {success:true,body:rss([item('가상전자 급등',at)]),fetchedAt:1,cached:false}},body={action:'moveReasons',...input({days:recent()})};
+  const h=await harness(undefined,{gas}),v=await h.send(body);assert.equal(v.http,200,v.text);assert.equal(v.days[0].newsState,'ok',v.text);assert.equal(asked.length,1);assert.equal(asked[0].token,'c'.repeat(64));assert.deepEqual(Object.keys(asked[0]).filter(k=>k!=='stagingBinding').sort(),['action','q','stock','token']);assert.ok(!v.text.includes('"ask"')&&!v.text.includes('"via"'));
+  const off=await (await harness(undefined,{gas,session:false})).send(body);assert.notEqual(off.status,'ok');assert.equal(asked.length,1,'로그인하지 않았으면 부르지 않음');
+  const old=await (await harness()).send(body);assert.equal(old.status,'ok');assert.equal(old.days[0].newsState,'HTTP_429');assert.ok(!old.text.includes('"ask"'));
  }finally{globalThis.fetch=orig}
 });
 test('이름 개선: 회사 말이 낀 미국 이름, 다른 회사로 새는 짧은 이름, 국내 흔한 이름',async()=>{

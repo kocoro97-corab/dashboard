@@ -4,13 +4,16 @@
 // - SEC는 자동 접속 때 User-Agent에 연락처를 밝히라고 안내한다. 값(SEC_USER_AGENT)이 없으면 SEC를 부르지 않는다(CONTACT_MISSING).
 // - 글자 처리가 많아 별도 이름의 문지기 객체(REASONS_OBJECT) 안에서만 돈다. 저장도 그 객체의 저장소를 쓰고 D1은 읽지도 쓰지도 않는다
 //   (전 종목 일봉 채우기가 쓰는 D1 하루 쓰기 한도와 분리).
-// - 차트 아래 줄(events)은 같은 공시 저장본에 배당락(Yahoo 공개 일봉)과 석 달치 뉴스 검색 한 번을 더한다.
+// - 차트 아래 줄(events)은 같은 공시 저장본에 배당락(Yahoo 공개 일봉)을 더한다.
+// - 뉴스는 종목마다 최근 130일치를 한 번에 묻고(pool), 차트 줄과 날짜별 칸이 그 한 벌을 나눠 쓴다. 한 번에 최대 100건만 오므로
+//   꽉 찬 응답에서 기사가 없는 날은 '없음'이 아니라 일부만 받은 것(PART)이다. '다시 확인'(force)을 누르면 그런 날만 따로 묻는다.
+// - Google이 이 서버를 막으면 물을 검색말(ask)만 돌려준다. 로그인 확인을 마친 중계가 사용자의 구글 스크립트로 읽어 글(via)로 다시 넘겨준다.
 // - 부르는 주소는 아래 다섯 곳(DART·SEC 2·Google 뉴스·Yahoo)으로 고정이고, 밖에서 오는 값은 종목코드·종목명(기사에 쓰는 이름 포함)·날짜뿐이며 모두 형식 검사를 거친다.
 import {READER_AGENT,RSS_HEADERS,fetchNoRedirect,readRss,rssArticles,plainText} from './ai-market-brief.mjs';
 
 export const REASONS_OBJECT='move-reasons-v1';
 export const REASONS=Object.freeze({DAYS_MAX:6,BACK_DAYS:130,NAME_MAX:40,NAMES_MAX:4,DISC_MAX:6,NEWS_MAX:4,DISC_FRESH_MS:20*60000,NEWS_FRESH_MS:30*60000,NEWS_SETTLED_DAYS:3,STALE_MS:7*86400000,
- MAP_FRESH_MS:30*86400000,MAP_RETRY_MS:24*3600000,NEWS_REST_MS:10*60000,SOURCE_REST_MS:10*60000,QUOTA_REST_MS:60*60000,TOTAL_MS:14000,ZIP_MAX:12*1024*1024,JSON_MAX:6*1024*1024,KEEP_MS:140*86400000,KEEP_MAX:Object.freeze({'news:':1500,'disc:':200,'evn:':300,'evd:':300}),PRUNE_MS:86400000});
+ MAP_FRESH_MS:30*86400000,MAP_RETRY_MS:24*3600000,NEWS_REST_MS:10*60000,NEWS_WAIT_MS:6000,NEWS_ITEMS:100,NEWS_EXTRA:2,SOURCE_REST_MS:10*60000,QUOTA_REST_MS:60*60000,TOTAL_MS:14000,ZIP_MAX:12*1024*1024,JSON_MAX:6*1024*1024,KEEP_MS:140*86400000,KEEP_MAX:Object.freeze({'news:':1500,'disc:':200,'pool:':150,'evn:':0,'evd:':300,'rest:news:':200}),PRUNE_MS:86400000});
 const DAY=/^\d{4}-\d\d-\d\d$/,KR=/^[0-9][0-9A-Z]{5}$/,US=/^[A-Z][A-Z0-9.\-]{0,9}$/;
 const NAME=/^[0-9A-Za-z가-힣][0-9A-Za-z가-힣 .&'()\-·+]*$/;
 export const dayMs=d=>{if(!DAY.test(d||''))return NaN;const t=Date.parse(d+'T00:00:00Z');return Number.isFinite(t)&&new Date(t).toISOString().slice(0,10)===d?t:NaN};
@@ -18,9 +21,11 @@ export const addDays=(d,n)=>new Date(dayMs(d)+n*86400000).toISOString().slice(0,
 export const kstDay=ms=>new Date(ms+9*3600000).toISOString().slice(0,10);
 export const compact=d=>d.replace(/-/g,'');
 
+// force:true는 사용자가 '다시 확인'을 눌렀다는 표시다. 있으면 true만 받는다.
+const keysAre=(v,want)=>(!('force' in v)||v.force===true)&&Object.keys(v).filter(k=>k!=='force').sort().join('|')===want;
 // 요청 형식 검사(중계와 객체가 같은 규칙을 쓴다). days는 [직전 거래일, 그날] 쌍.
 export function reasonsShape(v,now=Date.now()){
- if(!v||typeof v!=='object'||Array.isArray(v)||Object.keys(v).sort().join('|')!=='days|market|names|symbol')return null;
+ if(!v||typeof v!=='object'||Array.isArray(v)||!keysAre(v,'days|market|names|symbol'))return null;
  const {symbol,market,names,days}=v;
  if(!['KR','US'].includes(market)||typeof symbol!=='string'||!(market==='KR'?KR:US).test(symbol))return null;
  // names: 등록 이름과 기사에 쓰는 이름 1~4개. 한 번의 검색에 함께 넣으므로 수가 늘어도 바깥 요청 수는 그대로다.
@@ -32,15 +37,15 @@ export function reasonsShape(v,now=Date.now()){
   if(!Array.isArray(p)||p.length!==2)return null;const a=dayMs(p[0]),b=dayMs(p[1]);
   if(!(a<b)||b-a>15*86400000||a<first||b>last||seen.has(p[1]))return null;seen.add(p[1]);
  }
- return {symbol,market,names:names.slice(),days:days.map(p=>[p[0],p[1]])};
+ return {symbol,market,names:names.slice(),days:days.map(p=>[p[0],p[1]]),...(v.force?{force:true}:{})};
 }
 
 // 차트 아래 '공시·뉴스·배당락' 줄 재료: 날짜 없이 종목 하나의 최근 약 석 달치를 한 번에 묻는다.
 export const EVENTS=Object.freeze({DISC_MAX:60,NEWS_DAYS:84,NEWS_DAY_MAX:12,NEWS_PER_DAY:3,NEWS_FRESH_MS:6*3600000,DIV_FRESH_MS:20*3600000});
 export function eventsShape(v,now=Date.now()){
- if(!v||typeof v!=='object'||Array.isArray(v)||Object.keys(v).sort().join('|')!=='events|market|names|symbol'||v.events!==true)return null;
+ if(!v||typeof v!=='object'||Array.isArray(v)||!keysAre(v,'events|market|names|symbol')||v.events!==true)return null;
  const day=kstDay(now),q=reasonsShape({symbol:v.symbol,market:v.market,names:v.names,days:[[addDays(day,-1),day]]},now);
- return q&&{symbol:q.symbol,market:q.market,names:q.names,events:true};
+ return q&&{symbol:q.symbol,market:q.market,names:q.names,events:true,...(v.force?{force:true}:{})};
 }
 
 // ── 공통 ──
@@ -240,6 +245,23 @@ export function pickNews(list,names,[from,to],symbol='',market='KR',max=REASONS.
   .sort((a,b)=>MOVE.test(b.t)-MOVE.test(a.t)||b.at-a.at).slice(0,max).map(x=>({t:x.t,s:x.s||'매체 미확인',at:x.at,u:x.u}));
 }
 
+// 검색 주소 → 구글 스크립트에 넘길 검색말과 지역.
+export const askOf=url=>{const u=new URL(url);return {q:u.searchParams.get('q'),lang:u.searchParams.get('hl')==='ko'?'ko':'en'}};
+// 뉴스 응답 글 → 기사 목록(순수). full: 100건이 꽉 찼거나 중간에 끊겨, 여기 없는 기사가 더 있을 수 있다.
+export function feedOf(text){
+ const xml=rssOnly(text);let n=0;for(let i=xml.indexOf('</item>');i>=0;i=xml.indexOf('</item>',i+7))n++;
+ return {list:rssArticles(xml,{host:'news.google.com',max:REASONS.NEWS_ITEMS}),full:n>=REASONS.NEWS_ITEMS||!/<\/rss>\s*$/.test(xml)};
+}
+export async function searchNews(fetchImpl,url,ms){
+ const res=await fetchNoRedirect(fetchImpl,url,{headers:RSS_HEADERS,signal:AbortSignal.timeout(ms)});
+ if(res.status!==200){try{await res.body?.cancel?.()}catch{}throw fail('HTTP_'+(res.status>=100&&res.status<600?res.status:500))}
+ return feedOf(await readRss(res,{maxBytes:400000,items:REASONS.NEWS_ITEMS}));
+}
+// Google이 막은 것과 그 밖의 실패(시간 초과·연결 끊김)를 나눈다. 막힌 것은 '다시 확인'을 눌러도 쉬는 시간을 지킨다.
+export const blocked=why=>/^HTTP_(?:403|429|5\d\d)$|^REDIRECT$/.test(why);
+// 구글 스크립트가 준 실패 표시 → 여기서 쓰는 사유 이름.
+export const gasWhy=r=>r?.code==='DEV_NEWS_UPSTREAM_HTTP'&&r.upstreamHttp>=100&&r.upstreamHttp<600?'HTTP_'+r.upstreamHttp:/^DEV_NEWS_(?:SIZE|NOT_RSS|UNREADABLE)$/.test(r?.code||'')?'FORMAT':'NETWORK';
+
 const nyDay=ms=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(ms));
 // Yahoo 일봉 응답 → 배당락일(순수). 자료가 열흘 넘게 묵었으면(다른 시장 기호의 껍데기) null.
 export function dividendRows(j,now){
@@ -251,8 +273,10 @@ export function dividendRows(j,now){
 }
 
 // ── 모으기(별도 객체 안) ──
+// via: 중계가 구글 스크립트로 읽어 온 것 [{day:null|날짜, xml}|{day, fail}]. 이때는 외부를 부르지 않고 뉴스 칸만 돌려준다.
 export async function moveReasonsOp({storage,env,input,inflight=new Map(),fetchImpl=fetch,now=Date.now}){
- const q=eventsShape(input,now())||reasonsShape(input,now());if(!q)return null;
+ const {via=null,...ask0}=input||{},q=eventsShape(ask0,now())||reasonsShape(ask0,now());if(!q||via&&!Array.isArray(via))return null;
+ if(via)return run();
  const key=JSON.stringify(q);if(inflight.has(key))return inflight.get(key);
  const job=run().finally(()=>inflight.delete(key));inflight.set(key,job);return job;
 
@@ -261,7 +285,7 @@ export async function moveReasonsOp({storage,env,input,inflight=new Map(),fetchI
   const read=async k=>{try{return await storage.get(k)}catch{return null}},write=async(k,v)=>{try{await storage.put(k,v)}catch{}};
   // 쉬는 동안에도 처음 막힌 사유와 넘겨준 곳을 그대로 돌려준다. 어디로 넘겨줬는지 적지 않던 때의 기록이면 쉬지 않고 다시 물어 적는다.
   const resting=async src=>{const r=await read('rest:'+src);return r&&r.until>now()&&!(r.why==='REDIRECT'&&r.detail===undefined)?r:null};
-  const rest=(src,e,ms)=>write('rest:'+src,{until:now()+ms,why:codeOf(e),detail:detailOf(e)});
+  const rest=(src,e,ms)=>write('rest:'+src,{at:now(),until:now()+ms,why:codeOf(e),detail:detailOf(e)});
   const restFor=(src,e)=>{const why=codeOf(e);return why==='QUOTA'?rest(src,e,REASONS.QUOTA_REST_MS):/^HTTP_(?:403|429|5\d\d)$|^KEY_|^FORMAT$|^TOO_LARGE$|^REDIRECT$/.test(why)?rest(src,e,REASONS.SOURCE_REST_MS):null};
   // 종목 하나의 최근 130일 공시. 새로 받지 못하면 7일 안의 저장본을 '지난 자료'로 준다.
   // 차트 줄과 '왜 움직였나'가 동시에 물어도 원천은 한 번만 부른다.
@@ -311,39 +335,67 @@ export async function moveReasonsOp({storage,env,input,inflight=new Map(),fetchI
     return {rows:v.rows.filter(r=>r.d>=from),since:v.since&&v.since>=from?v.since:null};
    });
   }
-  async function news(p){
-   const k='news:'+q.market+':'+q.symbol+':'+p[1]+':'+p[0],c=await read(k),settled=dayMs(p[1])+(REASONS.NEWS_SETTLED_DAYS+1)*86400000;
-   const same=!!c&&JSON.stringify(c.names)===JSON.stringify(q.names);
-   if(same&&(c.at>=settled||now()-c.at>=0&&now()-c.at<REASONS.NEWS_FRESH_MS))return {state:'ok',rows:c.rows};
-   let {why,detail}=await resting('news')||{};
-   if(!why)try{
-    if(!(left()>300))throw fail('TIMEOUT');
-    const res=await fetchNoRedirect(fetchImpl,newsUrl(q.names,p,q.symbol,q.market),{headers:RSS_HEADERS,signal:AbortSignal.timeout(Math.min(5000,left()))});
-    if(res.status!==200){try{await res.body?.cancel?.()}catch{}throw fail('HTTP_'+(res.status>=100&&res.status<600?res.status:500))}
-    const xml=rssOnly(await readRss(res,{maxBytes:400000,items:100}));
-    const rows=pickNews(rssArticles(xml,{host:'news.google.com',max:100}),q.names,newsWindow(q.market,p),q.symbol,q.market);
-    await write(k,{at:now(),names:q.names,rows});return {state:'ok',rows};
-   }catch(e){why=codeOf(e);detail=detailOf(e);if(/^HTTP_(?:403|429|5\d\d)$|^REDIRECT$/.test(why))await rest('news',e,REASONS.NEWS_REST_MS)}
-   return same?{state:'ok',stale:true,why,detail,rows:c.rows}:{state:why,detail,rows:[]};
+  // ── 뉴스 ──
+  const POOL='pool:'+q.market+':'+q.symbol,SOFT='news:'+q.market+':'+q.symbol,asks=[];
+  const sameNames=c=>!!c&&JSON.stringify(c.names)===JSON.stringify(q.names),about=titleTest(q.names,q.symbol,q.market);
+  const poolRange=()=>[addDays(kstDay(now()),-REASONS.BACK_DAYS),kstDay(now())];
+  // 막힌 것은 모든 종목이 함께 쉬고, 시간 초과 같은 실패는 그 종목만 쉰다. '다시 확인'은 뒤의 것만 건너뛴다.
+  const newsRest=async()=>await resting('news')||(q.force?null:await resting(SOFT));
+  const newsFail=e=>rest(blocked(codeOf(e))?'news':SOFT,e,REASONS.NEWS_REST_MS);
+  // 구글 스크립트로 물을 검색말을 남긴다. 그쪽도 방금 실패했으면 쉰다.
+  const askGas=async(url,day=null)=>{if(asks.length<REASONS.NEWS_EXTRA&&!await gasRest())asks.push({day,...askOf(url)})};
+  const gasRest=async()=>{const r=await resting('newsgas');return r&&!(q.force&&!blocked(r.why))?r:null};
+  const keepPool=async f=>{const c={at:now(),names:q.names,full:f.full,list:f.list.filter(x=>x.u&&x.at!==null&&about(x.t)).map(({t,s,at,u})=>({t,s,at,u}))};await write(POOL,c);return c};
+  // 종목 하나의 최근 130일 뉴스 한 벌. need: 이 시각 뒤에 받은 것이면 다시 묻지 않는다.
+  async function pool(need){
+   const c=await read(POOL),same=sameNames(c),age=c?now()-c.at:Infinity;
+   if(same&&age>=0&&c.at>=need)return {state:'ok',...c};
+   const v=via?via.find(x=>!x.day):null,url=newsUrl(q.names,poolRange(),q.symbol,q.market);let why,detail;
+   if(v?.xml)try{return {state:'ok',...await keepPool(feedOf(v.xml))}}catch(e){why=codeOf(e);detail=detailOf(e)}
+   else{
+    ({why,detail}=await newsRest()||{});
+    if(!why&&via)why='NETWORK';
+    if(!why)try{
+     const job=inflight.get(POOL)||searchNews(fetchImpl,url,REASONS.NEWS_WAIT_MS).then(keepPool).finally(()=>inflight.delete(POOL));inflight.set(POOL,job);
+     return {state:'ok',...await job};
+    }catch(e){why=codeOf(e);detail=detailOf(e);await newsFail(e)}
+   }
+   if(!via)await askGas(url);
+   return same&&age<REASONS.STALE_MS?{state:'ok',stale:true,why,detail,...c}:{state:why,detail,list:[]};
   }
-  // 뉴스는 두 개씩만 나눠 읽는다(한꺼번에 몰아 부르지 않게). 막히면 나머지 날은 부르지 않고 같은 사유를 준다.
-  async function allNews(){const out=[];let i=0;const worker=async()=>{while(i<q.days.length){const n=i++;out[n]=await news(q.days[n])}};await Promise.all([worker(),worker()]);return out}
+  async function allNews(){
+   const keyOf=p=>'news:'+q.market+':'+q.symbol+':'+p[1]+':'+p[0],settledAt=p=>dayMs(p[1])+(REASONS.NEWS_SETTLED_DAYS+1)*86400000;
+   const saved=await Promise.all(q.days.map(p=>read(keyOf(p)))),done=i=>sameNames(saved[i])&&saved[i].at>=settledAt(q.days[i]),wait=q.days.map((_,i)=>i).filter(i=>!done(i));
+   const out=saved.map(c=>({state:'ok',rows:c?.rows||[]}));if(!wait.length)return out;
+   // 확정된 날(3일 지난 날)만 남았으면 그 뒤에 받은 한 벌이면 되고, 최근 날이 있으면 30분 안의 것이어야 한다.
+   const f=await pool(Math.max(...wait.map(i=>Math.min(settledAt(q.days[i]),now()-REASONS.NEWS_FRESH_MS))));
+   const keep=async(i,rows,at)=>{if(at>=settledAt(q.days[i]))await write(keyOf(q.days[i]),{at,names:q.names,rows});return {state:'ok',rows}};
+   const pick=(list,p)=>pickNews(list,q.names,newsWindow(q.market,p),q.symbol,q.market);let extra=0;
+   for(const i of wait){
+    const p=q.days[i],c=sameNames(saved[i])?saved[i]:null,v=via?.find(x=>x.day===p[1]);
+    if(v?.xml)try{const d=feedOf(v.xml),rows=pick(d.list,p);out[i]=rows.length||!d.full?await keep(i,rows,now()):{state:'PART',rows};continue}catch{}
+    if(f.state!=='ok'){out[i]=c?{state:'ok',stale:true,why:f.state,detail:f.detail,rows:c.rows}:{state:f.state,detail:f.detail,rows:[]};continue}
+    const rows=pick(f.list,p);
+    if(f.stale){out[i]={state:'ok',stale:true,why:f.why,detail:f.detail,rows:rows.length?rows:c?.rows||[]};continue}
+    if(rows.length||!f.full){out[i]=await keep(i,rows,f.at);continue}
+    out[i]=c?.rows.length?{state:'ok',rows:c.rows}:{state:'PART',rows:[]};
+    // 기사가 많은 종목에서 빠진 날은 사용자가 '다시 확인'을 눌렀을 때만, 한 번에 두 날까지 따로 묻는다.
+    if(out[i].state==='PART'&&q.force&&!via&&extra<REASONS.NEWS_EXTRA){
+     extra++;const url=newsUrl(q.names,p,q.symbol,q.market);
+     if(await resting('news')){await askGas(url,p[1]);continue}
+     try{if(!(left()>1000))throw fail('TIMEOUT');const d=await searchNews(fetchImpl,url,Math.min(REASONS.NEWS_WAIT_MS,left())),rows=pick(d.list,p);if(rows.length||!d.full)out[i]=await keep(i,rows,now())}
+     catch(e){if(blocked(codeOf(e)))await newsFail(e);await askGas(url,p[1])}
+    }
+   }
+   return out;
+  }
   // 최근 석 달 뉴스 가운데 기사가 몰린 날. 큰 회사는 날마다 기사가 있어 실적·수주·급등락처럼 주가 이야기가 있는 제목만 센다.
   async function newsDays(){
-   const k='evn:'+q.market+':'+q.symbol,c=await read(k),same=!!c&&JSON.stringify(c.names)===JSON.stringify(q.names),age=c?now()-c.at:Infinity;
-   if(same&&age>=0&&age<EVENTS.NEWS_FRESH_MS)return {state:'ok',rows:c.rows};
-   let {why,detail}=await resting('news')||{};
-   if(!why)try{
-    if(!(left()>300))throw fail('TIMEOUT');
-    const day=kstDay(now()),from=addDays(day,-EVENTS.NEWS_DAYS),res=await fetchNoRedirect(fetchImpl,newsUrl(q.names,[from,day],q.symbol,q.market),{headers:RSS_HEADERS,signal:AbortSignal.timeout(Math.min(6000,left()))});
-    if(res.status!==200){try{await res.body?.cancel?.()}catch{}throw fail('HTTP_'+(res.status>=100&&res.status<600?res.status:500))}
-    const xml=rssOnly(await readRss(res,{maxBytes:400000,items:100}));
-    const all=pickNews(rssArticles(xml,{host:'news.google.com',max:100}),q.names,[dayMs(from)-9*3600000,now()+600000],q.symbol,q.market,100).filter(x=>MOVE.test(x.t)),by=new Map();
-    for(const x of all){const d=q.market==='KR'?kstDay(x.at):nyDay(x.at);(by.get(d)||by.set(d,[]).get(d)).push({d,...x})}
-    const rows=[...by].sort((a,b)=>b[1].length-a[1].length||(a[0]<b[0]?1:-1)).slice(0,EVENTS.NEWS_DAY_MAX).sort((a,b)=>a[0]<b[0]?1:-1).flatMap(([,v])=>v.slice(0,EVENTS.NEWS_PER_DAY).map((x,i)=>i?x:{...x,n:v.length}));
-    await write(k,{at:now(),names:q.names,rows});return {state:'ok',rows};
-   }catch(e){why=codeOf(e);detail=detailOf(e);if(/^HTTP_(?:403|429|5\d\d)$|^REDIRECT$/.test(why))await rest('news',e,REASONS.NEWS_REST_MS)}
-   return same&&age<REASONS.STALE_MS?{state:'ok',stale:true,why,detail,rows:c.rows}:{state:why,detail,rows:[]};
+   const f=await pool(now()-EVENTS.NEWS_FRESH_MS);if(f.state!=='ok')return {state:f.state,detail:f.detail,rows:[]};
+   const from=addDays(kstDay(now()),-EVENTS.NEWS_DAYS),by=new Map();
+   for(const x of pickNews(f.list,q.names,[dayMs(from)-9*3600000,now()+600000],q.symbol,q.market,100)){if(!MOVE.test(x.t))continue;const d=q.market==='KR'?kstDay(x.at):nyDay(x.at);(by.get(d)||by.set(d,[]).get(d)).push({d,...x})}
+   const rows=[...by].sort((a,b)=>b[1].length-a[1].length||(a[0]<b[0]?1:-1)).slice(0,EVENTS.NEWS_DAY_MAX).sort((a,b)=>a[0]<b[0]?1:-1).flatMap(([,v])=>v.slice(0,EVENTS.NEWS_PER_DAY).map((x,i)=>i?x:{...x,n:v.length}));
+   return {state:'ok',rows,...(f.stale?{stale:true,why:f.why,detail:f.detail}:{})};
   }
   // 배당락일: Yahoo 공개 일봉의 배당 기록(지난 것만). 국내는 코스피(.KS)로 묻고 없으면 코스닥(.KQ)으로 묻는다.
   async function dividends(){
@@ -360,17 +412,27 @@ export async function moveReasonsOp({storage,env,input,inflight=new Map(),fetchI
   }
   // 왜 못 받았는지: 저장본을 보여 줄 때도(stale) 새로 받지 못한 사유(why)와 표시(detail)를 함께 준다.
   const told=x=>({...(x.stale?{stale:true}:{}),...(x.stale&&x.why?{why:x.why}:{}),...(x.detail?{detail:x.detail}:{})});
+  const newsPart=n=>({state:n.state,...told(n),rows:n.rows});
+  const dayPart=n=>({news:n.rows,newsState:n.state,...(n.stale?{newsStale:true}:{}),...(n.stale&&n.why?{newsWhy:n.why}:{}),...(n.detail?{newsDetail:n.detail}:{})});
+  // 직접 읽기가 막혔을 때 중계가 할 일(ask)과, 구글 스크립트 쪽도 쉬고 있으면 그 까닭(gas).
+  const gasPart=async()=>{const r=await gasRest();return {...(asks.length?{ask:asks}:{}),...(r?{gas:{why:r.why}}:{})}};
+  if(via){
+   // 구글 스크립트에서 온 것은 요청한 검색말 그대로인지 중계가 확인했다. 실패했으면 적고 쉰다.
+   const bad=via.find(x=>typeof x?.fail==='string');if(bad&&!via.some(x=>x?.xml))await write('rest:newsgas',{at:now(),until:now()+REASONS.NEWS_REST_MS,why:codeOf({code:bad.fail}),detail:''});
+   const part=q.events?{news:newsPart(await newsDays())}:{days:(await allNews()).map((n,i)=>({day:q.days[i][1],...dayPart(n)}))};
+   return {status:'ok',via:true,...part,...await gasPart()};
+  }
   if(q.events){
    const [disc,news,div]=await Promise.all([q.market==='KR'?dart():sec(),newsDays(),dividends()]);await prune();
    const main=disc.rows.map(x=>({...x,z:q.market==='KR'?riskOf(x.t):null})).filter(x=>x.r===0||x.z).sort((a,b)=>a.d<b.d?1:a.d>b.d?-1:0);
-   return {status:'ok',at:now(),...(stockOnly(q.names,q.market)?{stockOnly:true}:{}),disclosure:{state:disc.state,...told(disc),...(disc.since||main.length>EVENTS.DISC_MAX?{since:main.length>EVENTS.DISC_MAX?main[EVENTS.DISC_MAX-1].d:disc.since}:{}),...(disc.base?{base:disc.base}:{}),rows:main.slice(0,EVENTS.DISC_MAX).map(({d,t,u,z})=>({d,t,u,...(z?{z}:{})}))},
-    news:{state:news.state,...told(news),rows:news.rows},dividend:{state:div.state,...told(div),rows:div.rows}};
+   return {status:'ok',at:now(),...await gasPart(),...(stockOnly(q.names,q.market)?{stockOnly:true}:{}),disclosure:{state:disc.state,...told(disc),...(disc.since||main.length>EVENTS.DISC_MAX?{since:main.length>EVENTS.DISC_MAX?main[EVENTS.DISC_MAX-1].d:disc.since}:{}),...(disc.base?{base:disc.base}:{}),rows:main.slice(0,EVENTS.DISC_MAX).map(({d,t,u,z})=>({d,t,u,...(z?{z}:{})}))},
+    news:newsPart(news),dividend:{state:div.state,...told(div),rows:div.rows}};
   }
   const [disc,list]=await Promise.all([q.market==='KR'?dart():sec(),allNews()]);
   await prune();
-  return {status:'ok',at:now(),...(stockOnly(q.names,q.market)?{stockOnly:true}:{}),disclosure:{state:disc.state,...(disc.at?{at:disc.at}:{}),...told(disc),...(disc.base?{base:disc.base}:{})},
+  return {status:'ok',at:now(),...await gasPart(),...(stockOnly(q.names,q.market)?{stockOnly:true}:{}),disclosure:{state:disc.state,...(disc.at?{at:disc.at}:{}),...told(disc),...(disc.base?{base:disc.base}:{})},
    days:q.days.map(([prev,day],i)=>{const all=disc.rows.filter(r=>r.d>=prev&&r.d<=day).sort((a,b)=>(b.d===day)-(a.d===day)||a.r-b.r||(a.d<b.d?1:-1));
-    return {day,prev,disclosures:all.slice(0,REASONS.DISC_MAX).map(({d,t,u})=>({d,t,u})),more:Math.max(0,all.length-REASONS.DISC_MAX),...(disc.since&&prev<=disc.since?{discPart:true}:{}),news:list[i].rows,newsState:list[i].state,...(list[i].stale?{newsStale:true}:{}),...(list[i].stale&&list[i].why?{newsWhy:list[i].why}:{}),...(list[i].detail?{newsDetail:list[i].detail}:{})}})};
+    return {day,prev,disclosures:all.slice(0,REASONS.DISC_MAX).map(({d,t,u})=>({d,t,u})),more:Math.max(0,all.length-REASONS.DISC_MAX),...(disc.since&&prev<=disc.since?{discPart:true}:{}),...dayPart(list[i])}})};
  }
  // 하루 한 번만 오래된 저장본을 지운다(뉴스 1,500칸·공시 200종목까지 유지).
  async function prune(){
@@ -387,6 +449,21 @@ export async function moveReasonsOp({storage,env,input,inflight=new Map(),fetchI
 export function reasonsCaller(namespace){
  return async input=>{
   try{const res=await namespace.get(namespace.idFromName(REASONS_OBJECT)).fetch('https://gate/move-reasons',{method:'POST',body:JSON.stringify(input),signal:AbortSignal.timeout(REASONS.TOTAL_MS+4000)});
-   const v=res.ok?await res.json():null;return v?.status==='ok'&&(Array.isArray(v.days)||input?.events===true&&v.disclosure)?v:{status:'failed',reason:'READER'}}catch(e){return {status:'failed',reason:e?.name==='TimeoutError'?'TIMEOUT':'READER'}}
+   const v=res.ok?await res.json():null;return v?.status==='ok'&&(Array.isArray(v.days)||input?.events===true&&(v.disclosure||input.via&&v.news))?v:{status:'failed',reason:'READER'}}catch(e){return {status:'failed',reason:e?.name==='TimeoutError'?'TIMEOUT':'READER'}}
+ };
+}
+// Worker 쪽: 직접 읽기가 막혔으면 사용자의 구글 스크립트(TEST GAS)로 한 번 대신 읽어 뉴스 칸만 바꿔 넣는다.
+// readGas(ask)는 로그인 확인을 마친 세션으로 구글 스크립트를 부른다. 그쪽이 이 기능을 모르는 판이면 null을 준다.
+export function withGas({call,readGas,left}){
+ return async input=>{
+  const v=await call(input),ask=Array.isArray(v?.ask)?v.ask.slice(0,REASONS.NEWS_EXTRA):[];if(v)delete v.ask;
+  if(!ask.length||!readGas||left()<4000)return v;
+  const via=await Promise.all(ask.map(async a=>{
+   let t;try{const r=await Promise.race([readGas({q:a.q,lang:a.lang}),new Promise((_,no)=>{t=setTimeout(()=>no(fail('TIMEOUT')),Math.min(10000,left()-3000))})]);return r?.success===true&&typeof r.body==='string'?{day:a.day,xml:r.body}:{day:a.day,fail:gasWhy(r)}}catch(e){return {day:a.day,fail:codeOf(e)}}finally{clearTimeout(t)}
+  }));
+  const {force,...rest}=input,w=await call({...rest,via});if(w?.status!=='ok')return v;
+  if(w.gas)v.gas=w.gas;else delete v.gas;
+  if(via.some(x=>x.xml)){if(input.events===true)v.news=w.news;else for(const d of v.days){const x=w.days.find(y=>y.day===d.day);if(x){for(const k of ['news','newsState','newsStale','newsWhy','newsDetail'])delete d[k];Object.assign(d,x)}}}
+  return v;
  };
 }

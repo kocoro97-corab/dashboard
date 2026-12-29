@@ -101,6 +101,16 @@ test('자동 맞추기: 켜 둔 동안 보유가 바뀌면 10분에 한 번까�
  const r=rig(reply([stock('000010','가상전자')]));await r.store.load();const cur=N.listFrom([hold('000010','가상전자'),hold('000020','가상화학')],{isEtf:()=>false});
  assert.equal(await r.store.sync(cur,true),true);assert.deepEqual(r.seen[1].list.map(x=>x.code),['000010','000020']);assert.equal(await r.store.sync(cur,true),false);r.now.v+=11*60000;assert.equal(await r.store.sync(cur,true),true);
 });
+test('뉴스가 막혔을 때만 채우기를 부르고, 10분에 한 번(남았으면 1분 뒤), 실패해도 화면은 그대로다',async()=>{
+ const ok=rig(reply([stock('000010','가상전자')]));assert.equal(await ok.store.fill(),false);await ok.store.load();assert.equal(await ok.store.fill(),false);assert.equal(ok.seen.length,1);
+ const shut={news:{state:'HTTP_429'}};let more=true,fail=false;const r=rig(b=>b.op==='fill'?fail?Object.assign(Error('x'),{code:'RELAY_BAD_REQUEST'}):{...reply([stock('000010','가상전자',{n:[news('가상전자 급등')]})],shut),more}:reply([stock('000010','가상전자')],shut));
+ await r.store.load();assert.equal(await r.store.fill(),true);assert.deepEqual(r.seen[1],{op:'fill'});assert.equal(r.store.state().data.stocks[0].n.length,1);assert.equal(await r.store.fill(),false);
+ r.now.v+=61000;more=false;assert.equal(await r.store.fill(),true);r.now.v+=61000;assert.equal(await r.store.fill(),false);r.now.v+=10*60000;fail=true;assert.equal(await r.store.fill(),false);assert.equal(r.store.state().error,null);assert.equal(r.store.state().data.stocks[0].n.length,1);
+});
+test('채우는 사이 끄기를 누르면 늦게 온 답으로 되살아나지 않는다',async()=>{
+ let go;const s=N.create({now:()=>NOW,post:async(a,b)=>b.op==='fill'?new Promise(r=>{go=r}):b.op==='off'?{status:'ok',on:false}:reply([stock('000010','가상전자')],{news:{state:'HTTP_429'}})});
+ await s.load();const p=s.fill();await tick();await s.off();go(reply([stock('000010','가상전자')]));assert.equal(await p,false);assert.equal(s.state().data.on,false);
+});
 test('로그아웃하는 사이 도착한 답은 버린다',async()=>{
  let go;const s=N.create({now:()=>NOW,post:()=>new Promise(r=>{go=r})});const p=s.load();await tick();s.clear();go(reply([stock('000010','가상전자')]));await p;assert.equal(s.state().data,null);assert.equal(s.state().error,null);
 });
