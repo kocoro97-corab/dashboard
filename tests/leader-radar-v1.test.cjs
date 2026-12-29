@@ -83,6 +83,30 @@ test('홈 요약: 미국 시간에는 미국 목록의 주식 거래대금 상�
  const h3=mk('div');h3.ownerDocument=doc;R.renderHomeSummary(h3,{themes:[]});assert.match(text(h3),/돈 몰리는 테마/);
 });
 
+test('홈 대장주: 한국은 여러 테마의 1등이 같은 종목이면 한 번만, 다음 종목이 빈자리를 채우고 겹친 테마는 설명에 적는다',()=>{
+ const mk=t=>({tag:t,children:[],textContent:'',className:'',title:'',listeners:{},dataset:{},style:{},setAttribute(){},append(...c){this.children.push(...c)},replaceChildren(...c){this.children=c},addEventListener(k,f){this.listeners[k]=f}});
+ const doc={createElement:mk,createTextNode:t=>({textContent:t,children:[]}),getElementById:()=>null,head:mk('head')},text=e=>[e.textContent||'',...(e.children||[]).map(text)].join('');
+ const walk=n=>[n,...(n.children||[]).flatMap(walk)];
+ const th=(name,code,sname,val)=>({name,rows:[{code,name:sname,rate:5,val},{code:'9'+code.slice(1),name:sname+'이등',rate:1,val:1}]});
+ const list=[th('테마가','000001','가상일',900),th('테마나','000001','가상일',900),th('테마다','000002','가상이',800),th('테마라','000001','가상일',900),th('테마마','000003','가상삼',700)];
+ const home=themes=>{const h=mk('div');h.ownerDocument=doc;L.renderHomeSummary(h,{themes});return walk(h).filter(e=>e.className==='ldr-home-pick')};
+ const p=home(list);assert.deepEqual(p.map(b=>text(b).split(' ')[0]),['가상일','가상이','가상삼']);
+ assert.match(p[0].title,/^테마가, 테마나, 테마라 대장주/);assert.match(p[1].title,/^테마다 대장주/);
+ assert.equal(home(list.slice(0,3)).length,2,'모자라면 있는 만큼만');
+ const h=mk('div');h.ownerDocument=doc;L.renderRadar(h,{themes:list});const ol=walk(h).find(e=>e.className==='ldr-rank');
+ assert.equal(ol.children.length,3);assert.match(text(ol.children[0]),/테마가 외 2/);
+});
+test('홈 대장주: 미국도 같은 종목은 한 번만(코드가 같거나 같은 회사의 A주·C주), 다음 종목이 빈자리를 채운다',()=>{
+ const U=require('../js/us-top-v1.js');
+ const mk=t=>({tag:t,children:[],textContent:'',className:'',title:'',listeners:{},dataset:{},append(...c){this.children.push(...c)},replaceChildren(...c){this.children=c},addEventListener(k,f){this.listeners[k]=f}});
+ const doc={createElement:mk,createTextNode:t=>({textContent:t,children:[]}),getElementById:()=>null,head:mk('head')},walk=n=>[n,...(n.children||[]).flatMap(walk)];
+ const row=(code,name,usd)=>({code,name,rate:1,price:10,usd,vol:1,type:'EQ',etf:false}),api={...U,rank:r=>r.slice().sort((a,b)=>b.usd-a.usd)};
+ const home=rows=>{const h=mk('div');h.ownerDocument=doc;L.renderHomeSummary(h,{us:{api,value:{ok:true,rows}}});return walk(h).filter(e=>e.className==='ldr-home-pick').map(b=>b.title.split(' ')[0])};
+ assert.deepEqual(home([row('AAA','Alpha',9),row('AAA','Alpha',9),row('BBB','Beta',8),row('CCC','Gamma',7)]),['AAA','BBB','CCC']);
+ assert.deepEqual(home([row('XYA','Xylo Inc. Class A',9),row('XYC','Xylo Inc. Class C',8),row('BBB','Beta',7),row('CCC','Gamma',6)]),['XYA','BBB','CCC']);
+ assert.deepEqual(home([row('AAA','Alpha',9),row('AAA','Alpha',9)]),['AAA']);
+ assert.equal(L.uniqueStocks([{code:'005930',name:'가상전자'},{code:'005935',name:'가상전자우'}]).length,2,'우선주는 다른 종목');
+});
 test('레이더 그리기: 비면 까닭과 다시 받기 단추, 일부면 받은 수를 적고 목록도 그린다',()=>{
  class El{constructor(t){this.tagName=t;this.children=[];this.className='';this.style={};this.dataset={};this.textContent='';this.attrs={};this.on={}}append(...c){this.children.push(...c)}replaceChildren(...c){this.children=[...c]}addEventListener(k,f){this.on[k]=f}setAttribute(k,v){this.attrs[k]=v}}
  const doc={createElement:t=>new El(t),createTextNode:t=>{const x=new El('#');x.textContent=t;return x},head:new El('head')},walk=n=>[n,...n.children.flatMap(walk)];

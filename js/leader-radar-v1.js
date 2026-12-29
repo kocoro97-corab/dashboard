@@ -195,10 +195,10 @@ function renderRadar(host,{themes,at=null,held=new Set(),onPick,partial='',reaso
   const name=el('span',null,x.rank+'. '+x.theme);name.title=x.theme+' · 상승률 순위 '+x.rateRank+'위';
   g.append(name,bar,el('em',null,(x.share===null?'':(x.share*100).toFixed(0)+'%')+(x.won!==null?' · '+eok(x.won):'')+(x.rateRank!==x.rank?' · 상승률 '+x.rateRank+'위':'')))}
  right.append(g,el('p','ldr-note','주도 테마 '+flows.length+'개 안의 거래대금 비중 순서입니다. 상승률 순위와 다르면 돈이 실제로 몰리는 쪽을 먼저 보세요. 네이버 · '+when+' · 실시간 아님.'));
- const order=list.slice().sort((a,b)=>b.leader.passed-a.leader.passed||(b.leader.won??b.leader.val??0)-(a.leader.won??a.leader.val??0)).slice(0,5);
+ const order=byRule(list).slice(0,5);
  right.append(el('h3','ldr-gap','대장주 우선순위 · 원칙 충족 순'));
  const ol=el('ol','ldr-rank');
- for(const t of order){const li=el('li');li.append(pick(t.leader,t.theme),el('span',null,t.theme),el('em',null,t.leader.passed+'/'+t.leader.checks.length+' · '+pct(t.leader.rate)));ol.append(li)}
+ for(const t of order){const li=el('li');li.append(pick(t.leader,t.theme),themeNames(el,t),el('em',null,t.leader.passed+'/'+t.leader.checks.length+' · '+pct(t.leader.rate)));ol.append(li)}
  right.append(ol);
  const rules=el('ul','ldr-rules');
  for(const line of ['대장주만 매매 · 2등주·소외주는 제외','거래대금 1천억↑(강세장 2~3천억) 확인','장대양봉·20봉/60일 신고가 동반이면 우선','09:50~10:00 판단 · 갭 상승은 1시간 관찰','뉴스는 가격·거래대금 반응을 보고 판단'])rules.append(el('li',null,line));
@@ -297,6 +297,17 @@ function rulesBox(doc,holdings,leaderCodes){
  return box;
 }
 
+// 홈 대장주에서 같은 종목은 한 번만(순수): 종목코드가 같거나, 이름이 같은 회사(미국의 A주·C주)이면 순위가 앞선 것만 남기고 나머지는 그 종목의 dup에 모은다.
+const company=s=>String(s||'').toLowerCase().replace(/\b(class|cl)\.?\s*[a-c]\b|클래스\s*[a-c]|[,.()]/g,' ').replace(/\s+/g,' ').trim();
+function uniqueStocks(list,of=x=>x){
+ const out=[],seen=new Map();
+ for(const x of list){const s=of(x),keys=['c:'+String(s.code||''),'n:'+company(s.name)].filter(k=>k.length>2),had=keys.map(k=>seen.get(k)).find(Boolean);
+  if(had){had.dup.push(x);continue}const row={x,dup:[]};out.push(row);for(const k of keys)seen.set(k,row)}
+ return out;
+}
+// 원칙을 많이 채운 순, 같으면 거래대금 순. 한 종목이 여러 테마의 1등이면 한 줄로 합치고 테마 이름을 all에 모은다.
+const byRule=list=>uniqueStocks(list.slice().sort((a,b)=>b.leader.passed-a.leader.passed||(b.leader.won??b.leader.val??0)-(a.leader.won??a.leader.val??0)),t=>t.leader).map(r=>({...r.x,all:[r.x,...r.dup].map(t=>t.theme)}));
+function themeNames(el,t){const s=el('span',null,t.theme+(t.all.length>1?' 외 '+(t.all.length-1):''));if(t.all.length>1)s.title=t.all.join(', ');return s}
 // Home one-line summary: top leaders, money-flow theme and market trend lights.
 // us: 미국 시간대이면 {api:MYInvestUsTopV1, value:마지막 응답, loading}. 대장주는 주식만(ETF 제외) 거래대금 상위 3, 둘째 칸은 급등 1위.
 function renderHomeSummary(host,{themes,trend=[],us=null,onPick,onOpen,onUs}={}){
@@ -306,15 +317,16 @@ function renderHomeSummary(host,{themes,trend=[],us=null,onPick,onOpen,onUs}={})
  const part=(title)=>{const p=el('div','ldr-home-part');p.append(el('b',null,title));wrap.append(p);return p};
  if(us){
   const a=part('오늘의 대장주 · 미국'),v=us.value,rows=v?.ok?v.rows:[];
-  const top=rows.length?us.api.rank(rows,{metric:'turnover',filter:'stock'}).slice(0,3):[];
+  const top=rows.length?uniqueStocks(us.api.rank(rows,{metric:'turnover',filter:'stock'})).slice(0,3).map(r=>r.x):[];
   if(top.length)for(const x of top){const b=el('button','ldr-home-pick');b.type='button';b.append(doc.createTextNode(x.name.slice(0,18)+' '),el('span',x.rate>=0?'ldr-up':'ldr-down',pct(x.rate)));b.title=x.code+' · 거래대금 '+us.api.usd(x.usd)+(v.stale?' · 지난 목록':'')+' · 눌러서 차트 미리보기';b.addEventListener('click',()=>onPick?.({code:x.code,name:x.name,market:'US'},''));a.append(b)}
   else a.append(el('span','ldr-home-muted',us.loading||!v?'미국 목록 불러오는 중':v.ok?'목록 없음':(v.message||'미국 목록을 받지 못했어요')));
   const f=part('급등 1위 · 미국'),hot=rows.length?us.api.rank(rows,{metric:'rate',filter:'stock'})[0]:null;
   if(hot){const b=el('button','ldr-home-light');b.type='button';b.textContent=hot.name.slice(0,18)+' '+pct(hot.rate);b.title='Yahoo 공개 목록(거래 활발·상승 상위) 안 등락률 1위 · 눌러서 미국 TOP20';b.addEventListener('click',()=>onUs?.());f.append(b)}else f.append(el('span','ldr-home-muted','—'));
  }else{
- const list=leaders(themes).sort((a,b)=>b.leader.passed-a.leader.passed||(b.leader.won??b.leader.val??0)-(a.leader.won??a.leader.val??0)).slice(0,3),money=flow(themes)[0]||null;
+ // 한 종목이 여러 테마의 1등이면 한 번만 보이고, 겹친 테마 이름은 설명에 함께 적는다. 빈자리는 다음 종목이 채운다.
+ const list=byRule(leaders(themes)).slice(0,3),money=flow(themes)[0]||null;
  const a=part('오늘의 대장주');
- if(list.length)for(const t of list){const b=el('button','ldr-home-pick');b.type='button';b.append(doc.createTextNode(t.leader.name+' '),el('span',t.leader.rate>=0?'ldr-up':'ldr-down',pct(t.leader.rate)));b.title=t.theme+' 대장주 · 거래대금 '+eok(t.leader.won)+' · 원칙 '+t.leader.passed+'/'+t.leader.checks.length+' · 눌러서 종목 분석';b.addEventListener('click',()=>onPick?.(t.leader,t.theme));a.append(b)}
+ if(list.length)for(const t of list){const b=el('button','ldr-home-pick');b.type='button';b.append(doc.createTextNode(t.leader.name+' '),el('span',t.leader.rate>=0?'ldr-up':'ldr-down',pct(t.leader.rate)));b.title=t.all.join(', ')+' 대장주 · 거래대금 '+eok(t.leader.won)+' · 원칙 '+t.leader.passed+'/'+t.leader.checks.length+' · 눌러서 종목 분석';b.addEventListener('click',()=>onPick?.(t.leader,t.theme));a.append(b)}
  else a.append(el('span','ldr-home-muted','테마 수신 대기'));
  const f=part('돈 몰리는 테마');
  if(money){const s=el('span','ldr-home-val',money.theme+' '+(money.share===null?'':(money.share*100).toFixed(0)+'%'));s.title='주도 테마 안 거래대금 비중 1위 · 상승률 '+money.rateRank+'위';f.append(s)}else f.append(el('span','ldr-home-muted','—'));
@@ -325,6 +337,6 @@ function renderHomeSummary(host,{themes,trend=[],us=null,onPick,onOpen,onUs}={})
  host.replaceChildren(wrap);return wrap;
 }
 function tone(x){return root.MYInvestMarketTrendV1?.tone?.(x)??{cls:'',text:''}}
-const api=Object.freeze({renderHomeSummary,RULES,PHASES,amountWon,leaders,flow,plan,session,portfolioRules,renderRadar,renderUsRadar,marketButtons,renderPlan,renderSession,rulesBox,tick,round});
+const api=Object.freeze({renderHomeSummary,uniqueStocks,RULES,PHASES,amountWon,leaders,flow,plan,session,portfolioRules,renderRadar,renderUsRadar,marketButtons,renderPlan,renderSession,rulesBox,tick,round});
 if(typeof module==='object'&&module.exports)module.exports=api;else root.MYInvestLeaderRadarV1=api;
 })(typeof globalThis!=='undefined'?globalThis:this);
