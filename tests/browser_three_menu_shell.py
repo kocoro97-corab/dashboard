@@ -8,6 +8,7 @@ import tempfile
 from playwright.async_api import async_playwright
 from browser_performance_phase1 import ENDPOINT, Harness, build, fixed_feeds
 
+ROOT = Path(__file__).resolve().parents[1]
 FIXED = '2026-11-27T03:00:00Z'
 
 
@@ -59,6 +60,32 @@ async def check(browser, artifact, directory, route):
         await h.close()
 
 
+async def radar_us(browser):
+    """미국 레이더: 접은 폭은 거래대금 위 급등 아래, 펼친 폭은 좌우. 한 종목 한 줄이고 가로로 넘치지 않으며 등락률이 보인다. 가상 값만 쓴다."""
+    measure = """()=>{const box=document.querySelector('.ldr-usbox'),lists=[...box.querySelectorAll('.ldr-uslist')],r=e=>e.getBoundingClientRect(),edge=r(box).right;
+      const rows=[...box.querySelectorAll('.ldr-uslist button')];
+      return {side:Math.abs(r(lists[0]).top-r(lists[1]).top)<2,first:lists[0].querySelector('h4').textContent,order:r(lists[0]).top<=r(lists[1]).top&&r(lists[0]).left<=r(lists[1]).left,
+        wide:document.documentElement.scrollWidth<=innerWidth,count:rows.length,tall:Math.max(...rows.map(b=>r(b).height)),
+        shown:rows.every(b=>{const x=b.querySelector('.ldr-usrate'),v=b.querySelector('.ldr-usval'),n=b.querySelector('.ldr-usname');return x.scrollWidth<=x.clientWidth+1&&v.scrollWidth<=v.clientWidth+1&&r(v).right<=edge&&r(n).width>=60&&r(n).right<=r(x).left+1})}}"""
+    result = []
+    for width, side in ((344, False), (412, False), (673, True), (884, True), (1280, True)):
+        page = await browser.new_page(viewport={'width': width, 'height': 900})
+        try:
+            await page.set_content('<!doctype html><meta name="viewport" content="width=device-width"><body style="margin:8px"><div id="host"></div>')
+            for name in ('us-top-v1.js', 'leader-radar-v1.js'):
+                await page.add_script_tag(path=str(ROOT / 'js' / name))
+            await page.evaluate("""()=>{const src=Array.from({length:20},(_,i)=>({s:'SYN'+String.fromCharCode(65+i),n:'Synthetic Very Long Company Name '+i+' Holdings, Inc.',p:100,c:i%3?123.45-i:-3.21,v:9e8-i*1e7,av:1e8,t:'EQ'}));
+              const u=window.MYInvestUsTopV1;window.MYInvestLeaderRadarV1.renderUsRadar(document.getElementById('host'),{us:u,value:{ok:true,at:Date.now(),session:'open',stale:false,src:'Y',rows:u.rows({rows:src})},held:new Set(['SYNA'])})}""")
+            seen = await page.evaluate(measure)
+            assert seen['side'] is side, (width, seen)
+            assert seen['first'] == '거래대금 상위' and seen['order'] and seen['wide'] and seen['shown'], (width, seen)
+            assert seen['count'] == 16 and seen['tall'] <= 40, (width, seen)
+            result.append({'width': width, 'side': side})
+        finally:
+            await page.close()
+    return {'radarUs': result}
+
+
 async def main(executable):
     with tempfile.TemporaryDirectory() as directory:
         artifact = Path(directory) / 'artifact'
@@ -66,7 +93,7 @@ async def main(executable):
         async with async_playwright() as pw:
             browser = await pw.chromium.launch(headless=True, executable_path=executable)
             try:
-                print(json.dumps([await check(browser, artifact, directory, r) for r in ('home','market')], ensure_ascii=False))
+                print(json.dumps([await check(browser, artifact, directory, r) for r in ('home','market')] + [await radar_us(browser)], ensure_ascii=False))
             finally:
                 await browser.close()
 

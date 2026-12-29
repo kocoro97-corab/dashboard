@@ -446,8 +446,9 @@ function create(){
    if(M==='US'){
     const on=connected();if(on&&!us.at&&!us.loading){usFresh();return}// 화면이 먼저 열리고 연결이 나중에 된 경우 한 번
     const next=JSON.stringify(['US',us.at,us.value?.at??null,us.value?.ok?usApi().marketState?.(us.value)?.text:null,us.loading,us.note,on,[...held].sort().join()]);if(next===key)return;key=next;
-    api.renderUsRadar(body,{us:usApi(),value:us.value,loading:us.loading,held,note:on?us.note:us.value?.ok?'':'로그인하고 시세 서버에 연결되면 표시돼요.',onRetry:us.loading||!on||us.value?.ok&&!us.note?null:()=>void usLoad(true),onPick:r=>pick(r,{market:'US'})});return;
+    api.renderUsRadar(body,{us:usApi(),lead:bar,value:us.value,loading:us.loading,held,note:on?us.note:us.value?.ok?'':'로그인하고 시세 서버에 연결되면 표시돼요.',onRetry:us.loading||!on||us.value?.ok&&!us.note?null:()=>void usLoad(true),onPick:r=>pick(r,{market:'US'})});return;
    }
+   if(bar.parentNode!==element)element.prepend(bar);// 한국 화면은 전처럼 단추가 위에 따로 있다.
    want();
    const live=typeof THM!=='undefined'&&Array.isArray(THM)&&THM.length?THM:null;
    if(!live&&!asked&&ctx?.development?.()===true){asked=true;const session=root.MYInvestDataFreshnessPolicyV1?.observationScope?.('KR',Date.now());
