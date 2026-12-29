@@ -58,6 +58,11 @@ test('테마 요약은 오늘 것만 저장, 추이는 날짜별 상위',async()
   const r=await send({action:'krxThemes',top:1});assert.deepEqual(r.days,[today]);assert.equal(r.rows.length,1);assert.equal(r.rows[0][1],'2');
   for(const body of [{action:'krxThemeSave',day:'2020-01-01',themes:[th('1',1)]},{action:'krxThemeSave',day:today,themes:[{...th('1',1),value:-1}]},{action:'krxThemes',days:999}]){const x=await send(body);assert.ok(x.status>=400,JSON.stringify(body).slice(0,80))}
 });
+test('복기 읽기: 로그인한 사람만, 정해진 값만 받고 쓰지 않는다',async()=>{
+  const {send}=await setup();
+  const r=await send({action:'leaderReview',market:'KR',days:5});assert.equal(r.success,true);assert.deepEqual([r.days,r.picks,r.grades,r.market],[[],[],[],'KR']);assert.ok(r.pickFields.includes('points'));
+  for(const body of [{action:'leaderReview',market:'JP'},{action:'leaderReview',days:99},{action:'leaderReview',before:'x'},{action:'leaderReview',save:1}]){const x=await send(body);assert.ok(x.status>=400,JSON.stringify(body))}
+});
 test('예약 실행: 장중엔 5분 흐름, 장외엔 과거 일봉 하루치, 표시 허용 꺼지면 보류',async()=>{
   const {runStockStore}=await import('../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/krx-pilot-entry-candidate.mjs');
   const {sqliteD1}=await import('./helpers/sqlite-d1.mjs');const {fakeKrx}=await import('./krx-stock-daily-read.test.mjs');

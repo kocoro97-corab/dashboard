@@ -22,6 +22,15 @@ export function usSession(now=Date.now()){
  if(wd==='Sat'||wd==='Sun'||US_CLOSED.has(day))return 'closed';
  return m>=570&&m<close?'open':m>=240&&m<570?'pre':m>=close&&m<close+240?'post':'closed';
 }
+// 뉴욕 날짜와 오늘 정규장 마감 뒤 지난 분(장이 없는 날이거나 아직 마감 전이면 null).
+export function usAfterClose(now=Date.now()){
+ const p=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(now)).map(x=>[x.type,x.value]));
+ const day=p.year+'-'+p.month+'-'+p.day,m=Number(p.hour)*60+Number(p.minute)-(US_EARLY.has(day)?780:960);
+ return {day,after:usTradingDay(day)&&m>=0?m:null};
+}
+export function usTradingDay(day){const w=new Date(day+'T00:00:00Z').getUTCDay();return w>0&&w<6&&!US_CLOSED.has(day)}
+// day 뒤로 n번째까지의 거래일.
+export function usNextDays(day,n){const out=[];for(let d=Date.parse(day+'T00:00:00Z')+86400000;out.length<n;d+=86400000){const x=new Date(d).toISOString().slice(0,10);if(usTradingDay(x))out.push(x)}return out}
 // Yahoo 응답 → 작은 행 목록. 형식이 다르면 null(저장본으로 돌아가게).
 export function slimScreener(text){
  let j;try{j=JSON.parse(text)}catch{return null}
@@ -61,7 +70,10 @@ export function slimNaverRank(text,now=Date.now()){
 // 받기에 실패하면 실패 시각·사유를 남기고 FAIL_BACKOFF_MS 동안은 원천을 다시 부르지 않는다(429 등이 심해지지 않게).
 export async function usTopGateOp(storage,input,now=Date.now()){
  const s=await storage.get(US_TOP.KEY)||{last:null,running:0};
- const fresh=()=>{const l=s.last;if(!l)return false;const ttl=usSession(now)==='open'?US_TOP.FRESH_OPEN:US_TOP.FRESH_CLOSED;return now-l.at>=0&&now-l.at<ttl};
+ const fresh=()=>{const l=s.last;if(!l)return false;
+  // 장중에 받은 목록은 장이 끝나면 새것으로 보지 않는다(마감 값으로 한 번 다시 받음).
+  if(usSession(now)!=='open'&&usSession(l.at)==='open')return false;
+  const ttl=usSession(now)==='open'?US_TOP.FRESH_OPEN:US_TOP.FRESH_CLOSED;return now-l.at>=0&&now-l.at<ttl};
  if(input?.op==='get')return {ok:true,last:s.last,fresh:fresh()};
  if(input?.op==='claim'){
   if(fresh())return {ok:false,reason:'CACHED',last:s.last};

@@ -1,0 +1,211 @@
+// 복기: 주도주·대장주 선정 기록과 마감 뒤 채점(예약 실행 */5에 붙는다). 공개 시세만 다루며 계좌 자료는 없다.
+// - 기록과 채점은 넣기만 한다. 한 번 들어간 줄은 고치거나 지울 수 없게 표에 잠금(트리거)을 건다.
+// - 한 번 실행에 한 가지 일만 한다(무료 CPU·조회 한도 보호). 하루 쓰기는 표 줄 기준 10여 건이다.
+// - 선정 기준(review-rule.mjs)의 값이 비어 있으면 새 기록을 만들지 않는다. 이미 있는 기록의 채점은 이어 간다.
+import {LEADER_RULE,ruleReady,features,scoreLeader,orderLeaders,topOfThemes} from './review-rule.mjs';
+import {usAfterClose,usNextDays,usTradingDay} from './us-top.mjs';
+export const REVIEW=Object.freeze({KR_MAX:20,US_MAX:12,THEMES:6,PIN_MAX:20,STAT:90,US_WAIT:15,US_UNTIL_KST:530,GIVE_UP_DAYS:12,LOOK_BACK:45,CONC:4,DAYS_MAX:20,TIMEOUT:7000});
+// 매입·매도 규칙(leader-radar-v1.js의 원칙과 같은 값): 최근 고점에서 3·6·9% 눌림에 셋으로 나눠 매입, 평단 +3%에 절반 익절, 평단 −5%에 손절.
+export const PLAN=Object.freeze({pull:Object.freeze([3,6,9]),take:3,stop:5});
+export const PICK_FIELDS=Object.freeze(['code','name','price','rate','value','mult','gap20','new60','gapDay','points','hit','unknown','kind','themes']);
+export const GRADE_FIELDS=Object.freeze({
+ d0:Object.freeze(['code','close','high','highAt','low','lowAt','ruled','fills','avg','pullClose','pullRuled']),
+ d1:Object.freeze(['code','open','high','low','close']),d5:Object.freeze(['code','open','high','low','close'])});
+const CODE=/^[0-9][0-9A-Z]{5}$/,SYMBOL=/^[A-Z][A-Z0-9.\-]{0,9}$/,KST=9*3600000,DAY=86400000;
+const isDay=s=>typeof s==='string'&&/^\d{4}-\d\d-\d\d$/.test(s),r2=v=>v===null||!Number.isFinite(v)?null:Math.round(v*100)/100;
+const num=v=>{if(v==null)return null;const n=parseFloat(String(v).replace(/[,+\s]/g,''));return Number.isFinite(n)?n:null};
+const clean=(s,max)=>typeof s==='string'?s.replace(/[\u0000-\u001f<>]/g,' ').trim().slice(0,max):'';
+const lock=(t,key)=>[`CREATE TRIGGER IF NOT EXISTS ${t}_i BEFORE INSERT ON ${t} WHEN EXISTS (SELECT 1 FROM ${t} WHERE ${key.map(k=>k+'=NEW.'+k).join(' AND ')}) BEGIN SELECT RAISE(IGNORE); END`,
+ `CREATE TRIGGER IF NOT EXISTS ${t}_u BEFORE UPDATE ON ${t} BEGIN SELECT RAISE(ABORT,'REVIEW_LOCKED'); END`,`CREATE TRIGGER IF NOT EXISTS ${t}_d BEFORE DELETE ON ${t} BEGIN SELECT RAISE(ABORT,'REVIEW_LOCKED'); END`];
+const SCHEMA=['CREATE TABLE IF NOT EXISTS review_pick_v1 (market TEXT NOT NULL, day TEXT NOT NULL, slot TEXT NOT NULL, rule TEXT NOT NULL, at INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(market, day, slot)) WITHOUT ROWID',
+ 'CREATE TABLE IF NOT EXISTS review_grade_v1 (market TEXT NOT NULL, day TEXT NOT NULL, slot TEXT NOT NULL, step TEXT NOT NULL, at INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(market, day, slot, step)) WITHOUT ROWID',
+ ...lock('review_pick_v1',['market','day','slot']),...lock('review_grade_v1',['market','day','slot','step'])];
+
+// ── 순수 계산 ──
+// 고른 뒤의 하루: ticks=[[HHMM,가격],…] 오름차순, t0=고른 때, p0=고른 값. 5분마다 본 값이라 그 사이의 오르내림은 모른다. 수수료·세금은 빠져 있다.
+export function dayPlan(ticks,t0,p0,plan=PLAN){
+ const after=ticks.filter(x=>x[0]>t0&&x[1]>0),last=after.at(-1);
+ if(!(p0>0)||!last||last[0]<'1530')return null;
+ const pct=(v,base)=>(v/base-1)*100;let hi=[t0,p0],lo=[t0,p0];
+ for(const x of after){if(x[1]>hi[1])hi=x;if(x[1]<lo[1])lo=x}
+ // 평단에서 절반 익절·손절을 따라가며 끝 수익률을 낸다. 손절은 그때 본 값(기준보다 더 낮을 수 있음)으로 친다.
+ const walk=(from,avgAt)=>{let half=null;
+  for(const [t,p] of after){if(t<=from)continue;const avg=avgAt(t);
+   if(p<=avg*(1-plan.stop/100)){const out=pct(p,avg);return half===null?out:(half+out)/2}
+   if(half===null&&p>=avg*(1+plan.take/100))half=plan.take;}
+  const end=pct(last[1],avgAt(last[0]));return half===null?end:(half+end)/2;};
+ // 눌림: 고른 뒤 처음 살 때까지는 그날 고점을 따라가고, 첫 매입 뒤에는 그 고점을 기준으로 둔다. 익절·손절이 나온 뒤에는 더 사지 않는다.
+ let top=Math.max(p0,...ticks.filter(x=>x[0]<=t0).map(x=>x[1]));const buys=[];let base=null,done=false;
+ for(const [t,p] of after){
+  if(base===null)top=Math.max(top,p);
+  if(buys.length&&!done){const avg=buys.reduce((a,x)=>a+x[1],0)/buys.length;if(p<=avg*(1-plan.stop/100)||p>=avg*(1+plan.take/100))done=true}
+  if(done)break;
+  while(buys.length<plan.pull.length&&p<=top*(1-plan.pull[buys.length]/100)){base=top;buys.push([t,top*(1-plan.pull[buys.length]/100)])}
+ }
+ const avgAt=t=>{const b=buys.filter(x=>x[0]<t||x===buys[0]);return b.reduce((a,x)=>a+x[1],0)/b.length};
+ const avg=buys.length?buys.reduce((a,x)=>a+x[1],0)/buys.length:null;
+ return [pct(last[1],p0),pct(hi[1],p0),hi[0],pct(lo[1],p0),lo[0],walk(t0,()=>p0),buys.length,avg===null?null:pct(avg,p0),avg===null?null:pct(last[1],avg),avg===null?null:walk(buys[0][0],avgAt)]
+  .map(v=>typeof v==='number'?r2(v):v);
+}
+// 다음 날·5거래일 뒤: bars=[{open,high,low,close,prev}] 날짜순(prev=그날 등락률로 되짚은 앞 종가라 액면분할에도 맞음). 고른 날 종가를 0%로 본다.
+export function laterDays(bars){
+ let idx=1,open=null,hi=null,lo=null;
+ for(const b of bars){if(!b||!(b.prev>0)||!(b.close>0))continue;const k=idx/b.prev,up=v=>v>0?v*k:null,o=up(b.open),h=up(b.high),l=up(b.low);
+  if(open===null)open=o;if(h!==null)hi=hi===null?h:Math.max(hi,h);if(l!==null)lo=lo===null?l:Math.min(lo,l);idx=b.close*k}
+ if(hi===null&&idx===1)return [null,null,null,null];
+ return [open,hi,lo,idx].map(v=>v===null?null:r2((v-1)*100));
+}
+export function parseThemeList(j){
+ return (Array.isArray(j?.groups)?j.groups:[]).map(g=>({no:String(g?.no??''),name:clean(g?.name,40),rate:num(g?.changeRate)})).filter(t=>/^\d{1,6}$/.test(t.no)&&t.name&&t.rate>0).sort((a,b)=>b.rate-a.rate);
+}
+export function parseThemeStocks(j){
+ const out=[];for(const o of Array.isArray(j?.stocks)?j.stocks:[]){const code=String(o?.itemCode??o?.stockCode??''),rate=num(o?.fluctuationsRatio);if(!CODE.test(code)||rate===null)continue;
+  const c=String(o.compareToPreviousPrice?.code??'');out.push({code,rate:c==='4'||c==='5'?-Math.abs(rate):rate})}
+ return out;
+}
+// 실시간 조회 한 건(5분 기록 밖 종목): 값·거래대금·오늘 고가.
+export function parseLive(o,day){
+ const code=String(o?.itemCode??'');if(!CODE.test(code)||typeof o.localTradedAt==='string'&&o.localTradedAt.slice(0,10)!==day)return null;
+ const price=num(o.closePrice),raw=num(o.accumulatedTradingValueRaw),mil=num(o.accumulatedTradingValue);let rate=num(o.fluctuationsRatio);if(!(price>0)||rate===null)return null;
+ if(['4','5'].includes(String(o.compareToPreviousPrice?.code??'')))rate=-Math.abs(rate);
+ return {code,price,rate,value:raw??(mil===null?null:mil*1e6),high:num(o.highPrice)};
+}
+// Yahoo 일봉 → 뉴욕 날짜별 {open,high,low,close,volume}.
+export function parseYahooBars(j){
+ const r=j?.chart?.result?.[0],q=r?.indicators?.quote?.[0],t=r?.timestamp;if(!Array.isArray(t)||!q)return null;
+ const f=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}),m=new Map();
+ t.forEach((s,i)=>{const close=q.close?.[i];if(close>0)m.set(f.format(new Date(s*1000)),{open:q.open?.[i]??null,high:q.high?.[i]??null,low:q.low?.[i]??null,close,volume:q.volume?.[i]??null})});
+ return m.size?m:null;
+}
+const packPick=x=>[x.code,x.name,x.price,x.f.rate,x.f.value===null?null:Math.round(x.f.value),x.f.mult,x.f.gap20,x.f.new60===null?null:x.f.new60?1:0,x.f.gapDay,x.points,x.hit.join(','),x.unknown.join(','),x.kind,x.themes];
+// 후보 → 기록 본문. rows: [{code,name,price,rate,value,base,h20,h60,high}], themes: null이면 테마를 못 받은 것(대장주를 정하지 못함).
+export function buildPicks({rows,market,themes=null,max,rule=LEADER_RULE}){
+ const pass=[];
+ for(const x of rows){const f=features(x),s=scoreLeader(f,market,rule);if(s)pass.push({...x,f,rate:f.rate,value:f.value,...s})}
+ const list=orderLeaders(pass).slice(0,max),tops=themes?topOfThemes(list.filter(x=>x.leader),themes,rule):new Map();
+ for(const x of list){x.kind=tops.has(x.code)?2:x.leader?1:0;const in_=themes?themes.filter(t=>t.codes.includes(x.code)).map(t=>t.name):[],own=tops.get(x.code);x.themes=(own?[own,...in_.filter(n=>n!==own)]:in_).slice(0,3)}
+ return {list,passed:pass.length};
+}
+
+export function createReview({db,fetchImpl=globalThis.fetch,now=Date.now,rule=LEADER_RULE,usRead=null}={}){
+ if(typeof db?.prepare!=='function'||typeof db?.batch!=='function')throw TypeError('REVIEW_CONFIG');
+ let ready=null;const ensure=()=>ready??=db.batch(SCHEMA.map(s=>db.prepare(s))).catch(e=>{ready=null;throw e});
+ const ruled=ruleReady(rule);
+ const json=async(url,headers={})=>{const r=await fetchImpl(url,{method:'GET',redirect:'manual',signal:AbortSignal.timeout(REVIEW.TIMEOUT),headers:{Accept:'application/json',...headers}});if(r.status!==200)throw Error('HTTP_'+r.status);return r.json()};
+ const each=async(list,fn)=>{let i=0;const out=Array(list.length).fill(null);await Promise.all(Array.from({length:Math.min(REVIEW.CONC,list.length)},async()=>{while(i<list.length){const n=i++;try{out[n]=await fn(list[n])}catch{}}}));return out};
+ const has=async(market,day,slot)=>!!await db.prepare('SELECT 1 AS ok FROM review_pick_v1 WHERE market=? AND day=? AND slot=?').bind(market,day,slot).first();
+ const save=(market,day,slot,body,at)=>db.prepare('INSERT OR IGNORE INTO review_pick_v1 (market,day,slot,rule,at,body) VALUES (?,?,?,?,?,?)').bind(market,day,slot,rule.version,at,JSON.stringify(body));
+ async function readThemes(){
+  let top;try{top=parseThemeList(await json('https://m.stock.naver.com/api/stocks/theme?page=1&pageSize=100')).slice(0,REVIEW.THEMES)}catch{return null}
+  const got=await each(top,async t=>({...t,rows:parseThemeStocks(await json('https://m.stock.naver.com/api/stocks/theme/'+t.no+'?page=1&pageSize=100'))}));
+  const ok=got.filter(t=>t?.rows.length).map(t=>({name:t.name,rate:t.rate,codes:t.rows.map(x=>x.code),up:t.rows.filter(x=>x.rate>0).length,count:t.rows.length,rows:t.rows}));
+  return ok.length?ok:null;
+ }
+ // 한국: 5분 기록 요약 + 오늘 오르는 테마의 종목(전날 거래대금 100위 밖에서 뜬 종목을 놓치지 않게).
+ async function recordKr(slot,day,{t=null,last=false,at}={}){
+  await ensure();if(await has('KR',day,slot))return 'done';
+  const s=await db.prepare('SELECT t,last FROM krx_tick_sum_v1 WHERE day=?').bind(day).first();if(!s||(t?s.t!==t:s.t<'1530'))return 'no-ticks';
+  const sum=JSON.parse(s.last),themes=await readThemes();if(!themes&&!last)return 'retry';
+  const base=new Map();for(const [code,x] of Object.entries(sum))if(CODE.test(code)&&x[4]===s.t)base.set(code,{code,price:x[0],rate:x[1],value:x[2],high:x[5]});
+  const all=[...base.values()].filter(x=>x.rate!==null),up=all.length?r2(all.filter(x=>x.rate>0).length/all.length*100):null;
+  // 5분 기록에 없는 테마 종목은 등락률 기준을 넘은 것만 한 번 조회해 값·거래대금·오늘 고가를 받는다.
+  const out=[...new Map((themes||[]).flatMap(x=>x.rows).filter(x=>!base.has(x.code)&&x.rate>=rule.gate.rate).map(x=>[x.code,x])).values()].sort((a,b)=>b.rate-a.rate).slice(0,20).map(x=>x.code);
+  if(out.length)try{const j=await json('https://polling.finance.naver.com/api/realtime/domestic/stock/'+out.join(','));for(const o of j?.datas||[]){const x=parseLive(o,day);if(x&&out.includes(x.code))base.set(x.code,x)}}catch{}
+  const codes=[...base.values()].filter(x=>x.rate>=rule.gate.rate&&x.value>=rule.gate.KR).map(x=>x.code),stat=new Map();
+  for(let i=0;i<codes.length;i+=REVIEW.STAT){const part=codes.slice(i,i+REVIEW.STAT);
+   const r=await db.prepare(`SELECT code,day,name,high,h20p,h60p,v20,n FROM krx_stat2_v1 WHERE code IN (${part.map(()=>'?').join(',')})`).bind(...part).all();for(const x of r?.results||[])stat.set(x.code,x)}
+  // 일봉 지표는 앞 영업일까지의 값이라 그날 고가까지 넣어 '오늘을 뺀' 최고가를 만든다. ETF는 이 표에 없어 빠진다.
+  const rows=codes.filter(c=>stat.has(c)).map(c=>{const x=base.get(c),k=stat.get(c),prior=(v,n)=>v>0&&k.n>n?(k.day<day?Math.max(v,k.high||0):v):null;return {...x,name:clean(k.name,30)||c,base:k.v20,h20:prior(k.h20p,20),h60:prior(k.h60p,60)}});
+  const {list,passed}=buildPicks({rows,market:'KR',themes,max:REVIEW.KR_MAX,rule}),keep=list.filter(x=>x.kind>0||!sum[x.code]).slice(0,REVIEW.PIN_MAX);
+  await db.batch([save('KR',day,slot,{t:s.t,up,names:all.length,passed,themes:themes?themes.map(x=>[x.name,x.rate,x.up,x.count]):null,picks:list.map(packPick)},at),
+   ...keep.map(x=>db.prepare('INSERT OR IGNORE INTO krx_pin_v1 (day,code) VALUES (?,?)').bind(day,x.code))]);
+  return 'picked:'+list.filter(x=>x.kind>0).length;
+ }
+ const yahoo=async(symbol,range)=>parseYahooBars(await json('https://query1.finance.yahoo.com/v8/finance/chart/'+encodeURIComponent(symbol)+'?range='+range+'&interval=1d&includePrePost=false',{'User-Agent':'Mozilla/5.0'}));
+ // 미국: 정규장 마감 값으로 하루 한 번. 5분 기록이 없어 장중 규칙은 비교하지 않는다.
+ async function recordUs(day,at){
+  await ensure();if(await has('US',day,'close'))return 'done';if(typeof usRead!=='function')return 'no-source';
+  const v=await usRead();if(v?.status!=='ok'||!Array.isArray(v.rows)||usAfterClose(v.at).day!==day||!(usAfterClose(v.at).after>=5))return 'wait';
+  const all=v.rows.filter(x=>x.t!=='ETF'&&SYMBOL.test(x.s)&&(!x.at||usAfterClose(x.at).day===day)).map(x=>({code:x.s,name:clean(x.n,40)||x.s,price:x.p,rate:x.c,value:x.p*x.v,quick:x.av?x.v/x.av:0}));
+  if(!all.length)return 'wait';
+  const pass=orderLeaders(all.filter(x=>x.rate>=rule.gate.rate&&x.value>=rule.gate.US).map(x=>({...x,points:x.quick>=(rule.points.mult??Infinity)?1:0}))),look=pass.slice(0,REVIEW.US_MAX);
+  const bars=await each(look,x=>yahoo(x.code,'6mo'));if(look.length&&bars.every(b=>!b))return 'wait';
+  const rows=look.map(({points,combined,quick,...x},i)=>{const m=bars[i],today=m?.get(day),old=m?[...m].filter(([d])=>d<day).sort((a,b)=>a[0]<b[0]?-1:1).map(e=>e[1]):[],hi=n=>old.length>=n?Math.max(...old.slice(-n).map(b=>b.high??b.close)):null,v20=old.slice(-20).filter(b=>b.volume>0);
+   return {...x,h20:hi(20),h60:hi(60),high:today?.high??null,base:v20.length===20?v20.reduce((a,b)=>a+b.close*b.volume,0)/20:null}});
+  const {list}=buildPicks({rows,market:'US',max:REVIEW.US_MAX,rule});
+  await save('US',day,'close',{t:'close',src:v.src||'Y',names:all.length,passed:pass.length,themes:null,picks:list.map(packPick)},at).run();
+  return 'picked:'+list.filter(x=>x.kind>0).length;
+ }
+ // ── 채점 ──
+ async function open(market,today){
+  await ensure();const from=new Date(Date.parse(today+'T00:00:00Z')-REVIEW.LOOK_BACK*DAY).toISOString().slice(0,10);
+  const [p,g]=await db.batch([db.prepare('SELECT day,slot FROM review_pick_v1 WHERE market=? AND day>=? ORDER BY day').bind(market,from),db.prepare('SELECT day,slot,step FROM review_grade_v1 WHERE market=? AND day>=?').bind(market,from)]);
+  const got=new Set((g?.results||[]).map(x=>x.day+x.slot+x.step));
+  return (p?.results||[]).flatMap(x=>(x.slot==='10'?['d0','d1','d5']:['d1','d5']).filter(s=>!got.has(x.day+x.slot+s)).map(step=>({...x,step})));
+ }
+ const picksOf=async(market,x)=>{const r=await db.prepare('SELECT body FROM review_pick_v1 WHERE market=? AND day=? AND slot=?').bind(market,x.day,x.slot).first();const b=JSON.parse(r.body);return {t:b.t,picks:b.picks.map(p=>({code:p[0],price:p[2]}))}};
+ const saveGrade=(market,x,rows,extra,at)=>db.prepare('INSERT OR IGNORE INTO review_grade_v1 (market,day,slot,step,at,body) VALUES (?,?,?,?,?,?)').bind(market,x.day,x.slot,x.step,at,JSON.stringify({...extra,rows})).run();
+ async function gradeKr(today,closed,at){
+  const todo=await open('KR',today);if(!todo.length)return 'none';
+  const first=todo.find(x=>x.step==='d0'&&(x.day<today||closed));
+  if(first){
+   const {t,picks}=await picksOf('KR',first),codes=picks.map(p=>p.code),by={};
+   if(codes.length){const r=await db.prepare(`SELECT code,t,price FROM krx_tick_v1 WHERE day=? AND code IN (${codes.map(()=>'?').join(',')}) ORDER BY code,t`).bind(first.day,...codes).all();for(const x of r?.results||[])(by[x.code]??=[]).push([x.t,x.price])}
+   await saveGrade('KR',first,picks.map(p=>[p.code,...(dayPlan(by[p.code]||[],t,p.price)||Array(GRADE_FIELDS.d0.length-1).fill(null))]),{},at);return 'd0:'+first.day;
+  }
+  // 거래일은 5분 기록이 있는 날과 일봉이 있는 날을 합쳐 센다. 그 사이에 일봉이 아직 없는 날이 있으면 기다린다(하루를 건너뛰어 세지 않게).
+  const min=todo[0].day,[a,b]=await db.batch([db.prepare('SELECT day FROM krx_tick_day_v1 WHERE day>? ORDER BY day').bind(min),db.prepare('SELECT day FROM krx_bar_day_v1 WHERE day>? ORDER BY day').bind(min)]);
+  const bars=new Set((b?.results||[]).map(x=>x.day)),days=[...new Set([...(a?.results||[]).map(x=>x.day),...bars])].sort();
+  for(const x of todo.filter(x=>x.step!=='d0')){
+   const n=x.step==='d1'?1:5,next=days.filter(d=>d>x.day).slice(0,n);if(next.length<n||!next.every(d=>bars.has(d)))continue;
+   const {picks}=await picksOf('KR',x),codes=picks.map(p=>p.code),by=new Map();
+   if(codes.length){const r=await db.prepare(`SELECT day,code,open,high,low,close,rate FROM krx_bar_v1 WHERE day IN (${next.map(()=>'?').join(',')}) AND code IN (${codes.map(()=>'?').join(',')})`).bind(...next,...codes).all();for(const k of r?.results||[])by.set(k.day+k.code,k)}
+   await saveGrade('KR',x,codes.map(c=>[c,...laterDays(next.map(d=>{const k=by.get(d+c);return k?{open:k.open,high:k.high,low:k.low,close:k.close,prev:k.close/(1+k.rate/100)}:null}))]),{to:next.at(-1)},at);return x.step+':'+x.day;
+  }
+  return 'wait';
+ }
+ async function gradeUs(done,at){
+  const todo=await open('US',done);
+  for(const x of todo){
+   const next=usNextDays(x.day,x.step==='d1'?1:5);if(next.at(-1)>done)continue;
+   const {picks}=await picksOf('US',x),got=await each(picks,p=>yahoo(p.code,'3mo')),late=Date.parse(done+'T00:00:00Z')-Date.parse(next.at(-1)+'T00:00:00Z')>=REVIEW.GIVE_UP_DAYS*DAY;
+   const rows=picks.map((p,i)=>{const m=got[i],seq=[x.day,...next].map(d=>m?.get(d)||null);if(!seq[0]||!seq.at(-1))return null;let prev=seq[0].close;return [p.code,...laterDays(seq.slice(1).map(b=>{if(!b)return null;const y={...b,prev};prev=b.close;return y}))]});
+   if(rows.some(r=>!r)&&!late)return 'retry';
+   await saveGrade('US',x,rows.map((r,i)=>r||[picks[i].code,null,null,null,null]),{to:next.at(-1)},at);return x.step+':'+x.day;
+  }
+  return 'none';
+ }
+ // ── 예약 실행 한 번 ── 장중에는 5분 기록이 끝난 뒤에, 그 밖에는 30분에 한 번만 본다.
+ async function inMarket(slot,at=now()){
+  if(!ruled)return 'no-rule';
+  if(slot.t>='1000'&&slot.t<='1020')return recordKr('10',slot.day,{t:slot.t,last:slot.t==='1020',at});
+  if(slot.t==='1535')return recordKr('close',slot.day,{t:slot.t,at});
+  return null;
+ }
+ async function offMarket(at=now()){
+  const k=new Date(at+KST),m=k.getUTCHours()*60+k.getUTCMinutes(),day=k.toISOString().slice(0,10),us=usAfterClose(at),kr=m%30>=10&&m%30<15&&(m>=480&&m<540||m>=940);
+  // 미국 마감 뒤(한국 시간 새벽~아침 장 전): 기록을 먼저, 끝났으면 채점. 한국 채점 차례와는 겹치지 않게 한다.
+  if(m<REVIEW.US_UNTIL_KST&&!kr){
+   if(us.after!==null&&us.after>=REVIEW.US_WAIT){if(ruled){const r=await recordUs(us.day,at);if(r!=='done')return 'us-'+r}if(m%30<5)return 'us-'+await gradeUs(us.day,at)}
+   else if(m%30<5&&us.after===null&&usTradingDay(us.day)===false&&k.getUTCHours()===7){let d=us.day;do d=new Date(Date.parse(d+'T00:00:00Z')-DAY).toISOString().slice(0,10);while(!usTradingDay(d));return 'us-'+await gradeUs(d,at)}
+   return null;
+  }
+  if(!kr&&!(m%30>=10&&m%30<15&&m>=540))return null;
+  const closed=m>=940,week=k.getUTCDay()>0&&k.getUTCDay()<6;
+  if(ruled&&closed&&week){const r=await recordKr('close',day,{last:true,at});if(r.startsWith('picked'))return 'kr-'+r}
+  return 'kr-'+await gradeKr(day,closed,at);
+ }
+ // ── 읽기 ── 최근 기록일 days일(before가 있으면 그 앞). 본문은 글자 그대로 넘기고 화면이 푼다.
+ async function read({market='KR',days=5,before}={}){
+  if(!['KR','US'].includes(market)||!Number.isInteger(days)||days<1||days>REVIEW.DAYS_MAX||before!==undefined&&!isDay(before))return {status:'invalid'};
+  await ensure();const end=before??'9999-12-31';
+  const list=(await db.prepare('SELECT DISTINCT day FROM review_pick_v1 WHERE market=? AND day<? ORDER BY day DESC LIMIT ?').bind(market,end,days).all())?.results?.map(x=>x.day)||[];
+  const out={status:'ok',market,rule:ruled?rule.version:null,days:list,more:false,pickFields:PICK_FIELDS,gradeFields:GRADE_FIELDS,picks:[],grades:[]};
+  if(!list.length)return out;
+  const [p,g,o]=await db.batch([db.prepare('SELECT day,slot,rule,at,body FROM review_pick_v1 WHERE market=? AND day>=? AND day<=? ORDER BY day,slot').bind(market,list.at(-1),list[0]),
+   db.prepare('SELECT day,slot,step,at,body FROM review_grade_v1 WHERE market=? AND day>=? AND day<=? ORDER BY day,slot,step').bind(market,list.at(-1),list[0]),
+   db.prepare('SELECT day FROM review_pick_v1 WHERE market=? AND day<? LIMIT 1').bind(market,list.at(-1))]);
+  out.more=!!o?.results?.length;out.picks=(p?.results||[]).map(x=>[x.day,x.slot,x.rule,x.at,x.body]);out.grades=(g?.results||[]).map(x=>[x.day,x.slot,x.step,x.at,x.body]);return out;
+ }
+ return Object.freeze({inMarket,offMarket,read,recordKr,recordUs,gradeKr,gradeUs});
+}

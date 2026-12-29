@@ -10,6 +10,8 @@ import {createAlerts} from './krx-alerts.mjs';
 import {createKrxEtfDaily} from './krx-etf-daily.mjs';
 import {createPublicSnap} from './public-snap.mjs';
 import {runStockNews} from './my-stock-news.mjs';
+import {createReview} from './review-notes.mjs';
+import {createUsTop} from './us-top.mjs';
 import {krxRightsRenewedUntil} from '../krx-publication-policy.mjs';
 import {krxSchedule2027} from '../krx-schedule-2027.mjs';
 
@@ -54,15 +56,22 @@ export async function runStockStore(event,env,opts={}){
  // 실행 기록과 채우기가 같은 인스턴스를 써서 표 준비(스키마 확인)를 한 번만 한다.
  const history=typeof env?.MARKET_D1?.prepare==='function'?createKrxStockHistory({db:env.MARKET_D1,now:opts.now}):null;
  const res=await stockStoreOnce(event,env,{...opts,history});
+ if(history&&res?.status!=='held'&&!intradaySlot(event.scheduledTime))try{const r=await reviewFor(env,{now:opts.now,fetchImpl:opts.fetchImpl}).offMarket(event.scheduledTime);if(r)res.review=r}catch{res.review='failed'}
  // 진단 화면용 실행 기록: 실패해도 수집 결과에는 영향 없음.
  if(res?.status!=='held'&&history)try{
-  const v=JSON.stringify({status:String(res.status),day:res.day||null,etf:res.etf||null,alerts:res.alerts||null});
+  const v=JSON.stringify({status:String(res.status),day:res.day||null,etf:res.etf||null,alerts:res.alerts||null,...(res.review?{review:res.review}:{})});
   await history.runSet('store',v,event.scheduledTime,OK_STATUS.has(res.status));
  }catch{}
  return res;
 }
 // 휴장으로 확정된 날(빈 응답이 다음 영업일 10시 뒤)은 미룰 필요가 없다.
 async function confirmedHoliday(db,day){try{return !!await db.prepare("SELECT 1 AS ok FROM krx_stock_daily_v1 WHERE day=? AND venue='NONE'").bind(day).first()}catch{return false}}
+// 복기(선정 기록·채점). 5분 기록과 가격 알림, 일봉 채우기가 끝난 뒤에만 돌고, 실패해도 그 결과에는 영향이 없다.
+export function reviewFor(env,{now=Date.now,fetchImpl=globalThis.fetch,rule}={}){
+ const gate=typeof env?.GATE?.idFromName==='function'?env.GATE.get(env.GATE.idFromName('isolated-relay-gate-v1')):null;
+ const gateOp=async op=>{const r=await gate.fetch('https://gate/us-top',{method:'POST',body:JSON.stringify(op)});if(!r.ok)throw Error('US_TOP_GATE');return r.json()};
+ return createReview({db:env.MARKET_D1,fetchImpl,now,...(rule?{rule}:{}),usRead:gate?()=>createUsTop({gateOp,fetchImpl,now,deadline:now()+20000}).read():null});
+}
 async function stockStoreOnce(event,env,{now=Date.now,fetchImpl=globalThis.fetch,history:given=null}={}){
  if(env?.MYINVEST_KRX_DISPLAY_ENABLED!=='true'||event?.cron!=='*/5 * * * *'||!Number.isSafeInteger(event?.scheduledTime)||typeof env.MARKET_D1?.prepare!=='function')return {status:'held'};
  const at=event.scheduledTime;
@@ -71,6 +80,7 @@ async function stockStoreOnce(event,env,{now=Date.now,fetchImpl=globalThis.fetch
   const got=await createIntradayCollector({db:env.MARKET_D1,fetchImpl,now}).collect(at);
   // 수집이 끝난 슬롯에서만 알림을 판단한다(비밀값이 없으면 건너뜀).
   if(got?.status==='ok')try{got.alerts=(await createAlerts({db:env.MARKET_D1,fetchImpl,now}).evaluate(env,slot)).status}catch{got.alerts='failed'}
+  if(got?.status==='ok')try{const r=await reviewFor(env,{now,fetchImpl}).inMarket(slot,at);if(r)got.review=r}catch{got.review='failed'}
   return got;
  }
  if(typeof env.KRX_API_KEY!=='string'||!/^[!-~]{1,256}$/.test(env.KRX_API_KEY))return {status:'held'};
