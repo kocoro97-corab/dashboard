@@ -36,7 +36,7 @@ function evaluate({selection=null,analysis=null,quotes=null,quoteSources=null,re
  const sourceTimes=identity&&Number.isFinite(analysis.observedAt)&&Number.isFinite(analysis.receivedAt)&&
   analysis.observedAt>0&&analysis.receivedAt>0&&analysis.observedAt<=analysis.receivedAt+300000&&
   analysis.observedAt<=now+300000&&analysis.receivedAt<=now+300000&&
-  now-analysis.receivedAt<=30*60000&&now-analysis.observedAt<=4*86400000;
+  (now-analysis.receivedAt<=30*60000||now<(root.MYInvestDataFreshnessPolicyV1?.settledUntil?.(analysis)??0))&&now-analysis.observedAt<=4*86400000;
  const priceBars=identity&&bars.length>=21&&bars.every(b=>b&&
   [b.o,b.h,b.l,b.c].every(v=>Number.isFinite(v)&&v>0)&&
   b.h>=Math.max(b.o,b.l,b.c)&&b.l<=Math.min(b.o,b.h,b.c));

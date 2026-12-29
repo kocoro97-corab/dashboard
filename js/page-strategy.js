@@ -84,7 +84,7 @@ function create(){
    }
    // Revalidate on every notification, but redraw only when a pin or validity changes.
    const key=JSON.stringify([candidateRevision,rows.map(r=>[r.key,r.valid])]);
-   const arm=()=>{if(rows.some(r=>r.valid))candidateTimer=root.setTimeout(drawCandidates,Math.max(1,Math.min(30000,...rows.filter(r=>r.valid).map(r=>r.pin.data.receivedAt+ttl()-now))))};
+   const arm=()=>{if(rows.some(r=>r.valid))candidateTimer=root.setTimeout(drawCandidates,Math.max(1,Math.min(30000,...rows.filter(r=>r.valid).map(r=>until(r.pin.data)-now))))};
    if(lastCandidateKey===key){arm();return}
    lastCandidateKey=key;
    candidatePanel.replaceChildren(make('h3','투자후보 비교 · 검증된 기존 일봉'),make('p','스윙 조건 최대 5개 · 같은 시장·관찰기간·기준 거래일·분석 방법끼리 비교합니다. 추가 조회 없이 현재 화면에서 직접 담은 조건만 표시합니다. 종목의 미보유 여부나 우열을 판정하지 않습니다.','str4-muted'));
@@ -136,12 +136,13 @@ function create(){
  }
  let readinessPanel=null,viewEpoch=0,lastHolding=null,lastConditional=null,refreshNotice=null,lastPlanKey=null,activeAnalysis=null,expiryTimer=null,expiredSignature=null,latestSignature=null,analysisController=null;
  const proposed=new Map();
- const ttl=()=>root.MYInvestDataFreshnessPolicyV1?.TTL_MS.strategyAnalysis??300000;
+ // 보통 5분, 마감 뒤 받은 확정 일봉은 다음 장이 열릴 때까지.
+ const until=data=>root.MYInvestDataFreshnessPolicyV1?.analysisUntil?.(data)??data.receivedAt+300000;
  const historical=(data,selection)=>data?.symbol===selection?.symbol&&Number.isFinite(data?.observedAt)?
   make('p','과거 참고자료 · '+new Date(data.observedAt).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+
     ' KST · 종가 '+fmt(data.metrics?.last)+' · 현재 전략 조건값으로 사용하지 않음','str4-resume-prior'):null;
  const fresh=(data,selection,now=Date.now())=>!!selection&&data?.symbol===selection.symbol&&
-  Number.isFinite(data.receivedAt)&&data.receivedAt>0&&now>=data.receivedAt&&now-data.receivedAt<ttl();
+  Number.isFinite(data.receivedAt)&&data.receivedAt>0&&now>=data.receivedAt&&now<until(data);
  function cancelExpiry(){if(expiryTimer!==null)root.clearTimeout(expiryTimer);expiryTimer=null}
  function clearProposed(){
   for(const [field,value] of proposed){if(inputs[field]?.value===value)inputs[field].value=''}
@@ -166,9 +167,9 @@ function create(){
   const check=()=>{
    if(!active||version!==requestVersion||latestData!==data)return;
    expiryTimer=null;
-   if(!invalidateExpired())expiryTimer=root.setTimeout(check,Math.max(1,data.receivedAt+ttl()-Date.now()));
+   if(!invalidateExpired())expiryTimer=root.setTimeout(check,Math.max(1,until(data)-Date.now()));
   };
-  expiryTimer=root.setTimeout(check,Math.max(1,data.receivedAt+ttl()-Date.now()));
+  expiryTimer=root.setTimeout(check,Math.max(1,until(data)-Date.now()));
  }
  const signature=selection=>{if(!selection)return '';const {at,...inputs}=selection;return JSON.stringify(inputs)};
 

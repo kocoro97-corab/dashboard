@@ -359,7 +359,8 @@ function create(){
    const data=await work;if(seq!==sequence||!active)return;
    const known=holdingsFor(sym).rows;
    if(known.some(({h})=>h.currency!==data.currency))throw Error('CHART_CURRENCY_MISMATCH');
-   status.textContent='분석 완료 · 일봉 '+data.bars.length+'개 · '+new Date().toLocaleString('ko-KR');
+   const kept=Date.now()-data.receivedAt>=300000;
+   status.textContent='분석 완료 · 일봉 '+data.bars.length+'개 · '+(kept?'장 마감 뒤 '+new Date(data.receivedAt).toLocaleString('ko-KR')+'에 받은 자료(다음 장까지 그대로 씀)':new Date().toLocaleString('ko-KR'));
    display(data.bars,data.source,sym,new Date(data.receivedAt).toLocaleString('ko-KR'),data.currency,data);
    timing?.first();outcome='ready';
   }catch(error){

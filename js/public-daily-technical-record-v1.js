@@ -78,7 +78,8 @@ async function decode(wire,symbol,provider,now=Date.now()){
   for(const key of ['dates','closedDates','openDates'])if(data.sessionProof[key])Object.freeze(data.sessionProof[key]);
   Object.freeze(data.sessionProof);Object.freeze(data.metrics);
   const ttl=policy.TTL_MS.strategyAnalysis;
-  const rawFresh=now-data.receivedAt<ttl&&data.scope===policy.observationScope(market(symbol),now);
+  // 마감 뒤 받은 확정 봉은 다음 장이 열릴 때까지 그대로 쓴다.
+  const rawFresh=now-data.receivedAt<ttl&&data.scope===policy.observationScope(market(symbol),now)||now<policy.settledUntil(data);
   const currentMethod=data.analysisVersion===version();
   return {sourceRevision:stored.inputVersion,sourceContentHash:await contentHash(data),rawFresh,currentMethod,fresh:rawFresh&&currentMethod,
    data:Object.freeze({...data,source:'Yahoo Finance ('+provider+')'})};

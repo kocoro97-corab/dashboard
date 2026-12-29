@@ -90,13 +90,15 @@ function matches(c,{expected,day,hash,method}){
  return !!c&&(!expected||c.sourceRevision===expected)&&(!day||c.tradingDay===day)&&
    (!hash||c.sourceContentHash===hash)&&(!method||c.method===method);
 }
+// 마감 뒤 받은 확정 일봉이면 다음 장이 열리는 시각, 아니면 0.
+const settledUntil=value=>root.MYInvestDataFreshnessPolicyV1?.settledUntil?.(value)??0;
 function retained(selection,now=Date.now()){
  synchronizeAuth();
  if(!selection||!valid(selection.symbol))return null;
  const scope=windowFor(selection.symbol,now),entry=analyses.get(selection.symbol);
  if(!entry||!matches(entry.context,expectation(selection))||now<entry.value.receivedAt)return null;
  const c=entry.context,ttl=root.MYInvestDataFreshnessPolicyV1?.TTL_MS.strategyAnalysis??300000;
- return c.scope===scope.scope&&now-entry.value.receivedAt<ttl?entry.value:null;
+ return c.scope===scope.scope&&now-entry.value.receivedAt<ttl||now<settledUntil(entry.value)?entry.value:null;
 }
 async function ensure(selection,force=false,{signal,background=false,onReuse,onPrior}={}){
  synchronizeAuth();
@@ -300,7 +302,7 @@ function decisionContext(analysis,selection,ctx,now=Date.now()){
 function scenarios(analysis,selection){
  const now=Date.now(),received=analysis?.receivedAt,ttl=root.MYInvestDataFreshnessPolicyV1?.TTL_MS.strategyAnalysis??300000;
  if(!verifiedAnalysis(analysis,selection,now)||selection.mode==='day'||
-  !Number.isSafeInteger(received)||received<=0||received>now||now-received>=ttl)return [];
+  !Number.isSafeInteger(received)||received<=0||received>now||now-received>=ttl&&now>=settledUntil(analysis))return [];
  const m=analysis.metrics;
  if(![m?.high20,m?.low20,m?.ma20,m?.last].every(positive))return [];
  return [['돌파 관찰',m.high20,m.low20,'직전 20봉 고점 돌파 뒤 종가 유지·거래량 확인'],

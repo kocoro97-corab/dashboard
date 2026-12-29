@@ -148,7 +148,71 @@ function balanceRefreshDue(received,now=Date.now()){
  const kst=9*60*60*1000;
  return Math.floor((now+kst)/DAY)>Math.floor((received+kst)/DAY);
 }
-const api=Object.freeze({TTL_MS,level,request,storage,analysis,screen,observationScope,ageExpired,marketQuoteTtl,marketQuoteRequest,resumeMarketSymbols,savedMarketUse,balanceRefreshDue});
+/* 장이 끝난 뒤 받은 일봉은 다음 정규장이 열릴 때까지 바뀌지 않는다. 그때까지 다시 묻지 않아도 되는 시각을 돌려준다(아니면 0).
+ * 조건을 모두 갖춘 것만 인정하고, 하나라도 확인되지 않으면 0이라 평소처럼 5분마다 다시 확인한다.
+ *  1) 마지막 봉이 '가장 최근에 끝난 거래일'의 봉이고, 원천이 그 봉을 마감된 봉으로 알려 왔다(진행 중 봉 없음).
+ *  2) 받은 때가 장중이 아니고, 그 거래일 당일이면 현지 17시 뒤다(한국 15:30, 미국 16:00 마감 직후의 덜 굳은 값과 조기 폐장·늦은 마감을 피함).
+ * 휴장일 달력에 없는 휴일은 거래일로 본다. 그러면 마지막 봉이 맞지 않아 인정되지 않을 뿐, 옛 값이 굳지는 않는다. */
+const ZONES={KR:'Asia/Seoul',US:'America/New_York'},OPEN={KR:540,US:570},SETTLED=1020,PUBLISH=480,clocks={};
+const dayText=v=>typeof v==='string'&&/^\d{4}-\d\d-\d\d$/.test(v);
+function localClock(market,at){
+ const f=clocks[market]??=new Intl.DateTimeFormat('en-GB',{timeZone:ZONES[market],year:'numeric',month:'2-digit',
+  day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+ const p=Object.fromEntries(f.formatToParts(at).map(x=>[x.type,x.value]));
+ return {day:p.year+'-'+p.month+'-'+p.day,minute:Number(p.hour)*60+Number(p.minute)};
+}
+const shift=(day,n)=>new Date(Date.parse(day+'T00:00:00Z')+n*DAY).toISOString().slice(0,10);
+const closures=new Map();
+function closedDays(market,year){
+ const calendar=market==='KR'?root.MYInvestKoreanHolidays:root.MYInvestMarketHolidays,key=market+year,hit=closures.get(key);
+ if(hit&&hit.calendar===calendar)return hit.days;
+ const kind=market==='KR'?'closeKRX':'holidayUS';let days=new Set();
+ try{days=new Set((calendar?.list?.(year)||[]).filter(e=>e?.verified===true&&e.category===kind).map(e=>e.date))}catch{}
+ closures.set(key,{calendar,days});return days;
+}
+function tradingDay(market,day){
+ const w=new Date(day+'T00:00:00Z').getUTCDay();
+ return w!==0&&w!==6&&!closedDays(market,Number(day.slice(0,4))).has(day);
+}
+function tradingDayFrom(market,day,step){
+ for(let i=0;i<15;i++,day=shift(day,step))if(tradingDay(market,day))return day;
+ return null;
+}
+// 현지 날짜·분을 실제 시각으로. 서머타임은 한 번 되짚어 맞춘다.
+function instantOf(market,day,minute){
+ const base=Date.parse(day+'T00:00:00Z')+minute*MINUTE;let at=base-(market==='KR'?9:-5)*60*MINUTE;
+ const got=localClock(market,at),off=Date.parse(got.day+'T00:00:00Z')+got.minute*MINUTE-base;
+ return at-off;
+}
+function settledUntil(analysis){
+ const at=analysis?.receivedAt,p=analysis?.sessionProof;
+ const market=/^[0-9][0-9A-Z]{5}$/.test(analysis?.symbol)?'KR':'US',last=p?.closedDates?.at?.(-1);
+ if(typeof analysis?.symbol!=='string'||!validTime(at)||at===0||p?.status!=='ready'||p.zone!==ZONES[market]||
+   !Array.isArray(p.openDates)||p.openDates.length||!dayText(last)||p.dates?.at?.(-1)!==last)return 0;
+ const got=localClock(market,at),trading=tradingDay(market,got.day);
+ if(trading&&got.minute>=OPEN[market]&&got.minute<SETTLED)return 0;
+ const after=trading&&got.minute>=SETTLED;
+ if(last!==(after?got.day:tradingDayFrom(market,shift(got.day,-1),-1)))return 0;
+ const next=tradingDayFrom(market,trading&&!after?got.day:shift(got.day,1),1);
+ return next?instantOf(market,next,OPEN[market]):0;
+}
+// 종목 분석을 다시 묻지 않아도 되는 시각: 보통 5분, 위 조건을 갖춘 마감 자료는 다음 장 시작까지.
+function analysisUntil(analysis){
+ const at=analysis?.receivedAt;if(!validTime(at)||at===0)return 0;
+ return Math.max(at+TTL_MS.strategyAnalysis,settledUntil(analysis));
+}
+// 서버에 저장된 국내 일봉은 다음 거래일 아침 8시 뒤에 하루치가 더해진다. 지금 있을 수 있는 마지막 날까지 이미 받았으면
+// 다음에 더해질 때까지 그대로 쓴다. 모자라면 0.
+function savedSeriesUntil(lastDay,at){
+ if(!dayText(lastDay)||!validTime(at)||at===0)return 0;
+ const got=localClock('KR',at),open=tradingDay('KR',got.day)&&got.minute>=PUBLISH;
+ const published=open?got.day:tradingDayFrom('KR',shift(got.day,-1),-1);
+ const newest=published&&tradingDayFrom('KR',shift(published,-1),-1);
+ if(!newest||lastDay<newest)return 0;
+ const next=tradingDayFrom('KR',open?shift(got.day,1):got.day,1);
+ return next?instantOf('KR',next,PUBLISH):0;
+}
+const api=Object.freeze({settledUntil,analysisUntil,savedSeriesUntil,TTL_MS,level,request,storage,analysis,screen,observationScope,ageExpired,marketQuoteTtl,marketQuoteRequest,resumeMarketSymbols,savedMarketUse,balanceRefreshDue});
 if(typeof module==='object'&&module.exports)module.exports=api;
 else root.MYInvestDataFreshnessPolicyV1=api;
 })(globalThis);

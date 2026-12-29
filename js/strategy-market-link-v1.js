@@ -17,7 +17,8 @@ function project(analysis,selection,{now=Date.now(),scenarios=[]}={}){
     (!['NMS','NGM','NCM','NYQ','PCX','ASE','BTS'].includes(exchange)||analysis.provider!==symbol))return failed('PROVIDER_EXCHANGE_MISMATCH');
  if(typeof analysis.source!=='string'||!analysis.source.trim()||analysis.source.length>200)return failed('SOURCE_MISSING');
  if(!validTime(analysis.observedAt,now)||!validTime(analysis.receivedAt,now)||
-    analysis.receivedAt<analysis.observedAt||now-analysis.observedAt>4*86400000||now-analysis.receivedAt>300000)return failed('STALE_OR_MISSING_TIME');
+    analysis.receivedAt<analysis.observedAt||now-analysis.observedAt>4*86400000||
+    now-analysis.receivedAt>300000&&now>=(root.MYInvestDataFreshnessPolicyV1?.settledUntil?.(analysis)??0))return failed('STALE_OR_MISSING_TIME');
  const bars=analysis.bars;if(!Array.isArray(bars)||bars.length<60)return failed('INSUFFICIENT_BARS');
  let prior=0;
  for(const b of bars){
