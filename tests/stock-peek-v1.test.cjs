@@ -133,3 +133,13 @@ test('오늘 날짜를 주면 수집일이 오늘인지 표시(주말·장 전�
  assert.equal(P.todayBar(intra,null,'2026-12-17',{today:'2026-12-18'}).today,true);
  assert.equal(P.todayBar(intra,null,'2026-12-17').today,undefined);
 });
+test("미리보기의 '투자 전략 →'는 누른 화면을 함께 넘기고 투자 전략으로 간다",()=>{
+ const prev=globalThis.InvestWorkflow,prevL=globalThis.location,picked=[];globalThis.InvestWorkflow={select:(s,o)=>{picked.push([s,o]);return {symbol:s}},ensure:async()=>null};
+ try{
+  for(const [hash,from] of [['','home'],['#/leaders','top20'],['#/sectors','industry']]){
+   globalThis.location={hash};const doc=peekDoc(),add=[];const make=doc.createElement;doc.createElement=t=>{const n=make(t);n.addEventListener=(k,f)=>{if(k==='click')add.push([n,f])};return n};
+   const p=P.create({doc});p.open({code:'TEST',name:'합성미국'});add.find(([n])=>n.className==='spk-plan')[1]();
+   assert.equal(globalThis.location.hash,'#/strategy');assert.equal(picked.at(-1)[0],'TEST');assert.equal(picked.at(-1)[1].from,from);
+  }
+ }finally{globalThis.InvestWorkflow=prev;globalThis.location=prevL}
+});

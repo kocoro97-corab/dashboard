@@ -45,7 +45,10 @@ test('plan gives pullback splits, box stop and new-high flags rounded to KRX tic
  assert.equal(p.flags.find(f=>f.key==='turnover').ok,true);
  assert.equal(p.recentHigh,12100);
  assert.deepEqual(p.pullback.steps.map(s=>s.price),[11730,11370,11010]);
- assert.equal(p.pullback.stop,Math.floor(Math.min(...b.slice(-10).map(x=>x.l))/10)*10);
+ // 손절은 박스 하단(10,490원)과 평균 −5%(11,370×0.95=10,801.5원) 가운데 높은 값.
+ assert.equal(p.pullback.stop,10800);assert.equal(p.pullback.stopBy,'avg');assert.equal(p.pullback.avg,11370);
+ assert.deepEqual(p.pullback.steps.map(s=>s.stop),[11140,10970,10800]);
+ assert.equal(p.pullback.takeHalf,11710);assert.equal(p.pullback.target,12100);assert.equal(p.pullback.candle.open,10800);
  assert.equal(p.swing.trend,'상승 추세 간격');assert.equal(p.swing.candleOpen,10800);
  assert.equal(p.closingBet.ok,true);
  assert.equal(L.plan({bars:b.slice(0,10)}),null);

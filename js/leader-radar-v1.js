@@ -10,7 +10,7 @@
 'use strict';
 const finite=v=>typeof v==='number'&&Number.isFinite(v);
 const RULES=Object.freeze({turnover:1e11,strongTurnover:2e11,closingBet:5e10,longCandle:10,limitUp:29,
- pullback:[3,6,9],swingUp:[3,5,7],swingDown:[4,8,12],maxNames:3,maxWeight:0.3,boxBars:10});
+ pullback:[3,6,9],swingUp:[3,5,7],swingDown:[4,8,12],maxNames:3,maxWeight:0.3,boxBars:10,stopLoss:5,takeHalf:3,candleBars:5});
 
 // Naver theme rows report trading value either in KRW or in millions of KRW.
 // Decide per row from price × volume; unknown when it cannot be shown.
@@ -71,14 +71,33 @@ function round(price,currency){
  return Math.round(price*100)/100;
 }
 
+// 눌림 분할과 손절(순수). 투자 전략과 종목 분석이 같은 값을 쓰도록 여기서만 계산한다.
+// 손절은 박스 하단(최근 10봉 저점)과 산 값 평균 −5% 가운데 더 높은 값, 곧 내려올 때 먼저 닿는 값이다.
+// 손절보다 낮거나 같은 매수 단계는 살 일이 없으므로 뺀다. 단계마다 그때까지 산 평균으로 본 손절(stop)도 함께 준다.
+// exitAt: 스윙에서 정리 기준이 되는 장대양봉 시가. 그 값 이하인 단계는 사자마자 정리할 자리라 뺀다.
+function split(base,boxLow,currency,exitAt=null){
+ const mean=a=>a.reduce((x,s)=>x+s.price,0)/a.length,box=finite(boxLow)&&boxLow>0?boxLow:0;
+ const cut=a=>{const cap=mean(a)*(1-RULES.stopLoss/100);return {stop:round(Math.max(box,cap),currency),by:box>cap?'box':'avg'}};
+ let steps=RULES.pullback.map((p,i)=>({n:i+1,pct:-p,price:round(base*(1-p/100),currency)})).filter(s=>s.price===null||!(finite(exitAt)&&s.price<=exitAt));
+ for(;;){
+  if(!steps.length||steps.some(s=>s.price===null))return {steps:[],avg:null,stop:round(box,currency),stopBy:'box',takeHalf:null};
+  const now=cut(steps),keep=steps.filter(s=>s.price>now.stop);
+  if(keep.length===steps.length){const avg=mean(steps);return {steps:steps.map((s,i)=>({...s,stop:cut(steps.slice(0,i+1)).stop})),avg,stop:now.stop,stopBy:now.by,takeHalf:round(avg*(1+RULES.takeHalf/100),currency)}}
+  steps=keep;
+ }
+}
+// 보유 종목 손절: 평단 −5%('오늘 볼 것'과 같은 기준).
+const holdStop=(avg,currency)=>finite(avg)&&avg>0?round(avg*(1-RULES.stopLoss/100),currency):null;
+
 // Rule-based plan from validated daily bars (oldest first, {o,h,l,c,v}).
-function plan({bars,metrics={},currency='KRW',mode='swing'}={}){
+// dayHigh: 이미 받아 둔 더 새로운 그날 고가(없으면 마지막 봉의 고가). 단타는 그날 고점, 스윙은 최근 20봉 고점에서 눌림을 센다.
+function plan({bars,metrics={},currency='KRW',mode='swing',dayHigh=null}={}){
  if(!Array.isArray(bars)||bars.length<21)return null;
  const last=bars.at(-1),prev=bars.at(-2),close=last?.c;
  if(!finite(close)||close<=0)return null;
  const prior=n=>bars.slice(-n-1,-1),maxH=a=>a.length?Math.max(...a.map(b=>b.h)):null,minL=a=>a.length?Math.min(...a.map(b=>b.l)):null;
  const high20=maxH(prior(20)),high60=bars.length>=61?maxH(prior(60)):null,high250=maxH(bars.slice(-250));
- const recentHigh=maxH(bars.slice(-20)),boxLow=minL(bars.slice(-RULES.boxBars));
+ const freshHigh=finite(dayHigh)&&dayHigh>0?dayHigh:0,recentHigh=Math.max(maxH(bars.slice(-20)),freshHigh),boxLow=minL(bars.slice(-RULES.boxBars));
  const ma20=finite(metrics.ma20)?metrics.ma20:bars.slice(-20).reduce((a,b)=>a+b.c,0)/20;
  const change=finite(prev?.c)&&prev.c>0?(close/prev.c-1)*100:null;
  const won=currency==='KRW'&&finite(last.v)&&last.v>0?close*last.v:null;
@@ -91,14 +110,18 @@ function plan({bars,metrics={},currency='KRW',mode='swing'}={}){
   {key:'trend',label:'20일선 위',ok:close>ma20}
  ];
  const uptrend=close>ma20;
- const pull=RULES.pullback.map(p=>({pct:-p,price:round(recentHigh*(1-p/100),currency)}));
+ const base=mode==='day'?freshHigh||last.h:recentHigh;
+ // 최근 5봉 안의 장대양봉 가운데 가장 가까운 것. 스윙은 그 시가를 내주면 정리한다.
+ let candle=null;for(let i=bars.length-1;i>Math.max(0,bars.length-1-RULES.candleBars)&&!candle;i--){const b=bars[i],p=bars[i-1];if(p.c>0&&(b.c/p.c-1)*100>=RULES.longCandle&&b.c>b.o)candle={open:round(b.o,currency),t:b.t??null}}
+ // 시가가 첫 매수 가격보다 높으면(갭 상승) 이 규칙으로는 살 자리가 없으므로 쓰지 않는다.
+ if(mode==='day'||candle&&candle.open>=base*(1-RULES.pullback[0]/100))candle=null;
+ const pull=split(base,boxLow,currency,candle?.open??null);
  const swingSteps=(uptrend?RULES.swingUp:RULES.swingDown).map(p=>({pct:-p,price:round(close*(1-p/100),currency)}));
  const swingAvg=swingSteps.reduce((a,s)=>a+s.price,0)/swingSteps.length;
- const stop=round(boxLow,currency);
  return {
   close,currency,mode,change,won,flags,passed:flags.filter(f=>f.ok===true).length,
   recentHigh,high20,high60,from52:high250>0?(close/high250-1)*100:null,ma20,uptrend,
-  pullback:{steps:pull,stop,target:round(recentHigh,currency),stopFromClose:stop?(stop/close-1)*100:null},
+  pullback:{base,...pull,target:round(base,currency),candle,stopFromClose:pull.stop?(pull.stop/close-1)*100:null},
   swing:{steps:swingSteps,trend:uptrend?'상승 추세 간격':'하락 추세 간격',takeHalf:round(swingAvg*1.03,currency),candleOpen:longCandle?round(last.o,currency):null},
   closingBet:{ok:longCandle&&won!==null&&won>=RULES.closingBet&&high20!==null&&close>high20,needs:'장대양봉 돌파 · 거래대금 500억↑'},
   sizing:{maxNames:RULES.maxNames,maxWeight:RULES.maxWeight}
@@ -257,13 +280,13 @@ function renderPlan(doc,p){
  if(!doc||!p)return null;const el=make(doc);
  const wrapStyle=()=>style(doc,wrap);
  const wrap=el('section','ldr');wrap.dataset.module='leader-plan-v1';
- const head=el('h3',null,'주도주 매매 계획 · '+(p.mode==='day'?'단타':'스윙')+' · 조건 '+p.passed+'/'+p.flags.length+' 충족');
+ const head=el('h3',null,'주도주 매매 계획 · '+(p.mode==='day'?'단타':'스윙')+' · 참고 신호 '+p.passed+'/'+p.flags.length);
  const bs=el('div','ldr-badges');for(const f of p.flags)bs.append(badge(el,f));
  wrapStyle();wrap.append(head,bs);
  const grid=el('div','ldr-plan'),c=p.currency;
  const box=(title,rows,notes)=>{const b=el('div','ldr-box');b.append(el('h4',null,title));const s=el('div','ldr-steps');for(const [k,v] of rows)s.append(el('span',null,k),el('b',null,v));b.append(s);for(const n of notes||[])b.append(el('p','ldr-note',n));grid.append(b)};
- box('눌림 분할 · 최근 고점 '+money(p.recentHigh,c)+' 기준',[...p.pullback.steps.map((s,i)=>[(i+1)+'차 '+s.pct+'%',money(s.price,c)]),['손절 · 박스 하단',money(p.pullback.stop,c)+(finite(p.pullback.stopFromClose)?' ('+pct(p.pullback.stopFromClose)+')':'')],['매도 목표 · 전고점',money(p.pullback.target,c)]],['최근 '+RULES.boxBars+'봉 저점을 박스 하단으로 봅니다. 하단이 깨지면 분할 중이어도 정리합니다.',...(finite(p.pullback.stopFromClose)&&p.pullback.stopFromClose<-10?['손절폭이 10%를 넘습니다. 비중을 줄이거나 더 깊은 눌림을 기다리는 편이 원칙에 맞습니다.']:[])]);
- box('스윙 분할 · 종가 '+money(p.close,c)+' 기준 · '+p.swing.trend,[...p.swing.steps.map((s,i)=>[(i+1)+'차 '+s.pct+'%',money(s.price,c)]),['절반 익절 (+3%)',money(p.swing.takeHalf,c)],['전량 정리',p.swing.candleOpen?'장대양봉 시가 '+money(p.swing.candleOpen,c)+' 이탈':'장대양봉 아님 · 박스 하단 기준']],['3차까지 모두 체결될 때의 평균가 기준 +3%입니다. 2~3일에서 1주일 보유를 전제로 합니다.']);
+ box('눌림 분할 · '+(p.mode==='day'?'그날':'최근 20봉')+' 고점 '+money(p.pullback.base,c)+' 기준',[...p.pullback.steps.map(s=>[s.n+'차 '+s.pct+'%',money(s.price,c)]),['손절 · '+(p.pullback.stopBy==='box'?'박스 하단':'평균가 −'+RULES.stopLoss+'%'),money(p.pullback.stop,c)],...(p.pullback.takeHalf?[['절반 익절 (+'+RULES.takeHalf+'%)',money(p.pullback.takeHalf,c)]]:[]),['매도 목표 · '+(p.mode==='day'?'그날 고점':'전고점'),money(p.pullback.target,c)]],[p.pullback.steps.length?'손절은 최근 '+RULES.boxBars+'봉 저점(박스 하단)과 산 값 평균 −'+RULES.stopLoss+'% 가운데 먼저 닿는 값입니다.':'최근 '+RULES.boxBars+'봉 저점이 첫 매수 가격보다 높아 살 단계가 없습니다.']);
+ if(p.mode!=='day')box('종가에서 나눠 살 때(참고) · 종가 '+money(p.close,c)+' · '+p.swing.trend,[...p.swing.steps.map((s,i)=>[(i+1)+'차 '+s.pct+'%',money(s.price,c)]),['절반 익절 (+3%)',money(p.swing.takeHalf,c)],['전량 정리',p.swing.candleOpen?'장대양봉 시가 '+money(p.swing.candleOpen,c)+' 이탈':'장대양봉 아님 · 위 손절가 기준']],['3차까지 모두 체결될 때의 평균가 기준 +3%입니다. 2~3일에서 1주일 보유를 전제로 합니다.']);
  const day=p.mode==='day';
  box(day?'단타 원칙':'비중·시간 원칙',[['최대 종목 수',p.sizing.maxNames+'종목'],['종목당 비중',Math.round(p.sizing.maxWeight*100)+'% 이하'],['종가베팅 조건',p.closingBet.ok?'충족':'미충족'],['52주 고점 대비',pct(p.from52)]],
   day?['09:50~10:00에 판단하고 장 초반 급등은 추격하지 않습니다.','갭 상승 종목은 약 1시간 유지 여부를 봅니다.','단타 물량은 당일 종가 전에 정리합니다.']:['종가베팅: '+p.closingBet.needs+'.','대장주가 아니면(2등주·소외주) 원칙상 제외합니다.']);
@@ -337,6 +360,6 @@ function renderHomeSummary(host,{themes,trend=[],us=null,lead=null,onPick,onOpen
  host.replaceChildren(wrap);return wrap;
 }
 function tone(x){return root.MYInvestMarketTrendV1?.tone?.(x)??{cls:'',text:''}}
-const api=Object.freeze({renderHomeSummary,uniqueStocks,RULES,PHASES,amountWon,leaders,flow,plan,session,portfolioRules,renderRadar,renderUsRadar,marketButtons,renderPlan,renderSession,rulesBox,tick,round});
+const api=Object.freeze({renderHomeSummary,uniqueStocks,RULES,PHASES,amountWon,leaders,flow,plan,session,portfolioRules,split,holdStop,money,renderRadar,renderUsRadar,marketButtons,renderPlan,renderSession,rulesBox,tick,round});
 if(typeof module==='object'&&module.exports)module.exports=api;else root.MYInvestLeaderRadarV1=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

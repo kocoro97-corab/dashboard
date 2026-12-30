@@ -205,7 +205,12 @@ function create({post,now=()=>Date.now(),doc=root.document}={}){
  }
  function close(){try{usAbort?.abort()}catch{}usAbort=null;if(!box)return;box.remove();box=null;doc.removeEventListener('keydown',onKey,true);try{lastFocus?.focus?.({preventScroll:true})}catch{}lastFocus=null}
  function onKey(e){if(e.key==='Escape'){e.preventDefault();close()}}
- function analyze(stock,options){close();const opts={name:stock.name,source:'search',...(options||{})};
+ // 어느 화면에서 눌렀는지. 고른 쪽이 알려 주지 않으면 지금 화면으로 정한다.
+ const placed=()=>({'#/home':'home','#/leaders':'top20','#/sectors':'industry','#/news':'news'})[root.location?.hash||'#/home']||(String(root.location?.hash).startsWith('#/accounts')?'holding':null);
+ const optsOf=(stock,options)=>{const from=placed();return {name:stock.name,source:'search',...(from?{from}:{}),...(options||{})}};
+ // 홈·TOP20·산업테마 어디서든 같은 단추로 투자 전략에 간다.
+ function strategy(stock,options){const {peek,...opts}=optsOf(stock,options);if(root.InvestWorkflow?.select?.(stock.code,opts)){close();root.location.hash='#/strategy'}}
+ function analyze(stock,options){close();const opts=optsOf(stock,options);
   if(!root.MYInvestStockSelection?.open?.(stock.code,{...opts,peek:false}))root.location.hash='#/stocks'}
  function open(stock,{options}={}){
   const code=String(stock?.code||'').trim().toUpperCase();if(!(KR.test(code)||US.test(code))||!doc?.body)return false;
@@ -216,7 +221,7 @@ function create({post,now=()=>Date.now(),doc=root.document}={}){
   head.append(el('b',name),el('small',code),x);
   const price=el('div',null,'spk-price'),chart=el('div'),grid=el('div',null,'spk-grid'),note=el('p','저장된 일봉 불러오는 중…','spk-note');
   const actions=el('div',null,'spk-actions'),go=el('button','종목 분석 →','spk-go');go.type='button';go.addEventListener('click',()=>analyze({code,name},options));
-  const cancel=el('button','닫기');cancel.type='button';cancel.addEventListener('click',close);actions.append(go,cancel);
+  const cancel=el('button','닫기');cancel.type='button';cancel.addEventListener('click',close);const plan=el('button','투자 전략 →','spk-plan');plan.type='button';plan.addEventListener('click',()=>strategy({code,name},options));actions.append(go,plan,cancel);
   card.append(head,price,chart,grid,note,alertRow(code,name),actions);box.append(card);
   box.addEventListener('click',e=>{if(e.target===box)close()});doc.addEventListener('keydown',onKey,true);
   doc.body.append(box);go.focus?.({preventScroll:true});

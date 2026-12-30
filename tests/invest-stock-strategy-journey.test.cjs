@@ -385,3 +385,47 @@ test('position calculator has no risk default, offers 1%/2% picks and checks lea
  assert.match(texts(out),/! 손절폭 15\.0% · 10% 초과/);assert.match(texts(out),/! 손익비 1\.00:1/);
  strategy.instance.unmount();
 });
+test('홈에서 고른 까닭이 종목 분석을 거쳐 투자 전략까지 남고, 두 화면의 매매 제안이 같다',async()=>{
+ const idea=require('../js/trade-idea-v1.js'),x=environment();
+ const pick={rank:2,leader:true,top:'국내 테마',conds:'yyyy',day:'2026-12-10',t:'1530'};let shown=pick;
+ x.root.MYInvestTradeIdeaV1={...idea,pickOf:()=>shown};
+ x.root.MYInvestStockSelection.open('000660',{name:'SK하이닉스',theme:'국내 테마',source:'home',mode:'swing',period:'20d'});
+ const stock=x.mount('stocks');await flush();
+ const card=n=>desc(n).filter(e=>e.dataset?.module==='trade-idea-v1');
+ assert.equal(card(stock.container).length,1);const first=texts(card(stock.container)[0]);assert.match(first,/손절/);assert.match(first,/규칙으로 계산한 제안이며 수익이 검증된 것은 아니에요/);
+ assert.doesNotMatch(first,/지금 값/);
+ shown=null;byButton(stock.container,'이 종목 투자전략').click();
+ const s=x.root.InvestWorkflow.current();assert.equal(s.from,'home');assert.deepEqual(s.pick,pick);
+ stock.instance.unmount();
+ const strategy=x.mount('strategy');await strategy.entry;await flush();
+ assert.match(texts(strategy.container),/홈에서 고름 · 주도주 2번째 · 국내 테마 대장주 · 조건 4개 중 4개 충족/);
+ assert.equal(card(strategy.container).length,1);
+ const price=t=>[...t.matchAll(/(?:1차|손절) ([\d,]+)원/g)].map(m=>m[1]);assert.ok(price(first).length);
+ assert.deepEqual(price(texts(card(strategy.container)[0])),price(first));
+ // 제안이 오늘의 후보·종목 선택보다 먼저 나오고, 예전 관찰 조건은 접혀 있다.
+ const all=desc(strategy.container),at=f=>all.findIndex(f);
+ assert.ok(at(e=>e.dataset?.module==='trade-idea-v1')<at(e=>e.className==='wf-cands'));assert.ok(at(e=>e.className==='wf-cands')<at(e=>String(e.className).includes('workflow-conditional')));
+ const older=all.find(e=>e.className==='str4-older');assert.equal(older.tagName,'DETAILS');assert.notEqual(older.open,true);assert.match(texts(older),/돌파 관찰/);
+ byButton(strategy.container,'단타').click();await flush();
+ assert.equal(card(strategy.container).length,1);assert.match(texts(strategy.container),/홈에서 고름/);
+ strategy.instance.unmount();
+});
+test('선택 정보에는 정해 둔 화면 이름과 판정 칸만 남긴다',()=>{
+ const x=environment(),S=x.root.InvestWorkflow;
+ S.select('SERV',{source:'<b>',from:'evil',pick:{conds:'yyyy<',rank:1}});let s=S.current();assert.equal(s.from,'search');assert.equal(s.pick,null);
+ S.select('SERV',{source:'top20',pick:{conds:'yyn?',rank:-3,leader:'yes',top:'',day:'x',t:'99',extra:1}});s=S.current();
+ assert.equal(s.from,'top20');assert.deepEqual(s.pick,{rank:null,leader:false,top:'',conds:'yyn?',day:null,t:null});
+ S.select('SERV',{...s,source:'analysis'});assert.equal(S.current().from,'top20');
+});
+test("투자 전략의 '오늘의 후보'는 홈·TOP20과 같은 결과를 보여 주고, 단추를 누를 때만 한 번 확인한다",async()=>{
+ const P=require('../js/leader-pick-v1.js');let asked=0;
+ const shared=P.create({post:async()=>{asked++;return {day:'2026-12-30',fields:['code','name','price','rate','value','v20','h19','hi','t'],rows:[['000660','SK하이닉스',11150,3.5,3e11,1e11,10800,11200,'1000'],['000030','다라화학',9500,2.5,2e11,1e11,10800,10500,'1000']]}}});
+ const x=environment();x.root.MYInvestLeaderPickV1={...P,shared};
+ const picked=[],c=x.root.InvestWorkflow.candidates({ctx:x.ctx,onSelect:s=>picked.push(s)});
+ assert.equal(asked,0);assert.match(texts(c.element),/받은 주도주가 아직 없어요/);
+ const ask=byButton(c.element,'한국 확인');ask.click();ask.click();await flush();assert.equal(asked,1);
+ const rows=desc(c.element).filter(n=>n.className==='wf-cand');assert.equal(rows.length,1);assert.match(texts(rows[0]),/1\. SK하이닉스/);
+ rows[0].click();assert.deepEqual([picked[0].symbol,picked[0].source,picked[0].from],['000660','candidate','candidate']);
+ desc(c.element).find(n=>n.dataset?.sort==='rate').click();assert.match(texts(c.element),/주도주 · 국내 테마/);assert.equal(asked,1);
+ c.destroy();
+});

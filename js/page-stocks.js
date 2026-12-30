@@ -325,7 +325,7 @@ function create(){
  function display(bars,source,sym,stamp,currency,analysis){if(!active||symbol!==sym)return;const tech=root.MYInvestPublicTechnicalIndicatorsV1,start=tech?.clock?.();const m=analysis.metrics??legacyCalculate(bars),last=bars.at(-1),stale=Date.now()-last.t>4*86400000;
  lastAnalysis={symbol:sym,m,barTime:last.t,stale,currency,exchange:analysis.exchange};renderHolding();results.replaceChildren();results.append((()=>{const h=el('h3');h.setAttribute('aria-label',stockLabel(sym)+' · 기술적 분석');h.append(root.InstrumentNames?.node(sym,verifiedName(sym)||sym)||document.createTextNode(stockLabel(sym)));h.append(document.createTextNode(' · 기술적 분석'));return h})(),el('p','원천: '+source+' · 수신: '+stamp+' · 마지막 가격 봉: '+new Date(last.t).toLocaleString('ko-KR')+(stale?' · 오래된 데이터 가능':''),'sva-muted'));
  const selection=root.InvestWorkflow.current()||{symbol:sym,market:isKrCode(sym)?'KR':'US',mode,themeReturn:null},decisionContext=root.InvestWorkflow.decisionContext(analysis,selection,ctxRef),judgment=decisionContext.judgment,decision=el('section',undefined,'sva-alert workflow-judgment');decision.append(el('h3','종합 판단 · '+judgment.label),el('p',judgment.basis),el('p','유리한 조건: '+(judgment.favorable.join(' · ')||'확인 자료 없음')),el('p','불리한 조건: '+(judgment.unfavorable.join(' · ')||'확인 자료 없음')),el('p','판단 변경: '+judgment.changes.join(' · ')),el('p','시장 방향: '+(judgment.marketRate==null?'미확인':judgment.marketRate.toFixed(2)+'%')+' · 산업·테마 '+(selection.industry||selection.theme||'미확인')+' · 순위 '+(selection.rank||'미확인')+' · 강도 '+(selection.strength==null?'미확인':selection.strength)),el('p','기준 '+new Date(analysis.observedAt).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+' KST','sva-muted'));const path=decisionContext.path,route=el('section',undefined,'sva-alert workflow-opportunity');route.append(el('h3','산업·테마 → 종목 · '+path.label),el('p','관찰 근거: '+(path.checks.join(' · ')||'관련 산업·테마 근거 미확인')),el('p','추가 검증: '+(path.warnings.join(' · ')||'연결된 자료 범위에서 추가 확인 항목 없음'),'sva-muted'));const price=el('div',undefined,'sva-price-head');price.append(el('h3',fmt(m.last)+' '+currency),el('span',m.change===null?'직전 봉 대비 미확인':'직전 봉 대비 '+(m.change>0?'+':'')+m.change.toFixed(2)+'%'));results.append(price,decision);const opened=moveReasons?.symbol===sym?moveReasons.opened():[];moveReasons?.destroy();const trace=priceTracePanel(bars,currency,stale,isKrCode(sym)?sym:null,{symbol:sym,name:verifiedName(sym),opened});moveReasons=trace?.reasons||null;chartBox=trace||null;if(trace)results.append(trace);
- const grid=el('div',undefined,'sva-grid');[['MA5 / MA20',fmt(m.ma5)+' / '+fmt(m.ma20)],['MA60',fmt(m.ma60)],['RSI(14)',fmt(m.rsi)],['거래량 / 직전 20봉 평균',m.volumeRatio===null?'미확인':m.volumeRatio.toFixed(2)+'배'],['직전 20봉 고점',fmt(m.high20)],['직전 20봉 저점',fmt(m.low20)]].forEach(([k,v])=>grid.append(metric(k,v)));results.append(grid);const position=positionPanel(m,currency,last.t,stale);if(position)results.append(position);const leaderPlan=root.MYInvestLeaderRadarV1?.renderPlan(document,root.MYInvestLeaderRadarV1.plan({bars,metrics:m,currency,mode}));if(leaderPlan)results.append(leaderPlan);results.append(disclosure('산업·테마 연결 및 상세 근거',route));
+ const grid=el('div',undefined,'sva-grid');[['MA5 / MA20',fmt(m.ma5)+' / '+fmt(m.ma20)],['MA60',fmt(m.ma60)],['RSI(14)',fmt(m.rsi)],['거래량 / 직전 20봉 평균',m.volumeRatio===null?'미확인':m.volumeRatio.toFixed(2)+'배'],['직전 20봉 고점',fmt(m.high20)],['직전 20봉 저점',fmt(m.low20)]].forEach(([k,v])=>grid.append(metric(k,v)));results.append(grid);const position=positionPanel(m,currency,last.t,stale);if(position)results.append(position);drawIdea(sym,analysis,m,bars,currency,decisionContext.owned);results.append(disclosure('산업·테마 연결 및 상세 근거',route));
  results.append(el('h3','시장 해석 · '+m.trend));
  const info=mode==='day'?'단타: 이 일봉 자료만으로는 VWAP·체결강도·분봉 돌파를 검증할 수 없습니다. 실시간 진입 신호를 확정하지 않습니다.':'스윙: 일봉 추세·20봉 고저점을 관찰합니다. 실적·기관 수급·뉴스 촉매는 별도 검증이 필요합니다.';
  results.append(el('p',info,'sva-alert'));
@@ -336,6 +336,14 @@ function create(){
  {const how=root.MYInvestMethodNoteV1?.make?.(document,'stocks');if(how)results.append(how)}
  const actions=el('div',undefined,'sva-actions');actions.append(strategyButton());
  const watchBtn=btn(watchRead().includes(sym)?'관심종목 해제':'관심종목 등록',()=>{const added=watchToggle(sym);watchBtn.textContent=added?'관심종목 해제':'관심종목 등록'});actions.append(watchBtn);results.append(actions);tech?.measure?.('displayMs',start);tech?.note?.('displays');
+ }
+ // 매매 제안: 투자 전략 화면과 같은 카드·같은 계산(trade-idea-v1). 자세한 참고 신호는 접어 둔다.
+ let idea=null;
+ function drawIdea(sym,analysis,metrics,bars,currency,owned){
+  idea?.destroy();idea=root.MYInvestTradeIdeaV1?.panel?.(document,{input:()=>active&&symbol===sym?{symbol:sym,analysis:{...analysis,bars,metrics,currency},mode,holdings:owned}:null})||null;
+  const L=root.MYInvestLeaderRadarV1,full=idea?.update()?.full||(idea?null:L?.plan({bars,metrics,currency,mode})),more=full&&L?.renderPlan?L.renderPlan(document,full):null;
+  if(idea)results.append(idea.element);
+  if(more)results.append(idea?disclosure('매매 계획 자세히(참고 신호, 종가 기준)',more):more);
  }
  function strategyButton(){return btn('이 종목 투자전략',()=>{const selected=root.InvestWorkflow.select(symbol,{...selectedContext,name:verifiedName(symbol)||symbol,mode,source:'analysis'});if(selected)root.location.hash='#/strategy'})}
  function analyze(sym,force=false){
@@ -442,7 +450,7 @@ function create(){
   const draw=()=>{
    if(!alive)return;const M=market();drawBar(M);
    let held=new Set();try{held=new Set(root.InvestWorkflow.holdings(ctx).map(h=>String(h.code)))}catch{}
-   const pick=(r,more)=>{if(cands)cands.element.open=false;pickStock(r.code,{name:r.name,source:'theme',mode,...more})};
+   const pick=(r,more)=>{if(cands)cands.element.open=false;pickStock(r.code,{name:r.name,source:'theme',from:'candidate',mode,...more})};
    if(M==='US'){
     const on=connected();if(on&&!us.at&&!us.loading){usFresh();return}// 화면이 먼저 열리고 연결이 나중에 된 경우 한 번
     const next=JSON.stringify(['US',us.at,us.value?.at??null,us.value?.ok?usApi().marketState?.(us.value)?.text:null,us.loading,us.note,on,[...held].sort().join()]);if(next===key)return;key=next;
@@ -480,7 +488,7 @@ function create(){
   }
   return legacyResult;
  }
- return {mount,selectStock,refresh,unmount:()=>{active=false;endJump();chartBox=null;moveReasons?.destroy();moveReasons=null;cands?.destroy();cands=null;radar?.destroy();radar=null;detailChart?.removeEventListener?.('toggle',onDetailToggle);detailChart=null;analysisController?.abort();analysisController=null;analysisJob=null;selector?.destroy();selector=null;unsubscribe?.();unsubscribe=null;ctxRef=null;lastAnalysis=null;lastHoldingKey=null;root.removeEventListener('myinvest:stock-selection',onSelection);root.removeEventListener('myinvest:analysis-scope-cleared',onScopeClear);sequence++;view?.remove();legacy.unmount()},getStatus:()=>({status:active?'ready':'unmounted',symbol,mode})};
+ return {mount,selectStock,refresh,unmount:()=>{active=false;endJump();chartBox=null;moveReasons?.destroy();moveReasons=null;cands?.destroy();cands=null;idea?.destroy();idea=null;radar?.destroy();radar=null;detailChart?.removeEventListener?.('toggle',onDetailToggle);detailChart=null;analysisController?.abort();analysisController=null;analysisJob=null;selector?.destroy();selector=null;unsubscribe?.();unsubscribe=null;ctxRef=null;lastAnalysis=null;lastHoldingKey=null;root.removeEventListener('myinvest:stock-selection',onSelection);root.removeEventListener('myinvest:analysis-scope-cleared',onScopeClear);sequence++;view?.remove();legacy.unmount()},getStatus:()=>({status:active?'ready':'unmounted',symbol,mode})};
 }
 DashboardPages.register('stocks',create);
 root.MYInvestStockTechnicalPositionV1=Object.freeze({project:technicalPosition});

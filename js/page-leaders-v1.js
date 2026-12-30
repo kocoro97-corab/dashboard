@@ -170,7 +170,7 @@ function create(){
   tag((v.stale?'지난 목록 · ':'')+'미국 '+sess.text+' · '+t+' KST'+(ny?' (뉴욕 '+ny+')':''),!v.stale&&sess.live?'live':'final');
   status.textContent=api.METRICS[prefs.metric]+' 순 · '+(api.FILTERS[prefs.usFilter]||'전체')+' · '+(api.sourceText?.(v)||'Yahoo 공개 목록(거래 활발·상승 상위)')+' '+v.rows.length+'종목 안의 순위 · 미국 전체 순위 아님'+(v.stale?' · 새 목록을 받지 못해 저장본 표시('+api.reasonText(v.reason)+')':'');
   if(!rows.length){output.append(node('p','선택 조건에 맞는 종목이 없습니다.','ldt-status'));return}
-  const open=(x,strategy)=>{const opts={name:x.name,source:'theme',market:'US'};if(strategy){if(root.InvestWorkflow?.select?.(x.code,opts))root.location.hash='#/strategy'}else root.MYInvestStockSelection?.open?.(x.code,opts)};
+  const open=(x,strategy)=>{const opts={name:x.name,source:'top20',market:'US'};if(strategy){if(root.InvestWorkflow?.select?.(x.code,opts))root.location.hash='#/strategy'}else root.MYInvestStockSelection?.open?.(x.code,opts)};
   if(prefs.layout==='table'){
    const list=node('ol',null,'ldt-rows'),head=node('li',null,'ldt-row ldt-head');head.setAttribute('aria-hidden','true');for(const [h,c] of [['#','ldt-rank'],['종목','ldt-rname'],['현재가','ldt-price'],['등락률'],['거래대금']])head.append(node('span',h,c||null));list.append(head);
    rows.forEach((x,i)=>{const li=node('li',null,'ldt-row'),name=node('span',null,'ldt-rname'),b=node('button',x.name);b.type='button';b.setAttribute('aria-label','차트 미리보기 · '+x.name);b.addEventListener('click',()=>open(x,false));name.append(b,node('small',x.code+(x.etf?' · ETF':'')));
@@ -186,7 +186,7 @@ function create(){
   output.append(ol);
  }
  function select(r,strategy){
-  const opts={name:r.name,source:'theme',market:'KR'};
+  const theme=(r.themes||[])[0],opts={name:r.name,source:'top20',market:'KR',...(theme&&!['코스피','코스닥'].includes(theme)?{theme}:{})};
   if(strategy){if(root.InvestWorkflow?.select?.(r.code,opts))root.location.hash='#/strategy'}
   else root.MYInvestStockSelection?.open?.(r.code,opts);
  }

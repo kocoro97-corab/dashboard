@@ -238,7 +238,7 @@ function mountSectorMovers(view,ctx,readMarket,selectionMode,summaryLabel){
    }
    const select=(strategy)=>{
     if(current()!==input||Date.now()>=model.until)return draw();
-    const opts={name:r.name,source:'search',...selectionMode()};
+    const opts={name:r.name,source:'search',from:'industry',...selectionMode()};
     if(strategy){if(root.InvestWorkflow?.select?.(r.symbol,opts))root.location.hash='#/strategy'}
     else root.MYInvestStockSelection?.open?.(r.symbol,opts);
    };
@@ -1864,7 +1864,7 @@ function create(){
         themeReceivedAt:useLive?themeAt():snapshot.current.received,
         observedAt:useLive?null:snapshot.current.asof,
         benchmark:useLive?'^KS11':snapshot.current.benchmarkSymbol,
-        dataScope:useLive?'kr_theme_daily':market==='US'?'us_theme_sample':'kr_industry_sample'}:{source:'search'})});
+        dataScope:useLive?'kr_theme_daily':market==='US'?'us_theme_sample':'kr_industry_sample'}:{source:'search',from:'industry'})});
      });
      leaders.append(b);
     }
