@@ -10,6 +10,10 @@ const ruleApi=()=>root.MYInvestLeaderRuleV1||(node?require('./leader-rule-v1.js'
 const usApi=()=>root.MYInvestUsTopV1||(node?require('./us-top-v1.js'):null);
 const radarApi=()=>root.MYInvestLeaderRadarV1||(node?require('./leader-radar-v1.js'):null);
 const KR=/^[0-9][0-9A-Z]{5}$/,US=/^[A-Z]{1,5}(?:[.-][A-Z])?$/,fin=v=>typeof v==='number'&&Number.isFinite(v),KST=9*3600000;
+// 매매 제안(스윙)이 '최근 주도주'로 함께 보는 거래일 수. 이 규칙을 빼려면 여기만 0으로 바꾼다(판정과 설명 글이 함께 바뀐다).
+const RECENT_DAYS=5;
+// 같은 목록 안에서 이만큼(분) 넘게 뒤처진 종목은 주도주로 고르지 않는다.
+const BEHIND_MIN=15;
 const HOLD=5*60000,REST=60*60000,FAIL=60000,THEMES=6,BATCH=6,US_MAX=40;
 const pct=(n,d=1)=>fin(n)?(n>0?'+':'')+n.toFixed(d)+'%':'모름';
 const eok=w=>w>=1e12?(w/1e12).toFixed(2)+'조 원':Math.round(w/1e8).toLocaleString('ko-KR')+'억 원';
@@ -50,14 +54,17 @@ const finish=(rows,market,themes)=>{
  const only=radarApi()?.uniqueStocks?.(lead).map(r=>r.x)??lead;only.forEach((x,i)=>{x.rank=i+1});
  return {list,leaders:only};
 };
-// 하루 기록 + 테마 → 한국 결과(순수). 이름이 없는 줄은 ETF라 뺀다.
+const minuteOf=t=>{const s=String(t??'');return /^\d{4}$/.test(s)?Number(s.slice(0,2))*60+Number(s.slice(2)):null};
+// 하루 기록 + 테마 → 한국 결과(순수). 이름이 없는 줄은 ETF라 뺀다. 종목마다 자기 기록 시각(t)을 지니고, 목록의 t는 가장 늦은 시각이다.
 function krResult(d,themes){
  const F=Array.isArray(d?.fields)?d.fields:[],rows=(Array.isArray(d?.rows)?d.rows:[]).map(r=>Object.fromEntries(F.map((k,i)=>[k,r[i]]))).filter(x=>KR.test(String(x.code||''))&&x.name);
  const T=themeList(themes),seen=[],missing=rows.filter(x=>!fin(x.price)).length;let t='';
- for(const x of rows){if(!fin(x.price))continue;if(String(x.t||'')>t)t=String(x.t);
-  const j=judge({price:x.price,rate:x.rate,value:x.value,base:x.v20,h19:x.h19,high:x.hi},'KR');seen.push({code:x.code,name:x.name,market:'KR',price:x.price,rate:x.rate,value:x.value,high:x.hi,...j})}
- const {list,leaders}=finish(seen.filter(x=>x.pass),'KR',T);
- return {market:'KR',day:String(d?.day||''),t,list,leaders,all:new Map([...seen,...list].map(x=>[x.code,x])),passed:list.length,unknown:list.filter(x=>x.unknown.length).length,missing,left:0,themed:T.length>0};
+ for(const x of rows){if(!fin(x.price))continue;if(minuteOf(x.t)!==null&&String(x.t)>t)t=String(x.t);
+  const j=judge({price:x.price,rate:x.rate,value:x.value,base:x.v20,h19:x.h19,high:x.hi},'KR');seen.push({code:x.code,name:x.name,market:'KR',price:x.price,rate:x.rate,value:x.value,high:x.hi,h19:x.h19,t:minuteOf(x.t)===null?'':String(x.t),...j})}
+ const end=minuteOf(t);let behind=0;
+ for(const x of seen){x.behind=end!==null&&(minuteOf(x.t)===null||end-minuteOf(x.t)>BEHIND_MIN);if(x.behind&&x.pass)behind++}
+ const {list,leaders}=finish(seen.filter(x=>x.pass&&!x.behind),'KR',T);
+ return {market:'KR',day:String(d?.day||''),t,list,leaders,all:new Map([...seen,...list].map(x=>[x.code,x])),passed:list.length,unknown:list.filter(x=>x.unknown.length).length,missing,behind,left:0,themed:T.length>0};
 }
 // 미국 목록이 어느 정규장 값인지. 행에 시각이 없는 예비 목록은 받은 시각과 달력으로 정한다.
 function usDay(v){
@@ -127,7 +134,7 @@ function create({post,read,top,now=()=>Date.now()}={}){
      got.forEach((e,k)=>{if(e)charts.set(ask[k].code,e);else if(!halt)charts.set(ask[k].code,{bad:true,at:now(),bars:[],day:null,px:null,high:null})});
      while(charts.size>200)charts.delete(charts.keys().next().value);
      if(halt){code=stop||'NETWORK';break}
-     for(const x of part){const g=usHighs(charts.get(x.code),day),j=judge({price:g.price??x.price,rate:x.rate,value:x.value,h19:g.h19,high:g.high},'US');seen.push({...x,high:g.high,...j});if(j.leader)found++}
+     for(const x of part){const g=usHighs(charts.get(x.code),day),j=judge({price:g.price??x.price,rate:x.rate,value:x.value,h19:g.h19,high:g.high},'US');seen.push({...x,high:g.high,h19:g.h19,...j});if(j.leader)found++}
      i+=part.length;
     }
     // 확인한 만큼은 '종합' 순 그대로 두고, 확인하지 못한 종목 수를 함께 알린다.
@@ -160,6 +167,7 @@ function countText(v){
  const out=[];
  if(!v.leaders.length)out.push(v.passed?'등락률과 거래대금을 넘은 '+v.passed+'종목 가운데 네 조건을 모두 채운 종목이 없어요.':'등락률과 거래대금을 넘은 종목이 없어요.');
  if(v.unknown)out.push('고가를 몰라 뺀 종목 '+v.unknown+'개.');
+ if(v.behind)out.push('기록이 '+BEHIND_MIN+'분 넘게 늦어 뺀 종목 '+v.behind+'개.');
  if(v.missing)out.push('5분 기록에 없어 못 본 종목 '+v.missing+'개.');
  if(v.left&&v.failed)out.push('아직 확인하지 못한 종목 '+v.left+'개.');
  if(v.note)out.push(v.note);
@@ -169,9 +177,10 @@ const METHOD=Object.freeze([
  '주도주: 등락률 2% 이상, 거래대금 1천억 원 이상(미국은 10억 달러), 현재가가 오늘 고가의 3% 안, 현재가가 20일 고점의 3% 안. 네 조건을 모두 채운 종목입니다. ETF는 뺍니다.',
  '순서: 등락률과 거래대금을 넘은 종목 안에서 두 순위를 평균한 \'종합\' 순입니다.',
  '대장주: 관련주도 절반 넘게 오르는 테마(많이 오른 6개)에서 거래대금이 가장 큰 주도주입니다. 테마 자료가 있는 한국만 표시합니다.',
+ ...(RECENT_DAYS>0?['투자 전략의 매매 제안은 여기에 없는 종목도 봅니다: 오늘 고점에서 밀린 종목과, 스윙은 최근 '+RECENT_DAYS+'거래일 안에 네 조건을 채웠던 종목. 제목에 따로 적습니다.']:['투자 전략의 매매 제안은 오늘 고점에서 밀린 종목도 함께 봅니다. 제목에 따로 적습니다.']),
  '이 조합의 성적은 아직 재 보지 않았습니다. 고가를 모르는 종목은 넣지 않습니다.'
 ]);
 const shared=create();
-const api=Object.freeze({METHOD,conditions,judge,judgeBars,themeList,krResult,usDay,parseChart,usHighs,usPool,basisText,late,countText,create,shared});
+const api=Object.freeze({METHOD,RECENT_DAYS,conditions,judge,judgeBars,themeList,krResult,usDay,parseChart,usHighs,usPool,basisText,late,countText,create,shared});
 if(node)module.exports=api;else root.MYInvestLeaderPickV1=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

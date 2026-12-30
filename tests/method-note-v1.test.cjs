@@ -38,3 +38,10 @@ test('화면 연결: 산업·테마·종목 분석·투자 전략·계좌가 설
  const acc=read('js/page-accounts.js');assert.match(acc,/'accountsOverview'/);assert.match(acc,/'accountsHoldings'/);
  assert.match(read('index.html'),/<script defer src="js\/method-note-v1\.js\?v=1"><\/script>/);
 });
+test('매매 제안 카드의 규칙이 투자 전략·종목 분석 안내 맨 앞과 TOP20 주도주 설명에 있음',()=>{
+ globalThis.MYInvestTradeIdeaV1=require('../js/trade-idea-v1.js');
+ try{for(const key of ['strategy','stocks']){const all=texts(M.make(fakeDoc(),key));assert.equal(all[1],'매매 제안 카드');const t=all.join(' ');
+  assert.match(t,/최근 5거래일 안에/);assert.match(t,/오늘 고점에서 눌림/);assert.match(t,/마감된 최근 10봉 저점/);assert.match(t,/3·6·9%/)}
+  assert.doesNotMatch(texts(M.make(fakeDoc(),'sectors')).join(' '),/매매 제안 카드/)}finally{delete globalThis.MYInvestTradeIdeaV1}
+ assert.match(require('../js/leader-pick-v1.js').METHOD.join(' '),/최근 5거래일 안에 네 조건/);
+});

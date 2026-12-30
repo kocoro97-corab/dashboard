@@ -2,6 +2,7 @@
  * 문구는 각 화면의 실제 계산을 그대로 옮긴 것이다. 계산을 바꾸면 여기 문구도 같이 고친다.
  *  - 산업·테마: js/themes.js(강도 점수), js/page-sectors.js(기간 표본·상대강도), js/sector-insights.js(분류)
  *  - 종목 분석: js/page-stocks.js(지표), js/invest-workflow.js judgeWithHoldings(종합 판단)
+ *  - 매매 제안 카드(종목 분석·투자 전략): js/trade-idea-v1.js METHOD
  *  - 투자 전략: js/invest-workflow.js scenarios(조건 시나리오), js/page-strategy.js plan·checkPlan(계산기)
  *  - 계좌 한눈에·보유종목: js/portfolio-risk-v1.js, js/page-accounts.js, js/cash-ledger-v1.js, js/coach-avg-price-v1.js
  * 조회·저장 없음. 글자만 그린다(innerHTML 사용 안 함). */
@@ -41,7 +42,7 @@ const TEXTS=Object.freeze({
    '규칙에 따른 분류일 뿐 AI 예측이나 매수 추천이 아니에요. 수정주가·분봉·수급·실적·뉴스는 확인하지 않아요.']]
  ]),
  strategy:Object.freeze([
-  ['조건 시나리오 (스윙)',[
+  ['돌파·눌림목 관찰 조건 (스윙, 접어 둔 옛 계산)',[
    '돌파 관찰: 진입 = 직전 20봉 고점, 손절 = 직전 20봉 저점.',
    '눌림목 관찰: 진입 = MA20, 손절 = 직전 20봉 저점.',
    '목표가는 손절폭(진입 − 손절)의 1배(1차)·2배(2차)를 진입가에 더한 값이에요. 가격 예측이 아니에요.',
@@ -85,7 +86,9 @@ let styled=null;
 function style(doc){if(!doc?.head||styled===doc)return;if(doc.getElementById?.('mth-note-style')){styled=doc;return}const s=doc.createElement('style');s.id='mth-note-style';s.textContent=CSS;doc.head.append(s);styled=doc}
 // key: TEXTS의 이름. 처음에는 접힌 details를 돌려준다.
 function make(doc,key,{title='선정·분석 방식'}={}){
- const sections=TEXTS[key];if(!doc||!sections)return null;style(doc);
+ if(!doc||!TEXTS[key])return null;style(doc);
+ // 매매 제안 카드가 있는 두 화면은 카드의 규칙을 맨 앞에 적는다(글은 계산하는 trade-idea-v1.js에 있다).
+ const card=key==='strategy'||key==='stocks'?root.MYInvestTradeIdeaV1?.METHOD:null,sections=[...(card?.length?[['매매 제안 카드',card]]:[]),...TEXTS[key]];
  const el=(tag,text)=>{const n=doc.createElement(tag);if(text!=null)n.textContent=text;return n};
  const d=el('details');d.className='mth-note';d.dataset&&(d.dataset.method=key);d.append(el('summary',title));
  for(const [head,lines] of sections){d.append(el('h4',head));const ul=el('ul');for(const t of lines)ul.append(el('li',t));d.append(ul)}

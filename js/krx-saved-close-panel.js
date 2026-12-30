@@ -303,6 +303,8 @@
  function sessionCalendar(now){
   return root.MYInvestKrCompletedSessionCalendarV1?.build?.({now,schedule,requiredFrom:schedule.from,closeDelayMinutes:0})?.calendar??null;
  }
+ // 그날 정규장이 여는 시각(자정부터 분). 쉬는 날이거나 일정표 밖이면 null.
+ const openMinute=day=>schedule.days.find(x=>x.day===day)?.openMinute??null;
  function sessionState(now){return sessionCalendar(now)?.state??'unknown';}
- root.MyInvestKrxSavedClosePanel=Object.freeze({mount,evidence,sessionCalendar,sessionState,latestCloseForDisplay,latestDatedCloseForDisplay,finalReuseProof,pendingFinalRead});
+ root.MyInvestKrxSavedClosePanel=Object.freeze({mount,evidence,sessionCalendar,sessionState,openMinute,latestCloseForDisplay,latestDatedCloseForDisplay,finalReuseProof,pendingFinalRead});
 })(globalThis);
