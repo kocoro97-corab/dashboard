@@ -15,7 +15,7 @@ import {createUsTop} from './us-top.mjs';
 import {krxRightsRenewedUntil} from '../krx-publication-policy.mjs';
 import {krxSchedule2027} from '../krx-schedule-2027.mjs';
 
-// 이용기간을 갱신했으면(krxRightsRenewedUntil) 설정에 적힌 12월 기한과 일정을 새 기한과 2027년 일정으로 바꿔 쓴다. 갱신 전에는 그대로 둔다.
+// 이용기간을 갱신했으면(krxRightsRenewedUntil) 설정에 적힌 2026년 12월 기한과 일정을 새 기한과 2027년 일정으로 바꿔 쓴다(배포 때 설정 값은 고치지 않아도 됨). 값이 비어 있으면 그대로 둔다.
 export function renewInputs(input,until=krxRightsRenewedUntil) {
  if (!input || !Number.isSafeInteger(until) || !(until>input.rights.validUntil)) return input;
  return {...input,rights:{...input.rights,validUntil:until},calendar:{schedule:krxSchedule2027(),requiredFrom:input.calendar?.requiredFrom}};
