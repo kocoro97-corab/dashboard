@@ -27,7 +27,7 @@ function parse(d){
  return {market:d.market,rule:typeof d.rule==='string'?d.rule:null,more:d.more===true,days:[...by.values()].sort((a,b)=>a.day<b.day?1:-1)};
 }
 const inRange=(days,r)=>days.filter(x=>x.day>=r.from&&x.day<=r.to);
-// 뽑힌 종목(주도주·대장주)만. 점수가 모자란 후보는 기준 보완 보고에서만 견준다.
+// 뽑힌 종목(주도주·대장주)만. 조건을 다 못 채운 후보는 기준 보완 보고에서만 견준다.
 const chosen=(days,slot,all=false)=>days.flatMap(d=>(d.slots[slot]?.picks||[]).filter(p=>all||p.kind>0).map(p=>({...p,day:d.day,slot,up:d.slots[slot].up})));
 const stat=v=>{const a=v.filter(fin);return {n:a.length,mean:mean(a),win:a.length?a.filter(x=>x>0).length/a.length:null,best:a.length?Math.max(...a):null,worst:a.length?Math.min(...a):null}};
 function leaders(days,market='KR'){
@@ -60,7 +60,9 @@ function compare(days,market='KR'){
 const TIMES=[['10시대','10:00','11:00'],['11시~13시','11:00','13:00'],['13시~14시 30분','13:00','14:30'],['마감 앞(14시 30분 뒤)','14:30','24:00']];
 function peakTimes(days){const at=chosen(days,'10').map(p=>p.d0?.highAt).filter(t=>/^\d\d:\d\d$/.test(t||''));return at.length?TIMES.map(([n,a,b])=>[n,at.filter(t=>t>=a&&t<b).length,at.length]):null}
 // ── 20거래일 보완 보고 ── 기준은 바꾸지 않고 견준 결과와 살펴볼 점만 낸다.
-const POINT_NAMES=Object.freeze({rate:'크게 오름',mult:'거래가 평소보다 많음',gap20:'20일 고점 가까이',new60:'60일 신고가',gapDay:'오늘 고가 가까이'});
+// 조건(core)은 주도주를 정하는 데 쓰는 것, 나머지는 기록만 남기는 참고값. ok: true 채움, false 못 채움, null 모름.
+const byHit=k=>p=>p.hit.includes(k)?true:p.unknown.includes(k)?null:false;
+const CONDS=Object.freeze([['gapDay','오늘 고가 가까이',true,byHit('gapDay')],['gap20','20일 고점 가까이',true,byHit('gap20')],['mult','거래대금 평소의 2배 이상',false,p=>fin(p.mult)?p.mult>=2:null],['new60','60일 신고가',false,p=>p.new60===null||p.new60===undefined?null:!!p.new60]]);
 const MOODS=Object.freeze([['좋음(오른 종목 60% 이상)',u=>u>=60],['보통(40~60%)',u=>u>=40&&u<60],['나쁨(40% 미만)',u=>u<40]]);
 function report(days,market='KR'){
  const slot=market==='KR'?'10':'close',value=p=>market==='KR'?p.d0?.close:p.d1?.close,use=days.slice(0,REPORT_DAYS);
@@ -68,19 +70,18 @@ function report(days,market='KR'){
  // 기준이 바뀌었으면 가장 새 기준으로 남긴 날만 견준다(다른 기준을 섞으면 비교가 안 된다).
  const same=use.filter(d=>d.slots[slot]?.rule===last),all=chosen(same,slot,true).filter(p=>fin(value(p)));
  const g=(name,list)=>({name,...stat(list.map(value))});
- const points=[...new Set(all.map(p=>p.points))].sort((a,b)=>b-a).map(n=>g(n+'점',all.filter(p=>p.points===n)));
- const keys=Object.keys(POINT_NAMES).map(k=>{const known=all.filter(p=>!p.unknown.includes(k)),yes=known.filter(p=>p.hit.includes(k)),no=known.filter(p=>!p.hit.includes(k));return {key:k,name:POINT_NAMES[k],yes:stat(yes.map(value)),no:stat(no.map(value))}}).filter(x=>x.yes.n+x.no.n);
+ const keys=CONDS.map(([key,name,core,ok])=>({key,name,core,yes:stat(all.filter(p=>ok(p)===true).map(value)),no:stat(all.filter(p=>ok(p)===false).map(value))})).filter(x=>x.yes.n+x.no.n);
  const top=all.filter(p=>p.kind>0),mood=MOODS.map(([name,f])=>g(name,top.filter(p=>fin(p.up)&&f(p.up)))).filter(x=>x.n);
- const kinds=[g('대장주',all.filter(p=>p.kind===2)),g('주도주',all.filter(p=>p.kind===1)),g('점수가 모자란 후보',all.filter(p=>p.kind===0))].filter(x=>x.n);
+ const kinds=[g('대장주',all.filter(p=>p.kind===2)),g('주도주',all.filter(p=>p.kind===1)),g('조건을 다 못 채운 후보',all.filter(p=>p.kind===0))].filter(x=>x.n);
  const names=new Map();for(const p of top)for(const t of p.themes.slice(0,1))names.set(t,[...(names.get(t)||[]),p]);
  const themes=[...names].map(([n,l])=>g(n,l)).filter(x=>x.n>=3).sort((a,b)=>b.mean-a.mean).slice(0,6);
  const ideas=[];
  for(const k of keys)if(k.yes.n>=GROUP_N&&k.no.n>=GROUP_N){const d=k.yes.mean-k.no.mean;
-  if(d<=-GAP)ideas.push('‘'+k.name+'’ 조건을 채운 종목이 못 채운 종목보다 평균 '+Math.abs(d).toFixed(1)+'%p 낮았어요. 이 조건의 점수를 빼거나 값을 바꾸는 것을 살펴볼 만해요.');
-  else if(d>=2*GAP)ideas.push('‘'+k.name+'’ 조건을 채운 종목이 평균 '+d.toFixed(1)+'%p 높았어요. 이 조건의 점수를 더 크게 주는 것을 살펴볼 만해요.')}
- const cand=kinds.find(x=>x.name==='점수가 모자란 후보'),lead=stat(top.map(value));if(cand&&cand.n>=GROUP_N&&lead.n>=GROUP_N&&cand.mean>=lead.mean+GAP)ideas.push('점수가 모자란 후보가 주도주보다 평균 '+(cand.mean-lead.mean).toFixed(1)+'%p 높았어요. 주도주로 보는 점수를 다시 볼 만해요.');
+  if(k.core&&d<=-GAP)ideas.push('‘'+k.name+'’ 조건을 채운 종목이 못 채운 종목보다 평균 '+Math.abs(d).toFixed(1)+'%p 낮았어요. 이 조건을 빼거나 값을 바꾸는 것을 살펴볼 만해요.');
+  else if(d>=2*GAP)ideas.push('‘'+k.name+'’ 조건을 채운 종목이 평균 '+d.toFixed(1)+'%p 높았어요. 이 조건을 '+(k.core?'더 좁히는':'기준에 더하는')+' 것을 살펴볼 만해요.')}
+ const cand=kinds.find(x=>x.name==='조건을 다 못 채운 후보'),lead=stat(top.map(value));if(cand&&cand.n>=GROUP_N&&lead.n>=GROUP_N&&cand.mean>=lead.mean+GAP)ideas.push('조건을 다 못 채운 후보가 주도주보다 평균 '+(cand.mean-lead.mean).toFixed(1)+'%p 높았어요. 주도주 기준을 다시 볼 만해요.');
  const bad=mood.find(x=>x.name.startsWith('나쁨')),good=mood.find(x=>x.name.startsWith('좋음'));if(bad&&good&&bad.n>=GROUP_N&&good.n>=GROUP_N&&good.mean-bad.mean>=GAP)ideas.push('오른 종목이 40%가 안 되는 날은 결과가 평균 '+(good.mean-bad.mean).toFixed(1)+'%p 낮았어요. 그런 날은 기준을 더 높이거나 쉬는 것을 살펴볼 만해요.');
- return {ready:same.length>=REPORT_DAYS,days:same.length,need:REPORT_DAYS,from:same.at(-1)?.day??null,to:same[0]?.day??null,rule:last,mixed:versions.length>1,measure:market==='KR'?'10시에 고른 뒤 그날 마감까지':'마감에 고른 뒤 다음 날 마감까지',n:all.length,points,keys,mood,kinds,themes,ideas};
+ return {ready:same.length>=REPORT_DAYS,days:same.length,need:REPORT_DAYS,from:same.at(-1)?.day??null,to:same[0]?.day??null,rule:last,mixed:versions.length>1,measure:market==='KR'?'10시에 고른 뒤 그날 마감까지':'마감에 고른 뒤 다음 날 마감까지',n:all.length,keys,mood,kinds,themes,ideas};
 }
 // ── 아침 전망 채점 ── 방향이 분명하고 견줄 값이 있는 줄만 맞음·빗나감으로 센다.
 const UP=/강세|상승|수혜|호조|긍정|반등|회복|개선|유망|순환매|모멘텀|훈풍|랠리/,DOWN=/약세|하락|부담|조정|둔화|부정|차익\s*실현|악화|위축|급락|냉각/,IF=/만약|경우|(?<![측반국화전표장단양대정후직])면(?=[\s,]|$)|제한|불구|여부|시나리오|않|아니|없/;

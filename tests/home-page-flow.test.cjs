@@ -21,10 +21,10 @@ class Node{
 }
 function descendants(n){return [n,...n.children.flatMap(x=>x instanceof Node?descendants(x):[])]}
 const text=n=>descendants(n).map(x=>x.textContent||'').join(' | ');
-function setup(savedState={},quoteOverrides={}){
+function setup(savedState={},quoteOverrides={},globals={}){
  const store=new Map(Object.entries(savedState));
  const localStorage={getItem:k=>store.has(k)?store.get(k):null,setItem:(k,v)=>store.set(k,String(v))};
- const root={location:{hash:''}},pages={};
+ const root={location:{hash:''},...globals},pages={};
  new Function('window',policy)(root);
  const Q={'^KS11':{p:102,prev:100},'^KQ11':{p:103,prev:100},'^GSPC':{p:104,prev:100},'^IXIC':{p:105,prev:100},'^DJI':{p:106,prev:100},'^SOX':{p:107,prev:100},'KRW=X':{p:1336,prev:1338},'^VIX':{p:28.52,prev:27},'k3':{p:1100,prev:1080,contractVerified:true}},SRC={},QT={};
  Object.assign(Q,quoteOverrides);
@@ -152,4 +152,14 @@ test('home puts today watch above the index cards and keeps the agenda inside it
  assert.deepEqual(assets.children.map(n=>n.className),['homev4-assets-sum','homev4-today-hold tdw','homev4-today-dividend tdw']);assert.match(text(assets.children[0]),/조회 자산/);
  assert.equal(descendants(view).filter(n=>n.className.includes('homev4-today-hold')).length,0);
  x.instance.unmount();
+});
+
+test('홈 주도주: 받지 못해도 그리기와 조회가 서로를 끝없이 부르지 않고, 시장을 바꾸면 그 시장 것만 고른다',async()=>{
+ const P=require('../js/leader-pick-v1.js'),L=require('../js/leader-radar-v1.js'),calls=[],shown=[],bad=m=>({ok:false,market:m,failed:true,msg:'가상 까닭',received:Date.now()}),held={};
+ const shared={peek:m=>held[m]||null,kr:async()=>{calls.push('KR');return held.KR??=bad('KR')},us:async()=>{calls.push('US');return held.US=bad('US')}};
+ let lists=0;const value={ok:false,message:'가상 까닭',receivedAt:Date.now()};
+ const x=setup({}, {},{MYInvestLeaderPickV1:{...P,shared},MYInvestUsTopV1:{shared:{peek:()=>lists?value:null,load:async()=>{lists++;return value}}},MYInvestLeaderRadarV1:{...L,renderHomeSummary:(h,o)=>{shown.push([!!o.us,o.lead.value?.msg])}}});
+ const wait=()=>new Promise(r=>setTimeout(r,20));await wait();
+ for(const b of ['한국','미국']){calls.length=0;x.findButton(b).click();await wait();assert.ok(calls.length<=3,b+' '+calls.join());assert.ok(calls.every(c=>c===(b==='한국'?'KR':'US')),b+' '+calls.join())}
+ assert.ok(lists<=2);assert.deepEqual(shown.at(-1),[true,'가상 까닭']);
 });

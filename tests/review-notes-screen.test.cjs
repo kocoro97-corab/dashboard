@@ -5,7 +5,7 @@ const C=require('../js/review-calc-v1.js'),kst=s=>Date.parse(s+'+09:00');
 const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-9,a+' ≠ '+b);
 // 중계가 넘기는 모양 그대로(칸 이름은 중계 모듈에서 읽는다). 종목·값은 지어낸 것이다.
 let F;test.before(async()=>{const m=await import('../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/review-notes.mjs');F={pick:m.PICK_FIELDS,grade:m.GRADE_FIELDS}});
-const pickRow=o=>F.pick.map(k=>({code:'100001',name:'가상전자',price:1000,rate:11,value:2e11,mult:3,gap20:-1,new60:1,gapDay:-1,points:4,hit:'rate,mult',unknown:'',kind:1,themes:['로봇(산업용/협동로봇 등)'],...o})[k]);
+const pickRow=o=>F.pick.map(k=>({code:'100001',name:'가상전자',price:1000,rate:11,value:2e11,mult:3,gap20:-1,new60:1,gapDay:-1,hit:'gapDay,gap20',unknown:'',kind:1,themes:['로봇(산업용/협동로봇 등)'],...o})[k]);
 const gradeRow=(step,o)=>F.grade[step].map(k=>o[k]??null);
 function answer({market='KR',rule='leader-1',days,more=false}){
  const picks=[],grades=[];
@@ -23,7 +23,7 @@ test('기간: 월요일부터 한 주, 지난주, 이번 달과 지난달을 한
 });
 test('기록 풀기와 방법 비교: 후보는 빼고, 눌림이 안 온 것은 0%로 채우지 않고 따로 센다',()=>{
  const codes=['100001','100002','100003','100004','100005'];
- const v=C.parse(answer({days:[{day:'2027-01-05',slots:{'10':{picks:[...codes.map((code,i)=>({code,kind:i?1:2})),{code:'100009',kind:0,points:1}],grades:{d0:[...codes.map((c,i)=>d0(c,i-2,i===4?{fills:0,pullClose:null,pullRuled:null}:{})),d0('100009',20)]}},
+ const v=C.parse(answer({days:[{day:'2027-01-05',slots:{'10':{picks:[...codes.map((code,i)=>({code,kind:i?1:2})),{code:'100009',kind:0,hit:'gap20'}],grades:{d0:[...codes.map((c,i)=>d0(c,i-2,i===4?{fills:0,pullClose:null,pullRuled:null}:{})),d0('100009',20)]}},
   close:{picks:[{code:'100001',kind:1}],grades:{d1:[{code:'100001',open:1,high:3,low:-1,close:2}]}}}}]}));
  const L=C.leaders(v.days,'KR');assert.equal(L.picked,5);near(L.sameDay.mean,0);assert.equal(L.sameDay.win,.4);assert.deepEqual(L.kept,{n:5,share:.2});assert.equal(L.next.n,1);assert.equal(L.five.n,0);
  const r=C.compare(v.days,'KR'),get=k=>r.rows.find(x=>x.key===k);assert.equal(get('pull').n,4);assert.equal(get('pull').missed,1);near(get('hold').mean,0);near(get('ruled').mean,3);assert.equal(r.best,null,'표본이 적으면 어느 방법이 나았다고 말하지 않음');assert.equal(r.enough,false);
@@ -48,9 +48,9 @@ test('방법 비교: 같은 종목끼리 견주고, 표본과 차이가 모자�
  assert.ok(wrong<=12,'400번 중 '+wrong+'번');
 });
 test('20거래일 보고: 가장 새 기준으로 남긴 날만 견주고, 다 쌓이고 표본이 찼을 때만 살펴볼 점을 낸다',()=>{
- const day=i=>C.shift('2027-01-01',i),mk=(n,rule='leader-1')=>Array.from({length:n},(_,i)=>({day:day(n-i),up:i%2?70:30,slots:{'10':{rule,picks:[{code:'100001',hit:'rate',points:1},{code:'100002',hit:'mult',points:3}],grades:{d0:[d0('100001',-2),d0('100002',3)]}}}}));
- const full=C.report(C.parse(answer({days:mk(20)})).days,'KR');assert.equal(full.ready,true);assert.equal(full.n,40);assert.deepEqual(full.points.map(x=>x.name),['3점','1점']);
- assert.ok(full.ideas.some(x=>x.includes('크게 오름')&&x.includes('낮았')));assert.ok(full.ideas.some(x=>x.includes('거래가 평소보다')&&x.includes('높았')));assert.equal(full.mood.length,2);assert.equal(full.themes[0].n,40);
+ const day=i=>C.shift('2027-01-01',i),mk=(n,rule='leader-1')=>Array.from({length:n},(_,i)=>({day:day(n-i),up:i%2?70:30,slots:{'10':{rule,picks:[{code:'100001',hit:'gapDay',mult:1,new60:null},{code:'100002',hit:'gap20',mult:3,new60:null}],grades:{d0:[d0('100001',-2),d0('100002',3)]}}}}));
+ const full=C.report(C.parse(answer({days:mk(20)})).days,'KR');assert.equal(full.ready,true);assert.equal(full.n,40);assert.deepEqual(full.keys.map(x=>[x.key,x.core,x.yes.n,x.no.n]),[['gapDay',true,20,20],['gap20',true,20,20],['mult',false,20,20]],'모르는 값만 있는 60일 신고가는 뺀다');
+ assert.ok(full.ideas.some(x=>x.includes('오늘 고가 가까이')&&x.includes('빼거나')));assert.ok(full.ideas.some(x=>x.includes('20일 고점 가까이')&&x.includes('더 좁히는')));assert.ok(full.ideas.some(x=>x.includes('거래대금 평소의 2배')&&x.includes('기준에 더하는')));assert.equal(full.mood.length,2);assert.equal(full.themes[0].n,40);
  const mixed=C.report(C.parse(answer({days:[...mk(20).slice(0,3),...mk(20,'leader-0').slice(3)]})).days,'KR');assert.equal(mixed.ready,false);assert.equal(mixed.days,3);assert.equal(mixed.mixed,true);assert.deepEqual(mixed.ideas,[]);
  const early=C.report([], 'KR');assert.equal(early.days,0);assert.equal(early.ready,false);
 });

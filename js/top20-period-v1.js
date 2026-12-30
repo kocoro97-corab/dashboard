@@ -1,5 +1,6 @@
 /* MY INVEST V2 — 시장주도 TOP20 기간별 후보(일반 종목 / ETF).
  * 단타: 오늘 5분 기록(거래대금·가격·오늘 최고가) + 20일 평균 거래대금 + 오늘 테마 대장 여부.
+ * 주도주: 홈·투자 전략과 같은 기준(leader-pick-v1)을 넘은 종목. 고르는 계산과 조회는 그 모듈이 한다.
  * 5일·20일·60일: 서버가 전 종목 일봉(최대 250영업일)으로 미리 계산한 지표 표에서 조건에 맞는 종목.
  * 미국: 단타·5일만. 중계가 준 공개 목록(us-top-v1) 안에서 고르고, 일봉은 이미 허용된 공개 시세 주소로 필요한 종목만 받는다(D1을 쓰지 않음).
  * 기준 숫자는 화면에서 바꾸며 이 브라우저에만 저장한다. 시세·계좌 자료는 저장하지 않는다.
@@ -27,8 +28,8 @@ function loadPrefs(storage){
  try{const v=JSON.parse(storage?.getItem(KEY)||'null')||{};const c={...DEFAULTS};
   for(const [k,[lo,hi]] of Object.entries(LIMITS))if(typeof v.criteria?.[k]==='number'&&v.criteria[k]>=lo&&v.criteria[k]<=hi)c[k]=v.criteria[k];
   const usCriteria={...US_DEFAULTS};for(const [k,[lo,hi]] of Object.entries(US_LIMITS))if(typeof v.usCriteria?.[k]==='number'&&v.usCriteria[k]>=lo&&v.usCriteria[k]<=hi)usCriteria[k]=v.usCriteria[k];
-  return {tab:v.tab==='etf'?'etf':'stock',period:Object.hasOwn(PERIODS,v.period)?v.period:'day',sort:Object.hasOwn(ETF_SORTS,v.sort)?v.sort:'ret',criteria:c,usPeriod:Object.hasOwn(US_PERIODS,v.usPeriod)?v.usPeriod:'day',usCriteria}}
- catch{return {tab:'stock',period:'day',sort:'ret',criteria:{...DEFAULTS},usPeriod:'day',usCriteria:{...US_DEFAULTS}}}
+  return {tab:v.tab==='etf'?'etf':'stock',period:Object.hasOwn(PERIODS,v.period)?v.period:'day',sort:Object.hasOwn(ETF_SORTS,v.sort)?v.sort:'ret',criteria:c,usPeriod:Object.hasOwn(US_PERIODS,v.usPeriod)?v.usPeriod:'day',usCriteria,lead:v.lead===true,usLead:v.usLead===true}}
+ catch{return {tab:'stock',period:'day',sort:'ret',criteria:{...DEFAULTS},usPeriod:'day',usCriteria:{...US_DEFAULTS},lead:false,usLead:false}}
 }
 function savePrefs(storage,p){try{storage?.setItem(KEY,JSON.stringify(p))}catch{}}
 const rowsOf=d=>{const F=d?.fields;return Array.isArray(F)&&Array.isArray(d.rows)?d.rows.map(r=>Object.fromEntries(F.map((k,i)=>[k,r[i]]))):[]};
@@ -170,18 +171,30 @@ function usMethodLines(period,c=US_DEFAULTS){
   '한국과 다른 점: 하한이 달러입니다(시가총액 '+n(c.minCap)+'억 달러, 평균 거래대금 '+n(c.minValue)+'백만 달러). 단타는 거래대금이 아니라 거래량을 평균과 비교하고, 미국은 테마 자료가 없어 테마 대장 표시와 우선이 없습니다. ETF는 뺍니다.',
   '미국의 20일·60일 후보는 아직 없습니다.'];
 }
+// 주도주 결과 → 화면 행(순수). 이유 칸에는 네 조건의 실제 값을 적는다.
+function leadRows(v){return (v?.leaders||[]).slice(0,20).map(x=>({code:x.code,name:x.name,price:x.price,rate:x.rate,value:x.value,why:[...(x.top?['대장주 · '+x.top]:x.themes.slice(0,1)),...x.conds.filter(c=>c.key!=='rate'&&c.key!=='value').map(c=>c.text)]}))}
 const US_BARS=new Map();
-function create(ctx,{post,read,usTop=()=>root.MYInvestUsTopV1,bars=US_BARS,storage=()=>{try{return root.localStorage}catch{return null}},now=()=>Date.now()}={}){
+function create(ctx,{post,read,usTop=()=>root.MYInvestUsTopV1,pick=()=>root.MYInvestLeaderPickV1,bars=US_BARS,storage=()=>{try{return root.localStorage}catch{return null}},now=()=>Date.now()}={}){
  const send=()=>post||(typeof extPost==='function'?extPost:root.extPost);
  let prefs=loadPrefs(storage()),host=null,body=null,foot=null,methodList=null,state={key:null,at:0,rows:null,msg:''},progress=null,busy=false,failures=0,retryTimer=null;
- let market='KR',us={key:null,at:0,rows:null,msg:''},usJob=0,usBusy=null,redraw=null,rebuildForm=null;
+ let market='KR',us={key:null,at:0,rows:null,msg:''},usJob=0,usBusy=null,redraw=null,rebuildForm=null,critBox=null,picked={KR:null,US:null},picking=false;
+ const isLead=()=>market==='US'?prefs.usLead:prefs.lead&&prefs.tab==='stock';
  // 실패한 결과는 20초만 붙들고, 화면이 떠 있으면 30초 간격으로 두 번까지 스스로 다시 조회한다.
  const FAIL_HOLD_MS=20000,AUTO_RETRIES=2;
  async function call(a,b){const fn=send();if(typeof fn!=='function')throw Object.assign(Error('NO_TRANSPORT'),{code:'NO_TRANSPORT'});return fn(a,b)}
  const themes=()=>typeof THM!=='undefined'&&Array.isArray(THM)?THM:[];
  const elapsed=()=>{const k=new Date(now()+9*3600000),m=k.getUTCHours()*60+k.getUTCMinutes();return Math.max(0,Math.min(1,(m-540)/390))};
  const el=(t,x,c)=>{const n=document.createElement(t);if(x!=null)n.textContent=x;if(c)n.className=c;return n};
+ // 얼마나 붙들지는 고르기 모듈이 정한다(한국 장중 5분, 미국 5분). 받는 동안 보던 목록은 그대로 둔다.
+ async function loadLead(force){
+  if(!host)return;const M=market,P=pick();if(retryTimer!==null){clearTimeout(retryTimer);retryTimer=null}
+  if(!P){picked[M]={ok:false,msg:'주도주 모듈을 불러오지 못했습니다.'};draw();return}
+  picking=true;picked[M]??=P.shared.peek(M);draw();
+  let v=null;try{v=await (M==='US'?P.shared.us({need:20,force}):P.shared.kr({themes:themes(),force}))}catch{}
+  if(!host||market!==M)return;picking=false;picked[M]=v||{ok:false,failed:true,msg:'받지 못했어요. 잠시 뒤 다시 확인해요.'};if(isLead())draw();
+ }
  async function load(force=false){
+  if(isLead())return loadLead(force);
   if(market==='US')return loadUs(force);
   if(!host||busy)return;const key=prefs.tab+'|'+prefs.period+'|'+(prefs.tab==='etf'?prefs.sort:'')+'|'+JSON.stringify(prefs.criteria),ttl=state.failed?FAIL_HOLD_MS:prefs.period==='day'?55000:600000;
   if(retryTimer!==null){clearTimeout(retryTimer);retryTimer=null}
@@ -250,14 +263,17 @@ function create(ctx,{post,read,usTop=()=>root.MYInvestUsTopV1,bars=US_BARS,stora
   finally{if(job===usJob)usBusy=null}
  }
  function drawFoot(){if(!foot)return;const p=progress?.v;
+  if(isLead()){foot.textContent=(market==='US'?'미국은 공개 목록(거래 활발·상승 상위) 안에서 고릅니다 · ':'한국은 5분 기록(거래대금 상위 100종목과 오늘 테마 종목) 안에서 고릅니다 · ')+'매수 신호가 아닙니다';return}
   if(market==='US'){foot.textContent='미국은 공개 목록 안에서 고른 후보이며 미국 전체 순위가 아닙니다 · 매수 신호가 아닙니다';return}
   foot.textContent=prefs.tab==='etf'?'ETF: 순자산·괴리율 기준으로 거른 뒤 정렬 · 레버리지·인버스는 이름으로 표시':p?.success?'과거 일봉 '+p.storedDays+'/'+p.keepDays+'영업일 저장'+(p.oldest?' ('+p.oldest+' ~ '+p.latest+')':'')+(p.storedDays<p.keepDays?' · 장 밖 시간에 하루 약 '+Math.max(1,Math.round((Number(p.rowCap)||45000)/5600))+'일치씩 채우는 중 · 60일 조건은 121일 이상부터':''):''}
  function draw(){
   if(!body)return;body.replaceChildren();drawFoot();drawMethod();
-  const US=market==='US',state=US?us:krState(),price=n=>!Number.isFinite(n)?'—':US?'$'+n.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}):n.toLocaleString('ko-KR'),money=n=>US?usTop()?.usd?.(n)??'—':eok(n);
+  if(critBox)critBox.hidden=isLead();
+  const US=market==='US',LD=isLead(),state=LD?leadState():US?us:krState(),price=n=>!Number.isFinite(n)?'—':US?'$'+n.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}):n.toLocaleString('ko-KR'),money=n=>US?usTop()?.usd?.(n)??'—':eok(n);
   if(state.msg)body.append(el('p',state.msg,'t2p-muted'));
-  if(state.failed){const again=el('button','다시 조회','t2p-again');again.type='button';again.addEventListener('click',()=>{failures=0;void (US?loadUs(true,true):load(true))});body.append(again);if(!US)return}
+  if(state.failed){const again=el('button','다시 조회','t2p-again');again.type='button';again.addEventListener('click',()=>{failures=0;void (LD?loadLead(true):US?loadUs(true,true):load(true))});body.append(again);if(!US&&!LD)return}
   const rows=state.rows||[];
+  if(LD&&!rows.length)return;
   if(US&&!rows.length){if(state.rows&&!state.failed)body.append(el('p','받은 목록 안에는 조건에 맞는 종목이 없습니다. 아래 기준 숫자를 조정해 보세요.','t2p-muted'));return}
   if(!rows.length){if(state.rows&&!state.msg.includes('승인')&&!state.msg.includes('받지'))body.append(el('p','조건에 맞는 '+(prefs.tab==='etf'?'ETF가':'종목이')+' 없습니다. 아래 기준 숫자를 조정해 보세요.','t2p-muted'));return}
   const ol=el('ol',null,'t2p-list');
@@ -267,15 +283,18 @@ function create(ctx,{post,read,usTop=()=>root.MYInvestUsTopV1,bars=US_BARS,stora
   body.append(ol);
  }
  const krState=()=>state;
+ // 주도주 칸의 상태 글: 기준 시각과, 덜 확인했거나 없을 때의 까닭.
+ function leadState(){const v=picked[market],P=pick();if(!v)return {rows:null,msg:'주도주 고르는 중…'};
+  return {rows:v.ok?leadRows(v):[],failed:!picking&&v.failed===true,msg:[v.ok?P?.basisText(v,now()):'',P?.countText(v)||v.msg||'',picking?'새로 확인하는 중…':''].filter(Boolean).join(' · ')}}
  function controls(lead){
   const bar=el('div',null,'t2p-bar'),tabs=el('div',null,'t2p-seg'),per=el('div',null,'t2p-seg'),sort=el('div',null,'t2p-seg');
   const seg=(box,items,cur,on)=>{box.replaceChildren();for(const [k,label] of items){const b=el('button',label);b.type='button';b.setAttribute('aria-pressed',String(k===cur));b.addEventListener('click',()=>on(k));box.append(b)}};
   redraw=()=>{
    if(market==='US'){// 미국은 일반 종목의 단타·5일만. 한국에서 고른 탭과 기간은 그대로 기억해 둔다.
     seg(tabs,[['stock','일반 종목']],'stock',()=>{});sort.replaceChildren();sort.hidden=true;
-    seg(per,Object.entries(US_PERIODS),prefs.usPeriod,k=>{prefs={...prefs,usPeriod:k};savePrefs(storage(),prefs);redraw();void load()});return}
+    seg(per,[['lead','주도주'],...Object.entries(US_PERIODS)],prefs.usLead?'lead':prefs.usPeriod,k=>{prefs=k==='lead'?{...prefs,usLead:true}:{...prefs,usLead:false,usPeriod:k};usJob++;usBusy=null;savePrefs(storage(),prefs);redraw();void load()});return}
    seg(tabs,[['stock','일반 종목'],['etf','ETF']],prefs.tab,k=>{prefs={...prefs,tab:k};savePrefs(storage(),prefs);redraw();void load()});
-   seg(per,Object.entries(PERIODS).map(([k,v])=>[k,prefs.tab==='etf'&&k==='day'?'당일':v]),prefs.period,k=>{prefs={...prefs,period:k};savePrefs(storage(),prefs);redraw();void load()});
+   seg(per,[...(prefs.tab==='etf'?[]:[['lead','주도주']]),...Object.entries(PERIODS).map(([k,v])=>[k,prefs.tab==='etf'&&k==='day'?'당일':v])],isLead()?'lead':prefs.period,k=>{prefs=k==='lead'?{...prefs,lead:true}:{...prefs,...(prefs.tab==='etf'?{}:{lead:false}),period:k};savePrefs(storage(),prefs);redraw();void load()});
    if(prefs.tab==='etf')seg(sort,Object.entries(ETF_SORTS),prefs.sort,k=>{prefs={...prefs,sort:k};savePrefs(storage(),prefs);redraw();void load()});else sort.replaceChildren();
    sort.hidden=prefs.tab!=='etf'};
   redraw();bar.append(...(lead?[lead]:[]),tabs,per,sort);
@@ -291,7 +310,7 @@ function create(ctx,{post,read,usTop=()=>root.MYInvestUsTopV1,bars=US_BARS,stora
   return {bar,det};
  }
  // 선정 방식(기본 접힘). 탭·기간·기준 숫자가 바뀌면 다시 쓴다.
- function drawMethod(){if(!methodList)return;methodList.replaceChildren(...(market==='US'?usMethodLines(prefs.usPeriod,prefs.usCriteria):methodLines(prefs.tab,prefs.period,prefs.criteria)).map(x=>el('li',x)))
+ function drawMethod(){if(!methodList)return;methodList.replaceChildren(...(isLead()?pick()?.METHOD||[]:market==='US'?usMethodLines(prefs.usPeriod,prefs.usCriteria):methodLines(prefs.tab,prefs.period,prefs.criteria)).map(x=>el('li',x)))
  }
  const CSS='.t2p{margin:0 0 10px;padding:8px 10px;border:1px solid var(--line,#2a3550);border-radius:12px}.t2p h3{margin:0 0 6px;font-size:15px}.t2p-bar{display:flex;flex-wrap:wrap;gap:6px 10px;margin-bottom:6px}.t2p-seg{display:flex;gap:4px}.t2p-seg button[aria-pressed=true]{background:var(--accent,#2563eb);color:#fff}'+
   '.t2p-muted{color:var(--muted,#8a94a6);font-size:12px;margin:4px 0}.t2p-list{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:6px}.t2p-row{padding:6px 8px;border:1px solid var(--line,#2a3550);border-radius:9px}'+
@@ -302,7 +321,7 @@ function create(ctx,{post,read,usTop=()=>root.MYInvestUsTopV1,bars=US_BARS,stora
   market=first==='US'?'US':'KR';
   host=el('section',null,'t2p');host.dataset.module='top20-period';
   if(!document.getElementById('t2p-style')){const st=el('style');st.id='t2p-style';st.textContent=CSS;document.head.append(st)}
-  const {bar,det}=controls(lead);body=el('div');foot=el('p','','t2p-muted');
+  const {bar,det}=controls(lead);critBox=det;body=el('div');foot=el('p','','t2p-muted');
   const how=el('details',null,'t2p-crit');methodList=el('ul',null,'t2p-how');how.append(el('summary','선정 방식'),methodList);drawMethod();
   host.append(el('h3','주도주 후보 · 기간별'),bar,body,det,how,foot);container.prepend(host);void load();
   return host;
@@ -313,10 +332,10 @@ function create(ctx,{post,read,usTop=()=>root.MYInvestUsTopV1,bars=US_BARS,stora
   if(retryTimer!==null){clearTimeout(retryTimer);retryTimer=null}
   redraw?.();rebuildForm?.();draw();void load();
  }
- function unmount(){if(retryTimer!==null){clearTimeout(retryTimer);retryTimer=null}failures=0;usJob++;usBusy=null;host?.remove();host=body=foot=methodList=redraw=rebuildForm=null}
+ function unmount(){if(retryTimer!==null){clearTimeout(retryTimer);retryTimer=null}failures=0;usJob++;usBusy=null;host?.remove();host=body=foot=methodList=redraw=rebuildForm=critBox=null;picking=false}
  return {mount,unmount,setMarket,refresh:(force)=>load(!!force)};
 }
-const api=Object.freeze({PERIODS,DEFAULTS,LIMITS,loadPrefs,periodRows,dayRows,etfRows,etfNetNote,methodLines,US_DEFAULTS,US_PERIODS,usDoneDay,usChartUrl,usParse,usStat,usBase,usPool,usSwingRows,usDayPool,usDayRows,usMethodLines,create});
+const api=Object.freeze({PERIODS,DEFAULTS,LIMITS,loadPrefs,periodRows,dayRows,etfRows,etfNetNote,methodLines,US_DEFAULTS,US_PERIODS,usDoneDay,usChartUrl,usParse,usStat,usBase,usPool,usSwingRows,usDayPool,usDayRows,usMethodLines,leadRows,create});
 if(typeof module==='object'&&module.exports)module.exports=api;
 else root.MYInvestTop20PeriodV1=api;
 })(globalThis);

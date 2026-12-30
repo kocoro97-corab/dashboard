@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {sqliteD1} from './helpers/sqlite-d1.mjs';
-import {createIntradayCollector,intradaySlot,parseNaverStock} from '../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/krx-intraday-collect.mjs';
+import {createIntradayCollector,intradaySlot,parseNaverStock,priorHighs,mergeSummary} from '../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/krx-intraday-collect.mjs';
 const at=s=>Date.parse(s);
 const STAT='CREATE TABLE krx_stat_v1 (code TEXT PRIMARY KEY, day TEXT NOT NULL, close INTEGER NOT NULL, rate REAL NOT NULL, value INTEGER NOT NULL, high20 INTEGER, high60 INTEGER, value20 INTEGER, days INTEGER NOT NULL, new20 INTEGER NOT NULL, new60 INTEGER NOT NULL, big INTEGER NOT NULL)';
 function naver(day='2026-12-14',calls=[]){return {calls,f:async url=>{const codes=url.split('/').pop().split(',');calls.push(codes.length);
@@ -16,7 +16,8 @@ test('장중 슬롯: 평일 09:00~15:35 KST, 5분 단위',()=>{
 });
 test('네이버 행 해석: 하락 부호, 백만원 단위, 지난 날짜 시세는 버림',()=>{
  const o={itemCode:'005930',closePrice:'70,100',fluctuationsRatio:'1.5',compareToPreviousPrice:{code:'5'},accumulatedTradingValue:'1,234',accumulatedTradingVolume:'10',localTradedAt:'2026-12-14T10:00:00+09:00'};
- assert.deepEqual(parseNaverStock(o,'2026-12-14'),['005930',70100,-1.5,1234e6,10]);
+ assert.deepEqual(parseNaverStock(o,'2026-12-14'),['005930',70100,-1.5,1234e6,10,null]);
+ assert.equal(parseNaverStock({...o,highPrice:'71,500'},'2026-12-14')[5],71500,'오늘 고가');for(const bad of ['70,000','0','-','999,999'])assert.equal(parseNaverStock({...o,highPrice:bad},'2026-12-14')[5],null,'말이 안 되는 고가는 모름: '+bad);
  assert.deepEqual(parseNaverStock({...o,accumulatedTradingValueRaw:'1234567890'},'2026-12-14')[3],1234567890);
  assert.equal(parseNaverStock(o,'2026-12-15'),null);
 });
@@ -45,6 +46,27 @@ test('20영업일 지나면 지우고, 고정한 매매일 기록은 남김',asy
  assert.equal(db.raw.prepare('SELECT COUNT(*) c FROM krx_tick_v1 WHERE day=?').get(days[0]).c,1,'고정한 종목만');
  assert.equal((await c.watch(['bad'])).status,'invalid');assert.equal((await c.pin('x',['200000'])).status,'invalid');
  assert.equal((await c.watch([])).codes.length,0);
+});
+test('오늘 고가: 5분 사이에 찍고 내려온 값까지 요약에 남고, 늦게 온 앞 슬롯도 고가만 보탠다',()=>{
+ let m=mergeSummary(null,[['200000',100,1,1,1,120]],'1000');assert.equal(m['200000'][5],120);m=mergeSummary(m,[['200000',110,1,1,1,null]],'1005');assert.deepEqual([m['200000'][0],m['200000'][5]],[110,120]);
+ m=mergeSummary(m,[['200000',90,1,1,1,130]],'0955');assert.deepEqual([m['200000'][0],m['200000'][4],m['200000'][5]],[110,'1005',130]);
+});
+test('앞선 19거래일 최고가: 오늘과 20일째는 빼고, 하루 한 번만 읽고, 일봉이 하루 늦으면 그날 5분 기록으로 메운다',async()=>{
+ const make=async n=>{const db=sqliteD1();await createIntradayCollector({db,fetchImpl:naver().f}).watch([]);
+  db.raw.exec('CREATE TABLE krx_bar_day_v1 (day TEXT PRIMARY KEY, n INTEGER, at INTEGER);CREATE TABLE krx_bar_v1 (day TEXT, code TEXT, open INTEGER, high INTEGER, low INTEGER, close INTEGER, rate REAL, value INTEGER, PRIMARY KEY(day,code)) WITHOUT ROWID;CREATE INDEX krx_bar_code_v1 ON krx_bar_v1(code,day)');
+  const days=[];for(let d=Date.parse('2026-12-14T00:00:00Z');days.length<n+1;d-=864e5){const w=new Date(d).getUTCDay();if(w%6)days.push(new Date(d).toISOString().slice(0,10))}
+  const bar=(d,c,h)=>db.raw.prepare('INSERT INTO krx_bar_v1 VALUES (?,?,1,?,1,1,0,1)').run(d,c,h),day=d=>db.raw.prepare('INSERT INTO krx_bar_day_v1 VALUES (?,1,1)').run(d);let q=0;
+  return {db:{prepare:s=>{q++;return db.prepare(s)},batch:l=>db.batch(l)},raw:db.raw,days,bar,day,get q(){return q}}};
+ const a=await make(25);a.days.forEach((d,i)=>{a.day(d);a.bar(d,'200000',i===0?9999:i===19?700:i===20?8888:500+i%3);if(i<12)a.bar(d,'200001',300)});
+ assert.deepEqual([...await priorHighs(a.db,['200000','200001','200000'],'2026-12-14')],[['200000',700]],'오늘·20일 앞은 빼고, 19일이 안 되는 새 종목은 모름');
+ const n=a.q;assert.deepEqual([...await priorHighs(a.db,['200000'],'2026-12-14')],[['200000',700]]);assert.equal(a.q,n,'같은 날 다시 읽지 않음');
+ // 어제(12-11) 일봉이 아직 없음 → 어제 5분 기록의 고가로.
+ const b=await make(25);b.days.slice(2).forEach(d=>{b.day(d);b.bar(d,'200000',500);b.bar(d,'200002',500)});const tick=d=>b.raw.prepare('INSERT INTO krx_tick_day_v1 VALUES (?,1)').run(d);tick(b.days[1]);
+ b.raw.prepare('INSERT INTO krx_tick_sum_v1 (day,t,last) VALUES (?,?,?)').run(b.days[1],'1535',JSON.stringify({200000:[600,1,1,1,'1535',777]}));
+ assert.deepEqual([...await priorHighs(b.db,['200000','200002'],'2026-12-14')],[['200000',777]],'어제 값을 모르는 종목은 모름');
+ // 이틀이 비면 세지 않는다.
+ const c=await make(25);c.days.slice(3).forEach(d=>{c.day(d);c.bar(d,'200000',500)});for(const d of [c.days[1],c.days[2]])c.raw.prepare('INSERT INTO krx_tick_day_v1 VALUES (?,1)').run(d);
+ assert.equal((await priorHighs(c.db,['200000'],'2026-12-14')).size,0);
 });
 test('장중 거래대금 순위: 가장 최근 슬롯만 거래대금 순, 개수 검사',async()=>{
  const db=sqliteD1();seed(db,30);const c=createIntradayCollector({db,fetchImpl:naver().f});

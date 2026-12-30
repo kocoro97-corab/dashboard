@@ -101,7 +101,7 @@ function mount(host,ctx,{now=Date.now,store=()=>root.MYInvestStockStoreV1?.share
  const side=()=>m.market==='US'?data?.us:data?.kr;
  function noDays(s){
   if(!s)return '기록을 읽지 못했어요. 다시 조회를 눌러 주세요.';
-  if(!s.rule)return '주도주 점수 기준을 정하시면 그날부터 기록이 쌓여요.';
+  if(!s.rule)return '주도주 기준을 정하시면 그날부터 기록이 쌓여요.';
   return '이 기간에는 남은 기록이 없어요.';
  }
  function drawLead(){
@@ -115,7 +115,7 @@ function mount(host,ctx,{now=Date.now,store=()=>root.MYInvestStockStoreV1?.share
   for(const x of s.days){
    const q=x.slots[us?'close':'10'];if(!q)continue;const picks=q.picks.filter(k=>k.kind>0),det=el('details'),sum=el('summary',null,md(x.day)+(us?' 마감 ':' 10시 ')+picks.length+'개'+(fin(q.up)?', 오른 종목 '+Math.round(q.up)+'%':''));det.append(sum);
    const l=el('div','rvn-list');for(const k of picks){const r=el('div'),res=us?k.d1?.close:k.d0?.close,name=el('span');name.append(stock(k,m.market),' '+KIND[k.kind]);
-    r.append(name,el('b',tone(res),fin(res)?pct(res):q[us?'d1Done':'d0Done']||x.day<C().shift(C().kstDay(now()),-C().GRADE_DAYS)?'채점 못 함':'채점 전'),el('small',null,(us?'뽑힌 날 ':'뽑힐 때 ')+pct(k.rate)+', '+k.points+'점'+(us?(fin(k.d5?.close)?', 5거래일 뒤 '+pct(k.d5.close):''):k.d0?', 최고 '+pct(k.d0.high)+(hm(k.d0.highAt)?' ('+hm(k.d0.highAt)+')':'')+', 최저 '+pct(k.d0.low)+(hm(k.d0.lowAt)?' ('+hm(k.d0.lowAt)+')':''):'')));l.append(r)}
+    r.append(name,el('b',tone(res),fin(res)?pct(res):q[us?'d1Done':'d0Done']||x.day<C().shift(C().kstDay(now()),-C().GRADE_DAYS)?'채점 못 함':'채점 전'),el('small',null,(us?'뽑힌 날 ':'뽑힐 때 ')+pct(k.rate)+(us?(fin(k.d5?.close)?', 5거래일 뒤 '+pct(k.d5.close):''):k.d0?', 최고 '+pct(k.d0.high)+(hm(k.d0.highAt)?' ('+hm(k.d0.highAt)+')':'')+', 최저 '+pct(k.d0.low)+(hm(k.d0.lowAt)?' ('+hm(k.d0.lowAt)+')':''):'')));l.append(r)}
    det.append(picks.length?l:el('p','mut','이날은 기준을 채운 종목이 없었어요.'));p.append(det);
   }
   p.append(el('p','mut',us?'미국은 마감 때 뽑고 다음 날부터 채점해요. 장중 5분 기록은 아직 없어요.':'5분마다 본 값으로 채점해서 실제 최고·최저와 조금 다를 수 있어요.'));
@@ -174,13 +174,12 @@ function mount(host,ctx,{now=Date.now,store=()=>root.MYInvestStockStoreV1?.share
   if(!reports)return;const out=el('div','rvn-list'),say=(t,c)=>det.append(el('p',c||null,t));
   if(v===undefined){say('기록을 읽는 중이에요.','mut');return}
   if(v===null){say('기록을 읽지 못했어요. 닫았다가 다시 열어 주세요.');return}
-  if(!v.r.days){say(v.rule?'이 기준으로 남은 기록이 아직 없어요.':'주도주 점수 기준을 정하시면 그날부터 기록이 쌓여요.');return}
+  if(!v.r.days){say(v.rule?'이 기준으로 남은 기록이 아직 없어요.':'주도주 기준을 정하시면 그날부터 기록이 쌓여요.');return}
   const r=v.r;say(r.ready?md(r.from)+'부터 '+md(r.to)+'까지 '+r.days+'거래일, '+r.n+'종목을 견줬어요.':'20거래일 가운데 '+r.days+'일이 쌓였어요. 다 쌓이기 전 숫자는 참고만 하세요.');
   if(r.ready){if(r.ideas.length){const u=el('ul');for(const x of r.ideas)u.append(el('li',null,x));det.append(el('h3',null,'살펴볼 점'),u)}else say('지금 기준을 바꿀 만한 뚜렷한 차이는 없어요.');say('기준은 직접 정하실 때만 바뀌어요.','mut')}
   const line=(name,s,extra)=>{const x=el('div');x.append(el('span',null,name),el('b',tone(s.mean),s.n?pct(s.mean):'-'),el('small',null,s.n+'건, 오른 비율 '+share(s.win)+(extra||'')));out.append(x)},head=t=>out.append(el('h3',null,t));
   if(r.kinds.length){head('종류별');for(const x of r.kinds)line(x.name,x)}
-  if(r.points.length){head('점수별');for(const x of r.points)line(x.name,x)}
-  if(r.keys.length){head('조건별 (채운 종목)');for(const k of r.keys)line(k.name,k.yes,k.no.n?', 못 채운 종목 '+pct(k.no.mean)+' ('+k.no.n+'건)':'')}
+  if(r.keys.length){head('조건별 (채운 종목)');for(const k of r.keys)line(k.name+(k.core?'':' (참고)'),k.yes,k.no.n?', 못 채운 종목 '+pct(k.no.mean)+' ('+k.no.n+'건)':'')}
   if(r.mood.length){head('장 분위기별');for(const x of r.mood)line(x.name,x)}
   if(r.themes.length){head('테마별 (3건 이상)');for(const x of r.themes)line(x.name,x)}
   if(v.times){head('시간대별 (가장 높았던 때)');for(const [name,n,t] of v.times){const x=el('div');x.append(el('span',null,name),el('b',null,share(n/t)),el('small',null,t+'건 중 '+n+'건'));out.append(x)}}

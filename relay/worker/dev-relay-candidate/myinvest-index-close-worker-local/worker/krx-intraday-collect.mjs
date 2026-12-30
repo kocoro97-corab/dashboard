@@ -1,6 +1,7 @@
 // 주도주 후보 장중 5분 흐름 수집(개발 중계 예약 실행 */5에 붙는다).
 // 대상: 전 영업일 거래대금 상위 100(krx_stat_v1) + 관심 종목(최대 50) + 오늘 기록 고정 종목. 국내 장중(평일 09:00~15:35 KST)만.
 // 보관: 최근 20영업일. 내 매매일로 고정한 (날짜, 종목)은 1년. 공개 시세만 다루며 계좌 자료는 없다.
+import {LEADER_RULE} from './review-rule.mjs';
 const NAVER='https://polling.finance.naver.com/api/realtime/domestic/stock/';
 const CODE=/^[0-9][0-9A-Z]{5}$/;
 const TOP=100,WATCH_MAX=50,BATCH=20,CONC=4,KEEP_DAYS=20,PIN_DAYS=366,ROWS_PER_STMT=12,SERIES_MAX=20;
@@ -22,22 +23,38 @@ export function intradaySlot(at){
  if(w===0||w===6||m<540||m>935)return null;
  const s=m-m%5;return {day:k.toISOString().slice(0,10),t:String(Math.floor(s/60)).padStart(2,'0')+String(s%60).padStart(2,'0')};
 }
-// 네이버 종목 응답 한 건 → [code, price, rate, value(원), volume]. 거래대금은 원 단위 값(Raw)이 있으면 쓰고, 없으면 백만원 단위로 본다.
+// 네이버 종목 응답 한 건 → [code, price, rate, value(원), volume, 오늘 고가]. 거래대금은 원 단위 값(Raw)이 있으면 쓰고, 없으면 백만원 단위로 본다.
 export function parseNaverStock(o,day){
  const code=String(o?.itemCode??o?.stockCode??o?.symbolCode??'');if(!CODE.test(code))return null;
  const price=num(o.closePrice);if(!(price>0)||!Number.isSafeInteger(price))return null;
  if(typeof o.localTradedAt==='string'&&o.localTradedAt.slice(0,10)!==day)return null;   // 휴장일·지난 시세는 기록하지 않음
  const rate=signed(o,num(o.fluctuationsRatio)),raw=num(o.accumulatedTradingValueRaw),mil=num(o.accumulatedTradingValue);
  const value=raw!=null?Math.round(raw):mil!=null?Math.round(mil*1e6):null,volume=num(o.accumulatedTradingVolumeRaw??o.accumulatedTradingVolume);
- return [code,price,rate,Number.isSafeInteger(value)?value:null,Number.isSafeInteger(volume)?volume:null];
+ const high=num(o.highPrice);return [code,price,rate,Number.isSafeInteger(value)?value:null,Number.isSafeInteger(volume)?volume:null,Number.isSafeInteger(high)&&high>=price&&high<=price*2?high:null];
 }
 // 요약 병합(순수): last = {code:[price,rate,value,volume,t,hi]}. 같은 슬롯을 다시 넣어도 결과가 같다.
+// hi는 원천이 준 오늘 고가(5분 사이에 찍고 내려온 값까지 들어감). 원천에 없으면 5분마다 본 값 중 최고.
 export function mergeSummary(last,rows,t){
  const out={...(last&&typeof last==='object'?last:{})};
- for(const r of rows){const [code,price,rate,value,volume]=r;if(!CODE.test(code||'')||!(price>0))continue;const p=out[code];
-  if(p&&p[4]>t){out[code]=[p[0],p[1],p[2],p[3],p[4],Math.max(p[5]||0,price)];continue}
-  out[code]=[price,rate??null,value??null,volume??null,t,Math.max(p?.[5]||0,price)]}
+ for(const r of rows){const [code,price,rate,value,volume,high]=r;if(!CODE.test(code||'')||!(price>0))continue;const p=out[code];
+  if(p&&p[4]>t){out[code]=[p[0],p[1],p[2],p[3],p[4],Math.max(p[5]||0,price,high||0)];continue}
+  out[code]=[price,rate??null,value??null,volume??null,t,Math.max(p?.[5]||0,price,high||0)]}
  return out;
+}
+// 오늘을 뺀 앞선 19거래일 최고가(오늘 고가와 합치면 20일 고점). 하루 동안 바뀌지 않으므로 종목마다 하루 한 번만 읽는다(종목당 색인·표 약 38행).
+// 앞 거래일 일봉이 아직 안 들어왔으면 그날 5분 기록의 고가로 메운다. 19일을 다 채우지 못한 종목(새 상장·거래 공백)은 넣지 않는다('모름').
+const PRIOR=19,priorMemo=new WeakMap();
+export async function priorHighs(db,codes,day){
+ let m=priorMemo.get(db);if(!m||m.day!==day){m={day,map:new Map()};priorMemo.set(db,m)}
+ const pick=()=>new Map(codes.filter(c=>m.map.has(c)).map(c=>[c,m.map.get(c)])),need=[...new Set(codes)].filter(c=>CODE.test(c)&&!m.map.has(c));if(!need.length)return pick();
+ const [b,k]=await db.batch([db.prepare('SELECT day FROM krx_bar_day_v1 WHERE day<? ORDER BY day DESC LIMIT ?').bind(day,PRIOR),db.prepare('SELECT day FROM krx_tick_day_v1 WHERE day<? ORDER BY day DESC LIMIT 2').bind(day)]);
+ const days=(b?.results||[]).map(x=>x.day),seen=(k?.results||[]).map(x=>x.day);if(!days.length||seen[1]>days[0])return pick();
+ const gap=seen[0]>days[0]?seen[0]:null,n=gap?PRIOR-1:PRIOR,from=days[n-1];if(!from)return pick();
+ let sum=null;if(gap){try{sum=JSON.parse((await db.prepare('SELECT last FROM krx_tick_sum_v1 WHERE day=?').bind(gap).first())?.last||'null')}catch{}if(!sum)return pick()}
+ for(let i=0;i<need.length;i+=90){const part=need.slice(i,i+90);
+  const r=await db.prepare(`SELECT code,MAX(high) AS h,COUNT(*) AS n FROM krx_bar_v1 WHERE code IN (${part.map(()=>'?').join(',')}) AND day>=? AND day<? GROUP BY code`).bind(...part,from,day).all();
+  for(const x of r?.results||[])if(x.n===n&&x.h>0&&(!gap||sum[x.code]?.[5]>0))m.map.set(x.code,gap?Math.max(x.h,sum[x.code][5]):x.h)}
+ return pick();
 }
 export function createIntradayCollector({db,fetchImpl=globalThis.fetch,now=Date.now,timeoutMs=8000}={}){
  if(typeof db?.prepare!=='function'||typeof db?.batch!=='function'||typeof fetchImpl!=='function')throw TypeError('KRX_INTRADAY_CONFIG');
@@ -141,10 +158,11 @@ export function createIntradayCollector({db,fetchImpl=globalThis.fetch,now=Date.
    .sort((a,b)=>(b[3]??-1)-(a[3]??-1)).slice(0,limit);
   return rows.length?{status:'ok',day:sum.day,t:sum.t,fields:['code','price','rate','value','volume'],rows}:{status:'empty'};
  }
- // 단타 후보 재료: 오늘 마지막 슬롯의 가격·거래대금 + 오늘 최고가(5분 기록 중 최대) + 20일 평균 거래대금 등 일봉 지표(krx_stat2_v1).
+ // 단타 후보 재료: 오늘 마지막 슬롯의 가격·거래대금 + 오늘 고가 + 20일 평균 거래대금 등 일봉 지표(krx_stat2_v1).
+ // lead: 주도주 판정용. 등락률·거래대금 기준을 넘은 종목과 extra 종목에 앞선 19거래일 최고가(h19)를 붙인다.
  // extra: 화면이 가진 오늘 테마 구성종목 코드(최대 100) — 5분 기록이 없어도 일봉 지표만 돌려준다. 판정은 화면이 한다.
- async function dayTop(extra=[]){
-  if(!Array.isArray(extra)||extra.length>100||(extra.length&&!okCodes(extra,100)))return {status:'invalid'};
+ async function dayTop(extra=[],{lead=false}={}){
+  if(typeof lead!=='boolean'||!Array.isArray(extra)||extra.length>100||(extra.length&&!okCodes(extra,100)))return {status:'invalid'};
   await ensure();
   const sum=await latestSummary(),d=sum?.day||null;
   const ticks=sum?Object.entries(sum.last).filter(([c])=>CODE.test(c)).map(([code,x])=>({code,price:x[0],rate:x[1],value:x[2],hi:x[5],t:x[4]})):[];
@@ -152,9 +170,11 @@ export function createIntradayCollector({db,fetchImpl=globalThis.fetch,now=Date.
   const stat=new Map();
   for(let i=0;i<codes.length;i+=90){const part=codes.slice(i,i+90);
    try{const r=await db.prepare(`SELECT code,name,venue,mcap,v20,h20p,close,ma5,ma20 FROM krx_stat2_v1 WHERE code IN (${part.map(()=>'?').join(',')})`).bind(...part).all();for(const x of r?.results||[])stat.set(x.code,x)}catch{}}
-  const F=['code','name','venue','price','rate','value','hi','t','v20','h20p','mcap','prevClose','ma5','ma20'];
+  const F=['code','name','venue','price','rate','value','hi','t','v20','h20p','mcap','prevClose','ma5','ma20',...(lead?['h19']:[])];
   const byTick=new Map(ticks.map(x=>[x.code,x]));
-  const rows=codes.map(c=>{const k=byTick.get(c),s=stat.get(c);return [c,s?.name??null,s?.venue??null,k?.price??null,k?.rate??null,k?.value??null,k?.hi??null,k?.t??null,s?.v20??null,s?.h20p??null,s?.mcap??null,s?.close??null,s?.ma5??null,s?.ma20??null]});
+  // ETF는 일봉 지표 표에 없어 여기서 빠진다.
+  let prior=new Map();if(lead&&d)prior=await priorHighs(db,codes.filter(c=>{const k=byTick.get(c);return stat.has(c)&&(k?k.rate>=LEADER_RULE.gate.rate&&k.value>=LEADER_RULE.gate.KR:true)}),d).catch(()=>new Map());
+  const rows=codes.map(c=>{const k=byTick.get(c),s=stat.get(c);return [c,s?.name??null,s?.venue??null,k?.price??null,k?.rate??null,k?.value??null,k?.hi??null,k?.t??null,s?.v20??null,s?.h20p??null,s?.mcap??null,s?.close??null,s?.ma5??null,s?.ma20??null,...(lead?[prior.get(c)??null]:[])]});
   return {status:rows.length?'ok':'empty',day:d||null,fields:F,rows};
  }
  return Object.freeze({collect,prune,watch,pin,series,candidates,top,dayTop});

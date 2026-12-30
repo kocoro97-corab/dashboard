@@ -152,7 +152,7 @@ const CSS='.ldr{border:1px solid #344158;border-radius:9px;background:#131d30;pa
 '.ldr-plan{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:8px;margin-top:6px}.ldr-box{border:1px solid #2c3a52;border-radius:8px;padding:7px 9px;min-width:0}.ldr-box h4{margin:0 0 4px;font-size:13px}.ldr-steps{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;font-size:12px;font-variant-numeric:tabular-nums}.ldr-steps b{text-align:right}'+
 '.ldr-session{display:flex;align-items:stretch;gap:2px;margin:0;border-radius:8px;overflow:hidden;font-size:11px}.ldr-session span{flex:1 1 0;min-width:0;padding:4px 6px;background:#1b2740;color:#9fb1c9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center}.ldr-session span.now{background:#264365;color:#fff;font-weight:700;box-shadow:inset 0 -3px 0 #72b5ff}.ldr-session span.decide.now{background:#5a4214;box-shadow:inset 0 -3px 0 #ffcf6b}.ldr-session-tip{font-size:12px;margin:3px 0 0;color:#c9d6e8}.ldr-session-tip b{color:#fff;margin-right:6px}'+
 '.ldr-gap{margin-top:10px!important}.ldr-rank{margin:0;padding-left:20px;font-size:12px;display:grid;gap:3px}.ldr-rank li{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) auto;gap:8px;align-items:baseline}.ldr-rank button{all:unset;cursor:pointer;font-weight:700;border-bottom:1px dotted #72b5ff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ldr-rank span{color:#9fb1c9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ldr-rank em{font-style:normal;color:#c9d6e8;font-variant-numeric:tabular-nums;white-space:nowrap}.ldr-rules{margin:0;padding-left:18px;font-size:12px;color:#c9d6e8;display:grid;gap:2px}'+
-'.ldr-home{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;font-size:12px;border:1px solid #35445c;border-radius:8px;background:#131d30;padding:5px 9px}.ldr-home-part{display:flex;flex-wrap:wrap;gap:4px;align-items:center;min-width:0}.ldr-home-part>b{color:#9fb1c9;font-weight:600;margin-right:2px}.ldr-home-pick,.ldr-home-light{border:1px solid #35445c;background:#172238;color:#e7eef9;border-radius:999px;padding:2px 8px;font-size:12px;cursor:pointer;white-space:nowrap}.ldr-home-pick span{margin-left:2px}.ldr-home-light::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#7d8899;margin-right:5px;vertical-align:0}.ldr-home-light.good::before{background:#2fbf71}.ldr-home-light.warn::before{background:#e0a03c}.ldr-home-light.bad::before{background:#e05a57}.ldr-home-muted{color:#9fb1c9}.ldr-home-val{font-weight:700}'+
+'.ldr-home{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;font-size:12px;border:1px solid #35445c;border-radius:8px;background:#131d30;padding:5px 9px}.ldr-home-part{display:flex;flex-wrap:wrap;gap:4px;align-items:center;min-width:0}.ldr-home-part>b{color:#9fb1c9;font-weight:600;margin-right:2px}.ldr-home-pick,.ldr-home-light{border:1px solid #35445c;background:#172238;color:#e7eef9;border-radius:999px;padding:2px 8px;font-size:12px;cursor:pointer;white-space:nowrap}.ldr-home-pick span{margin-left:2px}.ldr-home-pick .ldr-home-top{margin-left:5px;padding:0 5px;border-radius:999px;border:1px solid #b88935;color:#ffd37a;font-size:11px}.ldr-home-light::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#7d8899;margin-right:5px;vertical-align:0}.ldr-home-light.good::before{background:#2fbf71}.ldr-home-light.warn::before{background:#e0a03c}.ldr-home-light.bad::before{background:#e05a57}.ldr-home-muted{color:#9fb1c9}.ldr-home-val{font-weight:700}'+
 '@media(max-width:600px){.ldr-session span:not(.now){font-size:0;padding:4px 2px}}';
 
 const make=doc=>(t,c,x)=>{const e=doc.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
@@ -309,25 +309,25 @@ function uniqueStocks(list,of=x=>x){
 const byRule=list=>uniqueStocks(list.slice().sort((a,b)=>b.leader.passed-a.leader.passed||(b.leader.won??b.leader.val??0)-(a.leader.won??a.leader.val??0)),t=>t.leader).map(r=>({...r.x,all:[r.x,...r.dup].map(t=>t.theme)}));
 function themeNames(el,t){const s=el('span',null,t.theme+(t.all.length>1?' 외 '+(t.all.length-1):''));if(t.all.length>1)s.title=t.all.join(', ');return s}
 // Home one-line summary: top leaders, money-flow theme and market trend lights.
-// us: 미국 시간대이면 {api:MYInvestUsTopV1, value:마지막 응답, loading}. 대장주는 주식만(ETF 제외) 거래대금 상위 3, 둘째 칸은 급등 1위.
-function renderHomeSummary(host,{themes,trend=[],us=null,onPick,onOpen,onUs}={}){
+// us: 미국 시간대이면 {api:MYInvestUsTopV1, value:마지막 응답}. 둘째 칸은 급등 1위.
+// lead: {api:주도주 고르기 모듈, value:결과, loading}. 오늘의 주도주는 TOP20·투자 전략과 같은 기준(leader-pick-v1)의 앞 세 종목이다.
+function renderHomeSummary(host,{themes,trend=[],us=null,lead=null,onPick,onOpen,onUs}={}){
  const doc=host?.ownerDocument||root.document;if(!doc||!host)return null;
  style(doc,host);const el=make(doc);
  const wrap=el('div','ldr-home');wrap.dataset.module='leader-home-v1';
  const part=(title)=>{const p=el('div','ldr-home-part');p.append(el('b',null,title));wrap.append(p);return p};
+ const a=part(us?'오늘의 주도주 · 미국':'오늘의 주도주'),L=lead?.value,picks=L?.ok?L.leaders.slice(0,3):[],basis=lead?.api?.basisText?.(L)||'';
+ for(const x of picks){
+  const b=el('button','ldr-home-pick');b.type='button';b.append(doc.createTextNode(x.name.slice(0,18)+' '),el('span',x.rate>=0?'ldr-up':'ldr-down',pct(x.rate)));if(x.top)b.append(el('span','ldr-home-top','대장주'));
+  b.title=(x.top?x.themes.join(', ')+' 대장주 · ':'')+'주도주 '+x.rank+'번째 · 거래대금 '+(us?us.api.usd(x.value):eok(x.value))+' · '+basis+' · 눌러서 차트 미리보기';b.addEventListener('click',()=>onPick?.(x,x.themes[0]||''));a.append(b)}
+ if(!picks.length){const s=el('span','ldr-home-muted',L?.ok?(L.passed&&(L.unknown||L.left)?'네 조건을 모두 확인한 종목이 아직 없어요':'네 조건을 모두 채운 종목이 없어요'):lead?.loading||!L?'주도주 고르는 중':L.msg||'주도주를 고르지 못했어요');s.title=lead?.api?.countText?.(L)||'';a.append(s)}
+ else if(basis){a.title=basis+(L.note?' · '+L.note:'');if(L.note||lead.api.late?.(L))a.append(el('span','ldr-home-muted',basis))}
  if(us){
-  const a=part('오늘의 대장주 · 미국'),v=us.value,rows=v?.ok?v.rows:[];
-  const top=rows.length?uniqueStocks(us.api.rank(rows,{metric:'turnover',filter:'stock'})).slice(0,3).map(r=>r.x):[];
-  if(top.length)for(const x of top){const b=el('button','ldr-home-pick');b.type='button';b.append(doc.createTextNode(x.name.slice(0,18)+' '),el('span',x.rate>=0?'ldr-up':'ldr-down',pct(x.rate)));b.title=x.code+' · 거래대금 '+us.api.usd(x.usd)+(v.stale?' · 지난 목록':'')+' · 눌러서 차트 미리보기';b.addEventListener('click',()=>onPick?.({code:x.code,name:x.name,market:'US'},''));a.append(b)}
-  else a.append(el('span','ldr-home-muted',us.loading||!v?'미국 목록 불러오는 중':v.ok?'목록 없음':(v.message||'미국 목록을 받지 못했어요')));
+  const v=us.value,rows=v?.ok?v.rows:[];
   const f=part('급등 1위 · 미국'),hot=rows.length?us.api.rank(rows,{metric:'rate',filter:'stock'})[0]:null;
   if(hot){const b=el('button','ldr-home-light');b.type='button';b.textContent=hot.name.slice(0,18)+' '+pct(hot.rate);b.title='Yahoo 공개 목록(거래 활발·상승 상위) 안 등락률 1위 · 눌러서 미국 TOP20';b.addEventListener('click',()=>onUs?.());f.append(b)}else f.append(el('span','ldr-home-muted','—'));
  }else{
- // 한 종목이 여러 테마의 1등이면 한 번만 보이고, 겹친 테마 이름은 설명에 함께 적는다. 빈자리는 다음 종목이 채운다.
- const list=byRule(leaders(themes)).slice(0,3),money=flow(themes)[0]||null;
- const a=part('오늘의 대장주');
- if(list.length)for(const t of list){const b=el('button','ldr-home-pick');b.type='button';b.append(doc.createTextNode(t.leader.name+' '),el('span',t.leader.rate>=0?'ldr-up':'ldr-down',pct(t.leader.rate)));b.title=t.all.join(', ')+' 대장주 · 거래대금 '+eok(t.leader.won)+' · 원칙 '+t.leader.passed+'/'+t.leader.checks.length+' · 눌러서 종목 분석';b.addEventListener('click',()=>onPick?.(t.leader,t.theme));a.append(b)}
- else a.append(el('span','ldr-home-muted','테마 수신 대기'));
+ const money=flow(themes)[0]||null;
  const f=part('돈 몰리는 테마');
  if(money){const s=el('span','ldr-home-val',money.theme+' '+(money.share===null?'':(money.share*100).toFixed(0)+'%'));s.title='주도 테마 안 거래대금 비중 1위 · 상승률 '+money.rateRank+'위';f.append(s)}else f.append(el('span','ldr-home-muted','—'));
  }

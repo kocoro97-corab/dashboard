@@ -115,7 +115,7 @@ DashboardPages.register('home',()=>{
   set('homev4-risk','위험',risk[0]+(recent?' · VIX '+v.price.toFixed(1):''),risk[1],'VIX 기준 변동성 위험도 · 20 이상 경계 · 30 이상 높음');
  }
  // ---- shared datasets shown on home (read from the shared layer's caches; no own requests) ----
- let lastThemes=null,lastAgenda=null,lastFlow=null,storedThemes=null,storedThemesAsked=false,usBusy=false;
+ let lastThemes=null,lastAgenda=null,lastFlow=null,storedThemes=null,storedThemesAsked=false,usBusy=false,krBusy=false;
  let lastNews=null;
  function renderNews(view){
   // Reads the shared market-news render (#nl_mk); text only, https links only.
@@ -258,12 +258,15 @@ DashboardPages.register('home',()=>{
   if(leadSum&&radar?.renderHomeSummary){
    const live=typeof THM!=='undefined'&&Array.isArray(THM)&&THM.length?THM:null,themes=live??storedThemes?.rows??[];
    const trend=root.MYInvestMarketTrendV1?.cached?.(region)??[];
-   // 미국 시간(또는 미국 선택)에는 오늘의 대장주를 미국 목록(중계 usTop)에서 고른다. 5분 넘으면 다시 받고 받으면 다시 그린다.
-   const usSvc=region==='US'?root.MYInvestUsTopV1:null,usv=usSvc?.shared?.peek?.()||null;
-   if(usSvc&&!usBusy&&(!usv||Date.now()-(usv.receivedAt||0)>5*60000)){usBusy=true;usSvc.shared.load().catch(()=>null).finally(()=>{usBusy=false;if(active&&viewRef===view)render(view,ctx)})}
+   // 오늘의 주도주는 TOP20·투자 전략과 같은 기준(leader-pick-v1)으로 고른다. 미국 시간(또는 미국 선택)에는 미국 목록에서 고르고, 5분 넘으면 다시 받는다.
+   const pick=root.MYInvestLeaderPickV1,usSvc=region==='US'?root.MYInvestUsTopV1:null,usv=usSvc?.shared?.peek?.()||null,old=t=>!t||Date.now()-t>5*60000,redraw=()=>{if(active&&viewRef===view)render(view,ctx)};
+   const lv=pick?.shared.peek(region==='US'?'US':'KR')||null;
+   if(usSvc&&!usBusy&&(old(usv?.receivedAt)||pick&&old(lv?.received))){usBusy=true;usSvc.shared.load().catch(()=>null).then(()=>{redraw();return pick?.shared.us({need:3})}).catch(()=>null).finally(()=>{usBusy=false;redraw()})}
+   // 한국은 장중 5분·장 밖 1시간 동안 받아 둔 결과를 그대로 돌려주므로(모듈 안에서 지킴) 그릴 때마다 불러도 서버에 묻지 않는다.
+   if(region!=='US'&&pick&&!krBusy){krBusy=true;pick.shared.kr({themes}).catch(()=>null).then(v=>{krBusy=false;if(v&&v!==lv)redraw()})}
    const us=usSvc?{api:usSvc,value:usv,loading:usBusy}:null;
-   const key=JSON.stringify([region,live?THM_AT:storedThemes?.received??null,themes.length,trend.map(x=>[x.id,x.at,x.last]),usv?.receivedAt??null,usBusy]);
-   if(leadSum.dataset.key!==key){leadSum.dataset.key=key;radar.renderHomeSummary(leadSum,{themes,trend,us,onPick:(r,theme)=>root.MYInvestStockSelection?.open(r.code,{name:r.name,theme,source:'home',...(r.market==='US'?{market:'US'}:{})}),onOpen:()=>{root.location.hash='#/market'},onUs:()=>{root.location.hash='#/leaders'}})}
+   const key=JSON.stringify([region,live?THM_AT:storedThemes?.received??null,themes.length,trend.map(x=>[x.id,x.at,x.last]),usv?.receivedAt??null,usBusy,lv&&[lv.received,lv.msg||'',lv.note||'',(lv.leaders||[]).slice(0,3).map(x=>[x.code,x.rate,x.top])]]);
+   if(leadSum.dataset.key!==key){leadSum.dataset.key=key;radar.renderHomeSummary(leadSum,{themes,trend,us,lead:pick?{api:pick,value:lv,loading:region==='US'?usBusy:krBusy}:null,onPick:(r,theme)=>root.MYInvestStockSelection?.open(r.code,{name:r.name,theme,source:'home',...(r.market==='US'?{market:'US'}:{})}),onOpen:()=>{root.location.hash='#/market'},onUs:()=>{root.location.hash='#/leaders'}})}
   }
   renderThemes(view);renderAgenda(view);renderToday(view,ctx,snap);renderMyNews(view,ctx,snap);renderFlow(view);renderNews(view);
   renderEditor(view);

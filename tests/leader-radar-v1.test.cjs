@@ -67,45 +67,44 @@ test('portfolio rules flag names, weights and non-leaders',()=>{
  assert.deepEqual(r.leadersHeld,['A']);assert.deepEqual(r.nonLeaders.map(x=>x.label),['B','D']);
  assert.equal(L.portfolioRules(h,new Set()).leaderKnown,false);
 });
-test('홈 요약: 미국 시간에는 미국 목록의 주식 거래대금 상위 3이 오늘의 대장주, 둘째 칸은 급등 1위',()=>{
- const R=require('../js/leader-radar-v1.js'),U=require('../js/us-top-v1.js');
- const mk=t=>({tag:t,children:[],textContent:'',className:'',title:'',listeners:{},dataset:{},ownerDocument:null,append(...c){this.children.push(...c)},replaceChildren(...c){this.children=c},addEventListener(k,f){this.listeners[k]=f}});
- const doc={createElement:mk,createTextNode:t=>({textContent:t,children:[]}),getElementById:()=>null,head:mk('head')};
- const host=mk('div');host.ownerDocument=doc;
+// 홈 요약용 가짜 문서와, 주도주 고르기 모듈(leader-pick-v1)의 지어낸 결과.
+const P=require('../js/leader-pick-v1.js');
+const homeDoc=()=>{const mk=t=>({tag:t,children:[],textContent:'',className:'',title:'',listeners:{},dataset:{},append(...c){this.children.push(...c)},replaceChildren(...c){this.children=c},addEventListener(k,f){this.listeners[k]=f}});
+ const doc={createElement:mk,createTextNode:t=>({textContent:t,children:[]}),getElementById:()=>null,head:mk('head')},walk=n=>[n,...(n.children||[]).flatMap(walk)];
  const text=e=>[e.textContent||'',...(e.children||[]).map(text)].join(' ');
- const value={ok:true,rows:U.rows({rows:[{s:'AAA',n:'Alpha',p:100,c:2,v:1e7,t:'EQ'},{s:'SPY',n:'SPY ETF',p:600,c:1,v:9e7,t:'ETF'},{s:'BBB',n:'Beta',p:10,c:25,v:1e7,t:'EQ'}]}),receivedAt:1};
- const picks=[];R.renderHomeSummary(host,{themes:[],us:{api:U,value,loading:false},onPick:r=>picks.push(r)});
- const t=text(host);
- assert.match(t,/오늘의 대장주 · 미국/);assert.doesNotMatch(t,/SPY ETF/);assert.match(t,/급등 1위 · 미국[\s\S]*Beta \+25\.00%/);
- const first=host.children[0].children[0].children[1];first.listeners.click();assert.deepEqual(picks,[{code:'AAA',name:'Alpha',market:'US'}]);
- const h2=mk('div');h2.ownerDocument=doc;R.renderHomeSummary(h2,{themes:[],us:{api:U,value:{ok:false,message:'미국 목록을 받지 못했어요 · 원천 형식이 바뀜'},loading:false}});
- assert.match(text(h2),/원천 형식이 바뀜/);
- const h3=mk('div');h3.ownerDocument=doc;R.renderHomeSummary(h3,{themes:[]});assert.match(text(h3),/돈 몰리는 테마/);
+ return {draw:o=>{const h=mk('div');h.ownerDocument=doc;L.renderHomeSummary(h,o);return {text:text(h),picks:walk(h).filter(e=>e.className==='ldr-home-pick'),all:walk(h)}}}};
+const lead=(value,loading=false)=>({api:P,value,loading});
+const got=(market,codes,o={})=>({ok:true,market,day:'2026-12-28',t:'1005',state:'정규장',live:true,passed:codes.length,unknown:0,missing:0,left:0,leaders:codes.map(([code,name,rate=5,top=''],i)=>({code,name,market,rate,value:3e11,rank:i+1,top,themes:top?[top,'다른 테마']:[]})),...o});
+test('홈 요약: 한국은 주도주 고르기 결과의 앞 세 종목, 대장주에는 표시와 테마, 누르면 그 종목과 테마를 넘긴다',()=>{
+ const {draw}=homeDoc(),picks=[],r=draw({themes:[],lead:lead(got('KR',[['000010','가상일',5,'테마가'],['000020','가상이'],['000030','가상삼'],['000040','가상사']])),onPick:(x,t)=>picks.push([x.code,t])});
+ assert.match(r.text,/오늘의 주도주/);assert.match(r.text,/돈 몰리는 테마/);assert.equal(r.picks.length,3);
+ assert.match(r.picks[0].title,/^테마가, 다른 테마 대장주 · 주도주 1번째 · 거래대금 3,000억/);assert.ok(r.picks[0].children.some(c=>c.textContent==='대장주'));assert.ok(!r.picks[1].children.some(c=>c.textContent==='대장주'));
+ r.picks[0].listeners.click();r.picks[1].listeners.click();assert.deepEqual(picks,[['000010','테마가'],['000020','']]);
+ assert.match(r.text,/12\/28 10:05 5분 기록 기준\(지난 거래일 값\)/,'오늘 값이 아니면 기준 시각을 드러낸다');
+ assert.equal(draw({themes:[],lead:lead(got('KR',[['000010','가상일']]))}).picks.length,1,'모자라면 있는 만큼만');
 });
-
-test('홈 대장주: 한국은 여러 테마의 1등이 같은 종목이면 한 번만, 다음 종목이 빈자리를 채우고 겹친 테마는 설명에 적는다',()=>{
+test('홈 요약: 없거나 못 받았거나 고르는 중이면 그대로 말하고, 거래대금만 큰 종목으로 채우지 않는다',()=>{
+ const {draw}=homeDoc(),T=[{name:'테마가',rate:3,rows:[{code:'000010',name:'가상일',rate:-3,val:900}]}];
+ assert.match(draw({themes:T,lead:lead(got('KR',[]))}).text,/네 조건을 모두 채운 종목이 없어요/);assert.equal(draw({themes:T,lead:lead(got('KR',[]))}).picks.length,0);
+ assert.match(draw({themes:T,lead:lead(got('KR',[],{passed:3,unknown:2}))}).text,/확인한 종목이 아직 없어요/);
+ assert.match(draw({themes:T,lead:lead(null,true)}).text,/주도주 고르는 중/);assert.match(draw({themes:T,lead:lead({ok:false,market:'KR',msg:'가상 까닭'})}).text,/가상 까닭/);
+});
+test('홈 요약: 미국 시간에는 미국 주도주와 급등 1위. 목록을 못 받으면 까닭',()=>{
+ const {draw}=homeDoc(),U=require('../js/us-top-v1.js'),value={ok:true,rows:U.rows({rows:[{s:'AAA',n:'Alpha',p:100,c:-2,v:1e8,t:'EQ'},{s:'SPY',n:'SPY ETF',p:600,c:90,v:9e7,t:'ETF'},{s:'BBB',n:'Beta',p:10,c:25,v:1e7,t:'EQ'}]}),receivedAt:1},picks=[];
+ const r=draw({themes:[],us:{api:U,value},lead:lead(got('US',[['BBB','Beta',25]])),onPick:x=>picks.push([x.code,x.market])});
+ assert.match(r.text,/오늘의 주도주 · 미국/);assert.doesNotMatch(r.text,/SPY ETF|Alpha/);assert.match(r.text,/급등 1위 · 미국[\s\S]*Beta \+25\.00%/);r.picks[0].listeners.click();assert.deepEqual(picks,[['BBB','US']]);
+ assert.match(draw({themes:[],us:{api:U,value:{ok:false}},lead:lead({ok:false,market:'US',msg:'미국 목록을 받지 못했어요 · 원천 형식이 바뀜'})}).text,/원천 형식이 바뀜/);
+});
+test('레이더 표: 한 종목이 여러 테마의 1등이면 한 줄로 묶고, 같은 회사의 A주·C주는 한 번만',()=>{
  const mk=t=>({tag:t,children:[],textContent:'',className:'',title:'',listeners:{},dataset:{},style:{},setAttribute(){},append(...c){this.children.push(...c)},replaceChildren(...c){this.children=c},addEventListener(k,f){this.listeners[k]=f}});
- const doc={createElement:mk,createTextNode:t=>({textContent:t,children:[]}),getElementById:()=>null,head:mk('head')},text=e=>[e.textContent||'',...(e.children||[]).map(text)].join('');
- const walk=n=>[n,...(n.children||[]).flatMap(walk)];
+ const doc={createElement:mk,createTextNode:t=>({textContent:t,children:[]}),getElementById:()=>null,head:mk('head')},text=e=>[e.textContent||'',...(e.children||[]).map(text)].join(''),walk=n=>[n,...(n.children||[]).flatMap(walk)];
  const th=(name,code,sname,val)=>({name,rows:[{code,name:sname,rate:5,val},{code:'9'+code.slice(1),name:sname+'이등',rate:1,val:1}]});
  const list=[th('테마가','000001','가상일',900),th('테마나','000001','가상일',900),th('테마다','000002','가상이',800),th('테마라','000001','가상일',900),th('테마마','000003','가상삼',700)];
- const home=themes=>{const h=mk('div');h.ownerDocument=doc;L.renderHomeSummary(h,{themes});return walk(h).filter(e=>e.className==='ldr-home-pick')};
- const p=home(list);assert.deepEqual(p.map(b=>text(b).split(' ')[0]),['가상일','가상이','가상삼']);
- assert.match(p[0].title,/^테마가, 테마나, 테마라 대장주/);assert.match(p[1].title,/^테마다 대장주/);
- assert.equal(home(list.slice(0,3)).length,2,'모자라면 있는 만큼만');
  const h=mk('div');h.ownerDocument=doc;L.renderRadar(h,{themes:list});const ol=walk(h).find(e=>e.className==='ldr-rank');
  assert.equal(ol.children.length,3);assert.match(text(ol.children[0]),/테마가 외 2/);
-});
-test('홈 대장주: 미국도 같은 종목은 한 번만(코드가 같거나 같은 회사의 A주·C주), 다음 종목이 빈자리를 채운다',()=>{
- const U=require('../js/us-top-v1.js');
- const mk=t=>({tag:t,children:[],textContent:'',className:'',title:'',listeners:{},dataset:{},append(...c){this.children.push(...c)},replaceChildren(...c){this.children=c},addEventListener(k,f){this.listeners[k]=f}});
- const doc={createElement:mk,createTextNode:t=>({textContent:t,children:[]}),getElementById:()=>null,head:mk('head')},walk=n=>[n,...(n.children||[]).flatMap(walk)];
- const row=(code,name,usd)=>({code,name,rate:1,price:10,usd,vol:1,type:'EQ',etf:false}),api={...U,rank:r=>r.slice().sort((a,b)=>b.usd-a.usd)};
- const home=rows=>{const h=mk('div');h.ownerDocument=doc;L.renderHomeSummary(h,{us:{api,value:{ok:true,rows}}});return walk(h).filter(e=>e.className==='ldr-home-pick').map(b=>b.title.split(' ')[0])};
- assert.deepEqual(home([row('AAA','Alpha',9),row('AAA','Alpha',9),row('BBB','Beta',8),row('CCC','Gamma',7)]),['AAA','BBB','CCC']);
- assert.deepEqual(home([row('XYA','Xylo Inc. Class A',9),row('XYC','Xylo Inc. Class C',8),row('BBB','Beta',7),row('CCC','Gamma',6)]),['XYA','BBB','CCC']);
- assert.deepEqual(home([row('AAA','Alpha',9),row('AAA','Alpha',9)]),['AAA']);
- assert.equal(L.uniqueStocks([{code:'005930',name:'가상전자'},{code:'005935',name:'가상전자우'}]).length,2,'우선주는 다른 종목');
+ const of=(...r)=>L.uniqueStocks(r.map(([code,name])=>({code,name}))).map(x=>x.x.code);
+ assert.deepEqual(of(['XYA','Xylo Inc. Class A'],['XYC','Xylo Inc. Class C'],['BBB','Beta'],['BBB','Beta']),['XYA','BBB']);
+ assert.equal(of(['005930','가상전자'],['005935','가상전자우']).length,2,'우선주는 다른 종목');
 });
 test('레이더 그리기: 비면 까닭과 다시 받기 단추, 일부면 받은 수를 적고 목록도 그린다',()=>{
  class El{constructor(t){this.tagName=t;this.children=[];this.className='';this.style={};this.dataset={};this.textContent='';this.attrs={};this.on={}}append(...c){this.children.push(...c)}replaceChildren(...c){this.children=[...c]}addEventListener(k,f){this.on[k]=f}setAttribute(k,v){this.attrs[k]=v}}

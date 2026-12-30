@@ -44,6 +44,9 @@ test('단타 재료: 오늘 5분 기록 + 오늘 최고가 + 20일 평균 거래
  const r=await c.dayTop(['000010']);assert.equal(r.status,'ok');const F=r.fields,a=r.rows.find(x=>x[0]==='000030'),b=r.rows.find(x=>x[0]==='000010');
  assert.equal(a[F.indexOf('price')],1480);assert.equal(a[F.indexOf('hi')],1500);assert.equal(a[F.indexOf('t')],'0915');assert.ok(a[F.indexOf('v20')]>0);
  assert.equal(b[F.indexOf('price')],null);assert.ok(b[F.indexOf('v20')]>0);
+ assert.ok(!F.includes('h19'),'주도주 판정이 아닐 때는 앞선 고점을 읽지 않음');
+ const l=await c.dayTop(['000010'],{lead:true}),H=l.fields.indexOf('h19'),want=db.raw.prepare("SELECT MAX(high) h FROM (SELECT high FROM krx_bar_v1 WHERE code='000010' AND day<'2026-12-14' ORDER BY day DESC LIMIT 19)").get().h;
+ assert.equal(l.rows.find(x=>x[0]==='000010')[H],want);assert.equal(l.rows.find(x=>x[0]==='000030')[H],null,'거래대금 기준을 못 넘은 종목은 읽지 않음');assert.equal((await c.dayTop([],{lead:1})).status,'invalid');
  assert.equal((await c.dayTop(['bad'])).status,'invalid');
 });
 test('알림 규칙 검사·판정',()=>{

@@ -14,13 +14,13 @@ import {krxSchedule2027} from '../relay/worker/dev-relay-candidate/myinvest-inde
 import {createKrxStockHistory} from '../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/krx-stock-history.mjs';
 const require=createRequire(import.meta.url),at=s=>Date.parse(s+'+09:00');
 // 시험용 기준. 실제 기준 값이 아니다.
-const RULE={version:'test-1',gate:{rate:2,KR:1e11,US:1e9},points:{rate:10,mult:2,gap20:3,new60:true,gapDay:3},leaderAt:3,theme:{rise:0.5}};
+const RULE={version:'test-1',gate:{rate:2,KR:1e11,US:1e9},near:{gapDay:3,gap20:3},theme:{rise:0.5}};
 // 비어 있는 기준. 실제 기준이 채워진 뒤에도 '기준이 없을 때' 시험이 그대로 돌게 직접 넘긴다.
-const EMPTY={version:null,gate:{rate:null,KR:null,US:null},points:{},leaderAt:null,theme:{rise:null}};
+const EMPTY={version:null,gate:{rate:null,KR:null,US:null},near:{},theme:{rise:null}};
 
-test('실제 기준은 비어 있어 기록을 만들지 않고, 화면과 중계의 기준은 같다',async()=>{
- assert.equal(rule.ruleReady(),rule.LEADER_RULE.version!==null);
- require('../js/leader-rule-v1.js');const ui=globalThis.MYInvestLeaderRuleV1;
+test('실제 기준은 사용자가 정한 값이고, 화면과 중계의 기준은 같으며, 기준이 비면 기록하지 않는다',async()=>{
+ assert.equal(rule.ruleReady(),true);assert.deepEqual(JSON.parse(JSON.stringify(rule.LEADER_RULE)),{version:'leader-1',gate:{rate:2,KR:1e11,US:1e9},near:{gapDay:3,gap20:3},theme:{rise:.5}});
+ const ui=require('../js/leader-rule-v1.js');
  assert.deepEqual(JSON.parse(JSON.stringify(ui.LEADER_RULE)),JSON.parse(JSON.stringify(rule.LEADER_RULE)));
  const body=s=>s.slice(s.indexOf('const LEADER_RULE'),s.lastIndexOf('return out;')).replace(/export /g,'');
  const here=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
@@ -29,15 +29,22 @@ test('실제 기준은 비어 있어 기록을 만들지 않고, 화면과 중�
 });
 test('기준 검사: 빈 값·엉뚱한 값은 준비 안 됨',()=>{
  assert.equal(rule.ruleReady(RULE),true);
- for(const bad of [{version:null},{version:'A B'},{gate:{rate:2,KR:null,US:1e9}},{points:{}},{points:{...RULE.points,mult:'2'}},{leaderAt:0},{leaderAt:6},{theme:{}}])assert.equal(rule.ruleReady({...RULE,...bad}),false,JSON.stringify(bad));
+ for(const bad of [{version:null},{version:'A B'},{gate:{rate:2,KR:null,US:1e9}},{near:{}},{near:{gapDay:3}},{near:{gapDay:3,gap20:'3'}},{near:{gapDay:0,gap20:3}},{theme:{}},{theme:{rise:50}}])assert.equal(rule.ruleReady({...RULE,...bad}),false,JSON.stringify(bad));
  assert.equal(rule.ruleReady(null),false);
 });
-test('점수: 조건마다 1점, 모르는 값은 세지 않고 모름으로 남긴다',()=>{
- const f=rule.features({price:12000,rate:12,value:3e11,base:1e11,h20:12100,h60:11900,high:12050});
- assert.deepEqual(f,{rate:12,value:3e11,mult:3,gap20:-0.83,new60:true,gapDay:-0.41});
- assert.deepEqual(rule.scoreLeader(f,'KR',RULE),{points:5,hit:['rate','mult','gap20','new60','gapDay'],unknown:[],leader:true});
- const n=rule.scoreLeader(rule.features({price:100,rate:3,value:2e11}),'KR',RULE);assert.deepEqual([n.points,n.unknown,n.leader],[0,['mult','gap20','new60','gapDay'],false]);
- assert.equal(rule.scoreLeader({...f,rate:1.9},'KR',RULE),null,'등락률 기준 미달');assert.equal(rule.scoreLeader({...f,value:9e10},'KR',RULE),null,'거래대금 미달');
+test('판정: 네 조건을 모두 넘어야 주도주, 모르는 값은 넘은 것으로 치지 않는다',()=>{
+ const f=rule.features({price:12000,rate:12,value:3e11,base:1e11,h19:12100,h60:11900,high:12050}),r=v=>Math.round(v*100)/100;
+ assert.deepEqual({...f,gap20:r(f.gap20),gapDay:r(f.gapDay)},{rate:12,value:3e11,mult:3,gap20:-0.83,new60:true,gapDay:-0.41});
+ assert.deepEqual(rule.judgeLeader(f,'KR',RULE),{hit:['gapDay','gap20'],unknown:[],leader:true});
+ assert.deepEqual(rule.judgeLeader(rule.features({price:100,rate:3,value:2e11}),'KR',RULE),{hit:[],unknown:['gapDay','gap20'],leader:false});
+ assert.equal(rule.judgeLeader({...f,rate:1.9},'KR',RULE),null,'등락률 기준 미달');assert.equal(rule.judgeLeader({...f,value:9e10},'KR',RULE),null,'거래대금 미달');
+ const J=x=>rule.judgeLeader(rule.features({rate:2,value:1e11,...x}),'KR',RULE);
+ // 고가의 97%는 통과, 한 끗 아래는 탈락. 반올림해서 -3.00%로 보이는 값도 통과시키지 않는다.
+ assert.equal(J({price:9700,high:10000,h19:9000}).leader,true);assert.deepEqual(J({price:96999,high:100000,h19:90000}).hit,[]);
+ // 20일 고점에는 오늘 고가도 들어간다. 오늘 고가를 모르면 앞선 고점을 알아도 모름이다.
+ assert.deepEqual(J({price:9800,high:9800,h19:10200}).hit,['gapDay']);assert.deepEqual(J({price:9800,h19:9000}).unknown,['gapDay','gap20']);assert.deepEqual(J({price:9800,high:9800}),{hit:['gapDay'],unknown:['gap20'],leader:false});
+ // 순서: 주도주 먼저, 그 안에서 등락률·거래대금 순위 평균.
+ assert.deepEqual(rule.orderLeaders([{code:'A',rate:20,value:9,leader:false},{code:'B',rate:3,value:2,leader:true},{code:'C',rate:5,value:5,leader:true}]).map(x=>x.code),['C','B','A']);
  const l=[{code:'A',value:5},{code:'B',value:9}],T=[{name:'가',rate:3,codes:['A','B'],up:3,count:4},{name:'나',rate:2,codes:['B'],up:4,count:4},{name:'다',rate:5,codes:['A'],up:1,count:9}];
  assert.deepEqual([...rule.topOfThemes(l,T,RULE)],[['B','가']],'한 종목은 한 번, 관련주가 못 오르는 테마는 빠짐');
 });
@@ -85,6 +92,9 @@ function market(){
 async function krSeed(db){
  const h=createKrxStockHistory({db});await h.days();
  const st=db.raw.prepare("INSERT INTO krx_stat2_v1 (code,day,name,close,high,h20p,h60p,v20,n) VALUES (?,'2027-01-04',?,1000,?,?,?,?,200)");
+ // 앞선 19거래일 일봉(5번째 날에 최고가).
+ const past=[];for(let d=Date.parse('2027-01-04');past.length<19;d-=86400000){const x=new Date(d);if(x.getUTCDay()%6)past.push(x.toISOString().slice(0,10))}
+ const bar=db.raw.prepare('INSERT INTO krx_bar_v1 VALUES (?,?,?,?,?,?,?,?)');past.forEach((d,i)=>{db.raw.prepare('INSERT INTO krx_bar_day_v1 VALUES (?,4,1)').run(d);for(const [c,h] of [['100001',1100],['100002',2000],['100003',1000],['900009',1050]])bar.run(d,c,900,i===4?h:950,900,900,0,1)});
  st.run('100001','가나전자',1010,1100,1105,1e11);st.run('100002','다라화학',1000,2000,2000,1e11);st.run('100003','마바',1000,1000,1000,1e11);st.run('900009','사아바이오',1000,1050,1060,2e10);
 }
 test('10시 선정 기록: 전날 상위 밖 테마 종목도 담고, 고정하고, 다시 넣거나 고칠 수 없다',async()=>{
@@ -97,8 +107,8 @@ test('10시 선정 기록: 전날 상위 밖 테마 종목도 담고, 고정하�
  const v=await r.read({days:5});assert.deepEqual([v.days,v.more,v.rule],[['2027-01-05'],false,'test-1']);
  const b=JSON.parse(v.picks[0][4]),i=Object.fromEntries(PICK_FIELDS.map((k,n)=>[k,n])),by=Object.fromEntries(b.picks.map(p=>[p[0],p]));
  assert.deepEqual(b.picks.map(p=>p[0]),['100001','900009','100002']);assert.equal(b.up,66.67);assert.deepEqual(b.themes,[['가테마',4.1,3,4]]);
- assert.equal(by['100001'][i.kind],2,'테마 거래대금 1위 주도주=대장주');assert.equal(by['900009'][i.kind],1);assert.equal(by['100002'][i.kind],0,'점수가 모자라면 후보로만');
- assert.equal(by['900009'][i.hit],'rate,mult,gap20,new60,gapDay');assert.deepEqual(by['100001'][i.themes],['가테마']);
+ assert.equal(by['100001'][i.kind],2,'테마 거래대금 1위 주도주=대장주');assert.equal(by['900009'][i.kind],1);assert.equal(by['100002'][i.kind],0,'20일 고점에서 멀면 후보로만');
+ assert.equal(by['900009'][i.hit],'gapDay,gap20');assert.equal(by['900009'][i.gap20],-.86);assert.deepEqual(by['100001'][i.themes],['가테마']);
  assert.deepEqual(m.db.raw.prepare('SELECT code FROM krx_pin_v1 ORDER BY code').all().map(x=>x.code),['100001','900009']);
  assert.equal(await r.inMarket(slot),'done');
  assert.throws(()=>m.db.raw.exec("UPDATE review_pick_v1 SET body='x'"),/REVIEW_LOCKED/);assert.throws(()=>m.db.raw.exec('DELETE FROM review_pick_v1'),/REVIEW_LOCKED/);
@@ -111,7 +121,7 @@ test('테마를 못 받으면 10시 20분까지 다시 해 보고, 끝내 없으
  const c=createIntradayCollector({db:m.db,fetchImpl:m.f});await c.watch(['100001']);const r=createReview({db:m.db,fetchImpl:m.f,rule:RULE});
  await c.collect(at('2027-01-05T10:00:10'));assert.equal(await r.inMarket({day:'2027-01-05',t:'1000'}),'retry');
  await c.collect(at('2027-01-05T10:20:10'));assert.equal(await r.inMarket({day:'2027-01-05',t:'1020'}),'picked:1');
- const b=JSON.parse((await r.read()).picks[0][4]);assert.equal(b.themes,null);assert.equal(b.t,'1020');assert.equal(b.picks[0][12],1);
+ const b=JSON.parse((await r.read()).picks[0][4]);assert.equal(b.themes,null);assert.equal(b.t,'1020');assert.equal(b.picks[0][11],1);
  assert.equal(await r.inMarket({day:'2027-01-06',t:'1000'}),'no-ticks');assert.equal(await r.inMarket({day:'2027-01-05',t:'1100'}),null);
 });
 test('마감 뒤: 10시 기록을 그날 채점, 일봉이 들어오면 다음 날·5일 뒤를 잇고, 빠진 날이 있으면 기다린다',async()=>{
@@ -144,7 +154,7 @@ test('미국: 마감 뒤 한 번 기록, 다음 날부터 채점, 휴장·조기
  const rows=[{s:'AAAA',n:'가상 회사',p:112,c:12,v:3e7,av:1e7,t:'EQ',at:at('2027-01-06T06:00:00')},{s:'EEEE',n:'가상 ETF',p:112,c:12,v:3e7,t:'ETF'},{s:'BBBB',n:'작은 회사',p:10,c:9,v:1e6,t:'EQ'}];
  assert.equal(await us(rows,'2027-01-06T05:50:00').offMarket(at('2027-01-06T06:15:00')),'us-wait','장중에 받은 목록은 쓰지 않음');
  const r=us(rows,'2027-01-06T06:15:00');assert.equal(await r.offMarket(at('2027-01-06T06:16:00')),'us-list:1');assert.equal(calls.length,0,'첫 실행은 목록만');assert.equal(await r.offMarket(at('2027-01-06T06:21:00')),'us-picked:1');assert.equal(calls.length,1);
- const v=await r.read({market:'US'}),p=JSON.parse(v.picks[0][4]).picks;assert.equal(p.length,1);assert.equal(p[0][9],5);assert.equal(p[0][5],3.36);assert.equal(p[0][12],1,'미국은 대장주를 따로 정하지 않음');
+ const v=await r.read({market:'US'}),p=JSON.parse(v.picks[0][4]).picks;assert.equal(p.length,1);assert.equal(p[0][9],'gapDay,gap20');assert.equal(p[0][5],3.36);assert.equal(p[0][11],1,'미국은 대장주를 따로 정하지 않음');
  assert.equal(await r.offMarket(at('2027-01-06T06:26:00')),null);assert.equal(await r.offMarket(at('2027-01-06T06:30:00')),'us-none');
  const quiet=createReview({db,fetchImpl:f,rule:EMPTY});assert.equal(await quiet.offMarket(at('2027-01-07T06:30:00')),'us-retry','다음 날 값이 아직 없으면 저장하지 않고 기다림');
  extra=['2027-01-06'];assert.equal(await quiet.offMarket(at('2027-01-07T07:00:00')),'us-d1:2027-01-05','기준이 비어도 있는 기록의 채점은 이어 감');
@@ -164,7 +174,7 @@ test('미국 차트는 한 번에 4개씩 나눠 받고, 중간 결과를 이어
  const u=usMany(10);assert.equal(REVIEW.CHARTS,4);
  assert.equal(await u.run('2027-01-06T06:16:00'),'us-list:10');assert.equal(await u.run('2027-01-06T06:21:00'),'us-charts:4');assert.equal(await u.run('2027-01-06T06:26:00'),'us-charts:8');assert.equal(u.calls.length,8);
  assert.equal((await u.read()).days.length,0,'다 받기 전에는 기록이 없음');assert.equal(await u.run('2027-01-06T06:31:00'),'us-picked:10');assert.equal(u.calls.length,10);assert.equal(new Set(u.calls).size,10,'받은 것은 다시 묻지 않음');assert.equal(u.lists,1);
- assert.equal(u.db.raw.prepare('SELECT COUNT(*) n FROM review_work_v1').get().n,0);assert.ok(JSON.parse((await u.read()).picks[0][4]).picks.every(p=>p[11]===''),'모르는 값 없음');
+ assert.equal(u.db.raw.prepare('SELECT COUNT(*) n FROM review_work_v1').get().n,0);assert.ok(JSON.parse((await u.read()).picks[0][4]).picks.every(p=>p[10]===''),'모르는 값 없음');
  // 채점도 나눠 받고, 시작했으면 30분 차례가 아니어도 이어 간다.
  u.ctl.upto='2027-01-06';u.calls.length=0;assert.equal(await u.run('2027-01-07T06:16:00'),'us-list:10');u.db.raw.exec("INSERT INTO review_pick_v1 VALUES ('US','2027-01-06','close','test-1',1,'{\"picks\":[]}')");
  assert.equal(await u.run('2027-01-07T06:21:00'),null);assert.equal(await u.run('2027-01-07T06:30:00'),'us-part:4');assert.equal(await u.run('2027-01-07T06:35:00'),'us-part:8');assert.equal(await u.run('2027-01-07T06:40:00'),'us-d1:2027-01-05');assert.equal(u.calls.length,10);
@@ -174,7 +184,7 @@ test('미국 차트가 끊긴 날: 30분씩 쉬며 묻고, 일부만 못 받았�
  const u=usMany(10);u.ctl.down=true;const got=[];for(const t of times)got.push(await u.run(t));
  assert.ok(u.calls.length<=24,'하루 '+u.calls.length+'번');assert.ok(got.includes('us-rest'));assert.equal((await u.read()).days.length,0,'하나도 못 받으면 남기지 않음');
  const p=usMany(10);p.ctl.bad.add('AAC');const r=[];for(const t of times)r.push(await p.run(t));assert.ok(r.includes('us-picked:9'),String(r));assert.ok(p.calls.length<=16,'하루 '+p.calls.length+'번');
- const row=JSON.parse((await p.read()).picks[0][4]).picks.find(x=>x[0]==='AAC');assert.equal(row[11],'mult,gap20,new60,gapDay');assert.equal(row[9],1);
+ const row=JSON.parse((await p.read()).picks[0][4]).picks.find(x=>x[0]==='AAC');assert.equal(row[10],'gapDay,gap20');assert.deepEqual([row[9],row[11]],['',0]);
 });
 test('장 시간이 다른 날: 새해 첫 거래일과 수능일의 뜻이 달라진 기록은 건너뛴다',async()=>{
  for(const d of krxSchedule2027().days.filter(d=>d.status==='regular'&&d.openMinute!==540))assert.equal(ODD_HOURS[d.day]?.open,d.openMinute,d.day);

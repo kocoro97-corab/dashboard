@@ -1115,7 +1115,10 @@ function validatePayload(body) {
   if (action === "krxThemes") for (const k of ["days", "no", "top"]) if (k in body) keys.push(k);
   // 기간별 후보(5d·20d·60d)·단타 재료·과거 채우기 진행률·텔레그램 알림 규칙. 값 검사는 각 모듈이 한다.
   if (action === "krxPeriodTop") for (const k of ["period", "minCap", "minValue", "near", "hiPct", "loPct", "rsPct", "top"]) if (k in body) keys.push(k);
-  if (action === "krxDayTop" && "codes" in body) keys.push("codes");
+  if (action === "krxDayTop") {
+    if ("codes" in body) keys.push("codes");
+    if ("lead" in body) { keys.push("lead"); if (body.lead !== true) throw failure("RELAY_BAD_REQUEST", 400); }
+  }
   if (action === "publicSnapshot") { keys.push("urls"); if (!Array.isArray(body.urls) || body.urls.length < 1 || body.urls.length > 40 || !body.urls.every((u) => snapKey(u))) throw failure("RELAY_BAD_REQUEST", 400); }
   if (action === "krxEtfTop") for (const k of ["period", "minNet", "maxGap", "top", "sort"]) if (k in body) keys.push(k);
   // AI 지금 장 뉴스: 저장본 읽기(기본), generate:true 로 새로 만들기, read 로 90일 안의 지난 글 하나. 다른 키는 받지 않는다.
@@ -1430,7 +1433,7 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
       }
       else if (action === "krxDayTop") {
         if (await readWithin(() => publicSessionOk(body.token, gateway.post, marks, gate), readSignal) !== true) throw failure("AUTH_REQUIRED", 401);
-        const value = await readWithin(() => createIntradayCollector({db:env.MARKET_D1}).dayTop("codes" in body ? body.codes : []), readSignal);
+        const value = await readWithin(() => createIntradayCollector({db:env.MARKET_D1}).dayTop("codes" in body ? body.codes : [], { lead: body.lead === true }), readSignal);
         if (value.status === "invalid") throw failure("RELAY_BAD_REQUEST", 400);
         result = value.status === "empty" ? { success: false, code: "KRX_EMPTY", layer: "krx" } : { success: true, day: value.day, fields: value.fields, rows: value.rows };
       }

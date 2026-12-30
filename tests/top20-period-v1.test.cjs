@@ -105,11 +105,11 @@ test('미국 단타 기준: 마감 직전에 받은 목록은 장이 끝나면 �
  assert.deepEqual(T.usBase(short('2026-12-24T18:30:00Z')),{day:'2026-12-24',part:false,live:false,elapsed:1});
  assert.equal(T.usBase({at:z('2026-12-26T16:00:00Z'),rows:[usItem('AAA',{at:null})]}).live,false,'시각 없는 예비 목록, 토요일 낮');
 });
-function usScreen({list,read,saved=null,post}){
+function usScreen({list,read,saved=null,post,pick}){
  const mk=tag=>({tagName:tag,dataset:{},style:{},attrs:{},childNodes:[],append(...x){this.childNodes.push(...x)},prepend(...x){this.childNodes.unshift(...x)},replaceChildren(...x){this.childNodes=[...x]},remove(){},setAttribute(k,v){this.attrs[k]=v},addEventListener(k,f){this['on'+k]=f},querySelector:()=>null});
  const w={asks:[],urls:[],live:0,peak:0,t:US_NOW,store:new Map(saved?[['myinvest_top20_period_v1',JSON.stringify(saved)]]:[]),bars:new Map()};
  globalThis.document={hidden:false,createElement:mk,getElementById:()=>null,head:mk()};
- w.panel=T.create({},{now:()=>w.t,bars:w.bars,storage:()=>({getItem:k=>w.store.get(k)??null,setItem:(k,v)=>w.store.set(k,v)}),post:async a=>{w.asks.push(a);return post?.(a)??{success:false}},
+ w.panel=T.create({},{now:()=>w.t,bars:w.bars,storage:()=>({getItem:k=>w.store.get(k)??null,setItem:(k,v)=>w.store.set(k,v)}),post:async a=>{w.asks.push(a);return post?.(a)??{success:false}},...(pick?{pick:()=>pick}:{}),
   usTop:()=>({usd:n=>'$'+n,shared:{load:async o=>{w.lists=(w.lists||0)+1;w.force=o.force;return list()}}}),
   read:async(u,o)=>{const s=/chart\/([^?]+)\?/.exec(u)[1];w.urls.push(s);w.peak=Math.max(w.peak,++w.live);await Promise.resolve();w.live--;return read(s,o)}});
  w.root=mk('div');w.settle=async()=>{for(let i=0;i<400;i++)await Promise.resolve()};
@@ -147,3 +147,26 @@ test('미국 기준 숫자: 범위 밖 값은 기본값이고 한국 기준과 �
  const p=T.loadPrefs({getItem:()=>JSON.stringify({usPeriod:'60d',criteria:{near:7},usCriteria:{near:99,minCap:50}})});assert.equal(p.usPeriod,'day');assert.deepEqual(p.usCriteria,{...T.US_DEFAULTS,minCap:50});assert.equal(p.criteria.near,7);
  assert.match(T.usMethodLines('5d').join('\n'),/미국 전체 종목에서 고른 것이 아닙니다[\s\S]*20일·60일 후보는 아직 없습니다/);
 });
+
+// 주도주 칸: 고르는 계산은 leader-pick-v1이 하고, 여기서는 그 결과를 그대로 보여 주는지만 본다.
+const P=require('../js/leader-pick-v1.js');
+const pickOf=answer=>{const w={calls:[]};w.api={...P,shared:{peek:()=>null,kr:async o=>{w.calls.push(['KR',o.force]);return answer('KR')},us:async o=>{w.calls.push(['US',o.force,o.need]);return answer('US')}}};return w};
+const chosen=(market,o={})=>{const j=P.judge({price:99,rate:5,value:market==='US'?3e9:3e11,h19:98,high:100},market);return {ok:true,market,day:'2026-12-29',t:'1005',state:'정규장',live:true,passed:3,unknown:1,missing:0,left:0,leaders:[{code:market==='US'?'ABC':'000010',name:'가상주도',price:99,rate:5,value:3e11,rank:1,top:market==='US'?'':'테마가',themes:market==='US'?[]:['테마가'],...j}],...o}};
+test('주도주 칸: 한국과 미국 모두 첫 단추로 고르고, 조건 값과 대장주를 보이며, 기준 숫자 칸은 숨긴다. 다른 기간의 조회는 부르지 않는다',()=>onScreen(async()=>{
+ const k=pickOf(m=>chosen(m)),w=usScreen({list:()=>({ok:true,at:US_NOW,rows:many(3)}),read:async s=>usChart(s),saved:{period:'20d',usPeriod:'5d',lead:true,usLead:true},pick:k.api});
+ w.panel.mount(w.root,{market:'KR'});await w.settle();
+ assert.deepEqual(k.calls,[['KR',false]]);assert.deepEqual(w.asks,[]);assert.deepEqual(w.names(),['1. 가상주도']);assert.match(w.text(),/대장주 · 테마가\|고가보다 -1\.0%\|고점보다 -1\.0%/);
+ assert.equal(w.find('주도주').attrs['aria-pressed'],'true');assert.equal(w.find('20일').attrs['aria-pressed'],'false');assert.equal(w.find('기준 숫자'),w.nodes(w.root).find(n=>n.textContent==='기준 숫자'));
+ assert.equal(w.nodes(w.root).find(n=>n.childNodes?.[0]?.textContent==='기준 숫자').hidden,true);assert.match(w.text(),/재 보지 않았습니다/);assert.match(w.text(),/고가를 몰라 뺀 종목 1개/);assert.match(w.text(),/매수 신호가 아닙니다/);
+ w.panel.setMarket('US');await w.settle();assert.deepEqual(k.calls[1],['US',false,20]);assert.deepEqual(w.names(),['1. 가상주도 (ABC)']);assert.equal(w.urls.length,0);
+ w.find('5일').onclick();await w.settle();assert.equal(w.names().length,3);const p=JSON.parse(w.store.get('myinvest_top20_period_v1'));assert.deepEqual([p.lead,p.usLead,p.period,p.usPeriod],[true,false,'20d','5d']);
+ w.panel.setMarket('KR');await w.settle();w.find('ETF').onclick();await w.settle();assert.equal(w.find('주도주'),undefined,'ETF에는 주도주 칸이 없다');assert.ok(w.asks.includes('krxEtfTop'));
+ w.find('일반 종목').onclick();await w.settle();assert.equal(w.find('주도주').attrs['aria-pressed'],'true');w.panel.unmount();
+}));
+test('주도주 칸: 없으면 까닭, 못 받으면 까닭과 다시 조회, 늦게 온 다른 시장의 답은 버린다',()=>onScreen(async()=>{
+ let bad=true;const k=pickOf(m=>bad?{ok:false,market:m,failed:true,msg:'서버가 붐벼 받지 못했어요.'}:chosen(m,{leaders:[]})),w=usScreen({list:()=>null,read:async()=>null,saved:{lead:true},pick:k.api});
+ w.panel.mount(w.root,{market:'KR'});await w.settle();assert.match(w.text(),/서버가 붐벼/);assert.equal(k.calls.length,1,'저절로 되묻지 않음');
+ bad=false;w.find('다시 조회').onclick();await w.settle();assert.deepEqual(k.calls[1],['KR',true]);assert.match(w.text(),/네 조건을 모두 채운 종목이 없어요/);assert.equal(w.names().length,0);assert.equal(w.find('다시 조회'),undefined);w.panel.unmount();
+ let go;const late=pickOf(m=>m==='US'?new Promise(r=>{go=r}):chosen(m)),x=usScreen({list:()=>null,read:async()=>null,saved:{lead:true,usLead:true},pick:late.api});
+ x.panel.mount(x.root,{market:'US'});await x.settle();x.panel.setMarket('KR');await x.settle();go(chosen('US'));await x.settle();assert.deepEqual(x.names(),['1. 가상주도']);x.panel.unmount();
+}));

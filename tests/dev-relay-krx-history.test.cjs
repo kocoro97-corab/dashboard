@@ -60,7 +60,7 @@ test('테마 요약은 오늘 것만 저장, 추이는 날짜별 상위',async()
 });
 test('복기 읽기: 로그인한 사람만, 정해진 값만 받고 쓰지 않는다',async()=>{
   const {send}=await setup();
-  const r=await send({action:'leaderReview',market:'KR',days:5});assert.equal(r.success,true);assert.deepEqual([r.days,r.picks,r.grades,r.market],[[],[],[],'KR']);assert.ok(r.pickFields.includes('points'));
+  const r=await send({action:'leaderReview',market:'KR',days:5});assert.equal(r.success,true);assert.deepEqual([r.days,r.picks,r.grades,r.market],[[],[],[],'KR']);assert.ok(r.pickFields.includes('hit')&&!r.pickFields.includes('points'));
   for(const body of [{action:'leaderReview',market:'JP'},{action:'leaderReview',days:99},{action:'leaderReview',before:'x'},{action:'leaderReview',save:1}]){const x=await send(body);assert.ok(x.status>=400,JSON.stringify(body))}
 });
 test('예약 실행: 장중엔 5분 흐름, 장외엔 과거 일봉 하루치, 표시 허용 꺼지면 보류',async()=>{
@@ -117,4 +117,12 @@ test('주도주 변화 읽기: 저장본만 돌려주고 다른 키는 거절한
   const put=db.raw.prepare('INSERT INTO krx_lead_v1 VALUES (?,?,?,?)');put.run('2026-12-21','5d',250,'[["000010","가"]]');put.run('2026-12-22','5d',250,'[["000020","나"]]');
   const r=await send({action:'krxLeaderChange'});assert.equal(r.day,'2026-12-22');assert.deepEqual(r.items,[{period:'5d',prev:'2026-12-21',count:1,steady:true,in:[['000020','나']],out:[['000010','가']]}]);
   assert.ok((await send({action:'krxLeaderChange',top:5})).status>=400);
+});
+
+test('주도주 재료 조회: lead는 true만 받고, 종목 없이도 묻되 그 밖의 값은 거절한다',async()=>{
+  const {send,db}=await setup();assert.equal((await send({action:'krxDayTop'})).code,'KRX_EMPTY');
+  db.raw.prepare("INSERT INTO krx_tick_v1 VALUES ('2026-12-14','005930','0905',70000,1.2,1000,10)").run();db.raw.prepare("INSERT INTO krx_tick_day_v1 VALUES ('2026-12-14',1)").run();
+  const plain=await send({action:'krxDayTop'}),lead=await send({action:'krxDayTop',lead:true});assert.equal(plain.success,true,JSON.stringify(plain));assert.equal(lead.success,true,JSON.stringify(lead));
+  assert.notDeepEqual(lead.fields,plain.fields,'20일 고점 재료가 더 온다');for(const f of plain.fields)assert.ok(lead.fields.includes(f),f);
+  for(const v of [false,1,'true',null]){const r=await send({action:'krxDayTop',lead:v});assert.ok(r.status>=400,JSON.stringify(v))}
 });
