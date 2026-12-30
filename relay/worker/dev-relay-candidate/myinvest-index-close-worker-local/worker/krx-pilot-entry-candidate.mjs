@@ -59,7 +59,7 @@ export async function runStockStore(event,env,opts={}){
  if(history&&res?.status!=='held'&&!intradaySlot(event.scheduledTime))try{const r=await reviewFor(env,{now:opts.now,fetchImpl:opts.fetchImpl}).offMarket(event.scheduledTime);if(r)res.review=r}catch{res.review='failed'}
  // 진단 화면용 실행 기록: 실패해도 수집 결과에는 영향 없음.
  if(res?.status!=='held'&&history)try{
-  const v=JSON.stringify({status:String(res.status),day:res.day||null,etf:res.etf||null,alerts:res.alerts||null,...(res.review?{review:res.review}:{})});
+  const v=JSON.stringify({status:String(res.status),day:res.day||null,etf:res.etf||null,alerts:res.alerts||null,...(res.review?{review:res.review}:{}),...(res.stat?{stat:res.stat}:{})});
   await history.runSet('store',v,event.scheduledTime,OK_STATUS.has(res.status));
  }catch{}
  return res;
@@ -72,6 +72,8 @@ export function reviewFor(env,{now=Date.now,fetchImpl=globalThis.fetch,rule}={})
  const gateOp=async op=>{const r=await gate.fetch('https://gate/us-top',{method:'POST',body:JSON.stringify(op)});if(!r.ok)throw Error('US_TOP_GATE');return r.json()};
  return createReview({db:env.MARKET_D1,fetchImpl,now,...(rule?{rule}:{}),usRead:gate?()=>createUsTop({gateOp,fetchImpl,now,deadline:now()+20000}).read():null});
 }
+// 지표 다시 계산은 실패해도 예약 실행의 다른 결과에 영향이 없다. 할 일이 없었으면 아무것도 덧붙이지 않는다.
+async function statsAgain(history,opt){try{const r=await history.refreshStats(opt);return r.status==='ok'||r.status==='resting'?{stat:r.status}:{}}catch{return {stat:'failed'}}}
 async function stockStoreOnce(event,env,{now=Date.now,fetchImpl=globalThis.fetch,history:given=null}={}){
  if(env?.MYINVEST_KRX_DISPLAY_ENABLED!=='true'||event?.cron!=='*/5 * * * *'||!Number.isSafeInteger(event?.scheduledTime)||typeof env.MARKET_D1?.prepare!=='function')return {status:'held'};
  const at=event.scheduledTime;
@@ -81,6 +83,8 @@ async function stockStoreOnce(event,env,{now=Date.now,fetchImpl=globalThis.fetch
   // 수집이 끝난 슬롯에서만 알림을 판단한다(비밀값이 없으면 건너뜀).
   if(got?.status==='ok')try{got.alerts=(await createAlerts({db:env.MARKET_D1,fetchImpl,now}).evaluate(env,slot)).status}catch{got.alerts='failed'}
   if(got?.status==='ok')try{const r=await reviewFor(env,{now,fetchImpl}).inMarket(slot,at);if(r)got.review=r}catch{got.review='failed'}
+  // 아침에 새 거래일 일봉은 들어왔는데 지표 계산이 한도에 막혔으면, 한도가 다시 열린 뒤(09:00 KST) 장중에 한 번 더 한다.
+  Object.assign(got||{},await statsAgain(given||createKrxStockHistory({db:env.MARKET_D1,now}),{newDayOnly:true}));
   return got;
  }
  if(typeof env.KRX_API_KEY!=='string'||!/^[!-~]{1,256}$/.test(env.KRX_API_KEY))return {status:'held'};
@@ -92,14 +96,13 @@ async function stockStoreOnce(event,env,{now=Date.now,fetchImpl=globalThis.fetch
  const history=given||createKrxStockHistory({db:env.MARKET_D1,now});
  const cand=await history.missing(latest,{limit:3});
  if(!cand.length){
-  // 다 채웠으면 기간 지표를 전체 일수로 한 번 다시 계산한다.
-  const meta=await history.stat2Meta(),all=(await history.days()).length;
-  if(all&&(!meta||meta.days<all))await history.recompute2();
-  return {status:'complete',etf};
+  // 다 채웠으면 뒤처진 기간 지표를 전체 일수로 다시 계산한다(실패하면 쉬었다가, refreshStats 참고).
+  const stat=await statsAgain(history);
+  return {status:'complete',etf,...stat};
  }
  const pend=await history.runGet('pending');
  const list=cand.filter(d=>!(pend?.v===d&&at-pend.at<PENDING_MS));
- if(!list.length)return {status:'waiting',day:cand[0],etf};
+ if(!list.length)return {status:'waiting',day:cand[0],etf,...await statsAgain(history,{newDayOnly:true})};
  if(!await history.takeBackfill())return {status:'budget',etf};
  const reader=createKrxStockDailyRead({db:env.MARKET_D1,readKey:()=>env.KRX_API_KEY,authorizeSession:async()=>true,fetchImpl,now});
  let day=list[0],got=await reader.loadDay(day);

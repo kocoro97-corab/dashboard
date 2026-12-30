@@ -10,7 +10,7 @@ const KEEP_DAYS=250,STAT_DAYS=60,SERIES_CODES_MAX=20,LIST_MAX=300;
 // 10만 행 안에서 채우기가 거의 다 쓰게 한다). 1년치(250일)가 다 차면 채우기가 멈추고 다른 저장도 정상으로 돌아온다.
 const BACKFILL_ROW_CAP=90000,WRITES_PER_BAR=2,PERIOD_TOP_MAX=60;
 const BAR_SOURCES=['Y','NH','N','D'],BAR_ITEMS_MAX=20,BAR_ROWS_MAX=2000,BAR_DAILY_CAP=12000,BAR_KEEP_DAYS=400,PREVIEW_MAX=9000;
-const RUN_WRITE_GAP=1800000,LEAD_TOP=20,LEAD_KEEP=10,LEAD_STEADY=2;
+const RUN_WRITE_GAP=1800000,LEAD_TOP=20,LEAD_KEEP=10,LEAD_STEADY=2,STAT_TRIES=2,STAT_RETRY_MS=3600000;
 const PREVIEW_KEY=/^sector-preview:v1:\["(?:KR|US)","(?:industry|theme)","(?:1d|5d|20d|60d)"\]$/;
 const kstNow=t=>new Date(t+9*3600000),kstDay=t=>kstNow(t).toISOString().slice(0,10);
 const dayShift=(d,n)=>new Date(Date.parse(d+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
@@ -51,6 +51,31 @@ function periodSql(P){
  const past={'5d':'c5','20d':'c20','60d':'c60'}[P];
  return `SELECT * FROM (SELECT *,${ret} AS ret,CUME_DIST() OVER (ORDER BY ${ret}) AS pr,AVG(${ret}) OVER () AS mret ${base} AND ${past}>0) WHERE ${cond} AND (?7<>'60d' OR pr>1-?6-1e-9) ORDER BY ret DESC LIMIT ?8`;
 }
+// 기간별 지표 SQL. 읽기를 줄이려고 종목마다 순번(ROW_NUMBER)을 매기지 않고 날짜로 묶는다(순번을 매기면 60만 행 넘게 여러 번 다시 읽힌다).
+// 거래일 목록의 k번째 날보다 뒤인 막대가 꼭 k개(모자라면 있는 만큼)이면 '날짜로 나눈 것'과 '순번으로 나눈 것'이 같다. 그런 종목만 fast로 넣고,
+// 중간에 빠진 날이 있는 종목은 gaps가 예전 방식(순번)으로 따로 계산하므로 결과는 예전과 같다.
+const STAT2_STEPS=Object.freeze([5,6,10,20,21,60,61,120]);
+export function stat2Sql(){
+ const insert=(inner,where)=>`INSERT INTO krx_stat2_v1 (code,day,name,venue,close,rate,value,high,mcap,ma5,ma20,ma60,ma120,c5,c20,c60,h20p,h60p,h250,l250,v20,v5,v5p,upv20,dnv20,n)
+    SELECT a.code,?2,nm.name,nm.venue,a.close,a.rate,a.value,a.high,m.mcap,a.ma5,a.ma20,a.ma60,a.ma120,a.c5,a.c20,a.c60,a.h20p,a.h60p,a.h250,a.l250,a.v20,a.v5,a.v5p,a.upv20,a.dnv20,a.n FROM (${inner}) a
+    LEFT JOIN krx_name_v1 nm ON nm.code=a.code
+    LEFT JOIN krx_mcap_v1 m ON m.code=a.code
+    WHERE ${where}`;
+ // top(k): 최근 k개 안. nth(k): k번째. span(a,b): a번째부터 b번째까지.
+ const cols=({one,top,nth,span})=>`code,MAX(CASE WHEN ${one} THEN day END) AS d1,MAX(CASE WHEN ${one} THEN close END) AS close,MAX(CASE WHEN ${one} THEN rate END) AS rate,MAX(CASE WHEN ${one} THEN value END) AS value,MAX(CASE WHEN ${one} THEN high END) AS high,
+      AVG(CASE WHEN ${top(5)} THEN close END) AS ma5,AVG(CASE WHEN ${top(20)} THEN close END) AS ma20,AVG(CASE WHEN ${top(60)} THEN close END) AS ma60,AVG(CASE WHEN ${top(120)} THEN close END) AS ma120,
+      MAX(CASE WHEN ${nth(6)} THEN close END) AS c5,MAX(CASE WHEN ${nth(21)} THEN close END) AS c20,MAX(CASE WHEN ${nth(61)} THEN close END) AS c60,
+      MAX(CASE WHEN ${span(2,21)} THEN high END) AS h20p,MAX(CASE WHEN ${span(2,61)} THEN high END) AS h60p,MAX(high) AS h250,MIN(CASE WHEN low>0 THEN low END) AS l250,
+      AVG(CASE WHEN ${span(2,21)} THEN value END) AS v20,AVG(CASE WHEN ${top(5)} THEN value END) AS v5,AVG(CASE WHEN ${span(6,10)} THEN value END) AS v5p,
+      SUM(CASE WHEN ${top(20)} AND rate>0 THEN value ELSE 0 END) AS upv20,SUM(CASE WHEN ${top(20)} AND rate<0 THEN value ELSE 0 END) AS dnv20,COUNT(*) AS n`;
+ const d=k=>'?'+(3+STAT2_STEPS.indexOf(k)),top=k=>'day>='+d(k),before=k=>k===2?'day<?2':'day<'+d(k-1);
+ const byDay={one:'day=?2',top,nth:k=>`${top(k)} AND ${before(k)}`,span:(a,b)=>`${top(b)} AND ${before(a)}`};
+ const byRank={one:'rn=1',top:k=>'rn<='+k,nth:k=>'rn='+k,span:(a,b)=>`rn BETWEEN ${a} AND ${b}`};
+ return {
+  fast:insert(`SELECT ${cols(byDay)},${STAT2_STEPS.map(k=>`SUM(${top(k)})=MIN(COUNT(*),${k})`).join(' AND ')} AS even FROM krx_bar_v1 WHERE day>=?1 AND day<=?2 GROUP BY +code`,'a.d1=?2 AND a.even'),
+  gaps:insert(`SELECT ${cols(byRank)} FROM (SELECT code,day,high,low,close,rate,value,ROW_NUMBER() OVER (PARTITION BY code ORDER BY day DESC) AS rn FROM krx_bar_v1 INDEXED BY krx_bar_code_v1
+     WHERE code IN (SELECT b.code FROM krx_bar_v1 b WHERE b.day=?2 AND NOT EXISTS (SELECT 1 FROM krx_stat2_v1 x WHERE x.code=b.code)) AND day>=?1 AND day<=?2) GROUP BY code`,'a.d1=?2')};
+}
 const PERIOD_DEFAULT=Object.freeze({minCap:1e11,minValue:5e9,near:0.03,hiPct:0.85,loPct:1.3,rsPct:0.2});
 // 같은 기준일·같은 조건의 목록은 Worker 메모리에 10분 재사용한다(일봉 지표는 하루 1~2번만 바뀜, D1 읽기 한도 보호).
 const MEMO=new Map(),MEMO_MS=600000,MEMO_MAX=40;
@@ -78,29 +103,33 @@ export function createKrxStockHistory({db,now=Date.now}={}){
   return {status:'ok',day:latest};
  }
  // 기간별 주도주 지표(최근 250영업일): 이동평균·기간 수익률·이전 고점·52주 고저·거래대금 흐름·시가총액.
- // D1 안에서 한 번에 계산한다(하루 1~2회, 읽기 약 66만 행). 화면 요청은 이 표만 읽는다.
+ // D1 안에서 한 번에 계산하고(거래일마다 한 번), 화면 요청은 이 표만 읽는다. 문장은 stat2Sql에 있다.
  async function recompute2(){
   const list=await days(KEEP_DAYS);if(!list.length)return {status:'empty'};
-  const latest=list[0],from=list[list.length-1];
+  const latest=list[0],from=list[list.length-1],S=stat2Sql(),at=STAT2_STEPS.map(k=>list[k-1]||from);
   await db.batch([db.prepare(`INSERT INTO krx_mcap_v1 (code,day,mcap) SELECT json_extract(j.value,'$[0]'),d.day,json_extract(j.value,'$[11]') FROM krx_stock_daily_v1 d, json_each(d.rows) j WHERE d.day=?1 AND d.venue IN ('KOSPI','KOSDAQ') AND json_extract(j.value,'$[0]') IS NOT NULL
     ON CONFLICT(code) DO UPDATE SET day=excluded.day,mcap=excluded.mcap WHERE krx_mcap_v1.day<excluded.day`).bind(latest),
    db.prepare('DELETE FROM krx_stat2_v1'),
-   db.prepare(`INSERT INTO krx_stat2_v1 (code,day,name,venue,close,rate,value,high,mcap,ma5,ma20,ma60,ma120,c5,c20,c60,h20p,h60p,h250,l250,v20,v5,v5p,upv20,dnv20,n)
-    SELECT a.code,?2,nm.name,nm.venue,a.close,a.rate,a.value,a.high,m.mcap,a.ma5,a.ma20,a.ma60,a.ma120,a.c5,a.c20,a.c60,a.h20p,a.h60p,a.h250,a.l250,a.v20,a.v5,a.v5p,a.upv20,a.dnv20,a.n FROM (
-     SELECT code,MAX(CASE WHEN rn=1 THEN day END) AS d1,MAX(CASE WHEN rn=1 THEN close END) AS close,MAX(CASE WHEN rn=1 THEN rate END) AS rate,MAX(CASE WHEN rn=1 THEN value END) AS value,MAX(CASE WHEN rn=1 THEN high END) AS high,
-      AVG(CASE WHEN rn<=5 THEN close END) AS ma5,AVG(CASE WHEN rn<=20 THEN close END) AS ma20,AVG(CASE WHEN rn<=60 THEN close END) AS ma60,AVG(CASE WHEN rn<=120 THEN close END) AS ma120,
-      MAX(CASE WHEN rn=6 THEN close END) AS c5,MAX(CASE WHEN rn=21 THEN close END) AS c20,MAX(CASE WHEN rn=61 THEN close END) AS c60,
-      MAX(CASE WHEN rn BETWEEN 2 AND 21 THEN high END) AS h20p,MAX(CASE WHEN rn BETWEEN 2 AND 61 THEN high END) AS h60p,MAX(high) AS h250,MIN(CASE WHEN low>0 THEN low END) AS l250,
-      AVG(CASE WHEN rn BETWEEN 2 AND 21 THEN value END) AS v20,AVG(CASE WHEN rn<=5 THEN value END) AS v5,AVG(CASE WHEN rn BETWEEN 6 AND 10 THEN value END) AS v5p,
-      SUM(CASE WHEN rn<=20 AND rate>0 THEN value ELSE 0 END) AS upv20,SUM(CASE WHEN rn<=20 AND rate<0 THEN value ELSE 0 END) AS dnv20,COUNT(*) AS n
-     FROM (SELECT code,day,high,low,close,rate,value,ROW_NUMBER() OVER (PARTITION BY code ORDER BY day DESC) AS rn FROM krx_bar_v1 WHERE day>=?1 AND day<=?2) GROUP BY code) a
-    LEFT JOIN krx_name_v1 nm ON nm.code=a.code
-    LEFT JOIN krx_mcap_v1 m ON m.code=a.code
-    WHERE a.d1=?2`).bind(from,latest),
+   db.prepare(S.fast).bind(from,latest,...at),
+   db.prepare(S.gaps).bind(from,latest),
    db.prepare("INSERT INTO krx_stat_meta_v1 (key,value) VALUES ('stat2',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(JSON.stringify({day:latest,days:list.length}))]);
   MEMO.clear();
   await saveLead(latest,list.length);
   return {status:'ok',day:latest,days:list.length};
+ }
+ // 지표가 보관한 일봉보다 뒤처졌으면 다시 계산한다. 무거운 계산이므로
+ // ① 먼저 시도 기록을 적는다: 하루 쓰기 한도에 막혔으면 여기서 멈춰 큰 읽기를 하지 않는다(다음 한도가 열리는 09:00 KST 뒤에 다시).
+ // ② 실패해도 1시간을 쉬고, 같은 날(UTC, 09:00 KST에 바뀜) 두 번까지만 한다.
+ // force: 새 일봉을 막 넣은 때(늘 계산). newDayOnly: 장중에는 새 거래일이 빠진 때만.
+ async function refreshStats({force=false,newDayOnly=false}={}){
+  const [latest]=await days(1);if(!latest)return {status:'empty'};
+  const meta=await stat2Meta(),newDay=!meta||meta.day!==latest;
+  if(!force&&!newDay&&newDayOnly)return {status:'fresh'};
+  const count=(await days(KEEP_DAYS)).length;if(!force&&!newDay&&meta.days>=count)return {status:'fresh'};
+  const at=now(),key=latest+'|'+count+'|'+new Date(at).toISOString().slice(0,10)+'|',last=await runGet('stat2'),n=last?.v?.startsWith(key)?Number(last.v.slice(key.length))||0:0;
+  if(!force&&n&&(n>=STAT_TRIES||at-last.at<STAT_RETRY_MS))return {status:'resting'};
+  await runSet('stat2',key+(n+1),at);
+  return force||newDay?recompute():recompute2();
  }
  // 오늘 자 기간별 상위 목록 남기기. 실패해도 지표 계산은 그대로 둔다(다음 계산 때 다시 남긴다).
  async function saveLead(day,count){
@@ -166,7 +195,8 @@ export function createKrxStockHistory({db,now=Date.now}={}){
   const keep=await days(KEEP_DAYS+1);
   if(keep.length>KEEP_DAYS){const cut=keep[KEEP_DAYS-1];await db.batch([db.prepare('DELETE FROM krx_bar_v1 WHERE day<?').bind(cut),db.prepare('DELETE FROM krx_bar_day_v1 WHERE day<?').bind(cut)])}
   const latest=(await days(1))[0];
-  if(refresh&&day===latest)await recompute();
+  // 지표 계산이 실패해도 일봉은 저장된 것이다. 다시 하기는 예약 실행의 refreshStats가 쉬어 가며 맡는다.
+  if(refresh&&day===latest)try{await refreshStats({force:true})}catch{return {status:'ok',day,count,fresh,stat:'failed'}}
   return {status:'ok',day,count,fresh};
  }
  async function hasDay(day){return isDay(day)&&has(day)}
@@ -180,7 +210,7 @@ export function createKrxStockHistory({db,now=Date.now}={}){
   if(typeof k!=='string'||typeof v!=='string'||v.length>400||!Number.isSafeInteger(at))return;
   await ensure();
   await db.prepare(`INSERT INTO krx_run_v1 (k,v,at,ok_at) VALUES (?1,?2,?3,?4) ON CONFLICT(k) DO UPDATE SET v=excluded.v,at=excluded.at,ok_at=COALESCE(excluded.ok_at,krx_run_v1.ok_at)
-   WHERE excluded.v<>krx_run_v1.v OR excluded.at-krx_run_v1.at>=?5 OR (excluded.ok_at IS NOT NULL AND krx_run_v1.ok_at IS NULL)`).bind(k,v,at,ok?at:null,k==='pending'?0:RUN_WRITE_GAP).run();
+   WHERE excluded.v<>krx_run_v1.v OR excluded.at-krx_run_v1.at>=?5 OR (excluded.ok_at IS NOT NULL AND krx_run_v1.ok_at IS NULL)`).bind(k,v,at,ok?at:null,k==='pending'||k==='stat2'?0:RUN_WRITE_GAP).run();
  }
  async function runs(){await ensure();const r=await db.prepare('SELECT k,v,at,ok_at FROM krx_run_v1').all();return r?.results||[]}
  // 주도주 후보 목록: 거래대금·신고가·장대양봉 조건으로 계산된 표만 읽는다.
@@ -289,5 +319,5 @@ export function createKrxStockHistory({db,now=Date.now}={}){
   return {status:'ok',days:list.reverse(),fields:['day','no','name','rate','value','leader','leaderName','leaderValue','members'],
    rows:(r?.results||[]).map(x=>[x.day,x.no,x.name,x.rate,x.value,x.leader,x.leader_name,x.leader_value,x.members])};
  }
- return Object.freeze({ingest,recompute,recompute2,stat2Meta,backfillStatus,period,leaderChange,leaders,series,missing,days,hasDay,takeBackfill,chargeBackfill,runGet,runSet,runs,saveThemes,themes,saveBars,savePreview,readPreview});
+ return Object.freeze({ingest,recompute,recompute2,refreshStats,stat2Meta,backfillStatus,period,leaderChange,leaders,series,missing,days,hasDay,takeBackfill,chargeBackfill,runGet,runSet,runs,saveThemes,themes,saveBars,savePreview,readPreview});
 }
