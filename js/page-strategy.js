@@ -338,7 +338,7 @@ function create(){
    waiting.remove();if(refreshNotice===waiting)refreshNotice=null;
    latestData=data;latestSignature=signatureAtStart;armExpiry(data);syncComparison();drawConditional(data,selection,model);timing?.first();readinessPanel?.update();
    // 계산기 빈칸은 스윙일 때만 매매 제안 값으로 채운다(제안이 없으면 예전처럼 첫 관찰 조건).
-   const idea=selection.mode==='day'?null:ideaPanel?.idea(),first=idea?.plan?.steps?.length?root.MYInvestTradeIdeaV1.values(idea):cases.length?{entry:cases[0].entry,stop:cases[0].stop,target:cases[0].target2}:null;
+   const idea=selection.mode==='day'?null:ideaPanel?.idea(),first=idea?.plan?.steps?.length&&['wait','zone','closed'].includes(idea.state)?root.MYInvestTradeIdeaV1.values(idea):cases.length?{entry:cases[0].entry,stop:cases[0].stop,target:cases[0].target2}:null;
    if(first&&!inputs.entry.value&&!inputs.stop.value&&!inputs.target.value)fillProposal(first)
    renderHolding();outcome='ready';
   }catch{
