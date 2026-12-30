@@ -92,7 +92,7 @@ function usPool(v,day){
  const A=ruleApi(),R=A.LEADER_RULE.gate,near=usApi().nyTime;
  return A.orderLeaders(v.rows.filter(x=>!x.etf&&US.test(x.code)&&x.rate>=R.rate&&x.usd>=R.US&&!(x.at&&day&&near(x.at).day!==day)).map(x=>({code:x.code,name:x.name,market:'US',price:x.price,rate:x.rate,value:x.usd,leader:false})));
 }
-const whyText=c=>/AUTH|로그인/.test(c)?'로그인 후 표시돼요.':/SCOPE_BLOCKED|BAD_REQUEST/.test(c)?'서버에 새 주도주 기준이 아직 올라가지 않았어요.':/EMPTY/.test(c)?'오늘 5분 기록이 아직 없어요.':/BUSY|RATE_LIMIT|COOLDOWN/.test(c)?'서버가 붐벼 받지 못했어요. 잠시 뒤 다시 확인해요.':'받지 못했어요. 잠시 뒤 다시 확인해요.';
+const whyText=c=>c==='NOT_RELAY'?'주도주는 개발 중계로 연결했을 때만 볼 수 있어요.':/AUTH|로그인/.test(c)?'로그인 후 표시돼요.':/SCOPE_BLOCKED|BAD_REQUEST/.test(c)?'서버에 새 주도주 기준이 아직 올라가지 않았어요.':/EMPTY/.test(c)?'오늘 5분 기록이 아직 없어요.':/BUSY|RATE_LIMIT|COOLDOWN/.test(c)?'서버가 붐벼 받지 못했어요. 잠시 뒤 다시 확인해요.':'받지 못했어요. 잠시 뒤 다시 확인해요.';
 function create({post,read,top,now=()=>Date.now()}={}){
  const held={KR:null,US:null},busy={KR:null,US:null},charts=new Map();
  const krOpen=()=>{const d=new Date(now()+KST),m=d.getUTCHours()*60+d.getUTCMinutes(),w=d.getUTCDay();return w>0&&w<6&&m>=535&&m<950};
@@ -108,6 +108,9 @@ function create({post,read,top,now=()=>Date.now()}={}){
   // 처음에 테마 없이 받았다면, 테마가 온 뒤 테마 종목까지 한 번 더 묻는다.
   if(h&&!force&&now()-h.at<(h.value.failed?FAIL:krOpen()?HOLD:REST)&&(h.value.failed||h.asked||!codes.length))return !h.raw||key==='/0'||key===h.key?h.value:again(h,themes,key);
   if(busy.KR)return busy.KR;
+  // krxDayTop은 중계에만 있다. 직접 연결(GAS)이면 답할 곳이 없으므로 요청하지 않는다(us-top-v1과 같은 규칙).
+  let direct=false;if(!post)try{direct=root.DashboardTransport?.isRelay?.()===false}catch{}
+  if(direct)return lose('KR','NOT_RELAY',key);
   busy.KR=(async()=>{const fn=post||(typeof extPost==='function'?extPost:root.extPost);
    try{if(typeof fn!=='function')throw Object.assign(Error('NO_TRANSPORT'),{code:'NO_TRANSPORT'});
     const d=await fn('krxDayTop',{...(codes.length?{codes}:{}),lead:true});

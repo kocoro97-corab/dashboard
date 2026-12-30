@@ -90,3 +90,12 @@ test('미국: 서버가 붐비면 거기서 멈추고 확인 못 한 수를 알�
 test('미국: 행에 시각이 없는 예비 목록은 달력으로 거래일을 정한다(장 전에는 지난 정규장)',()=>{
  assert.equal(P.usDay({at:live,rows:[]}),day);assert.equal(P.usDay({at:Date.parse('2026-12-28T13:00:00Z'),rows:[]}),'2026-12-24');assert.equal(P.usDay({rows:[]}),null);
 });
+test('한국: 중계가 아닌 직접 연결이면 요청하지 않고 까닭만 말하며, 중계로 바뀌면 다시 묻는다',async()=>{
+ let t=at('28','10','00'),relay=false;const asked=[],keep={post:globalThis.extPost,tr:globalThis.DashboardTransport};
+ globalThis.extPost=async a=>{asked.push(a);return reply([row('000010','가상가')])};globalThis.DashboardTransport={isRelay:()=>relay};
+ try{
+  const s=P.create({now:()=>t});const v=await s.kr();
+  assert.equal(v.ok,false);assert.match(v.msg,/중계로 연결했을 때만/);assert.equal(await s.kr(),v,'같은 결과를 돌려줘 화면이 되풀이해 그리지 않음');assert.deepEqual(asked,[]);
+  relay=true;t+=61000;const w=await s.kr();assert.deepEqual(asked,['krxDayTop']);assert.equal(w.ok,true);assert.deepEqual(w.leaders.map(x=>x.code),['000010']);
+ }finally{globalThis.extPost=keep.post;globalThis.DashboardTransport=keep.tr}
+});
