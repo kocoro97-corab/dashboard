@@ -163,6 +163,35 @@ test('손절: 오늘 봉이 없어 오늘 저가를 모르면 매수 구간에 �
  const i=I.build({symbol:'000050',analysis:analysis(x),mode:'swing',now:TEN});quotes.clear();
  assert.equal(i.state,'zone');assert.match(i.why.join(' '),/오늘 저가는 아직 몰라요/);assert.equal(i.plan.stop,96100);
 });
+test('손절: 오늘 봉을 받은 뒤 가격만 15분 넘게 새로 왔으면, 그 뒤 저가는 모른다고 적는다',()=>{
+ const x=fallen(97500),build=(seen,price=96900)=>{quotes.set('000050',{price,observedAt:TEN-60000});const i=I.build({symbol:'000050',analysis:analysis(x,{open:x.open,observedAt:seen}),mode:'swing',now:TEN});quotes.clear();return i};
+ let i=build(kst(TODAY+'T09:20:00'));assert.equal(i.state,'zone');assert.equal(i.live,true);assert.match(i.why.join(' '),/09:20 뒤 저가는 아직 몰라요\. 손절가를 이미 깼는지 확인하세요/);
+ i=build(TEN-10*60000);assert.equal(i.state,'zone');assert.doesNotMatch(i.why.join(' '),/저가는 아직/);
+ i=build(null);assert.match(i.why.join(' '),/오늘 저가는 아직 몰라요/);
+ // 이미 받은 봉에서 깼으면 봉이 오래됐어도 깬 것으로 둔다.
+ const y=fallen(97500,{low:95500});quotes.set('000050',{price:96900,observedAt:TEN-60000});
+ i=I.build({symbol:'000050',analysis:analysis(y,{open:y.open,observedAt:kst(TODAY+'T09:20:00')}),mode:'swing',now:TEN});quotes.clear();assert.match(i.title,/오늘 손절가를 한 번 깼어요/);
+});
+test('손절: 전날 장중에 받아 둔 봉이 남아 있어도 다음 날 오늘 손절가를 깼다고 하지 않는다',()=>{
+ const x=series('2026-12-29',{base:97000,step:0,w:900,vol:3e6});x.bars.forEach((b,i)=>Object.assign(b,{o:97000,h:98000,l:i<29?95000:96100,c:97000}));
+ Object.assign(x.bars.at(-2),{o:97200,h:100000,l:97000,c:99800});Object.assign(x.bars.at(-1),{o:98900,h:99000,l:95500,c:96900});
+ const a=analysis(x,{open:['2026-12-29'],observedAt:kst('2026-12-29T10:00:00')});
+ assert.match(I.build({symbol:'000050',analysis:a,mode:'swing',now:kst('2026-12-29T10:01:00')}).title,/오늘 손절가를 한 번 깼어요/,'그날에는 깬 것으로 본다');
+ quotes.set('000050',{price:96900,observedAt:TEN-60000});let i=I.build({symbol:'000050',analysis:a,mode:'swing',now:TEN});quotes.clear();
+ assert.equal(i.state,'zone');assert.doesNotMatch(i.title+i.why.join(' '),/한 번 깼어요/);assert.match(i.why.join(' '),/오늘 저가는 아직 몰라요/);
+ i=I.build({symbol:'000050',analysis:a,mode:'swing',now:kst('2026-12-30T08:00:00')});assert.doesNotMatch(i.title,/오늘 손절가/);
+});
+test('최근 거래일은 장이 열린 직후 오늘 값이 없을 때도 오늘 앞 5일이고, 6일 전은 보지 않는다',()=>{
+ const make=(last,after)=>{const x=series(last),k=x.bars.length-1-after;Object.assign(x.bars[k],up);for(let i=k+1;i<x.bars.length;i++)Object.assign(x.bars[i],{o:11000,h:11050,l:10950,c:11000});return x};
+ const at=(x,now,open=[])=>I.build({symbol:'000060',analysis:analysis(x,{open,observedAt:now-60000}),mode:'swing',now}).qualified;
+ const OPEN=kst('2026-12-30T09:01:00');
+ // 마지막 봉이 어제(12/29)면 어제가 하루 전이다: 4칸 앞이 5일 전, 5칸 앞이 6일 전.
+ assert.equal(at(make('2026-12-29',4),OPEN),'recent');assert.equal(at(make('2026-12-29',5),OPEN),null);
+ // 오늘 봉이 들어온 뒤와 같은 날을 본다.
+ assert.equal(at(make('2026-12-30',5),OPEN,['2026-12-30']),'recent');assert.equal(at(make('2026-12-30',6),OPEN,['2026-12-30']),null);
+ // 장이 닫혀 있을 때는 그대로다.
+ assert.equal(at(make('2026-12-29',5),EVE),'recent');
+});
 test('매도: +3% 절반은 1차만 샀을 때와 다 샀을 때를 나눠 적고, 1차만 산 사람에게 산 값보다 싼 매도가만 보이지 않는다',()=>{
  const p=L.split(100000,80000,'KRW');assert.deepEqual(p.steps.map(s=>s.price),[97000,94000,91000]);assert.deepEqual([p.steps[0].takeHalf,p.takeHalf],[99900,96800]);
  const row=I.lines({plan:{...p,base:100000,target:100000},rules:L.RULES,currency:'KRW',mode:'swing',time:{}}).find(r=>r[0]==='매도');

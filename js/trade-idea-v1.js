@@ -34,8 +34,8 @@ const fundType=symbol=>{
   return root.InstrumentNames?.lookup?.(symbol)?.type==='ETF'}catch{return false}
 };
 // 같은 봉 자료로 '최근에 주도주였는지'를 본다(마감된 봉만, 새 조회 없음).
-function lastLeader(bars,market,dates,skip){
- const P=pickApi(),n=P.RECENT_DAYS;
+function lastLeader(bars,market,dates,skip,n){
+ const P=pickApi();
  for(let i=bars.length-skip,k=0;i>=21&&k<n;i--,k++)if(P.judgeBars(bars.slice(0,i),market)?.leader)return {day:dates?.length===bars.length?dates[i-1]:null};
  return null;
 }
@@ -87,7 +87,8 @@ function build({symbol,analysis,mode='swing',now=Date.now(),holdings=[]}={}){
  let p=planOf(forming);if(!p)return none('일봉이 모자라 고점과 저점을 정할 수 없어요.');
  // 오늘 손절가를 한 번 깼는지. 오늘 봉이 있을 때만 알 수 있고, 마감한 날 저녁에도 그날의 손절가(앞선 봉 기준)로 본다.
  // 고점이 오늘 새로 났으면 저가가 그 앞인지 뒤인지 모르므로, 고점과 상관없는 10봉 저점을 깬 것만 깼다고 한다.
- const today=forming||barDay===time.day?planOf(true):null;let broke=false,maybe=false;
+ // 전날 장중에 받아 둔 봉(마감 전 상태로 남은 것)은 오늘 봉이 아니므로 여기 쓰지 않는다.
+ const today=barDay===time.day?planOf(true):null;let broke=false,maybe=false;
  if(today?.pullback.steps.length){
   const t=today.pullback,before=Math.max(...bars.slice(-20,-1).map(b=>b.h)),newHigh=day||t.base>before,low=Math.min(last.l,base===time.day?price:last.l);
   broke=low<=(newHigh?t.boxLow:t.stop);maybe=!broke&&low<=t.stop;if(broke)p=today;
@@ -104,7 +105,8 @@ function build({symbol,analysis,mode='swing',now=Date.now(),holdings=[]}={}){
  const stale=time.open&&base!==time.day,R0=P.RECENT_DAYS;
  const f=verdict?.f,R=ruleApi()?.LEADER_RULE,ok=k=>conds.find(c=>c.key===k)?.ok===true,now4=out.leader&&!stale;
  const pulled=!now4&&!stale&&R&&f&&ok('rate')&&ok('value')&&fin(f.gapDay)&&fin(f.gap20)&&(1+f.gap20/100)/(1+f.gapDay/100)>=1-R.near.gap20/100-1e-9;
- const recent=now4||pulled||day||!(R0>0)?null:out.leader?{day:base}:lastLeader(bars,market,dates,base===barDay||forming?1:0);
+ // 오늘 값이 없으면 base가 이미 최근 거래일의 첫날이므로 그 앞은 하루 적게 본다(장 시작 직후에 6일로 넓어지지 않게).
+ const recent=now4||pulled||day||!(R0>0)?null:out.leader?{day:base}:lastLeader(bars,market,dates,base===barDay||forming?1:0,stale?R0-1:R0);
  out.qualified=now4?'now':pulled?'pulled':recent?'recent':null;
  const how=now4?'주도주 조건 네 가지를 모두 채웠어요.':pulled?'오늘 고점에서 눌리고 있어요. 고점 때 거래대금은 몰라 거래대금은 지금 값으로 봤어요.':recent?(recent.day?md(recent.day)+'에':'최근 '+R0+'거래일 안에')+' 주도주 조건을 채웠던 종목이에요.':'';
  if(!out.qualified){
@@ -120,7 +122,9 @@ function build({symbol,analysis,mode='swing',now=Date.now(),holdings=[]}={}){
  if(live&&day&&time.late)return done('closed','오늘은 새로 사지 않을 시간이에요',how,'가진 물량은 '+time.done+' 전에 정리해요.');
  // '조건 충족'은 지금 네 조건을 채운 종목에만 쓴다.
  const head={now:'조건 충족',pulled:'오늘 고점에서 눌림',recent:'최근 주도주'}[out.qualified],zone={now:n+'차 매수 구간',pulled:n+'차 구간',recent:'눌림 '+n+'차 구간'}[out.qualified],wait=head+(pulled?' · 매수 가격 기다림':' · 눌림 기다림');
- const low=!reached?'':maybe?'오늘 저가가 손절가보다 낮았는데 고점 앞인지 뒤인지는 몰라요.':live&&!today?'오늘 저가는 아직 몰라요. 손절가를 이미 깼는지 확인하세요.':'';
+ // 오늘 봉이 있어도 받은 지 15분이 넘었으면 그 뒤의 저가는 모른다(가격만 새로 온 경우).
+ const seenLow=today?analysis.observedAt:null,lowOld=!!today&&!(fin(seenLow)&&at-seenLow<=LIVE_MS);
+ const low=!reached?'':maybe?'오늘 저가가 손절가보다 낮았는데 고점 앞인지 뒤인지는 몰라요.':live&&(!today||lowOld)?(today&&fin(seenLow)&&dayOf(seenLow)===time.day?kstText(seenLow,now)+' 뒤 저가는':'오늘 저가는')+' 아직 몰라요. 손절가를 이미 깼는지 확인하세요.':'';
  if(live)return reached?done('zone',head+' · '+zone,how,low):done('wait',wait,how);
  return done(reached?'zone':'wait',reached?head+' · 다음 장에서 다시 확인':wait,how,low,(time.open?'받아 둔 값이 오래됐어요. ':'')+(reached?'마지막으로 받은 가격이 '+n+'차 매수 가격 아래예요. ':'')+(day?'그날 고점이 정해지면 가격이 바뀌어요.':'새 시세를 받으면 다시 계산해요.'));
 }
