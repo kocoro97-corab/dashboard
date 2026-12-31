@@ -141,3 +141,18 @@ test('기간별 후보를 띄우지 못해도 시장 버튼은 화면 맨 처음
  const {ctx,factory}=load({...base,market:'KR'},async()=>payload),page=factory(),host=ctx.document.createElement('div');page.mount(host,{subscribe:()=>()=>{},authenticated:()=>true});
  assert.equal(host.children[0].children[0].attrs['aria-label'],'시장');page.unmount();
 });
+
+test('한국 52주 신고가: 1년이 안 찼으면 배지와 안내에 며칠치인지 적고, 다 차면 52주로 적으며, 예전 중계면 까닭을 적는다',async()=>{
+ const run=async value=>{
+  const {ctx,factory}=load({mv:2,market:'KR',metric:'turnover',filter:'new52',usFilter:'all',layout:'cards',basis:'theme'},async()=>payload);
+  const row=(code,val)=>({code,name:'합성'+code,rate:3,price:1000,vol:val,val});
+  ctx.THM=[{name:'가상테마',rows:[row('000010',2e11),row('000020',1e11)]}];ctx.THM_AT=Date.parse('2026-12-30T06:00:00Z');
+  ctx.MYInvestStockStoreV1={shared:{leaders:async()=>({...value,map:new (vm.runInContext('Map',ctx))(value.map)}),intraday:async()=>({ok:false}),syncWatch:async()=>{}}};
+  const page=factory(),host=ctx.document.createElement('div');page.mount(host,{subscribe:()=>()=>{},authenticated:()=>true});await new Promise(r=>setTimeout(r,10));
+  const all=walk(host.children[0]),out={cards:all.filter(e=>e.className==='ldt-card').map(text),say:all.filter(e=>e.className==='ldt-status').map(e=>e.textContent).join(' ')};page.unmount();return out;
+ };
+ const map=new Map([['000010',{new20:true,new60:true,new52:false}],['000020',{new20:true,new60:true,new52:true}]]),base={ok:true,map,day:'2026-12-30',has52:true};
+ let r=await run({...base,storedDays:236});assert.equal(r.cards.length,1);assert.match(r.cards[0],/합성000020.*236일 신고가/);assert.doesNotMatch(r.cards[0],/52주 신고가|60일 신고가/);assert.match(r.say,/52주\(약 245거래일\)에 못 미쳐 저장된 236일 안의 최고가로 판정/);
+ r=await run({...base,storedDays:245});assert.match(r.cards[0],/52주 신고가/);assert.doesNotMatch(r.say,/못 미쳐/);
+ r=await run({...base,storedDays:245,has52:false,map:new Map([['000010',{new20:true,new60:true,new52:null}]])});assert.equal(r.cards.length,0);assert.match(r.say,/서버가 아직 52주 신고가 값을 보내지 않습니다/);
+});

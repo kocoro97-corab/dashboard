@@ -46,6 +46,8 @@ function methodLines(tab,period,c=DEFAULTS){
 }
 // 기간 후보 → 화면 행 + 선정 이유(순수).
 function periodRows(data,period,c=DEFAULTS){
+ // 저장된 일봉이 1년(약 245거래일)에 못 미치면 '52주'라 하지 않고 며칠치인지 적는다.
+ const year=Number.isFinite(data?.days)&&data.days<245?data.days+'일':'52주';
  return rowsOf(data).filter(x=>CODE.test(x.code||'')).map(x=>{
   const why=[],ret=Number(x.ret)*100,m=Number(x.mret)*100;
   if(period==='5d'){why.push('5일 '+pct(ret));if(x.close>x.ma5)why.push('5일선 위');if(x.v5p>0)why.push('거래대금 직전 5일의 '+(x.v5/x.v5p).toFixed(1)+'배');
@@ -53,7 +55,7 @@ function periodRows(data,period,c=DEFAULTS){
   if(period==='20d'){why.push('20일 '+pct(ret)+(Number.isFinite(m)?' (평균 '+pct(m)+')':''));why.push('20일선>60일선');
    if(x.h60p>0)why.push(x.close>x.h60p?'60일 고점 돌파':'60일 고점 '+pct((x.close/x.h60p-1)*100));if(x.dnv20>0)why.push('상승일 거래대금 '+(x.upv20/x.dnv20).toFixed(1)+'배');else why.push('상승일 거래대금 우위')}
   if(period==='60d'){why.push('60일 '+pct(ret)+' · 상위 '+Math.max(1,Math.round((1-Number(x.pr))*100+0.5))+'%');why.push('20·60·120일선 정배열');
-   if(x.h250>0)why.push('52주 고점의 '+Math.round(x.close/x.h250*100)+'%');if(x.l250>0)why.push('저점 대비 '+pct((x.close/x.l250-1)*100))}
+   if(x.h250>0)why.push(year+' 고점의 '+Math.round(x.close/x.h250*100)+'%');if(x.l250>0)why.push('저점 대비 '+pct((x.close/x.l250-1)*100))}
   return {code:x.code,name:x.name||x.code,price:x.close,rate:x.rate,value:x.value,mcap:x.mcap,ret,why};
  });
 }

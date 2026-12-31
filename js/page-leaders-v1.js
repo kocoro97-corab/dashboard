@@ -7,7 +7,9 @@
  * rankings, when a host publishes them, stay in the existing movers panel. */
 const PREF_KEY='myinvest_leaders_top20_v1';
 const METRICS=Object.freeze({turnover:'거래대금',rate:'등락률',combined:'종합(등락률·거래대금)'});
-const FILTERS=Object.freeze({all:'전체',up:'상승 종목',leader:'테마 대장주만',big:'거래대금 1천억↑',new20:'20일 신고가',new60:'60일 신고가'});
+const FILTERS=Object.freeze({all:'전체',up:'상승 종목',leader:'테마 대장주만',big:'거래대금 1천억↑',new20:'20일 신고가',new60:'60일 신고가',new52:'52주 신고가'});
+// 52주는 한국 증시로 약 245거래일이다. 저장된 일봉이 이보다 적으면 '52주'라 하지 않고 며칠치인지 적는다.
+const YEAR_DAYS=245,yearName=days=>days>=YEAR_DAYS?'52주':days+'일';
 const LAYOUTS=Object.freeze({cards:'카드형',table:'목록형'});
 const BASES=Object.freeze({theme:'상위 테마 구성종목(당일)',krx:'거래대금 상위(장중 실시간·마감 후 KRX 확정치)'});
 // 시장: 자동(장 시간)은 홈과 같은 규칙(한국 시간 07~21시 한국, 그 밖 미국). 전에 저장한 선택(mv 없음)은 자동으로 옮긴다.
@@ -18,7 +20,7 @@ const usApi=()=>root.MYInvestUsTopV1||null,US_FILTERS=()=>usApi()?.FILTERS||{all
 const KR_METHOD=Object.freeze({
  theme:['후보: 네이버 국내 테마 중 오르는 테마 12개를 상승률·거래대금·거래량으로 점수 매긴 상위 6개 테마의 구성종목입니다. 한국 전체 종목 순위가 아닙니다.','대장주: 각 테마 안에서 거래대금이 가장 큰 종목입니다.'],
  krx:['후보: 장중에는 서버가 5분마다 쌓는 거래대금 상위 기록(전 영업일 거래대금 상위 100 + 관심 종목)과 오늘 상위 테마 구성종목, 장 마감 뒤 KRX가 확정치를 공개하면 코스피·코스닥 전 종목입니다.','종합 기준은 거래대금 상위 300 안에서 계산합니다.'],
- common:['거래대금: 원 단위 거래대금(원천이 원 단위를 주지 않으면 원천 단위 그대로)으로 정렬합니다.','종합: 후보 안에서 등락률 순위와 거래대금 순위를 0~1로 바꿔 평균한 점수입니다.','20·60일 신고가: 서버에 저장된 전 종목 일봉으로 전 영업일까지의 고가를 넘었는지 봅니다. 저장된 일봉이 60일보다 적으면 60일 신고가는 판정하지 않습니다.','배지: 거래대금 1천억 원 이상, +10% 이상(장대양봉), +29% 이상(상한가권).']
+ common:['거래대금: 원 단위 거래대금(원천이 원 단위를 주지 않으면 원천 단위 그대로)으로 정렬합니다.','종합: 후보 안에서 등락률 순위와 거래대금 순위를 0~1로 바꿔 평균한 점수입니다.','20·60일 신고가: 서버에 저장된 전 종목 일봉으로 전 영업일까지의 고가를 넘었는지 봅니다. 저장된 일봉이 60일보다 적으면 60일 신고가는 판정하지 않습니다.','52주 신고가: 저장된 전 종목 일봉(최대 250거래일)에서 기준일 고가가 가장 높은 종목입니다. 일봉이 245거래일에 못 미치는 동안에는 배지에 며칠치인지 적습니다. 새로 상장해 일봉이 모자란 종목은 판정하지 않습니다.','신고가는 모두 기준일 거래대금 상위 300종목만 판정하고, 장중 오늘 고가는 넣지 않습니다. 액면분할이나 병합처럼 주가 기준이 바뀐 종목은 틀릴 수 있습니다.','배지: 거래대금 1천억 원 이상, +10% 이상(장대양봉), +29% 이상(상한가권).']
 });
 const finite=v=>typeof v==='number'&&Number.isFinite(v);
 
@@ -70,9 +72,10 @@ function rankLive(liveRows,krxRows,themes,{metric='turnover',filter='all'}={},ra
 }
 // stats: 코드 → 전 종목 일봉 지표(20·60일 신고가 등, 전 영업일 기준). 없으면 신고가 조건은 빈 목록.
 function order(list,{metric='turnover',filter='all'}={},radar=root.MYInvestLeaderRadarV1,stats){
- if(stats instanceof Map)for(const x of list){const s=stats.get(x.code);x.new20=!!s?.new20;x.new60=!!s?.new60;x.value20=s?.value20??null}
- if(filter==='new20')list=list.filter(x=>x.new20||x.new60);
- if(filter==='new60')list=list.filter(x=>x.new60);
+ if(stats instanceof Map)for(const x of list){const s=stats.get(x.code);x.new20=!!s?.new20;x.new60=!!s?.new60;x.new52=s?.new52===true;x.value20=s?.value20??null}
+ if(filter==='new20')list=list.filter(x=>x.new20||x.new60||x.new52);
+ if(filter==='new60')list=list.filter(x=>x.new60||x.new52);
+ if(filter==='new52')list=list.filter(x=>x.new52);
  if(filter==='up')list=list.filter(x=>x.rate>0);
  if(filter==='leader')list=list.filter(x=>x.leaderOf.length);
  if(filter==='big')list=list.filter(x=>x.won!==null&&x.won>=(radar?.RULES?.turnover??1e11));
@@ -197,7 +200,7 @@ function create(){
   const b=node('div',null,'ldt-badges'),turn=root.MYInvestLeaderRadarV1?.RULES?.turnover??1e11;
   if(x.leaderOf.length){const s=node('span','대장주 · '+x.leaderOf[0]);s.className='lead';b.append(s)}
   if(x.won!==null&&x.won>=turn)b.append(node('span','거래대금 1천억↑'));
-  if(x.new60)b.append(node('span','60일 신고가'));else if(x.new20)b.append(node('span','20일 신고가'));
+  if(x.new52)b.append(node('span',yearName(stats.value?.storedDays||0)+' 신고가'));else if(x.new60)b.append(node('span','60일 신고가'));else if(x.new20)b.append(node('span','20일 신고가'));
   if(x.rate>=10)b.append(node('span','장대양봉 +10%↑'));
   if(x.rate>=29)b.append(node('span','상한가권'));
   return b;
@@ -245,7 +248,7 @@ function create(){
   status.textContent=fallback+METRICS[prefs.metric]+' 순 · '+FILTERS[prefs.filter]+' · 네이버 상위 테마 '+t.rows.length+'개의 구성종목 '+r.total+'개 중 · 수신 '+at+' KST'+(t.partial?' · 일부 테마만 수신('+t.partial+') · 순위 미확정':t.live?'':' · 저장본')+' · 전체 시장 순위 아님';
   }
   status.textContent+=statsNote();
-  if(!r.rows.length){output.append(node('p',(prefs.filter==='new20'||prefs.filter==='new60')&&!sm?'신고가 판정 자료(전 종목 일봉)를 아직 받지 못했습니다.':'선택 조건에 맞는 종목이 없습니다.','ldt-status'));return}
+  if(!r.rows.length){output.append(node('p',(prefs.filter==='new20'||prefs.filter==='new60'||prefs.filter==='new52')&&!sm?'신고가 판정 자료(전 종목 일봉)를 아직 받지 못했습니다.':prefs.filter==='new52'&&!stats.value?.has52?'서버가 아직 52주 신고가 값을 보내지 않습니다.':'선택 조건에 맞는 종목이 없습니다.','ldt-status'));return}
   if(prefs.layout==='table'){
    // 목록형: 표 대신 줄 목록(좁은 화면의 표 쌓기 변환을 피하고 한 줄에 한 종목).
    const list=node('ol',null,'ldt-rows'),head=node('li',null,'ldt-row ldt-head');head.setAttribute('aria-hidden','true');for(const [h,c] of [['#','ldt-rank'],['종목','ldt-rname'],['현재가','ldt-price'],['등락률'],['거래대금']])head.append(node('span',h,c||null));list.append(head);
@@ -273,7 +276,7 @@ function create(){
   const v=stats.value;if(mkt()!=='KR')return '';
   if(stats.state==='loading')return ' · 신고가 판정 자료 확인 중';
   if(!v?.ok)return '';
-  return ' · 신고가 판정: KRX 일봉 '+v.storedDays+'일 보관'+(v.day?'(기준 '+v.day+')':'')+(v.storedDays<60?' · 60일 미만이라 60일 신고가는 아직 판정 안 함':'');
+  return ' · 신고가 판정: KRX 일봉 '+v.storedDays+'일 보관'+(v.day?'(기준 '+v.day+')':'')+(v.storedDays<60?' · 60일 미만이라 60일 신고가는 아직 판정 안 함':'')+(prefs.filter==='new52'&&v.has52&&v.storedDays<YEAR_DAYS?' · 52주(약 '+YEAR_DAYS+'거래일)에 못 미쳐 저장된 '+v.storedDays+'일 안의 최고가로 판정':'');
  }
  // 오늘 장중 5분 흐름(서버 예약 수집)을 카드에 작은 선으로 표시. 기록이 없으면 아무것도 그리지 않는다.
  function loadIntraday(codes,list){

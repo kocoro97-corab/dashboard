@@ -25,3 +25,10 @@ test('매매일 고정: 최근 국내 매매만, 날짜별 묶음',async()=>{
  const r=await s.pinTrades([{listingId:'KR:005930',at:now-3600000},{listingId:'US:AAPL',at:now},{listingId:'KR:000660',at:now-40*86400000},{listingId:'KR:000660',at:Date.parse('2026-12-11T10:00:00+09:00')}]);
  assert.equal(r.pinned,2);assert.deepEqual(calls.map(c=>[c.day,c.codes]),[['2026-12-14',['005930']],['2026-12-11',['000660']]]);
 });
+
+test('주도주 지표: 52주 신고가는 참·거짓·모름을 가르고, 예전 중계면 값이 없다고 알린다',async()=>{
+ const f=['code','new20','new60','big','value20','days','high20','high60'],ask=(fields,rows)=>create({now:()=>0,storage:()=>null,post:async()=>({success:true,tradingDay:'2026-12-30',storedDays:236,fields,rows})}).leaders();
+ let v=await ask([...f,'h250','n250','new52'],[['000010',true,true,false,1,60,1,1,9,236,true],['000020',true,true,false,1,60,1,1,9,236,false],['000030',true,true,false,1,60,1,1,9,30,null]]);
+ assert.equal(v.has52,true);assert.deepEqual(['000010','000020','000030'].map(c=>v.map.get(c).new52),[true,false,null]);
+ v=await ask(f,[['000010',true,true,false,1,60,1,1]]);assert.equal(v.ok,true);assert.equal(v.has52,false);assert.equal(v.map.get('000010').new52,null);assert.equal(v.map.get('000010').new60,true);
+});

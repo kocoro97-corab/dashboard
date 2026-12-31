@@ -57,3 +57,12 @@ test('전 종목 일봉 지표가 있으면 20·60일 신고가 조건으로 거
  assert.equal(L.rankKrx(rows,[],{filter:'new20'}).rows.length,0,'지표 없으면 빈 목록');
  assert.equal(L.rankKrx(rows,[],{}).rows.length,3);
 });
+
+test('52주 신고가 조건: 판정된 종목만, 20·60일 조건에는 52주 신고가도 든다',()=>{
+ const rows=['000001','000002','000003'].map((code,i)=>({code,name:'합성'+code,venue:'KOSPI',close:1,rate:3,value:5e11-i*1e11}));
+ const stats=new Map([['000001',{new20:true,new60:true,new52:false}],['000002',{new20:true,new60:true,new52:true}],['000003',{new20:true,new60:true,new52:null}]]);
+ assert.deepEqual(L.rankKrx(rows,[],{filter:'new52'},undefined,stats).rows.map(x=>x.code),['000002']);
+ assert.equal(L.rankKrx(rows,[],{filter:'new60'},undefined,stats).rows.length,3);assert.equal(L.rankKrx(rows,[],{filter:'new52'}).rows.length,0);
+ assert.equal(L.FILTERS.new52,'52주 신고가');assert.match(L.KR_METHOD.common.join(' '),/새로 상장해 일봉이 모자란 종목은 판정하지 않습니다/);
+ const m=new Map(),s={getItem:k=>m.get(k)??null,setItem:(k,v)=>m.set(k,v)};L.savePrefs(s,{...L.DEFAULTS,filter:'new52'});assert.equal(L.loadPrefs(s).filter,'new52');
+});

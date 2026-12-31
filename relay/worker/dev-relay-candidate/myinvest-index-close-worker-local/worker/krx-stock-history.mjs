@@ -1,7 +1,7 @@
 // KRX 전 종목 일봉 보관(최근 250영업일)과 주도주 지표 미리 계산. krx-stock-daily-read.mjs와 같은 D1을 쓴다.
 // 무료 Worker는 요청당 처리 시간이 짧으므로 하루치가 들어올 때 지표를 한 번 계산해 두고,
 // 화면 요청은 계산된 표(krx_stat_v1)만 읽는다. 시세 외 계좌 자료는 다루지 않는다.
-const KEEP_DAYS=250,STAT_DAYS=60,SERIES_CODES_MAX=20,LIST_MAX=300;
+const KEEP_DAYS=250,STAT_DAYS=60,SERIES_CODES_MAX=20,LIST_MAX=300,YEAR_GAP=5;
 // 과거 채우기 하루 쓰기 한도(UTC 날짜 = KST 09:00 기준, D1 기록 행 수). D1 무료 쓰기는 하루 10만 행이고,
 // 색인이 있는 표는 한 행에 2행으로 센다(표 1 + 색인 krx_bar_code_v1 1). 예전에는 막대 행 수만 세어(한도 4.8만)
 // 실제로는 하루 약 10만 행을 써서 밤마다 쓰기 한도가 바닥나 알림 설정·공개 시세 저장본·ETF 저장이 다음 날 09시까지 실패했다.
@@ -213,18 +213,19 @@ export function createKrxStockHistory({db,now=Date.now}={}){
    WHERE excluded.v<>krx_run_v1.v OR excluded.at-krx_run_v1.at>=?5 OR (excluded.ok_at IS NOT NULL AND krx_run_v1.ok_at IS NULL)`).bind(k,v,at,ok?at:null,k==='pending'||k==='stat2'?0:RUN_WRITE_GAP).run();
  }
  async function runs(){await ensure();const r=await db.prepare('SELECT k,v,at,ok_at FROM krx_run_v1').all();return r?.results||[]}
- // 주도주 후보 목록: 거래대금·신고가·장대양봉 조건으로 계산된 표만 읽는다.
+ // 주도주 후보 목록: 거래대금·신고가·장대양봉 조건으로 계산된 표만 읽는다. 먼저 순위로 자른 뒤 이름·최고가를 붙여 읽는 행을 줄인다.
+ // new52: 보관한 일봉(최대 250영업일) 전체의 최고가를 그날 고가가 만들었는지. 보관한 날이 60일 이하이거나, 일봉이 YEAR_GAP일 넘게 모자란 종목(새로 상장 등)은 null(판정 안 함).
  async function leaders({minValue=100000000000,filter='all',top=100}={}){
   if(!Number.isSafeInteger(minValue)||minValue<0||!['all','new20','new60','big'].includes(filter)||!Number.isSafeInteger(top)||top<1||top>LIST_MAX)return {status:'invalid'};
   await ensure();
   const d0=(await days(1))[0]||'';
   return memo('l|'+d0+'|'+minValue+'|'+filter+'|'+top,now(),async()=>{
   const where=filter==='all'?'':` AND s.${filter}=1`;
-  const r=await db.prepare(`SELECT s.code,n.name,n.venue,s.day,s.close,s.rate,s.value,s.high20,s.high60,s.value20,s.days,s.new20,s.new60,s.big
-   FROM krx_stat_v1 s LEFT JOIN krx_name_v1 n ON n.code=s.code WHERE s.value>=?${where} ORDER BY s.value DESC LIMIT ?`).bind(minValue,top).all();
+  const r=await db.prepare(`SELECT s.code,n.name,n.venue,s.day,s.close,s.rate,s.value,s.high20,s.high60,s.value20,s.days,s.new20,s.new60,s.big,y.high AS yhigh,y.h250,y.n AS n250
+   FROM (SELECT * FROM krx_stat_v1 s WHERE s.value>=?${where} ORDER BY s.value DESC LIMIT ?) s LEFT JOIN krx_name_v1 n ON n.code=s.code LEFT JOIN krx_stat2_v1 y ON y.code=s.code AND y.day=s.day ORDER BY s.value DESC`).bind(minValue,top).all();
   const rows=r?.results||[];const all=await days(KEEP_DAYS);
-  return {status:'ok',day:rows[0]?.day||all[0]||null,storedDays:all.length,fields:['code','name','venue','close','rate','value','high20','high60','value20','days','new20','new60','big'],
-   rows:rows.map(x=>[x.code,x.name||'',x.venue||'',x.close,x.rate,x.value,x.high20,x.high60,x.value20,x.days,!!x.new20,!!x.new60,!!x.big])};
+  return {status:'ok',day:rows[0]?.day||all[0]||null,storedDays:all.length,fields:['code','name','venue','close','rate','value','high20','high60','value20','days','new20','new60','big','h250','n250','new52'],
+   rows:rows.map(x=>[x.code,x.name||'',x.venue||'',x.close,x.rate,x.value,x.high20,x.high60,x.value20,x.days,!!x.new20,!!x.new60,!!x.big,x.h250??null,x.n250??null,all.length>STAT_DAYS&&x.h250>0&&x.n250>=all.length-YEAR_GAP?x.yhigh>=x.h250:null])};
   });
  }
  // 종목별 일봉(최대 20종목, 최대 250일).

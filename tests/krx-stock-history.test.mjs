@@ -26,6 +26,34 @@ test('60일 쌓이면 신고가·장대양봉·20일 평균 거래대금을 계�
  assert.equal(a[8],200e9);
  assert.deepEqual((await h.leaders({filter:'big'})).rows.map(x=>x[0]),['000002']);
 });
+test('52주 신고가: 보관한 일봉 전체의 최고가를 기준일 고가가 만든 종목만, 일봉이 모자란 종목은 판정하지 않는다',async()=>{
+ const db=sqliteD1(),h=createKrxStockHistory({db,now:()=>1});const ds=weekdays('2026-12-11',90);
+ for(const [i,d] of ds.entries()){
+  const rows=[row('000001',1000+i,{value:300e9}),row('000002',i<10?5000:1000+i,{value:250e9}),row('000004',i===89?1500:1400,{high:1500,value:180e9})];
+  if(i>=20)rows.push(row('000003',1000+i,{value:200e9}));   // 20일 늦게 상장
+  if(i!==40&&i!==41)rows.push(row('000005',1000+i,{value:150e9})); // 이틀 빠짐
+  await put(db,h,d,rows,{refresh:i===89});
+ }
+ const seen=[],orig=db.prepare;db.prepare=q=>{seen.push(q);return orig(q)};
+ const r=await h.leaders({minValue:0}),f=n=>r.fields.indexOf(n),of=c=>r.rows.find(x=>x[0]===c);
+ assert.deepEqual(r.rows.map(x=>x[0]),['000001','000002','000003','000004','000005'],'거래대금 순서는 그대로');
+ assert.deepEqual(r.fields.slice(0,13),['code','name','venue','close','rate','value','high20','high60','value20','days','new20','new60','big'],'예전 화면이 읽는 자리는 그대로');
+ assert.deepEqual(['000001','000002','000003','000004','000005'].map(c=>of(c)[f('new52')]),[true,false,null,true,true]);
+ assert.equal(of('000002')[f('new60')],true,'60일 신고가라도 더 앞의 고점 아래면 52주 신고가가 아님');
+ assert.equal(of('000002')[f('h250')],5000);assert.equal(of('000003')[f('n250')],70);
+ assert.equal(of('000001')[1],'예시000001');
+ assert.deepEqual((await h.leaders({minValue:0,top:2})).rows.map(x=>x[0]),['000001','000002']);
+ // 읽기 줄이기: 순위로 자른 뒤에 이름·최고가를 붙인다.
+ const q=seen.find(x=>/krx_stat2_v1 y/.test(x));assert.match(q,/FROM \(SELECT \* FROM krx_stat_v1 s WHERE[^)]*LIMIT \?\) s LEFT JOIN/);
+});
+test('52주 신고가: 기간 지표가 다른 날 것이거나 없으면, 보관한 날이 적으면 판정하지 않는다',async()=>{
+ const db=sqliteD1(),h=createKrxStockHistory({db,now:()=>1});const ds=weekdays('2026-12-11',61);
+ for(const [i,d] of ds.entries())await put(db,h,d,[row('000001',1000+i)],{refresh:i===60});
+ const at=async()=>{const {clearHistoryMemo}=await import('../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/krx-stock-history.mjs');clearHistoryMemo();const r=await h.leaders({minValue:0});return r.rows[0][r.fields.indexOf('new52')]};
+ assert.equal(await at(),true);db.raw.exec("UPDATE krx_stat2_v1 SET day='2026-12-10'");assert.equal(await at(),null);db.raw.exec('DELETE FROM krx_stat2_v1');assert.equal(await at(),null);
+ const db2=sqliteD1(),h2=createKrxStockHistory({db:db2});for(const d of weekdays('2026-12-11',25))await put(db2,h2,d,[row('000001',1000)]);
+ const r=await h2.leaders({minValue:0});assert.equal(r.rows[0][r.fields.indexOf('new20')],true);assert.equal(r.rows[0][r.fields.indexOf('new52')],null);
+});
 test('20일 미만이면 신고가로 표시하지 않음',async()=>{
  const db=sqliteD1(),h=createKrxStockHistory({db});
  for(const d of weekdays('2026-12-11',5))await put(db,h,d,[row('000001',1000)]);

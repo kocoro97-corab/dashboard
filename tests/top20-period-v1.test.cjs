@@ -9,6 +9,8 @@ test('기간 후보: 선정 이유를 짧게',()=>{
  const [y]=T.periodRows({fields:F,rows:[r({code:'000660',close:850,h250:1000,l250:500,ret:0.5,pr:0.95})]},'60d');
  assert.deepEqual(y.why,['60일 +50.0% · 상위 6%','20·60·120일선 정배열','52주 고점의 85%','저점 대비 +70.0%']);
  assert.equal(T.periodRows({fields:F,rows:[r({code:'bad'})]},'5d').length,0);
+ const high=days=>T.periodRows({days,fields:F,rows:[r({code:'000660',close:850,h250:1000,ret:0.5,pr:0.95})]},'60d')[0].why.join('|');
+ assert.match(high(236),/236일 고점의 85%/);assert.doesNotMatch(high(236),/52주/);assert.match(high(245),/52주 고점의 85%/);
 });
 test('단타 후보: 거래대금 배수(시간 환산)·상승률·고가 근처·테마 대장, 우선주·스팩 제외',()=>{
  const DF=['code','name','venue','price','rate','value','hi','t','v20','h20p','mcap','prevClose','ma5','ma20'];
