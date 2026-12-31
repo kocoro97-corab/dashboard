@@ -131,7 +131,7 @@ function plan({bars,metrics={},currency='KRW',mode='swing',dayHigh=null,forming=
  };
 }
 
-// KST intraday phases for the Korean market (weekends closed; holidays not known here).
+// KST intraday phases for the Korean market. Holidays and late opens come from krx-saved-close-panel; outside its schedule a weekday counts as a trading day.
 const PHASES=Object.freeze([
  {from:0,to:480,key:'pre',label:'장 전',tip:'전일 주도 테마·대장주 점검, 뉴스는 가격 반응을 보고 판단'},
  {from:480,to:540,key:'auction',label:'동시호가',tip:'예상 체결가로 갭 확인 · 아직 매매 판단 전'},
@@ -147,10 +147,10 @@ const phasesOf=late=>late?PHASES.map((p,i)=>i===0?{...p,to:p.to+late}:i<4?{...p,
 const clockText=m=>String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');
 function session(now=Date.now()){
  const d=new Date(now+9*3600000),day=d.getUTCDay(),minute=d.getUTCHours()*60+d.getUTCMinutes();
- const weekend=day===0||day===6,open=root.MyInvestKrxSavedClosePanel?.openMinute?.(d.toISOString().slice(0,10))??540,list=phasesOf(open-540);
- const index=weekend?-1:list.findIndex(p=>minute>=p.from&&minute<p.to);
+ const cal=root.MyInvestKrxSavedClosePanel,date=d.toISOString().slice(0,10),weekend=day===0||day===6,holiday=!weekend&&cal?.dayStatus?.(date)==='closed',open=cal?.openMinute?.(date)??540,list=phasesOf(open-540);
+ const index=weekend||holiday?-1:list.findIndex(p=>minute>=p.from&&minute<p.to);
  const hhmm=String(d.getUTCHours()).padStart(2,'0')+':'+String(d.getUTCMinutes()).padStart(2,'0');
- return {time:hhmm,weekend,index,phase:weekend?{key:'closed',label:'휴장(주말)',tip:'주간 주도 테마 복기와 다음 주 관심 종목 정리'}:list[index],phases:list,
+ return {time:hhmm,weekend,holiday,index,phase:holiday?{key:'closed',label:'휴장일',tip:'오늘은 한국 증시가 쉬어요 · 지난 거래일 대장주 복기와 다음 거래일 관심 종목 정리'}:weekend?{key:'closed',label:'휴장(주말)',tip:'주간 주도 테마 복기와 다음 주 관심 종목 정리'}:list[index],phases:list,
   progress:minute<open?0:minute>=930?1:(minute-open)/(930-open)};
 }
 
@@ -309,7 +309,7 @@ function renderPlan(doc,p){
 function renderSession(host,now=Date.now()){
  const doc=host?.ownerDocument||root.document;if(!doc||!host)return null;
  style(doc,host);const el=make(doc),s=session(now);
- const key=s.phase.key+'|'+s.weekend;if(host.dataset.ldrKey===key)return host;host.dataset.ldrKey=key;
+ const key=s.phase.key+'|'+s.phase.label;if(host.dataset.ldrKey===key)return host;host.dataset.ldrKey=key;
  const band=el('div','ldr-session');band.setAttribute('role','img');band.setAttribute('aria-label','한국장 시간대 · 현재 '+s.phase.label);
  for(const [i,p] of s.phases.slice(1,7).entries()){const span=el('span',p.key+(s.index===i+1?' now':''),p.label);span.title=p.tip;band.append(span)}
  const tip=el('p','ldr-session-tip');tip.append(el('b',null,'지금 · '+s.phase.label),doc.createTextNode(s.phase.tip));

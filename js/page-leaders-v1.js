@@ -111,7 +111,8 @@ function create(){
  const md=d=>Number(d.slice(5,7))+'/'+Number(d.slice(8,10));
  function tag(text,kind){basisTag.textContent=text;basisTag.className='ldt-basis '+kind;basisTag.hidden=!text}
  // 평일 09:00 이후이고 오늘 KRX 확정치가 아직 없으면 장중 기록을 쓴다(장 마감 후에도 확정치가 들어올 때까지 마지막 5분 기록).
- function wantLive(){const k=kstNow();return mkt()==='KR'&&prefs.basis==='krx'&&k.wd>0&&k.wd<6&&k.m>=540&&!(krx.value?.ok&&krx.value.tradingDay>=k.day)}
+ // 휴장일에는 오늘 기록이 없으므로 묻지 않는다(확정치만 보인다). 늦게 여는 날은 여는 시각부터 묻는다.
+ function wantLive(){const k=kstNow(),cal=root.MyInvestKrxSavedClosePanel;return mkt()==='KR'&&prefs.basis==='krx'&&k.wd>0&&k.wd<6&&cal?.dayStatus?.(k.day)!=='closed'&&k.m>=(cal?.openMinute?.(k.day)??540)&&!(krx.value?.ok&&krx.value.tradingDay>=k.day)}
  // 실패한 답에는 받은 시각이 없다. 시각이 없으면 '5분 지남'으로 보여 그리기→조회→그리기가 쉬지 않고 돌아 화면이 굳으므로,
  // 받은 답에는 성공이든 실패든 시각을 꼭 남긴다(실패도 5분 붙들고, 장중 1분 주기 갱신과 조회 버튼은 그대로 새로 묻는다).
  const stamp=(v,message)=>({...(v&&typeof v==='object'?v:{ok:false,message}),receivedAt:finite(v?.receivedAt)?v.receivedAt:Date.now()});

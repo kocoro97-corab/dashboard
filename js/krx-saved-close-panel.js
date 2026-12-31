@@ -305,6 +305,8 @@
  }
  // 그날 정규장이 여는 시각(자정부터 분). 쉬는 날이거나 일정표 밖이면 null.
  const openMinute=day=>schedule.days.find(x=>x.day===day)?.openMinute??null;
+ // 그날이 쉬는 날인지: 'closed'(주말·휴장일) | 'regular' | null(일정표 밖이라 모름). sessionState의 'closed'는 장 시간 밖까지 뜻하므로 휴장일 판단에는 이것을 쓴다.
+ const dayStatus=day=>schedule.days.find(x=>x.day===day)?.status??null;
  function sessionState(now){return sessionCalendar(now)?.state??'unknown';}
- root.MyInvestKrxSavedClosePanel=Object.freeze({mount,evidence,sessionCalendar,sessionState,openMinute,latestCloseForDisplay,latestDatedCloseForDisplay,finalReuseProof,pendingFinalRead});
+ root.MyInvestKrxSavedClosePanel=Object.freeze({mount,evidence,sessionCalendar,sessionState,openMinute,dayStatus,latestCloseForDisplay,latestDatedCloseForDisplay,finalReuseProof,pendingFinalRead});
 })(globalThis);

@@ -938,7 +938,8 @@ function generateScenario(){
 function copyScenario(){navigator.clipboard.writeText($('gv').textContent).then(()=>alert('복사되었습니다.'))}
 function refreshScenario(){generateScenario()}
 
-const openKR=()=>{const n=new Date(),m=n.getHours()*60+n.getMinutes(),d=n.getDay();return d>0&&d<6&&m>=540&&m<=930},openUS=()=>{const n=new Date(),m=n.getHours()*60+n.getMinutes();return m>=1350||m<=360};
+// 한국 정규장 시간인지(한국 시각). 휴장일과 늦게 여는 날은 KRX 일정표로 안다. 일정표 밖이면 평일 09:00~15:30으로 본다.
+const openKR=()=>{const n=new Date(Date.now()+9*3600000),m=n.getUTCHours()*60+n.getUTCMinutes(),d=n.getUTCDay(),day=n.toISOString().slice(0,10),cal=globalThis.MyInvestKrxSavedClosePanel;return d>0&&d<6&&cal?.dayStatus?.(day)!=='closed'&&m>=(cal?.openMinute?.(day)??540)&&m<=930},openUS=()=>{const n=new Date(),m=n.getHours()*60+n.getMinutes();return m>=1350||m<=360};
 const esc=v=>String(v).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 const ago=d=>{const m=(Date.now()-d)/60000;return m<1?'방금':m<60?Math.floor(m)+'분 전':Math.floor(m/1440)+'일 전'};
 

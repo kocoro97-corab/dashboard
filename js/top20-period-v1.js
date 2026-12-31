@@ -57,6 +57,13 @@ function periodRows(data,period,c=DEFAULTS){
   return {code:x.code,name:x.name||x.code,price:x.close,rate:x.rate,value:x.value,mcap:x.mcap,ret,why};
  });
 }
+// 5분 기록이 어느 날 것인지에 따른 장 경과 비율(순수, 0~1). 지난 거래일 기록이면(휴장일·주말·장 전) 하루치다.
+// 늦게 여는 날은 여는 시각부터 센다.
+function krElapsed(day,t){
+ const k=new Date(t+9*3600000),today=k.toISOString().slice(0,10),m=k.getUTCHours()*60+k.getUTCMinutes();
+ if(day&&day!==today)return 1;
+ const open=root.MyInvestKrxSavedClosePanel?.openMinute?.(today)??540;return Math.max(0,Math.min(1,(m-open)/(930-open)));
+}
 // 단타 후보(순수): 서버 단타 재료 + 오늘 테마(대장 여부, 5분 기록 없는 종목은 테마 시세로).
 // elapsed: 장 시작 후 지난 비율(0~1). 거래대금 배수는 20일 평균을 시간으로 환산해 비교한다.
 function dayRows(data,themes=[],c=DEFAULTS,{elapsed=1,amountWon}={}){
@@ -183,7 +190,7 @@ function create(ctx,{post,read,usTop=()=>root.MYInvestUsTopV1,pick=()=>root.MYIn
  const FAIL_HOLD_MS=20000,AUTO_RETRIES=2;
  async function call(a,b){const fn=send();if(typeof fn!=='function')throw Object.assign(Error('NO_TRANSPORT'),{code:'NO_TRANSPORT'});return fn(a,b)}
  const themes=()=>typeof THM!=='undefined'&&Array.isArray(THM)?THM:[];
- const elapsed=()=>{const k=new Date(now()+9*3600000),m=k.getUTCHours()*60+k.getUTCMinutes();return Math.max(0,Math.min(1,(m-540)/390))};
+ const kday=t=>new Date(t+9*3600000).toISOString().slice(0,10);
  const el=(t,x,c)=>{const n=document.createElement(t);if(x!=null)n.textContent=x;if(c)n.className=c;return n};
  // 얼마나 붙들지는 고르기 모듈이 정한다(한국 장중 5분, 미국 5분). 받는 동안 보던 목록은 그대로 둔다.
  async function loadLead(force){
@@ -208,7 +215,7 @@ function create(ctx,{post,read,usTop=()=>root.MYInvestUsTopV1,pick=()=>root.MYIn
    }else if(prefs.period==='day'){
     const codes=[...new Set(themes().flatMap(t=>(t?.rows||[]).map(r=>String(r?.code||''))).filter(x=>CODE.test(x)))].slice(0,100);
     const d=await call('krxDayTop',codes.length?{codes}:{});
-    state={key,at:now(),rows:dayRows(d,themes(),c,{elapsed:elapsed(),amountWon:r=>root.MYInvestLeaderRadarV1?.amountWon?.(r)??null}),msg:d?.day?'오늘 5분 기록 '+d.day+' 기준':''};
+    state={key,at:now(),rows:dayRows(d,themes(),c,{elapsed:krElapsed(d?.day,now()),amountWon:r=>root.MYInvestLeaderRadarV1?.amountWon?.(r)??null}),msg:d?.day?(d.day===kday(now())?'오늘 5분 기록 ':'지난 거래일 5분 기록 ')+d.day+' 기준':''};
    }else{
     const d=await call('krxPeriodTop',{period:prefs.period,minCap:c.minCapEok*1e8,minValue:c.minValueEok*1e8,near:c.near/100,hiPct:c.hiPct/100,loPct:c.loPct/100,rsPct:c.rsPct/100,top:20});
     state={key,at:now(),rows:periodRows(d,prefs.period,c),msg:d?.day?'전 종목 일봉 '+d.days+'영업일 · '+d.day+' 기준':''};
@@ -335,7 +342,7 @@ function create(ctx,{post,read,usTop=()=>root.MYInvestUsTopV1,pick=()=>root.MYIn
  function unmount(){if(retryTimer!==null){clearTimeout(retryTimer);retryTimer=null}failures=0;usJob++;usBusy=null;host?.remove();host=body=foot=methodList=redraw=rebuildForm=critBox=null;picking=false}
  return {mount,unmount,setMarket,refresh:(force)=>load(!!force)};
 }
-const api=Object.freeze({PERIODS,DEFAULTS,LIMITS,loadPrefs,periodRows,dayRows,etfRows,etfNetNote,methodLines,US_DEFAULTS,US_PERIODS,usDoneDay,usChartUrl,usParse,usStat,usBase,usPool,usSwingRows,usDayPool,usDayRows,usMethodLines,leadRows,create});
+const api=Object.freeze({PERIODS,DEFAULTS,LIMITS,loadPrefs,periodRows,krElapsed,dayRows,etfRows,etfNetNote,methodLines,US_DEFAULTS,US_PERIODS,usDoneDay,usChartUrl,usParse,usStat,usBase,usPool,usSwingRows,usDayPool,usDayRows,usMethodLines,leadRows,create});
 if(typeof module==='object'&&module.exports)module.exports=api;
 else root.MYInvestTop20PeriodV1=api;
 })(globalThis);

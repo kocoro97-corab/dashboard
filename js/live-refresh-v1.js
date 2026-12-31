@@ -24,12 +24,16 @@ function parts(now,zone){
  return {day:f.year+'-'+f.month+'-'+f.day,weekday:f.weekday,sec:(+f.hour*60+ +f.minute)*60+ +f.second};
 }
 const HOURS=Object.freeze({KR:{zone:'Asia/Seoul',open:9*3600,close:15*3600+1800},US:{zone:'America/New_York',open:9*3600+1800,close:16*3600}});
-// 'open' | 'closing'(마감 뒤 확정치 1회 대상, 1시간 이내) | 'closed'. 공휴일은 모른다(평일 기준).
+// 'open' | 'closing'(마감 뒤 확정치 1회 대상, 1시간 이내) | 'closed'. holiday: 평일인데 쉬는 날.
+// 휴장일·늦은 개장(국내)·조기 폐장(미국)은 KRX 일정표와 NYSE 달력으로 안다. 달력 밖이면 평일로 본다.
 function session(market,now){
  const h=HOURS[market];if(!h)return {state:'closed',day:null};
  const p=parts(now,h.zone);if(p.weekday==='Sat'||p.weekday==='Sun')return {state:'closed',day:p.day};
- if(p.sec>=h.open&&p.sec<h.close)return {state:'open',day:p.day,leftMs:(h.close-p.sec)*SEC};
- if(p.sec>=h.close&&p.sec<h.close+AFTER_CLOSE/SEC)return {state:'closing',day:p.day};
+ let open=h.open,close=h.close;
+ if(market==='KR'){const cal=root.MyInvestKrxSavedClosePanel;if(cal?.dayStatus?.(p.day)==='closed')return {state:'closed',day:p.day,holiday:true};open=(cal?.openMinute?.(p.day)??h.open/60)*60}
+ else{const c=root.MYInvestUsTopV1?.closing?.(p.day)?.close;if(c===0)return {state:'closed',day:p.day,holiday:true};if(c>0)close=c*60}
+ if(p.sec>=open&&p.sec<close)return {state:'open',day:p.day,leftMs:(close-p.sec)*SEC};
+ if(p.sec>=close&&p.sec<close+AFTER_CLOSE/SEC)return {state:'closing',day:p.day};
  return {state:'closed',day:p.day};
 }
 // 화면 상태로 어느 시장을 따를지 정한다. 글로벌·홈은 국내·미국 중 열린 쪽.
@@ -55,7 +59,7 @@ function decide({page,status={},now,loggedIn,visible,lastAt=0,fails=0,finalDone=
  }
  const closing=sessions.find(s=>s.state==='closing'&&!finalDone[page+':'+s.market+':'+s.day]);
  if(closing)return {run:true,final:true,finalKey:page+':'+closing.market+':'+closing.day,force:true,market:closing.market,reason:'final'};
- return {run:false,reason:'closed'};
+ return {run:false,reason:'closed',holiday:sessions.length>0&&sessions.every(s=>s.holiday)};
 }
 const pad=n=>String(n).padStart(2,'0');
 // 사용자 기준 한국 시각으로 표시한다(기기 시간대와 무관).
@@ -65,7 +69,7 @@ function label(d,lastAt){
  const last=lastAt?'마지막 갱신 '+clock(lastAt):'갱신 기록 없음';
  if(d.reason==='open')return last+' · 장중 '+every(d.every)+(d.every>d.base?' (조회 지연으로 늘림)':'')+' 주기';
  if(d.reason==='final')return last+' · 마감 확정치 확인 중';
- if(d.reason==='closed')return last+' · 장 마감 · 자동 갱신 멈춤';
+ if(d.reason==='closed')return last+' · '+(d.holiday?'휴장일':'장 마감')+' · 자동 갱신 멈춤';
  if(d.reason==='login')return last+' · 로그인 시 자동 갱신';
  return last;
 }
