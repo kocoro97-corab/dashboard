@@ -11,7 +11,9 @@ const ruleApi=()=>root.MYInvestLeaderRuleV1||(node?require('./leader-rule-v1.js'
 const radarApi=()=>root.MYInvestLeaderRadarV1||(node?require('./leader-radar-v1.js'):null);
 const usApi=()=>root.MYInvestUsTopV1||(node?require('./us-top-v1.js'):null);
 const KR=/^[0-9][0-9A-Z]{5}$/,KST=9*3600000,fin=v=>typeof v==='number'&&Number.isFinite(v);
-const LIVE_MS=15*60000;
+// 오늘 저가를 본 시각이 LIVE_MS보다 늦으면 어디까지 본 값인지 기준 줄에 적고, LOW_LATE_MS보다 늦으면 모른다고 알린다.
+// 국내 일봉은 20분쯤 늦게 오는 원천이 있고 5분마다 다시 받으므로, 정상으로 늦은 자료에 경고가 늘 붙지 않게 30분으로 둔다.
+const LIVE_MS=15*60000,LOW_LATE_MS=30*60000;
 const kday=t=>new Date(t+KST).toISOString().slice(0,10),kmin=t=>{const d=new Date(t+KST);return d.getUTCHours()*60+d.getUTCMinutes()};
 const hm=m=>{const x=((Math.round(m)%1440)+1440)%1440;return String(Math.floor(x/60)).padStart(2,'0')+':'+String(x%60).padStart(2,'0')};
 const md=d=>typeof d==='string'&&d.length>=10?d.slice(5,10).replace('-','/'):'';
@@ -20,14 +22,14 @@ const kstText=(t,now)=>(kday(t)===kday(now)?'':md(kday(t))+' ')+hm(kmin(t));
 // 장 시간(순수). 판단 시작·마감 전 정리 시각은 한국 시각 글자로 준다. 휴장·시간 밖이면 open:false.
 function clock(market,now){
  if(market==='US'){
-  const A=usApi();if(!A)return {open:false,known:false,early:false,late:false,day:null};
+  const A=usApi();if(!A)return {open:false,known:false,early:false,late:false,day:null,end:null};
   const n=A.nyTime(now),c=A.closing(n.day).close,close=c||960,at=m=>hm(kmin(now)+m-n.m);
-  return {open:c>0&&n.m>=570&&n.m<c,known:true,day:n.day,early:n.m<620,late:n.m>=close-60,from:at(620),to:at(630),done:at(close-10),note:'한국 시각'};
+  return {open:c>0&&n.m>=570&&n.m<c,known:true,day:n.day,end:now+(close-n.m)*60000,early:n.m<620,late:n.m>=close-60,from:at(620),to:at(630),done:at(close-10),note:'한국 시각'};
  }
  const m=kmin(now),day=kday(now),w=new Date(now+KST).getUTCDay(),state=root.MyInvestKrxSavedClosePanel?.sessionState?.(now);
  // 1월 첫 거래일처럼 늦게 여는 날은 여는 시각에서 50분 뒤부터 10분 동안 판단한다. 닫는 시각은 그대로다.
  const start=root.MyInvestKrxSavedClosePanel?.openMinute?.(day)??540,open=state==='regular'||state==='closed'?state==='regular':w>0&&w<6&&m>=start&&m<930;
- return {open,known:state==='regular'||state==='closed',day,early:m<start+50,late:m>=870,from:hm(start+50),to:hm(start+60),done:'15:20',note:''};
+ return {open,known:state==='regular'||state==='closed',day,end:Date.parse(day+'T15:30:00+09:00'),early:m<start+50,late:m>=870,from:hm(start+50),to:hm(start+60),done:'15:20',note:''};
 }
 const fundType=symbol=>{
  try{if(KR.test(symbol)){const m=typeof EXT_MASTER!=='undefined'?EXT_MASTER:root.EXT_MASTER;return m?.byCode?.get?.(symbol)?.type==='ETF'}
@@ -106,7 +108,9 @@ function build({symbol,analysis,mode='swing',now=Date.now(),holdings=[]}={}){
  const f=verdict?.f,R=ruleApi()?.LEADER_RULE,ok=k=>conds.find(c=>c.key===k)?.ok===true,now4=out.leader&&!stale;
  const pulled=!now4&&!stale&&R&&f&&ok('rate')&&ok('value')&&fin(f.gapDay)&&fin(f.gap20)&&(1+f.gap20/100)/(1+f.gapDay/100)>=1-R.near.gap20/100-1e-9;
  // 오늘 값이 없으면 base가 이미 최근 거래일의 첫날이므로 그 앞은 하루 적게 본다(장 시작 직후에 6일로 넓어지지 않게).
- const recent=now4||pulled||day||!(R0>0)?null:out.leader?{day:base}:lastLeader(bars,market,dates,base===barDay||forming?1:0,stale?R0-1:R0);
+ // 마감 전 상태로 남은 전날 봉은 판정에서 빼지만 그날도 최근 거래일의 하루이므로, 그 몫만큼 하루 적게 본다.
+ const back=R0-(stale?1:0)-(forming&&base!==barDay?1:0);
+ const recent=now4||pulled||day||!(R0>0)?null:out.leader?{day:base}:lastLeader(bars,market,dates,base===barDay||forming?1:0,back);
  out.qualified=now4?'now':pulled?'pulled':recent?'recent':null;
  const how=now4?'주도주 조건 네 가지를 모두 채웠어요.':pulled?'오늘 고점에서 눌리고 있어요. 고점 때 거래대금은 몰라 거래대금은 지금 값으로 봤어요.':recent?(recent.day?md(recent.day)+'에':'최근 '+R0+'거래일 안에')+' 주도주 조건을 채웠던 종목이에요.':'';
  if(!out.qualified){
@@ -122,9 +126,11 @@ function build({symbol,analysis,mode='swing',now=Date.now(),holdings=[]}={}){
  if(live&&day&&time.late)return done('closed','오늘은 새로 사지 않을 시간이에요',how,'가진 물량은 '+time.done+' 전에 정리해요.');
  // '조건 충족'은 지금 네 조건을 채운 종목에만 쓴다.
  const head={now:'조건 충족',pulled:'오늘 고점에서 눌림',recent:'최근 주도주'}[out.qualified],zone={now:n+'차 매수 구간',pulled:n+'차 구간',recent:'눌림 '+n+'차 구간'}[out.qualified],wait=head+(pulled?' · 매수 가격 기다림':' · 눌림 기다림');
- // 오늘 봉이 있어도 받은 지 15분이 넘었으면 그 뒤의 저가는 모른다(가격만 새로 온 경우).
- const seenLow=today?analysis.observedAt:null,lowOld=!!today&&!(fin(seenLow)&&at-seenLow<=LIVE_MS);
- const low=!reached?'':maybe?'오늘 저가가 손절가보다 낮았는데 고점 앞인지 뒤인지는 몰라요.':live&&(!today||lowOld)?(today&&fin(seenLow)&&dayOf(seenLow)===time.day?kstText(seenLow,now)+' 뒤 저가는':'오늘 저가는')+' 아직 몰라요. 손절가를 이미 깼는지 확인하세요.':'';
+ // 오늘 저가를 어디까지 봤는지. 장중에는 지금, 장이 끝난 뒤에는 마감 시각과 견준다(저녁에 오전 봉이 남은 경우). 마감이 확인된 봉은 끝까지 본 것이다.
+ const seenLow=today&&fin(analysis.observedAt)&&dayOf(analysis.observedAt)===time.day?analysis.observedAt:null,whole=!!today&&!!dates&&!forming;
+ const gap=whole?0:seenLow===null?Infinity:Math.min(now,time.end)-seenLow,traded=live||base===time.day;
+ if(reached&&traded&&!maybe&&gap>LIVE_MS&&gap<=LOW_LATE_MS)out.basis+=' · 오늘 저가는 '+kstText(seenLow,now)+'까지 본 값';
+ const low=!reached?'':maybe?'오늘 저가가 손절가보다 낮았는데 고점 앞인지 뒤인지는 몰라요.':traded&&gap>LOW_LATE_MS?(seenLow===null?'오늘 저가는':kstText(seenLow,now)+' 뒤 저가는')+' 아직 몰라요. 손절가를 이미 깼는지 확인하세요.':'';
  if(live)return reached?done('zone',head+' · '+zone,how,low):done('wait',wait,how);
  return done(reached?'zone':'wait',reached?head+' · 다음 장에서 다시 확인':wait,how,low,(time.open?'받아 둔 값이 오래됐어요. ':'')+(reached?'마지막으로 받은 가격이 '+n+'차 매수 가격 아래예요. ':'')+(day?'그날 고점이 정해지면 가격이 바뀌어요.':'새 시세를 받으면 다시 계산해요.'));
 }

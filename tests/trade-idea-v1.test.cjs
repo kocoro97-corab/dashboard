@@ -192,6 +192,32 @@ test('최근 거래일은 장이 열린 직후 오늘 값이 없을 때도 오�
  // 장이 닫혀 있을 때는 그대로다.
  assert.equal(at(make('2026-12-29',5),EVE),'recent');
 });
+test('최근 거래일은 마감 전에 받아 둔 전날 봉이 남아 있고 오늘 5분 기록만 새로 왔을 때도 6일 전을 보지 않는다',async()=>{
+ const make=after=>{const x=series('2026-12-29'),k=x.bars.length-1-after;Object.assign(x.bars[k],up);for(let i=k+1;i<x.bars.length;i++)Object.assign(x.bars[i],{o:11000,h:11050,l:10950,c:11000});return x};
+ const F=['code','name','price','rate','value','v20','h19','hi','t'],S=P.create({now:()=>TEN,post:async()=>({day:TODAY,fields:F,rows:[['000060','마바상사',11000,0,2e10,1e11,11200,11050,'1000']]})});await S.kr({});
+ const saved=globalThis.MYInvestLeaderPickV1;globalThis.MYInvestLeaderPickV1={...P,shared:S};
+ try{const at=(after,open)=>I.build({symbol:'000060',analysis:analysis(make(after),{open,observedAt:open.length?kst('2026-12-29T10:00:00'):EVE}),mode:'swing',now:TEN}).qualified;
+  // 마지막 봉이 어제(12/29)다: 4칸 앞이 5일 전, 5칸 앞이 6일 전. 어제 봉이 마감 전 값이면 그 봉만 빼고 창은 넓히지 않는다.
+  assert.equal(at(4,['2026-12-29']),'recent');assert.equal(at(5,['2026-12-29']),null);assert.equal(at(0,['2026-12-29']),null);
+  assert.equal(at(4,[]),'recent');assert.equal(at(5,[]),null);assert.equal(at(0,[]),'recent');
+ }finally{globalThis.MYInvestLeaderPickV1=saved}
+});
+test('손절: 저가를 본 시각은 가격 시각이 아니라 지금과 견주고, 정상으로 늦은 자료에는 경고 대신 어디까지 본 값인지만 적는다',()=>{
+ const x=fallen(97500),build=(ago,priceAgo)=>{quotes.set('000050',{price:96900,observedAt:TEN-priceAgo*60000});const i=I.build({symbol:'000050',analysis:analysis(x,{open:x.open,observedAt:TEN-ago*60000}),mode:'swing',now:TEN});quotes.clear();assert.equal(i.state,'zone');assert.equal(i.live,true);return i};
+ let i=build(15,1);assert.doesNotMatch(i.why.join(' ')+i.basis,/저가는/);
+ for(const [ago,priceAgo] of [[16,1],[25,1],[30,15]]){i=build(ago,priceAgo);assert.doesNotMatch(i.why.join(' '),/저가는/);assert.match(i.basis,/ · 오늘 저가는 09:\d\d까지 본 값$/)}
+ // 가격이 14분 전, 봉이 31분 전이면 둘 사이는 17분이지만 지금부터는 31분이다. 가격이 언제 것이든 같은 말을 한다.
+ for(const priceAgo of [1,14]){i=build(31,priceAgo);assert.match(i.why.join(' '),/09:34 뒤 저가는 아직 몰라요\. 손절가를 이미 깼는지 확인하세요/);assert.doesNotMatch(i.basis,/저가는/)}
+});
+test('손절: 장이 끝난 뒤에도 봉이 오전 것이면 그 뒤 저가를 모른다고 적고, 마감까지 본 봉과 다음 날 장 전에는 적지 않는다',()=>{
+ const x=fallen(96900,{low:96500}),build=(seen,now,open=x.open)=>I.build({symbol:'000050',analysis:analysis(x,{open,observedAt:seen}),mode:'swing',now}),NIGHT=kst(TODAY+'T18:00:00');
+ let i=build(TEN-5*60000,NIGHT);assert.equal(i.state,'zone');assert.match(i.title,/다음 장에서 다시 확인/);assert.match(i.why.join(' '),/10:00 뒤 저가는 아직 몰라요/);
+ i=build(kst(TODAY+'T15:30:00'),NIGHT);assert.doesNotMatch(i.why.join(' ')+i.basis,/저가는/);
+ i=build(kst(TODAY+'T15:10:00'),NIGHT);assert.doesNotMatch(i.why.join(' '),/저가는/);assert.match(i.basis,/오늘 저가는 15:10까지/);
+ // 마감이 확인된 봉은 받은 시각이 없어도 그날 저가를 끝까지 본 것이다.
+ i=build(null,NIGHT,[]);assert.doesNotMatch(i.why.join(' ')+i.basis,/저가는/);
+ i=build(TEN-5*60000,kst('2026-12-31T08:00:00'));assert.doesNotMatch(i.why.join(' ')+i.basis,/저가는/);
+});
 test('매도: +3% 절반은 1차만 샀을 때와 다 샀을 때를 나눠 적고, 1차만 산 사람에게 산 값보다 싼 매도가만 보이지 않는다',()=>{
  const p=L.split(100000,80000,'KRW');assert.deepEqual(p.steps.map(s=>s.price),[97000,94000,91000]);assert.deepEqual([p.steps[0].takeHalf,p.takeHalf],[99900,96800]);
  const row=I.lines({plan:{...p,base:100000,target:100000},rules:L.RULES,currency:'KRW',mode:'swing',time:{}}).find(r=>r[0]==='매도');

@@ -155,4 +155,7 @@ test('한국 52주 신고가: 1년이 안 찼으면 배지와 안내에 며칠�
  let r=await run({...base,storedDays:236});assert.equal(r.cards.length,1);assert.match(r.cards[0],/합성000020.*236일 신고가/);assert.doesNotMatch(r.cards[0],/52주 신고가|60일 신고가/);assert.match(r.say,/52주\(약 245거래일\)에 못 미쳐 저장된 236일 안의 최고가로 판정/);
  r=await run({...base,storedDays:245});assert.match(r.cards[0],/52주 신고가/);assert.doesNotMatch(r.say,/못 미쳐/);
  r=await run({...base,storedDays:245,has52:false,map:new Map([['000010',{new20:true,new60:true,new52:null}]])});assert.equal(r.cards.length,0);assert.match(r.say,/서버가 아직 52주 신고가 값을 보내지 않습니다/);
+ // 칸은 왔는데 모두 비어 있으면 '없음'이 아니라 '판정 못 함'이다. 하나라도 판정했으면 정말 없는 것이다.
+ r=await run({...base,storedDays:237,map:new Map([['000010',{new20:true,new60:true,new52:null}],['000020',{new20:true,new60:true,new52:null}]])});assert.equal(r.cards.length,0);assert.match(r.say,/52주 신고가를 판정하지 못했습니다/);assert.doesNotMatch(r.say,/맞는 종목이 없습니다|최고가로 판정/);
+ r=await run({...base,storedDays:237,map:new Map([['000010',{new20:true,new60:true,new52:false}],['000020',{new20:true,new60:true,new52:null}]])});assert.match(r.say,/선택 조건에 맞는 종목이 없습니다/);
 });

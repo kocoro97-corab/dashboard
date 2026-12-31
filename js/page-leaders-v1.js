@@ -248,7 +248,7 @@ function create(){
   status.textContent=fallback+METRICS[prefs.metric]+' 순 · '+FILTERS[prefs.filter]+' · 네이버 상위 테마 '+t.rows.length+'개의 구성종목 '+r.total+'개 중 · 수신 '+at+' KST'+(t.partial?' · 일부 테마만 수신('+t.partial+') · 순위 미확정':t.live?'':' · 저장본')+' · 전체 시장 순위 아님';
   }
   status.textContent+=statsNote();
-  if(!r.rows.length){output.append(node('p',(prefs.filter==='new20'||prefs.filter==='new60'||prefs.filter==='new52')&&!sm?'신고가 판정 자료(전 종목 일봉)를 아직 받지 못했습니다.':prefs.filter==='new52'&&!stats.value?.has52?'서버가 아직 52주 신고가 값을 보내지 않습니다.':'선택 조건에 맞는 종목이 없습니다.','ldt-status'));return}
+  if(!r.rows.length){output.append(node('p',(prefs.filter==='new20'||prefs.filter==='new60'||prefs.filter==='new52')&&!sm?'신고가 판정 자료(전 종목 일봉)를 아직 받지 못했습니다.':prefs.filter==='new52'&&!stats.value?.has52?'서버가 아직 52주 신고가 값을 보내지 않습니다.':prefs.filter==='new52'&&!judged52()?'기간 지표가 아직 계산되지 않아 52주 신고가를 판정하지 못했습니다. 신고가 종목이 없다는 뜻이 아닙니다.':'선택 조건에 맞는 종목이 없습니다.','ldt-status'));return}
   if(prefs.layout==='table'){
    // 목록형: 표 대신 줄 목록(좁은 화면의 표 쌓기 변환을 피하고 한 줄에 한 종목).
    const list=node('ol',null,'ldt-rows'),head=node('li',null,'ldt-row ldt-head');head.setAttribute('aria-hidden','true');for(const [h,c] of [['#','ldt-rank'],['종목','ldt-rname'],['현재가','ldt-price'],['등락률'],['거래대금']])head.append(node('span',h,c||null));list.append(head);
@@ -272,11 +272,13 @@ function create(){
   svc.leaders().then(v=>{stats={state:v?.ok?'ok':'fail',value:v};if(view)draw(true)},()=>{stats={state:'fail',value:null}});
   try{svc.syncWatch?.()?.catch?.(()=>{})}catch{}
  }
+ // 52주 칸은 왔지만 모두 비어 있으면(기간 지표 계산이 아직이거나 실패) '없음'이 아니라 '판정 못 함'이다.
+ function judged52(){for(const x of stats.value?.map?.values?.()||[])if(typeof x.new52==='boolean')return true;return false}
  function statsNote(){
   const v=stats.value;if(mkt()!=='KR')return '';
   if(stats.state==='loading')return ' · 신고가 판정 자료 확인 중';
   if(!v?.ok)return '';
-  return ' · 신고가 판정: KRX 일봉 '+v.storedDays+'일 보관'+(v.day?'(기준 '+v.day+')':'')+(v.storedDays<60?' · 60일 미만이라 60일 신고가는 아직 판정 안 함':'')+(prefs.filter==='new52'&&v.has52&&v.storedDays<YEAR_DAYS?' · 52주(약 '+YEAR_DAYS+'거래일)에 못 미쳐 저장된 '+v.storedDays+'일 안의 최고가로 판정':'');
+  return ' · 신고가 판정: KRX 일봉 '+v.storedDays+'일 보관'+(v.day?'(기준 '+v.day+')':'')+(v.storedDays<60?' · 60일 미만이라 60일 신고가는 아직 판정 안 함':'')+(prefs.filter==='new52'&&v.has52&&judged52()&&v.storedDays<YEAR_DAYS?' · 52주(약 '+YEAR_DAYS+'거래일)에 못 미쳐 저장된 '+v.storedDays+'일 안의 최고가로 판정':'');
  }
  // 오늘 장중 5분 흐름(서버 예약 수집)을 카드에 작은 선으로 표시. 기록이 없으면 아무것도 그리지 않는다.
  function loadIntraday(codes,list){
