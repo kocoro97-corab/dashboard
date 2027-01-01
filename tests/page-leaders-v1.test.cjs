@@ -66,3 +66,18 @@ test('52주 신고가 조건: 판정된 종목만, 20·60일 조건에는 52주 
  assert.equal(L.FILTERS.new52,'52주 신고가');assert.match(L.KR_METHOD.common.join(' '),/새로 상장해 일봉이 모자란 종목은 판정하지 않습니다/);
  const m=new Map(),s={getItem:k=>m.get(k)??null,setItem:(k,v)=>m.set(k,v)};L.savePrefs(s,{...L.DEFAULTS,filter:'new52'});assert.equal(L.loadPrefs(s).filter,'new52');
 });
+test('장중 신고가: 오늘 현재가가 저장된 최고가를 넘으면 바로 표시하고, 확정치·판정 못 한 종목·주가 기준이 바뀐 종목은 표시하지 않는다',()=>{
+ const stat=(h250,new52=false)=>({new20:false,new60:false,new52,h250}),live=(code,price,rate=3)=>({code,price,rate,value:5e11});
+ const stats=new Map([['000001',stat(10000)],['000002',stat(10000)],['000003',stat(10000,null)],['000004',stat(null)],['000005',stat(10000,true)],['000006',stat(2000)]]);
+ const rows=[live('000001',10010),live('000002',10000),live('000003',10010),live('000004',10010),live('000005',10500,6),live('000006',10000,1)];
+ const pick=(filter,o={today:true})=>L.rankLive(rows,[],[],{filter},R,stats,o).rows.map(x=>x.code).sort();
+ const all=Object.fromEntries(L.rankLive(rows,[],[],{},R,stats,{today:true}).rows.map(x=>[x.code,[x.up52,x.new52]]));
+ assert.deepEqual(all,{'000001':[true,false],'000002':[false,false],'000003':[false,false],'000004':[false,false],'000005':[true,true],'000006':[false,false]});
+ for(const f of ['new52','new60','new20'])assert.deepEqual(pick(f),['000001','000005'],f);
+ assert.deepEqual(pick('new52',{}),['000005'],'지표 기준일과 같은 날 값이면 확정된 것만');
+ // KRX 확정치 목록은 언제나 확정된 것만. 테마 목록은 오늘 장이 열린 뒤 받은 값일 때만.
+ assert.deepEqual(L.rankKrx(rows.map(r=>({...r,name:r.code,venue:'KOSPI',close:r.price})),[],{filter:'new52'},R,stats).rows.map(x=>x.code),['000005']);
+ const theme=[{name:'A테마',rows:[{...row('000001',3,2e11),price:10010}]}];
+ assert.equal(L.rank(theme,{filter:'new52'},R,stats).rows.length,0);assert.equal(L.rank(theme,{filter:'new52'},R,stats,true).rows[0].up52,true);
+ assert.equal(L.rankLive([],[],theme,{filter:'new52'},R,stats,{today:true}).rows.length,0);assert.equal(L.rankLive([],[],theme,{filter:'new52'},R,stats,{themeToday:true}).rows.length,1);
+});

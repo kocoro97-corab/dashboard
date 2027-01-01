@@ -15,7 +15,8 @@ function create({post,now=()=>Date.now(),storage=()=>{try{return root.localStora
  const send=()=>post||(typeof extPost==='function'?extPost:root.extPost);
  let leaderHit=null,leaderJob=null,themeAt=0;const intra=new Map(),notes=new Map();
  async function call(action,body){const fn=send();if(typeof fn!=='function')throw Object.assign(Error('NO_TRANSPORT'),{code:'NO_TRANSPORT'});return fn(action,body)}
- // 코드 → {new20,new60,new52,big,value20,days,high20,high60}. 실패하면 빈 Map(화면은 배지 없이 동작).
+ // 코드 → {new20,new60,new52,big,value20,days,high20,high60,h250}. 실패하면 빈 Map(화면은 배지 없이 동작).
+ // h250: 저장된 일봉(최대 250거래일, 기준일 포함) 안의 최고가. 없으면 null.
  // new52는 true | false | null(일봉이 모자라 판정 안 함). has52: 서버가 52주 값을 주는지(중계가 예전 것이면 false).
  async function leaders({force=false}={}){
   if(!force&&leaderHit&&now()-leaderHit.at<(leaderHit.value.ok?LEADER_TTL:FAIL_TTL))return leaderHit.value;
@@ -26,7 +27,7 @@ function create({post,now=()=>Date.now(),storage=()=>{try{return root.localStora
     const f=d?.fields,idx=n=>Array.isArray(f)?f.indexOf(n):-1;
     if(d?.success===true&&Array.isArray(d.rows)&&idx('code')===0){
      const map=new Map();for(const r of d.rows)if(Array.isArray(r)&&CODE.test(r[0]))map.set(r[0],{new20:r[idx('new20')]===true,new60:r[idx('new60')]===true,big:r[idx('big')]===true,new52:typeof r[idx('new52')]==='boolean'?r[idx('new52')]:null,
-      value20:Number.isFinite(r[idx('value20')])?r[idx('value20')]:null,days:Number.isSafeInteger(r[idx('days')])?r[idx('days')]:0,high20:r[idx('high20')]??null,high60:r[idx('high60')]??null});
+      value20:Number.isFinite(r[idx('value20')])?r[idx('value20')]:null,days:Number.isSafeInteger(r[idx('days')])?r[idx('days')]:0,high20:r[idx('high20')]??null,high60:r[idx('high60')]??null,h250:r[idx('h250')]>0?r[idx('h250')]:null});
      value={ok:true,map,storedDays:Number.isSafeInteger(d.storedDays)?d.storedDays:0,day:typeof d.tradingDay==='string'?d.tradingDay:null,has52:idx('new52')>=0};
     }
    }catch{}

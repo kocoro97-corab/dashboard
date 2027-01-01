@@ -159,3 +159,22 @@ test('한국 52주 신고가: 1년이 안 찼으면 배지와 안내에 며칠�
  r=await run({...base,storedDays:237,map:new Map([['000010',{new20:true,new60:true,new52:null}],['000020',{new20:true,new60:true,new52:null}]])});assert.equal(r.cards.length,0);assert.match(r.say,/52주 신고가를 판정하지 못했습니다/);assert.doesNotMatch(r.say,/맞는 종목이 없습니다|최고가로 판정/);
  r=await run({...base,storedDays:237,map:new Map([['000010',{new20:true,new60:true,new52:false}],['000020',{new20:true,new60:true,new52:null}]])});assert.match(r.say,/선택 조건에 맞는 종목이 없습니다/);
 });
+test('한국 장중 신고가: 오늘 장이 열린 뒤 받은 값만 장중으로 적고, 확정된 신고가와 나누며, 1년이 안 찼으면 며칠치인지 적는다',async()=>{
+ const run=async({now,at,day='2026-12-29',storedDays=236,layout='cards',closed=[]})=>{
+  const {ctx,factory}=load({mv:2,market:'KR',metric:'turnover',filter:'all',usFilter:'all',layout,basis:'theme'},async()=>payload);
+  ctx.__t=Date.parse(now);vm.runInContext('Date=class extends Date{constructor(...a){super(...(a.length?a:[globalThis.__t]))}static now(){return globalThis.__t}}',ctx);
+  ctx.MyInvestKrxSavedClosePanel={dayStatus:d=>closed.includes(d)?'closed':'regular',openMinute:d=>d==='2027-01-04'?600:540};
+  const row=(code,price)=>({code,name:'합성'+code,rate:3,price,vol:1e8,val:1e11});
+  ctx.THM=[{name:'가상테마',rows:[row('000010',1010),row('000020',990)]}];ctx.THM_AT=Date.parse(at);
+  const map=new (vm.runInContext('Map',ctx))([['000010',{new20:true,new60:true,new52:true,h250:1000}],['000020',{new20:false,new60:false,new52:false,h250:1000}]]);
+  ctx.MYInvestStockStoreV1={shared:{leaders:async()=>({ok:true,map,day,has52:true,storedDays}),intraday:async()=>({ok:false}),syncWatch:async()=>{}}};
+  const page=factory(),host=ctx.document.createElement('div');page.mount(host,{subscribe:()=>()=>{},authenticated:()=>true});await new Promise(r=>setTimeout(r,10));
+  const all=walk(host.children[0]),out=all.filter(e=>e.className==='ldt-card'||e.className==='ldt-row').map(text);page.unmount();return out;
+ };
+ const ten='2026-12-30T10:00:00+09:00',five='2026-12-30T10:05:00+09:00';
+ let c=await run({now:five,at:ten});assert.match(c[0],/장중 236일 신고가/);assert.match(c[0].replace('장중 236일 신고가',''),/236일 신고가/);assert.doesNotMatch(c[1],/신고가/);
+ c=await run({now:five,at:ten,storedDays:245});assert.match(c[0],/장중 52주 신고가/);
+ c=await run({now:five,at:ten,layout:'table'});assert.match(c[0],/장중 236일 신고가/);
+ // 장이 열리기 전 값, 지표 기준일이 이미 오늘, 휴장일, 늦게 여는 날의 9시대는 장중이 아니다.
+ for(const o of [{now:five,at:'2026-12-30T08:50:00+09:00'},{now:five,at:ten,day:'2026-12-30'},{now:five,at:ten,closed:['2026-12-30']},{now:'2027-01-04T09:40:00+09:00',at:'2027-01-04T09:30:00+09:00'}]){c=await run(o);assert.doesNotMatch(c[0],/장중 236일/);assert.match(c[0],/236일 신고가/)}
+});
