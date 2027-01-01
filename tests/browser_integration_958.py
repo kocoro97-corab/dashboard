@@ -22,6 +22,13 @@ async def case(h,name,fn):
 async def count(page):
  text=await page.locator('.miv-chart-panel > .miv-controls span').inner_text();a,b=map(int,re.search(r'표시 (\d+) / 수신 (\d+)봉',text).groups());return a,b
 async def settle_frames(page):await page.evaluate('()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))')
+# A resize reaches the page some frames after the command returns; wait (bounded) for the redraw, and let the caller assert the value.
+async def settle_count(page,done,frames=120):
+ for _ in range(frames):
+  await settle_frames(page)
+  if done((await count(page))[0]):break
+ for _ in range(5):await settle_frames(page)
+ return await count(page)
 async def open_chart(h):
  b=h.page.locator('.miv-top .miv-controls button').first
  if not (await b.inner_text()).startswith('미국장 표시'):await b.click()
@@ -83,8 +90,8 @@ async def chart_checks(browser,artifact,tmp,width):
    await cdp.send('Input.dispatchTouchEvent',{'type':'touchStart','touchPoints':points(25)});await cdp.send('Input.dispatchTouchEvent',{'type':'touchMove','touchPoints':points(60)});await cdp.send('Input.dispatchTouchEvent',{'type':'touchEnd','touchPoints':[]});await settle_frames(h.page);assert (await count(h.page))[0]<b;await cdp.detach()
   await case(h,'CTRL_WHEEL_AND_TWO_FINGER_PINCH',wheel_pinch)
   async def viewport():
-   await h.page.get_by_role('button',name='전체 보기',exact=True).click();await h.page.get_by_role('button',name='+ 확대',exact=True).click();before,_=await count(h.page);await h.page.set_viewport_size({'width':max(300,round(width*.7)) if width>344 else 550,'height':1000});await settle_frames(h.page);after,_=await count(h.page);assert after!=before,("canvas-resize",before,after)
-   cdp=await h.ctx.new_cdp_session(h.page);a,_=await count(h.page);await cdp.send('Emulation.setPageScaleFactor',{'pageScaleFactor':1.5});await settle_frames(h.page);b,_=await count(h.page);assert b<a,("viewport-scale",a,b);await cdp.send('Emulation.setPageScaleFactor',{'pageScaleFactor':1});await h.page.set_viewport_size({'width':width,'height':1000});await settle_frames(h.page);await cdp.detach()
+   await h.page.get_by_role('button',name='전체 보기',exact=True).click();await h.page.get_by_role('button',name='+ 확대',exact=True).click();before,_=await count(h.page);await h.page.set_viewport_size({'width':max(300,round(width*.7)) if width>344 else 550,'height':1000});after,_=await settle_count(h.page,lambda n:n!=before);assert after!=before,("canvas-resize",before,after)
+   cdp=await h.ctx.new_cdp_session(h.page);a,_=await count(h.page);await cdp.send('Emulation.setPageScaleFactor',{'pageScaleFactor':1.5});b,_=await settle_count(h.page,lambda n:n<a);assert b<a,("viewport-scale",a,b);await cdp.send('Emulation.setPageScaleFactor',{'pageScaleFactor':1});await h.page.set_viewport_size({'width':width,'height':1000});await settle_count(h.page,lambda n:n!=b);await cdp.detach()
    # Manual controls remain usable after automatic viewport updates.
    a,_=await count(h.page);await h.page.get_by_role('button',name='+ 확대',exact=True).click();assert (await count(h.page))[0]<a
   await case(h,'VIEWPORT_SIZE_AND_BROWSER_SCALE_COUPLING',viewport)
