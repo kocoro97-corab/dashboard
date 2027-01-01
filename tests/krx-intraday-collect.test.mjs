@@ -35,6 +35,13 @@ test('휴장일(시세 날짜가 오늘이 아님)은 기록하지 않음',async
  const db=sqliteD1();seed(db,5);const c=createIntradayCollector({db,fetchImpl:naver('2026-12-11').f});
  assert.equal((await c.collect(at('2026-12-14T10:00:00+09:00'))).status,'empty');
 });
+test('평일 휴장일: 대상도 시세도 읽지 않는다. 10시 개장인 1월 4일과 달력에 없는 날은 평소처럼',async()=>{
+ const db=sqliteD1();seed(db,5);let reads=0;const spy={...db,prepare:q=>{reads++;return db.prepare(q)},batch:(...a)=>db.batch(...a)};
+ const go=async(when,day)=>{const n=naver(day),c=createIntradayCollector({db:spy,fetchImpl:n.f,now:()=>at(when)});reads=0;return {r:await c.collect(at(when)),asked:n.calls.length,reads}};
+ for(const d of ['2027-01-01','2027-02-09','2026-12-31'])assert.deepEqual(await go(d+'T10:00:00+09:00',d),{r:{status:'holiday',day:d,t:'1000'},asked:0,reads:0});
+ for(const [when,day] of [['2027-01-04T09:30:00+09:00','2027-01-04'],['2027-01-04T10:05:00+09:00','2027-01-04'],['2028-03-01T10:00:00+09:00','2028-03-01']]){const x=await go(when,day);assert.equal(x.r.status,'ok',when);assert.ok(x.asked>0)}
+ assert.equal((await go('2027-01-04T09:30:00+09:00','2026-12-30')).r.status,'empty','개장 전에 온 지난 날짜 값은 지금처럼 버린다');
+});
 test('20영업일 지나면 지우고, 고정한 매매일 기록은 남김',async()=>{
  const db=sqliteD1();seed(db,3);let now=0;const days=[];
  for(let d=new Date('2026-11-02T00:00:00Z');days.length<22;d=new Date(+d+864e5)){const w=d.getUTCDay();if(w>0&&w<6)days.push(d.toISOString().slice(0,10))}

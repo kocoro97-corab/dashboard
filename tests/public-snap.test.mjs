@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {sqliteD1} from './helpers/sqlite-d1.mjs';
-import {createPublicSnap,quoteUrl,snapKey,warmWindow,WARM_SYMBOLS} from '../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/public-snap.mjs';
+import {createPublicSnap,quoteUrl,snapKey,warmWindow,restingSince,WARM_SYMBOLS} from '../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/public-snap.mjs';
 import {createGateway} from '../relay/worker/dev-relay-candidate/active-worker-1fd5de3a.mjs';
 const GAS='https://script.google.com/macros/s/SYNTHETIC_TEST_DEPLOYMENT/exec';
 const expected={freshTestEnvironment:true,testEnvironment:'nh-staging',gatewayVersion:2,storeEngine:'account-store-v2',scriptHash:'1'.repeat(64),sheetHash:'2'.repeat(64),sourceDigest:'3'.repeat(64)};
@@ -35,10 +35,52 @@ test('한 건 조회도 외부가 실패해 저장본을 준 때만 stale을 알
  assert.equal(await one(),false);t+=30000;assert.equal(await one(),false,'60초 안의 저장본은 새 값');t+=120000;upstream=503;assert.equal(await one(),true);
 });
 test('예약 저장: 기본 목록을 받고, 1분 안에 받은 건 건너뛰며, 실패는 기존 저장본을 지우지 않는다',async()=>{
- let t=Date.parse('2026-12-14T03:00:00Z');const db=sqliteD1(),snap=createPublicSnap({db,now:()=>t});let n=0,fail=false;
+ let t=Date.parse('2026-12-15T03:00:00Z');const db=sqliteD1(),snap=createPublicSnap({db,now:()=>t});let n=0,fail=false;
  const f=async url=>{n++;return new Response(fail?'x':JSON.stringify({chart:{result:[]}}),{status:fail?429:200})};
  const r=await snap.warm(f,t);assert.equal(r.ok,WARM_SYMBOLS.length);
  const r2=await snap.warm(f,t+1000);assert.equal(r2.skipped,WARM_SYMBOLS.length);assert.equal(n,WARM_SYMBOLS.length);
  t+=600000;fail=true;const r3=await snap.warm(f,t);assert.equal(r3.failed,WARM_SYMBOLS.length);assert.ok(await snap.fallback(quoteUrl('^KS11')));
  assert.equal((await snap.warm(f,Date.parse('2026-12-13T12:00:00Z'))).status,'closed');
+});
+// ---- 쉬는 시장 ----
+const kst=s=>Date.parse(s+':00+09:00'),KR2=['^KS11','^KQ11'],US6=['^GSPC','^IXIC','^DJI','^SOX','^NDX','^RUT'],OWN=['^VIX','^TNX','^IRX'];
+function warmer(start){
+ const c={t:kst(start),asked:[],fail:false},db=sqliteD1();c.snap=createPublicSnap({db,now:()=>c.t});
+ c.run=async when=>{c.t=kst(when);c.asked=[];const r=await c.snap.warm(async u=>{c.asked.push(decodeURIComponent(u.split('/').pop().split('?')[0]));return new Response(body(1),{status:c.fail?502:200})},c.t);return r};
+ c.missing=()=>WARM_SYMBOLS.filter(s=>!c.asked.includes(s)).sort();c.has=async s=>(await c.snap.snapshot([quoteUrl(s)])).items.length===1;return c;
+}
+test('국내 휴장일: 코스피·코스닥은 마감 자료를 다시 묻지 않고, 미국·환율·선물은 그대로 묻는다',async()=>{
+ const c=warmer('2026-12-30T23:55');await c.run('2026-12-30T23:55');assert.equal(c.asked.length,WARM_SYMBOLS.length,'거래일에는 모두');
+ const r=await c.run('2026-12-31T10:00');assert.deepEqual(c.missing(),[...KR2].sort());assert.equal(r.resting,2);
+ await c.run('2026-12-31T23:40');assert.deepEqual(c.missing(),[...KR2].sort());
+ assert.equal(await c.has('^KS11'),true,'12시간이 지나도 마감 자료는 첫 화면에 준다');assert.ok(await c.snap.fallback(quoteUrl('^KQ11')));
+});
+test('한국과 미국이 함께 쉬는 날: 지수는 쉬고 변동성 지수·금리·환율·선물은 묻는다. 거래일이 되면 모두 다시 묻는다',async()=>{
+ const c=warmer('2027-01-01T13:55');await c.run('2027-01-01T13:55');assert.equal(c.asked.length,WARM_SYMBOLS.length,'마감 자료가 없으면 한 번은 받는다');
+ await c.run('2027-01-01T14:30');assert.deepEqual(c.missing(),[...KR2,...US6].sort(),'뉴욕도 1월 1일');
+ await c.run('2027-01-02T06:30');assert.deepEqual(c.missing(),[...KR2,...US6].sort());
+ await c.run('2027-01-04T06:00');assert.deepEqual(c.missing(),[...US6].sort(),'한국은 거래일, 뉴욕은 일요일(변동성 지수·금리는 금요일 낮에 받은 값이라 한 번 더)');
+ await c.run('2027-01-04T09:30');assert.ok(KR2.every(s=>c.asked.includes(s)),'10시 개장인 거래일도 평소처럼');assert.deepEqual(c.missing(),[...US6,...OWN].sort());
+ await c.run('2027-01-04T14:30');assert.equal(c.asked.length,WARM_SYMBOLS.length);
+});
+test('장중에 받은 값은 마감 자료로 쓰지 않는다: 쉬는 날에 한 번 받고, 실패하면 다시 묻는다',async()=>{
+ const c=warmer('2026-12-30T14:00');await c.run('2026-12-30T14:00');
+ c.t=kst('2026-12-31T09:00');assert.equal(await c.has('^KS11'),false);assert.equal(await c.snap.fallback(quoteUrl('^KS11')),null);
+ c.fail=true;await c.run('2026-12-31T09:00');assert.ok(c.asked.includes('^KS11'));await c.run('2026-12-31T09:05');assert.ok(c.asked.includes('^KS11'),'못 받았으면 다시');
+ c.fail=false;await c.run('2026-12-31T09:10');await c.run('2026-12-31T09:15');assert.deepEqual(c.missing(),[...KR2].sort());
+});
+test('거래일과 늘 묻는 값은 12시간이 지나면 저장본을 쓰지 않는다',async()=>{
+ const c=warmer('2026-12-31T00:30');await c.run('2026-12-31T00:30');c.t=kst('2026-12-31T13:30');
+ assert.equal(await c.has('KRW=X'),false);assert.equal(await c.has('^GSPC'),false,'미국은 거래일');assert.equal(await c.snap.fallback(quoteUrl('NQ=F')),null);assert.equal(await c.has('^KS11'),true);
+ c.t=kst('2027-01-04T10:00');assert.equal(await c.has('^KS11'),false,'거래일이 되면 지난 마감 자료를 주지 않는다');
+});
+test('쉬는 날 판단은 화면과 같고, 달력에 없는 평일은 여는 날로 본다',async()=>{
+ const {createRequire}=await import('node:module'),q=createRequire(import.meta.url);globalThis.__MYINVEST_TEST_NO_AUTOSTART=true;
+ globalThis.MYInvestMarketHolidays=q('../js/calendar-market-holidays.js');q('../js/kr-completed-session-calendar-v1.js');q('../js/krx-saved-close-panel.js');globalThis.MYInvestUsTopV1=q('../js/us-top-v1.js');
+ const R=q('../js/market-rest-v1.js');let rested=0;
+ for(let t=kst('2026-12-07T00:30');t<kst('2028-01-01T00:00');t+=5*3600000)for(const [m,s] of [['KR','^KS11'],['US','^GSPC']]){const want=R.off(m,t)?R.lastDay(m,t):null;if(want)rested++;assert.equal(restingSince(quoteUrl(s),t),want,m+' '+new Date(t).toISOString())}
+ assert.ok(rested>500);
+ assert.equal(restingSince(quoteUrl('^KS11'),kst('2028-01-03T10:00')),null);assert.equal(restingSince(quoteUrl('^GSPC'),kst('2029-07-04T23:00')),null);
+ for(const s of ['KRW=X','GC=F','NQ=F','DX-Y.NYB'])assert.equal(restingSince(quoteUrl(s),kst('2027-01-02T12:00')),null,s);
+ assert.equal(restingSince(quoteUrl('^VIX'),kst('2027-01-01T20:00')),null,'평일 휴장일의 변동성 지수는 묻는다');assert.equal(restingSince(quoteUrl('^VIX'),kst('2027-01-03T12:00')),'2027-01-01');
 });

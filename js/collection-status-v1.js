@@ -4,7 +4,7 @@
 'use strict';
 const STALE_MS=45*60000;// 실행 기록은 30분마다만 다시 쓰므로 45분 넘게 없으면 멈춤 의심.
 const LABELS={ok:'장중 5분 흐름 저장',backfill:'과거 일봉 하루치 저장','etf-backfill':'ETF 하루치 저장',complete:'채우기 완료',
- waiting:'새 자료 공개 대기',budget:'오늘 채우기 한도 도달','backfill-empty':'자료 없음 · 2시간 뒤 다시 확인','backfill-not-published':'아직 공개 전',
+ waiting:'새 자료 공개 대기',holiday:'휴장일이라 쉬는 중',budget:'오늘 채우기 한도 도달','backfill-empty':'자료 없음 · 2시간 뒤 다시 확인','backfill-not-published':'아직 공개 전',
  'backfill-budget':'오늘 KRX 호출 한도 도달','backfill-key-denied':'KRX 키 거부','backfill-upstream':'KRX 응답 실패','backfill-invalid':'KRX 자료 형식 이상'};
 const isDay=v=>typeof v==='string'&&/^20\d\d-\d\d-\d\d$/.test(v)&&Number.isFinite(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
 const count=(v,max=1e9)=>Number.isSafeInteger(v)&&v>=0&&v<=max?v:null;

@@ -20,6 +20,19 @@ test('테마 요약: 평일 30분에 한 번, 대장주는 거래대금 1위',as
  t=Date.parse('2026-12-13T10:00:00+09:00')+86400000*7;// 일요일
  assert.equal((await s.saveThemes(top)).skipped,true);
 });
+test('테마 요약: 평일 휴장일 날짜로는 저장하지 않고, 10시 개장인 1월 4일에는 저장한다',async()=>{
+ const keep={};for(const k of ['MYInvestMarketRestV1','MYInvestMarketHolidays','MYInvestUsTopV1','__MYINVEST_TEST_NO_AUTOSTART'])keep[k]=globalThis[k];
+ globalThis.__MYINVEST_TEST_NO_AUTOSTART=true;globalThis.MYInvestMarketHolidays=require('../js/calendar-market-holidays.js');require('../js/kr-completed-session-calendar-v1.js');require('../js/krx-saved-close-panel.js');globalThis.MYInvestUsTopV1=require('../js/us-top-v1.js');
+ const top=[{no:'77',name:'예시테마',rate:1,val:10,rows:[{code:'005930',name:'가',val:10}]}],days=[];let t=0;const s=create({now:()=>t,post:async(a,b)=>{days.push(b.day);return {success:true,saved:1}}});
+ const go=when=>{t=Date.parse(when+':00+09:00');return s.saveThemes(top)};
+ try{
+  globalThis.MYInvestMarketRestV1=require('../js/market-rest-v1.js');
+  for(const d of ['2026-12-31T10:00','2027-01-01T10:00','2027-02-08T10:00'])assert.equal((await go(d)).skipped,true,d);
+  assert.equal((await go('2027-01-04T10:05')).ok,true);assert.equal((await go('2029-05-01T10:00')).ok,true,'달력에 없는 해는 평소처럼');
+  delete globalThis.MYInvestMarketRestV1;assert.equal((await go('2030-01-01T10:00')).ok,true,'휴장일 모듈이 없어도 평소처럼');
+  assert.deepEqual(days,['2027-01-04','2029-05-01','2030-01-01']);
+ }finally{for(const k in keep)if(keep[k]===undefined)delete globalThis[k];else globalThis[k]=keep[k]}
+});
 test('매매일 고정: 최근 국내 매매만, 날짜별 묶음',async()=>{
  const now=Date.parse('2026-12-14T12:00:00+09:00'),calls=[];const s=create({now:()=>now,post:async(a,b)=>{calls.push(b);return {success:true}}});
  const r=await s.pinTrades([{listingId:'KR:005930',at:now-3600000},{listingId:'US:AAPL',at:now},{listingId:'KR:000660',at:now-40*86400000},{listingId:'KR:000660',at:Date.parse('2026-12-11T10:00:00+09:00')}]);

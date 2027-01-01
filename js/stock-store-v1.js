@@ -52,10 +52,11 @@ function create({post,now=()=>Date.now(),storage=()=>{try{return root.localStora
   try{const d=await call('krxWatch',{codes:list});if(d?.success===true){try{s?.setItem(SYNC_KEY,sig)}catch{}return {ok:true,count:list.length}}}catch{}
   return {ok:false};
  }
+ // 평일 휴장일에는 직전 거래일 값이 휴장일 날짜로 남지 않게 저장하지 않는다.
  // 테마 요약: no·이름·등락률·거래대금 합계(네이버 원천 단위)·대장주(거래대금 1위).
  async function saveThemes(top){
   const t=now(),k=new Date(t+KST),w=k.getUTCDay();
-  if(w===0||w===6||t-themeAt<THEME_GAP||!Array.isArray(top)||!top.length)return {ok:false,skipped:true};
+  if(w===0||w===6||root.MYInvestMarketRestV1?.off?.('KR',t)===true||t-themeAt<THEME_GAP||!Array.isArray(top)||!top.length)return {ok:false,skipped:true};
   const themes=[];
   for(const x of top.slice(0,300)){
    const no=String(x?.no??'');if(!/^[0-9A-Za-z_-]{1,20}$/.test(no)||typeof x.name!=='string'||!x.name)continue;

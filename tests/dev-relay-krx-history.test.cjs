@@ -76,6 +76,16 @@ test('예약 실행: 장중엔 5분 흐름, 장외엔 과거 일봉 하루치, �
   assert.equal((await runStockStore(ev('2026-12-15T10:00:00+09:00'),{...env,MYINVEST_KRX_DISPLAY_ENABLED:'false'})).status,'held');
   assert.equal((await runStockStore({cron:'0 * * * *',scheduledTime:1},env)).status,'held');
 });
+test('평일 휴장일: 장중 수집과 알림만 쉬고, 그 밖의 시각에는 일봉·ETF 채우기가 그대로 돈다',async()=>{
+  const {runStockStore}=await import('../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/krx-pilot-entry-candidate.mjs');
+  const {sqliteD1}=await import('./helpers/sqlite-d1.mjs');const {fakeKrx}=await import('./krx-stock-daily-read.test.mjs');
+  const db=sqliteD1(),env={MYINVEST_KRX_DISPLAY_ENABLED:'true',MARKET_D1:db,KRX_API_KEY:'SYNTHETIC'},k=fakeKrx({count:350}),asked=[];
+  const go=s=>{const t=Date.parse(s+':00+09:00');return runStockStore({cron:'*/5 * * * *',scheduledTime:t},env,{now:()=>t,fetchImpl:async(u,o)=>{asked.push(String(u));return k.f(u,o)}})};
+  const day=await go('2027-01-01T10:00');assert.equal(day.status,'holiday');assert.equal(day.day,'2027-01-01');assert.equal(day.alerts,undefined);assert.equal(asked.length,0,'휴장일 낮에는 밖으로 묻지 않는다');
+  assert.equal(JSON.parse(db.raw.prepare("SELECT v FROM krx_run_v1 WHERE k='store'").get().v).status,'holiday','실행 기록은 남는다');
+  const early=await go('2027-01-01T08:00');assert.match(early.status,/backfill/);assert.ok(asked.length>0);const n=asked.length;
+  const late=await go('2027-01-01T16:00');assert.match(late.status,/backfill/);assert.ok(asked.length>n);
+});
 test('조회처 일봉 저장·기간 분석 미리보기: 세션 필요, 허용 키만, KRX 표시가 꺼지면 차단',async()=>{
   const {send,env}=await setup();
   const d=new Date(Date.now()+9*3600000-7*86400000);while([0,6].includes(d.getUTCDay()))d.setUTCDate(d.getUTCDate()-1);

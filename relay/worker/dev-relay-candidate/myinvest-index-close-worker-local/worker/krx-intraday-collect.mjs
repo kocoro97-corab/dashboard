@@ -2,6 +2,7 @@
 // 대상: 전 영업일 거래대금 상위 100(krx_stat_v1) + 관심 종목(최대 50) + 오늘 기록 고정 종목. 국내 장중(평일 09:00~15:35 KST)만.
 // 보관: 최근 20영업일. 내 매매일로 고정한 (날짜, 종목)은 1년. 공개 시세만 다루며 계좌 자료는 없다.
 import {LEADER_RULE} from './review-rule.mjs';
+import {krxHoliday} from '../krx-schedule-2027.mjs';
 const NAVER='https://polling.finance.naver.com/api/realtime/domestic/stock/';
 const CODE=/^[0-9][0-9A-Z]{5}$/;
 const TOP=100,WATCH_MAX=50,BATCH=20,CONC=4,KEEP_DAYS=20,PIN_DAYS=366,ROWS_PER_STMT=12,SERIES_MAX=20;
@@ -78,6 +79,8 @@ export function createIntradayCollector({db,fetchImpl=globalThis.fetch,now=Date.
  // 예약 실행 한 번: 장중이면 후보를 받아 5분 슬롯에 기록.
  async function collect(at=now(),signal){
   const slot=intradaySlot(at);if(!slot)return {status:'closed'};
+  // 평일 휴장일에는 대상도 시세도 읽지 않는다(바뀔 값이 없음). 달력에 없는 날은 평소처럼 묻고, 응답의 날짜로 거른다.
+  if(krxHoliday(slot.day))return {status:'holiday',...slot};
   const list=await candidates(slot.day);if(!list.length)return {status:'no-candidates'};
   const groups=[];for(let i=0;i<list.length;i+=BATCH)groups.push(list.slice(i,i+BATCH));
   const rows=[];let gi=0;
