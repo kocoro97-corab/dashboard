@@ -69,6 +69,8 @@ async def clock_checks(browser,artifact,tmp,width):
 async def chart_checks(browser,artifact,tmp,width):
  h=await Harness(browser,artifact,feeds,width,args.published).start_browser(tmp)
  try:
+  # The app keeps index charts through closed days, so a real-clock run on a holiday or weekend never asks again for the faulty rows.
+  if not args.public_feeds:await h.page.clock.set_fixed_time('2026-12-30T03:00:00Z')
   start=time.perf_counter();await h.login(allow_partial_market=True);first=round((time.perf_counter()-start)*1000);baseline=await h.page.evaluate('({listeners:__resizeListeners.size,observers:__activeRO})');await open_chart(h)
   async def controls():
    a,total=await count(h.page);await h.page.get_by_role('button',name='+ 확대',exact=True).click();b,_=await count(h.page);assert b<a;await h.page.get_by_role('button',name='− 축소',exact=True).click();c,_=await count(h.page);assert c>b
