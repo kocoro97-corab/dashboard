@@ -9,7 +9,7 @@ const PREF_KEY='myinvest_leaders_top20_v1';
 const METRICS=Object.freeze({turnover:'거래대금',rate:'등락률',combined:'종합(등락률·거래대금)'});
 const FILTERS=Object.freeze({all:'전체',up:'상승 종목',leader:'테마 대장주만',big:'거래대금 1천억↑',new20:'20일 신고가',new60:'60일 신고가',new52:'52주 신고가'});
 // 52주는 한국 증시로 약 245거래일이다. 저장된 일봉이 이보다 적으면 '52주'라 하지 않고 며칠치인지 적는다.
-const YEAR_DAYS=245,yearName=days=>days>=YEAR_DAYS?'52주':days+'일';
+const STATS_AGAIN=30*60000,YEAR_DAYS=245,yearName=days=>days>=YEAR_DAYS?'52주':days+'일';
 const LAYOUTS=Object.freeze({cards:'카드형',table:'목록형'});
 const BASES=Object.freeze({theme:'상위 테마 구성종목(당일)',krx:'거래대금 상위(장중 실시간·마감 후 KRX 확정치)'});
 // 시장: 자동(장 시간)은 홈과 같은 규칙(한국 시간 07~21시 한국, 그 밖 미국). 전에 저장한 선택(mv 없음)은 자동으로 옮긴다.
@@ -109,7 +109,7 @@ const CSS='.ldt{display:grid;gap:8px;min-width:0}.ldt-controls{display:flex;flex
 
 function create(){
  const {node,button}=DashboardPages;
- let marketTimer=null,view=null,ctxRef=null,off=null,prefs=loadPrefs(root.localStorage),stored=null,asked=false,key=null,moversPanel=null,krx={state:'idle',value:null,sort:null},stats={state:'idle',value:null},intra={key:null,value:null},live={state:'idle',value:null},periodPanel=null,periodHost=null,us={state:'idle',value:null},ctlRef=null;
+ let marketTimer=null,view=null,ctxRef=null,off=null,prefs=loadPrefs(root.localStorage),stored=null,asked=false,key=null,moversPanel=null,krx={state:'idle',value:null,sort:null},stats={state:'idle',value:null},statsAt=0,intra={key:null,value:null},live={state:'idle',value:null},periodPanel=null,periodHost=null,us={state:'idle',value:null},ctlRef=null;
  const status=node('p',null,'ldt-status'),output=node('div'),links=node('div',null,'ldt-links');status.setAttribute('role','status');
  // 목록이 어느 시점 자료인지 크게 보여 주는 표시(실시간 HH:MM / MM/DD 확정치).
  const basisTag=node('p',null,'ldt-basis'),head=node('div',null,'ldt-head');basisTag.hidden=true;head.append(basisTag,status);
@@ -150,7 +150,7 @@ function create(){
   return '국내 상위 테마 구성종목을 아직 불러오지 않았습니다. 조회 버튼을 누르세요.';
  }
  const mkt=()=>marketOf(prefs);
- // 시장에 맞춰 컨트롤·기간 후보·선정 방식을 바꾼다(미국은 목록 기준이 없고 기간 후보는 단타·5일만, 종목 유형이 다름).
+ // 시장에 맞춰 컨트롤·기간 후보·선정 방식을 바꾼다(미국은 목록 기준이 없고 기간 후보는 단타·5일·20일만, 종목 유형이 다름).
  function sync(M){
   const c=ctlRef;if(!c)return;
   c.basis.hidden=M==='US';if(periodPanel?.setMarket)periodPanel.setMarket(M);else if(periodHost)periodHost.hidden=M==='US';
@@ -223,8 +223,8 @@ function create(){
  }
  function draw(force){
   if(!view)return;
+  if(mkt()==='KR'&&statsDue())loadStats();
   const t=themes(),M=mkt(),next=JSON.stringify([prefs,M,us.state,us.value?.receivedAt??null,M==='US'&&us.value?.ok?usApi()?.marketState?.(us.value)?.text:null,t.at,t.rows.length,t.partial||'',typeof THM_STATUS!=='undefined'?THM_STATUS?.kind??null:null,fetching,krx.state,krx.value?.receivedAt??null,stats.state,live.state,live.value?.receivedAt??null]);if(!force&&next===key)return;key=next;external();sync(M);
-  if(mkt()==='KR'&&stats.state==='idle')loadStats();
   const sm=stats.value?.ok?stats.value.map:null;
   output.replaceChildren();
   tag('','');
@@ -277,10 +277,17 @@ function create(){
   }
  }
  // 전 종목 일봉 지표(신고가 등). 실패해도 배지·조건만 빠진다.
+ // 앱을 며칠 켜 두면 지표가 지난 날짜에 머물러 장중 신고가를 못 가린다. 기준일이 바로 전 거래일보다 이르면(못 받았을 때도) 다시 받는다.
+ // 서버 일봉이 아직 안 들어온 새벽에 거듭 묻지 않도록 30분을 두고, 화면을 보고 있을 때만 묻는다. 다시 받는 동안과 실패했을 때는 있던 값을 그대로 쓴다.
+ function statsDue(){
+  if(stats.state==='idle')return true;if(stats.state==='loading'||root.document?.hidden===true||Date.now()-statsAt<STATS_AGAIN)return false;
+  const last=root.MYInvestMarketRestV1?.lastDay?.('KR',Date.now());return !!last&&!(stats.value?.day>=last);
+ }
  function loadStats(){
-  const svc=root.MYInvestStockStoreV1?.shared;if(!svc){stats={state:'fail',value:null};return}
-  stats={state:'loading',value:null};
-  svc.leaders().then(v=>{stats={state:v?.ok?'ok':'fail',value:v};if(view)draw(true)},()=>{stats={state:'fail',value:null}});
+  const svc=root.MYInvestStockStoreV1?.shared,had=stats.value?.ok?stats.value:null,done=v=>{stats=v?.ok?{state:'ok',value:v}:{state:had?'ok':'fail',value:had||v};if(view)draw(true)};
+  statsAt=Date.now();if(!svc){stats={state:'fail',value:null};return}
+  stats={state:'loading',value:had};
+  svc.leaders().then(done,()=>done(null));
   try{svc.syncWatch?.()?.catch?.(()=>{})}catch{}
  }
  // 52주 칸은 왔지만 모두 비어 있으면(기간 지표 계산이 아직이거나 실패) '없음'이 아니라 '판정 못 함'이다.
@@ -377,7 +384,7 @@ function create(){
    off=ctx.subscribe?.(()=>draw());root.addEventListener?.('myinvest:theme-preview',onTheme);
    // 장 시간 자동: 장 밖(21~23시 반, 07~09시)에도 1분마다 시장이 바뀌었는지 본다. 바뀌었을 때만 다시 그림(draw의 비교 키에 시장 포함).
    // 미국은 장이 끝난 순간 '정규장'이라는 글도 바뀌도록 함께 본다(비교 키에 장 상태 글 포함).
-   root.clearInterval?.(marketTimer);marketTimer=root.setInterval?.(()=>{if(!view)return;if(prefs.market==='AUTO'||mkt()==='US')draw();periodPanel?.tick?.()},60000)??null;
+   root.clearInterval?.(marketTimer);marketTimer=root.setInterval?.(()=>{if(!view)return;if(prefs.market==='AUTO'||mkt()==='US'||statsDue())draw();periodPanel?.tick?.()},60000)??null;
    if(!themes().rows.length)readStored(ctx);
   },
   async refresh(ctx,force=false){

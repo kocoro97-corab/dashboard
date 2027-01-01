@@ -163,3 +163,17 @@ test('홈 주도주: 받지 못해도 그리기와 조회가 서로를 끝없이
  for(const b of ['한국','미국']){calls.length=0;x.findButton(b).click();await wait();assert.ok(calls.length<=3,b+' '+calls.join());assert.ok(calls.every(c=>c===(b==='한국'?'KR':'US')),b+' '+calls.join())}
  assert.ok(lists<=2);assert.deepEqual(shown.at(-1),[true,'가상 까닭']);
 });
+test('홈 돈 몰리는 테마: 조회 상태가 바뀌면 까닭도 다시 그린다',async()=>{
+ const L=require('../js/leader-radar-v1.js'),shown=[],keep=['THM_STATUS','THM','THM_AT'].map(k=>[k,globalThis[k]]);let answer=false,logged=true;globalThis.THM=[];globalThis.THM_AT=1;globalThis.THM_STATUS=null;
+ const hub={need:async id=>id==='themes.day'?answer:true};
+ const x=setup({}, {},{MYInvestDataHub:hub,MYInvestLeaderRadarV1:{...L,renderSession(){},renderHomeSummary:(h,o)=>{shown.push(o.themeState)}}});x.ctx.authenticated=()=>logged;
+ const go=async()=>{await x.instance.refresh(x.ctx,false);await new Promise(r=>setTimeout(r,5));return shown.at(-1)};
+ try{
+  assert.equal(shown[0],'loading','아직 아무 답도 없으면 불러오는 중');
+  assert.equal(await go(),'failed');const n=shown.length;await go();assert.equal(shown.length,n,'같은 상태면 다시 그리지 않음');
+  answer='partial';assert.equal(await go(),'partial');answer='skipped';assert.equal(await go(),null);
+  for(const k of ['loading','failed','partial']){globalThis.THM_STATUS={kind:k};assert.equal(await go(),k)}
+  globalThis.THM_STATUS={kind:'ready'};assert.equal(await go(),'none');logged=false;assert.equal(await go(),'login');
+  globalThis.THM_STATUS={kind:'failed'};await go().catch(()=>{});Node.prototype.style={};globalThis.THM=[{name:'테마가',rate:1,rows:[]}];logged=true;assert.equal(await go(),null,'테마가 있으면 까닭 없음');
+ }finally{delete Node.prototype.style;for(const [k,v] of keep)if(v===undefined)delete globalThis[k];else globalThis[k]=v;x.instance.unmount()}
+});

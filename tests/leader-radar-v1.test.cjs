@@ -150,3 +150,10 @@ test('레이더 시장 단추: 자동과 누를 때마다 바뀌는 단추 둘',
  L.marketButtons(host,{setting:'KR',market:'KR',onChoose:v=>got.push(v)});[auto,swap]=host.children;assert.equal(host.children.length,2);assert.equal(swap.textContent,'한국 ⇄');assert.equal(swap.attrs['aria-pressed'],'true');swap.on.click();
  assert.deepEqual(got,['KR','AUTO','US']);
 });
+test('홈 요약: 돈 몰리는 테마가 없으면 불러오는 중·못 받음·일부만·없음을 나눠 적는다',()=>{
+ const {draw}=homeDoc(),say=(themeState,themes=[])=>draw({themes,themeState,lead:lead(got('KR',[]))}).text;
+ assert.match(say('loading'),/테마 불러오는 중/);assert.match(say('failed'),/테마 자료를 못 받았어요/);assert.match(say('partial'),/일부만 받아/);assert.match(say('none'),/오르는 테마가 없어요/);assert.match(say('login'),/로그인하면 보여요/);
+ for(const x of [null,undefined,'이상한 값','constructor'])assert.match(say(x),/돈 몰리는 테마 —/);
+ assert.match(say(null,[{name:'테마가',rate:3,rows:[{code:'000010',name:'가상일',rate:3,val:null}]}]),/거래대금 값이 없어요/);
+ assert.match(say('failed',[{name:'테마가',rate:3,rows:[{code:'000010',name:'가상일',rate:3,val:900}]}]),/테마가 100%/,'값이 있으면 값이 먼저');
+});

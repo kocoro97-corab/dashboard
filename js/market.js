@@ -226,7 +226,7 @@ async function getTxt(targetUrl,options={}){
     const requestOptions={...(signal?{signal}:options.sharedPublic===true?{sharedPublic:true,sharedTag:options.sharedTag}:{}),waitForCooldown:false,...(options.dailyForce===true?{dailyForce:true}:{})};
     const read=typeof DashboardTransport!=='undefined'?(options.marketCore?DashboardTransport.marketPublicRead??DashboardTransport.publicRead:DashboardTransport.publicRead):null;
     const r=await (read?read(targetUrl,requestOptions):fetch(fullUrl,{signal}));
-    if(r.ok){const x=await r.text();if(typeof x==='string'&&x.trim()){NET.ok++;if(Number.isSafeInteger(r.receivedAt))options.onReceipt?.(r.receivedAt);if(r.stale===true)options.onStale?.();return x}}
+    if(r.ok){const x=await r.text();if(typeof x==='string'&&x.trim()){NET.ok++;if(Number.isSafeInteger(r.receivedAt))options.onReceipt?.(r.receivedAt);noteSavedCopy(targetUrl,r.stale===true?x:null);if(r.stale===true)options.onStale?.();return x}}
     options.onReadFailure?.(r.ok?'missing_payload':futureLinkFailure(null,r.status));
     NET.fail++;
   }catch(e){
@@ -244,6 +244,14 @@ async function getTxt(targetUrl,options={}){
   }finally{if(t!==null)clearTimeout(t)}
   return null;
 }
+// 미국 종목 1년 일봉을 원천에서 못 받아 중계가 저장해 둔 지난 본문을 준 경우. 같은 읽기를 나눠 쓴 화면도 알 수 있게 본문으로 견준다.
+const SAVED_COPY=new Map();
+function noteSavedCopy(url,text){
+  if(!/\/v8\/finance\/chart\/[A-Z-]+\?interval=1d&range=1y$/.test(url))return;
+  SAVED_COPY.delete(url);if(text===null)return;
+  SAVED_COPY.set(url,text);if(SAVED_COPY.size>12)SAVED_COPY.delete(SAVED_COPY.keys().next().value);
+}
+const isSavedCopy=(url,text)=>typeof text==='string'&&SAVED_COPY.get(url)===text;
 // Original relay receipt for a body reused after route departure; absent means just received.
 const RECEIPT_AT=new WeakMap(),receiptAt=j=>{const at=j&&typeof j==='object'?RECEIPT_AT.get(j):undefined;return Number.isSafeInteger(at)&&at<=Date.now()?at:Date.now()};
 // Confirmed regular-close references for fixed public indices (owner-approved

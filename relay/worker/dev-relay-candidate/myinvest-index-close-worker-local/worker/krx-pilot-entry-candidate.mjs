@@ -1,5 +1,5 @@
 // Two verified KRX closes only. Existing relay fetch and named exports stay intact.
-import active from '../../active-worker-1fd5de3a.mjs';
+import active,{RelayGate as ActiveGate} from '../../active-worker-1fd5de3a.mjs';
 export * from '../../active-worker-1fd5de3a.mjs';
 import {composeKrxCloseRelay} from './krx-close-relay-entry.mjs';
 import {createKrxPilotHost} from './krx-pilot-host.mjs';
@@ -12,6 +12,7 @@ import {createPublicSnap} from './public-snap.mjs';
 import {runStockNews} from './my-stock-news.mjs';
 import {createReview} from './review-notes.mjs';
 import {createUsTop} from './us-top.mjs';
+import {runUsDaily,usDailyOp} from './us-daily.mjs';
 import {krxRightsRenewedUntil} from '../krx-publication-policy.mjs';
 import {krxSchedule2027} from '../krx-schedule-2027.mjs';
 
@@ -68,9 +69,14 @@ export async function runStockStore(event,env,opts={}){
 async function confirmedHoliday(db,day){try{return !!await db.prepare("SELECT 1 AS ok FROM krx_stock_daily_v1 WHERE day=? AND venue='NONE'").bind(day).first()}catch{return false}}
 // 복기(선정 기록·채점). 5분 기록과 가격 알림, 일봉 채우기가 끝난 뒤에만 돌고, 실패해도 그 결과에는 영향이 없다.
 export function reviewFor(env,{now=Date.now,fetchImpl=globalThis.fetch,rule}={}){
- const gate=typeof env?.GATE?.idFromName==='function'?env.GATE.get(env.GATE.idFromName('isolated-relay-gate-v1')):null;
+ return createReview({db:env.MARKET_D1,fetchImpl,now,...(rule?{rule}:{}),usRead:usTopReader(env,{now,fetchImpl})});
+}
+// 미국 공개 목록 읽기(저장본이 있으면 그것, 지났으면 한 번 받음). 객체가 없으면 null.
+function usTopReader(env,{now,fetchImpl}){
+ if(typeof env?.GATE?.idFromName!=='function')return null;
+ const gate=env.GATE.get(env.GATE.idFromName('isolated-relay-gate-v1'));
  const gateOp=async op=>{const r=await gate.fetch('https://gate/us-top',{method:'POST',body:JSON.stringify(op)});if(!r.ok)throw Error('US_TOP_GATE');return r.json()};
- return createReview({db:env.MARKET_D1,fetchImpl,now,...(rule?{rule}:{}),usRead:gate?()=>createUsTop({gateOp,fetchImpl,now,deadline:now()+20000}).read():null});
+ return ()=>createUsTop({gateOp,fetchImpl,now,deadline:now()+20000}).read();
 }
 // 지표 다시 계산은 실패해도 예약 실행의 다른 결과에 영향이 없다. 할 일이 없었으면 아무것도 덧붙이지 않는다.
 async function statsAgain(history,opt){try{const r=await history.refreshStats(opt);return r.status==='ok'||r.status==='resting'?{stat:r.status}:{}}catch{return {stat:'failed'}}}
@@ -126,12 +132,52 @@ export async function runPublicWarm(event,env,{now=Date.now,fetchImpl=globalThis
  return createPublicSnap({db:env.MARKET_D1,now}).warm(fetchImpl,event.scheduledTime);
 }
 
+// 5분 예약 실행의 본일(지수 종가, 종목 저장, 공개 시세 저장)은 계산이 많아 무료 실행의 처리 시간 기준(10ms)을 넘는다.
+// 그래서 처리 시간 기준이 넉넉한(요청당 30초) 별도 이름 객체 안에서 돌리고, 예약 실행은 부르기만 한다.
+const CRON_OBJECT='cron-v1',CRON_KEY='cron-v1',CRON_WAIT_MS=270000;
+const settled=r=>r.status==='fulfilled'?{ok:true,value:r.value??null}:{ok:false,error:String(r.reason?.message||r.reason).slice(0,200)};
+async function cronWork(event,env){
+ const [close,store,warm]=await Promise.allSettled([renewStoredRights(env?.MARKET_D1).then(()=>closeRelay.scheduled(event,env)),runStockStore(event,env),runPublicWarm(event,env)]);
+ return {close:settled(close),store:settled(store),warm:settled(warm)};
+}
+// 객체가 못 맡으면(옛 버전, 객체 없음, 두 번 불러도 연결 실패) 예전처럼 여기서 직접 돌린다.
+// 객체가 이미 시작한 실행('dup')과 시간 초과는 다시 돌리지 않는다(알림이 두 번 가지 않게).
+async function cronRun(event,env){
+ const skipped=why=>({close:{ok:true,value:{status:why}},store:{ok:true,value:{status:why}},warm:{ok:true,value:{status:why}}});
+ if(env?.MYINVEST_KRX_DISPLAY_ENABLED==='true'&&event?.cron==='*/5 * * * *'&&Number.isSafeInteger(event?.scheduledTime)&&typeof env.GATE?.idFromName==='function'&&typeof env.MARKET_D1?.prepare==='function'){
+  const body=JSON.stringify({cron:event.cron,scheduledTime:event.scheduledTime});
+  for(let i=0;i<2;i++)try{
+   const r=await env.GATE.get(env.GATE.idFromName(CRON_OBJECT),{locationHint:'apac'}).fetch('https://gate/cron',{method:'POST',body,signal:AbortSignal.timeout(CRON_WAIT_MS)});
+   const v=r.ok?await r.json():null;if(v?.kind!==CRON_OBJECT)break;
+   return v.status==='dup'?skipped('dup'):v;
+  }catch(e){if(e?.name==='TimeoutError')return skipped('timeout')}
+ }
+ return cronWork(event,env);
+}
+export class RelayGate extends ActiveGate{
+ constructor(state,env){super(state,env);this.jobStorage=state.storage;this.jobEnv=env}
+ async fetch(request){
+  const u=new URL(request.url);if(u.origin!=='https://gate'||u.pathname!=='/cron'&&u.pathname!=='/us-daily')return super.fetch(request);
+  let input;try{input=await request.json()}catch{return new Response(null,{status:400})}
+  if(u.pathname==='/us-daily'){
+   if(input?.op!=='run')return new Response(null,{status:400});
+   return Response.json(await usDailyOp({storage:this.jobStorage,env:this.jobEnv,usTop:usTopReader(this.jobEnv,{now:Date.now,fetchImpl:globalThis.fetch})??(async()=>null)}));
+  }
+  const at=input?.scheduledTime;if(input?.cron!=='*/5 * * * *'||!Number.isSafeInteger(at))return new Response(null,{status:400});
+  // 같은 시각은 한 번만: 일을 시작하기 전에 적는다.
+  if(!(at>(await this.jobStorage.get(CRON_KEY)||0)))return Response.json({kind:CRON_OBJECT,status:'dup'});
+  await this.jobStorage.put(CRON_KEY,at);
+  return Response.json({kind:CRON_OBJECT,...await cronWork({cron:input.cron,scheduledTime:at},this.jobEnv)});
+ }
+}
+
 export default Object.freeze(Object.create(Object.getPrototypeOf(closeRelay),{
  ...Object.getOwnPropertyDescriptors(closeRelay),
- scheduled:{enumerable:true,value:async(event,env,ctx)=>{
-  const [close,store,warm,news]=await Promise.allSettled([renewStoredRights(env?.MARKET_D1).then(()=>closeRelay.scheduled(event,env,ctx)),runStockStore(event,env),runPublicWarm(event,env),runStockNews(event,env)]);
+ scheduled:{enumerable:true,value:async(event,env)=>{
+  const [main,news,us]=await Promise.allSettled([cronRun(event,env),runStockNews(event,env),runUsDaily(event,env)]);
+  const none={ok:false,error:null},{close=none,store=none,warm=none}=main.status==='fulfilled'?main.value:{};
   // Workers Logs(무료, 켜져 있을 때만 저장)에 실행당 한 줄: 상태 이름만, 값·비밀값 없음.
-  try{console.log(JSON.stringify({kind:'scheduled',close:close.status==='fulfilled'?close.value?.status??null:'failed',store:store.status==='fulfilled'?store.value?.status??null:'failed',day:store.status==='fulfilled'?store.value?.day??null:null,etf:store.status==='fulfilled'?store.value?.etf??null:null,warm:warm.status==='fulfilled'?warm.value?.status??null:'failed',news:news.status==='fulfilled'?[news.value?.status,news.value?.disc,news.value?.alert,news.value?.news].filter(Boolean).join('/')||null:'failed',error:store.status==='rejected'?String(store.reason?.message||store.reason).slice(0,200):null}))}catch{}
-  return {...(close.status==='fulfilled'&&close.value&&typeof close.value==='object'?close.value:{status:'failed'}),stockStore:store.status==='fulfilled'?store.value?.status:'failed',publicWarm:warm.status==='fulfilled'?warm.value?.status:'failed',stockNews:news.status==='fulfilled'?news.value?.status:'failed'};
+  try{console.log(JSON.stringify({kind:'scheduled',close:close.ok?close.value?.status??null:'failed',store:store.ok?store.value?.status??null:'failed',day:store.value?.day??null,etf:store.value?.etf??null,warm:warm.ok?warm.value?.status??null:'failed',news:news.status==='fulfilled'?[news.value?.status,news.value?.disc,news.value?.alert,news.value?.news].filter(Boolean).join('/')||null:'failed',us:us.status==='fulfilled'?[us.value?.status,us.value?.saved].filter(x=>x!=null).join('/')||null:'failed',error:store.ok?null:store.error}))}catch{}
+  return {...(close.ok&&close.value&&typeof close.value==='object'?close.value:{status:'failed'}),stockStore:store.ok?store.value?.status:'failed',publicWarm:warm.ok?warm.value?.status:'failed',stockNews:news.status==='fulfilled'?news.value?.status:'failed',usDaily:us.status==='fulfilled'?us.value?.status:'failed'};
  }},
 }));

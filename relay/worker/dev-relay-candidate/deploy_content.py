@@ -26,7 +26,9 @@ EXTRA_MODULES = ['myinvest-index-close-worker-local/worker/krx-stock-daily-read.
     'myinvest-index-close-worker-local/worker/my-stock-news.mjs',
     # 2026-12-30: 복기(선정 기준 review-rule, 선정 기록·채점 review-notes)와 2027년 공식 종가 일정 모듈 추가 → 40모듈.
     'myinvest-index-close-worker-local/worker/review-rule.mjs', 'myinvest-index-close-worker-local/worker/review-notes.mjs',
-    'myinvest-index-close-worker-local/krx-schedule-2027.mjs']
+    'myinvest-index-close-worker-local/krx-schedule-2027.mjs',
+    # 2027-01-01: 미국 종목 일봉 저장(us-daily) 모듈 추가 → 41모듈.
+    'myinvest-index-close-worker-local/worker/us-daily.mjs']
 SUMS = Path(__file__).resolve().parent.parent / 'krx-deployed-snapshot' / 'DEPLOYED_SHA256SUMS'
 ROOT = Path(__file__).resolve().parent
 API = 'https://api.cloudflare.com/client/v4'
@@ -42,7 +44,7 @@ def call(method, url, data=None, headers=None):
 
 def modules():
     names = [line.split()[1] for line in SUMS.read_text().splitlines() if line.strip()] + EXTRA_MODULES
-    if len(names) != 40 or ENTRY not in names or len(set(names)) != len(names):
+    if len(names) != 41 or ENTRY not in names or len(set(names)) != len(names):
         sys.exit('MODULE_SET_CHANGED')
     return [(n, (ROOT / n).read_bytes()) for n in names]
 

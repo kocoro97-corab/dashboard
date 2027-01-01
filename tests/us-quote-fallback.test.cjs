@@ -105,3 +105,27 @@ test('공용 시세 표시에 예비 조회처 안내가 붙는다',()=>{
   assert.match(ctx.MYInvestQuoteHubV1.label({source:'N',sourceName:'네이버',receivedAt:now,observedAt:now,note:'예비 조회처'}),/ · 예비 조회처$/);
   assert.doesNotMatch(ctx.MYInvestQuoteHubV1.label({source:'Y',receivedAt:now}),/예비/);
 });
+// 중계가 원천 대신 저장해 둔 지난 1년 일봉을 준 경우(stale).
+const YEAR='https://query1.finance.yahoo.com/v8/finance/chart/SYNA?interval=1d&range=1y';
+const year=()=>JSON.stringify({chart:{result:[{meta:{symbol:'SYNA',currency:'USD'},timestamp:[1e9,1e9+86400],indicators:{quote:[{open:[1,2],high:[2,3],low:[1,1],close:[2,3],volume:[1,1]}]}}]}});
+test('서버 저장본 표시: 1년 일봉의 지난 본문만 기억하고, 새 본문을 받으면 지운다',async()=>{
+  let stale=true;const f=setup({read:()=>({text:year(),stale})}),saved=(u,t)=>{f.ctx.u=u;f.ctx.t=t;return f.run('isSavedCopy(u,t)')};
+  const raw=await f.ctx.getTxt(YEAR);assert.equal(saved(YEAR,raw),true);assert.equal(saved(YEAR,raw+' '),false);assert.equal(saved(YEAR,undefined),false);assert.equal(saved(YEAR.replace('SYNA','SYNB'),undefined),false);
+  const other=YEAR.replace('1y','3mo');assert.equal(saved(other,await f.ctx.getTxt(other)),false);
+  stale=false;await f.ctx.getTxt(YEAR);assert.equal(saved(YEAR,raw),false);
+  stale=true;for(let i=0;i<30;i++)await f.ctx.getTxt(YEAR.replace('SYNA','SY'+String.fromCharCode(65+i%26)+(i>25?'B':'A')));assert.equal(f.run('SAVED_COPY.size'),12);
+});
+test('차트: 서버 저장본이면 예비 조회처를 먼저 보고, 없으면 저장본이라고 적어 그리며 기억하지 않는다',async()=>{
+  for(const spare of [true,false]){
+    const nodes={},asked=[],node=id=>nodes[id]??={textContent:'',innerHTML:'',style:{},classList:{toggle(){}},addEventListener(){},clientWidth:0};let held=true,reads=0;
+    const ctx=vm.createContext({AbortController,Date,window:{MYINVEST_TRANSPORT_CONFIG:{devSession:true,publicMarket:true,endpoint:'https://synthetic.example/api'},addEventListener(){}},document:{querySelectorAll:()=>[]},
+      $:node,LS:()=>'a'.repeat(64),sessionLeftMs:()=>300000,isKR:()=>false,KY:{},CFG:{KR:[],US:[]},nf:String,nnum:Number,STALE_BODY:new WeakSet(),
+      getJSON:async()=>{reads++;const j=JSON.parse(year());if(held)ctx.STALE_BODY.add(j);return j},
+      usDailyFallback:async s=>{asked.push(s);return spare?{name:'네이버',rows:U.naverDaily(bars)}:null}});
+    vm.runInContext(fs.readFileSync(path.join(root,'js/chart.js'),'utf8'),ctx);const load=()=>vm.runInContext('QX={y:"SYNA",name:"Synthetic",t:""};loadQ(0)',ctx);
+    await load();assert.equal(asked.length,1);assert.match(nodes.qi.textContent,spare?/네이버\(예비/:/지금은 못 받아 서버에 저장한 마지막 확정 일봉/);
+    if(spare)continue;
+    const n=reads;held=false;await load();assert.ok(reads>n,'저장본은 기억하지 않아 다시 묻는다');assert.equal(asked.length,1);assert.doesNotMatch(nodes.qi.textContent,/저장한/);
+    const m=reads;await load();assert.equal(reads,m,'새로 받은 것은 기억');
+  }
+});

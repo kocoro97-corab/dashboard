@@ -72,7 +72,7 @@ async function loadChartGeneration(i,force,current,signal){
     finishQ(i,null,cached.source+' · 캐시 · '+Math.floor((Date.now()-cached.at)/1000)+'초 전 수신');return;
   }
   document.querySelectorAll('#qr button').forEach((b,k)=>b.classList.toggle('active',k===i));QD=[];qhi=-1;$('qp').textContent='';$('qc').textContent='';$('qi').textContent='로딩중...';drawQ();
-  let rows=null;if(i===0){try{rows=await nvChart(QX.y,0,2,readOptions)}catch(e){}if(!current())return;
+  let rows=null,held=false;if(i===0){try{rows=await nvChart(QX.y,0,2,readOptions)}catch(e){}if(!current())return;
   if(rows&&rows.length>1){QD=rows.slice(-QR[0][4]);finishQ(i,null,'네이버증권');rememberChart(i,'네이버증권',scope);return}}
   const r=QR[i],receipts=window.MYInvestPublicOhlcvReceiptsV1;let res=null,sharedAt=null;
   for(const sy of ysym(QX.y)){
@@ -105,7 +105,10 @@ async function loadChartGeneration(i,force,current,signal){
     if(!current())return;try{j=JSON.parse(raw)}catch{}}
    else j=await getJSON(url,readOptions);
    if(!current())return;
-   const v=j?.chart?.result?.[0];if(v?.timestamp&&v.indicators?.quote?.[0]){res=v;sharedAt=fresh?receipt.at:null;if(raw&&chartCacheScope()===scope){
+   const v=j?.chart?.result?.[0];if(v?.timestamp&&v.indicators?.quote?.[0]){res=v;sharedAt=fresh?receipt.at:null;
+    // 원천이 막혀 서버가 지난 확정 일봉을 준 경우: 새로 받은 자료로 기억하지 않는다.
+    held=i===0&&(raw?typeof isSavedCopy==='function'&&isSavedCopy(url,raw):typeof STALE_BODY!=='undefined'&&STALE_BODY.has(j));
+    if(raw&&chartCacheScope()===scope){
      if(dailyShare)receipts.rememberCompleteDaily(url,raw,binding,Date.now());
      else receipts.remember(url,raw,binding,Date.now());
     }
@@ -113,16 +116,16 @@ async function loadChartGeneration(i,force,current,signal){
   }
   if(!res&&i>0){let dr=null;try{dr=await nvChart(QX.y,0,12,readOptions)}catch(e){}if(!current())return;
   if(dr&&dr.length>1){QD=qAgg(dr,i);if(QR[i][4])QD=QD.slice(-QR[i][4]);finishQ(i,null,'네이버증권(일봉 합산)');rememberChart(i,'네이버증권(일봉 합산)',scope);return}}
-  if(!res){
+  if(!res||held){
     // 미국 종목의 일·주 차트만 예비 조회처로 그린다. 한 차트에 두 조회처를 섞지 않는다(월·년은 기간이 짧아 제외).
     const spare=i<=1&&typeof usDailyFallback==='function'?await usDailyFallback(QX.y,signal,current):null;if(!current())return;
     if(spare){QD=i===1?qAgg(spare.rows,1):spare.rows.map(({t,o,h,l,c})=>({t,o,h,l,c}));if(QR[i][4])QD=QD.slice(-QR[i][4]);
       const label=spare.name+'(예비 · 수정주가 여부 미확인'+(i===1?' · 최근 약 1년 일봉 합산':'')+')';finishQ(i,null,label);rememberChart(i,label,scope);return}
-    $('qi').textContent='차트 수신 실패';return}
+    if(!held){$('qi').textContent='차트 수신 실패';return}}
   const q=res.indicators.quote[0];QD=res.timestamp.map((t,k)=>({t:t*1000,o:q.open[k],h:q.high[k],l:q.low[k],c:q.close[k]})).filter(d=>d.c!=null);
   if(i===3)QD=qAgg(QD,3);else if(QR[i][4])QD=QD.slice(-QR[i][4]);
   if(!QD.length){$('qi').textContent='데이터 없음';return}
-  finishQ(i,null,sharedAt?'Yahoo · 같은 원천 수신 자료':'Yahoo');if(!sharedAt)rememberChart(i,'Yahoo',scope)
+  finishQ(i,null,held?'Yahoo · 지금은 못 받아 서버에 저장한 마지막 확정 일봉':sharedAt?'Yahoo · 같은 원천 수신 자료':'Yahoo');if(!sharedAt&&!held)rememberChart(i,'Yahoo',scope)
 }
 
 function drawQ(){

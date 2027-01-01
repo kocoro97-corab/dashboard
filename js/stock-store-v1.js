@@ -4,16 +4,17 @@
  * - leaders(): 전 종목 일봉으로 미리 계산된 20·60일·52주 신고가·장대양봉·20일 평균 거래대금(krxLeaders, 10분 보관)
  * - intraday(codes): 장중 5분 흐름(krxIntraday, 2분 보관). 서버 예약 수집이 쌓는다.
  * - syncWatch(): 관심 종목(myinvest_sector_watch_v2의 국내 종목, 최대 50)을 장중 수집 대상으로 보낸다(바뀐 경우만).
+ * - syncUs(): 관심·보유 미국 종목의 코드를 서버가 일봉을 저장해 둘 대상으로 보낸다(usWatch, 일주일에 한 번).
  * - saveThemes(top): 산업·테마 결과의 그날 요약을 30분에 한 번 저장(krxThemeSave).
  * - pinTrades(rows): 원장에 저장한 국내 매매의 (매매일, 종목) 장중 기록을 1년 보관하도록 고정.
  * - review(): 주도주·대장주 선정 기록과 마감 채점, 그날 장 결과(leaderReview, 10분 보관. 지난 쪽은 1시간).
  * 공개 종목 코드·시세만 보낸다. 계좌번호·수량·금액은 보내지 않는다. */
-const CODE=/^[0-9][0-9A-Z]{5}$/,WATCH_KEY='myinvest_sector_watch_v2',SYNC_KEY='myinvest_stock_store_watch_v1';
+const CODE=/^[0-9][0-9A-Z]{5}$/,WATCH_KEY='myinvest_sector_watch_v2',SYNC_KEY='myinvest_stock_store_watch_v1',US_CODE=/^[A-Z]{1,5}(?:[.-][A-Z])?$/,US_KEY='myinvest_stock_store_us_v1',US_MAX=60,US_AGAIN=7*86400000,US_REST=10*60000;
 const LEADER_TTL=10*60000,INTRADAY_TTL=2*60000,FAIL_TTL=20000,THEME_GAP=30*60000,THEME_WAIT=5*60000,REVIEW_TTL=10*60000,REVIEW_OLD=60*60000,KST=9*3600000;
 const kstDay=t=>new Date(t+KST).toISOString().slice(0,10);
 function create({post,now=()=>Date.now(),storage=()=>{try{return root.localStorage}catch{return null}}}={}){
  const send=()=>post||(typeof extPost==='function'?extPost:root.extPost);
- let leaderHit=null,leaderJob=null,themeAt=0;const intra=new Map(),notes=new Map();
+ let leaderHit=null,leaderJob=null,themeAt=0,usRest=0,usJob=null;const intra=new Map(),notes=new Map();
  async function call(action,body){const fn=send();if(typeof fn!=='function')throw Object.assign(Error('NO_TRANSPORT'),{code:'NO_TRANSPORT'});return fn(action,body)}
  // 코드 → {new20,new60,new52,big,value20,days,high20,high60,h250}. 실패하면 빈 Map(화면은 배지 없이 동작).
  // h250: 저장된 일봉(최대 250거래일, 기준일 포함) 안의 최고가. 없으면 null.
@@ -44,6 +45,7 @@ function create({post,now=()=>Date.now(),storage=()=>{try{return root.localStora
   intra.set(key,{at:now(),value});if(intra.size>30)intra.delete(intra.keys().next().value);return value;
  }
  async function syncWatch(){
+  void syncUs().catch(()=>{});
   const s=storage();let list=[];
   try{const a=JSON.parse(s?.getItem(WATCH_KEY)||'[]');if(Array.isArray(a))list=a.filter(x=>typeof x==='string'&&CODE.test(x))}catch{}
   // 보유 종목 코드도 서버 5분 수집 대상에 올린다(코드만, 보유 종목 우선).
@@ -51,6 +53,22 @@ function create({post,now=()=>Date.now(),storage=()=>{try{return root.localStora
   const sig=list.join(',');try{if(s?.getItem(SYNC_KEY)===sig)return {ok:true,skipped:true}}catch{}
   try{const d=await call('krxWatch',{codes:list});if(d?.success===true){try{s?.setItem(SYNC_KEY,sig)}catch{}return {ok:true,count:list.length}}}catch{}
   return {ok:false};
+ }
+ // 미국 관심·보유 종목의 코드만 보낸다(수량·금액·계좌 없음). 서버는 30일 동안 그 종목의 일봉을 저장해 둔다.
+ // 보유 목록은 계좌 화면을 연 뒤에만 알 수 있으므로, 이번 주에 아직 안 보낸 코드가 있을 때만 보낸다. 거절되거나 실패하면 10분 쉰다.
+ async function syncUs(){
+  if(usJob)return usJob;
+  const s=storage(),t=now();let list=[],sent={};if(t<usRest)return {ok:false,skipped:true};
+  try{list=(root.MYInvestHoldingQuotesV1?.shared?.usCodes?.()||[]).slice()}catch{}
+  try{const a=JSON.parse(s?.getItem(WATCH_KEY)||'[]');if(Array.isArray(a))list.push(...a)}catch{}
+  list=[...new Set(list.filter(x=>typeof x==='string'&&US_CODE.test(x)).map(x=>x.replace('.','-')))].slice(0,US_MAX);
+  try{const v=JSON.parse(s?.getItem(US_KEY)||'null');if(v&&typeof v==='object')for(const [k,at] of Object.entries(v))if(US_CODE.test(k)&&at<=t&&t-at<US_AGAIN)sent[k]=at}catch{}
+  const fresh=list.filter(c=>!Object.hasOwn(sent,c));if(!fresh.length)return {ok:true,skipped:true};
+  usJob=(async()=>{
+   try{const d=await call('usWatch',{codes:fresh});if(d?.success===true){for(const c of fresh)sent[c]=t;try{s?.setItem(US_KEY,JSON.stringify(sent))}catch{usRest=t+US_REST}return {ok:true,count:fresh.length}}}catch{}
+   usRest=now()+US_REST;return {ok:false};
+  })().finally(()=>{usJob=null});
+  return usJob;
  }
  // 평일 휴장일과 장이 열리기 전에 받은 것은 직전 거래일 값이므로 오늘 날짜로 저장하지 않는다(늦게 여는 날은 그 시각부터).
  // at: 목록을 받기 시작한 시각. 개장 직후에는 원천이 아직 앞 값을 줄 수 있어 5분을 더 기다린다.
@@ -88,7 +106,7 @@ function create({post,now=()=>Date.now(),storage=()=>{try{return root.localStora
    if(d?.success!==true||d.market!==market||!Array.isArray(results?d.results:d.picks))throw Object.assign(Error('REVIEW_FORMAT'),{code:'REVIEW_FORMAT'});e.value=d;e.at=now();return d})();
   e.job.then(()=>{e.job=null},()=>{if(notes.get(key)===e)notes.delete(key)});return e.job;
  }
- return Object.freeze({leaders,intraday,review,syncWatch,saveThemes,pinTrades});
+ return Object.freeze({leaders,intraday,review,syncWatch,syncUs,saveThemes,pinTrades});
 }
 const api={create};
 if(typeof module==='object'&&module.exports)module.exports=api;

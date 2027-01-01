@@ -89,6 +89,8 @@ function remember(url,raw,request,at){
  if(!live||!request||!same(request,live)||request.epoch!==live.epoch||request.route!==live.route||!key||
    typeof raw!=='string'||raw.length>98304||!Number.isSafeInteger(at)||at>Date.now()||
    (same(prior,live)&&(prior.at>=at||prior.sequence>request.sequence)))return false;
+ // 원천 대신 서버 저장본이 준 지난 본문은 새로 받은 자료로 나눠 쓰지 않는다.
+ if(typeof isSavedCopy==='function'&&isSavedCopy(url,raw))return false;
  let chart;try{chart=JSON.parse(raw)?.chart}catch{return false}
  const item=chart?.result?.[0];
  let expected;try{expected=decodeURIComponent(key.encoded)}catch{return false}

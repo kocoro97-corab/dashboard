@@ -2,7 +2,7 @@
  * 단타: 오늘 5분 기록(거래대금·가격·오늘 최고가) + 20일 평균 거래대금 + 오늘 테마 대장 여부.
  * 주도주: 홈·투자 전략과 같은 기준(leader-pick-v1)을 넘은 종목. 고르는 계산과 조회는 그 모듈이 한다.
  * 5일·20일·60일: 서버가 전 종목 일봉(최대 250영업일)으로 미리 계산한 지표 표에서 조건에 맞는 종목.
- * 미국: 단타·5일만. 중계가 준 공개 목록(us-top-v1) 안에서 고르고, 일봉은 이미 허용된 공개 시세 주소로 필요한 종목만 받는다(D1을 쓰지 않음).
+ * 미국: 단타·5일·20일까지. 중계가 준 공개 목록(us-top-v1) 안에서 고르고, 일봉은 공개 시세 주소로 필요한 종목만 받는다(장이 닫혀 있으면 중계가 저장해 둔 확정 일봉으로 답한다).
  * 기준 숫자는 화면에서 바꾸며 이 브라우저에만 저장한다. 시세·계좌 자료는 저장하지 않는다.
  */
 (function(root){
@@ -15,7 +15,7 @@ const LIMITS=Object.freeze({minCapEok:[0,1e6],minValueEok:[0,1e5],near:[0,50],da
 const LABELS=Object.freeze({minCapEok:'시총 하한(억)',minValueEok:'20일 평균 거래대금 하한(억)',near:'고점 근처 범위(%)',dayMult:'단타 거래대금 배수',dayRate:'단타 상승률 하한(%)',hiPct:'60일: 52주 고점 대비(%)',loPct:'60일: 저점 대비(%)',rsPct:'60일: 상대강도 상위(%)',minNetEok:'ETF 순자산 하한(억)',maxGap:'ETF 괴리율 한도(±%)'});
 const ETF_SORTS=Object.freeze({ret:'수익률',value:'거래대금',excess:'지수 대비',netGrowth:'순자산 증가'});
 // 미국 기준(달러). 한국 기준과 따로 저장한다.
-const US_PERIODS=Object.freeze({day:'단타',['5d']:'5일'});
+const US_PERIODS=Object.freeze({day:'단타',['5d']:'5일',['20d']:'20일'});
 const US_DEFAULTS=Object.freeze({minCap:20,minValue:50,near:3,dayMult:3,dayRate:5});
 const US_LIMITS=Object.freeze({minCap:[0,1e5],minValue:[0,1e5],near:[0,50],dayMult:[1,20],dayRate:[0,30]});
 const US_LABELS=Object.freeze({minCap:'시총 하한(억 달러)',minValue:'평균 거래대금 하한(백만 달러)',near:'고점 근처 범위(%)',dayMult:'단타 거래량 배수',dayRate:'단타 상승률 하한(%)'});
@@ -117,12 +117,15 @@ const nyTime=t=>usClock().nyTime(t);
 // 지금 확정됐어야 할 마지막 미국 거래일(뉴욕 16:15 뒤에는 그날, 그 전에는 앞 평일). 미국 공휴일은 모르므로 실제 날짜는 받은 일봉에서 읽는다.
 function usDoneDay(t){const n=nyTime(t),d=new Date(n.day+'T00:00:00Z'),off=()=>d.getUTCDay()===0||d.getUTCDay()===6;if(off()||n.m<975)d.setUTCDate(d.getUTCDate()-1);while(off())d.setUTCDate(d.getUTCDate()-1);return d.toISOString().slice(0,10)}
 const usSymbol=code=>String(code).replace('.','-');
-const usChartUrl=code=>'https://query1.finance.yahoo.com/v8/finance/chart/'+encodeURIComponent(usSymbol(code))+'?interval=1d&range=3mo';
-// 확정 일봉(오래된 날 → 최근 날) → 한국 5일 조건과 같은 지표(순수).
+// 20일 조건은 61거래일이 필요해 3개월치로는 모자랄 수 있으므로 1년치를 받는다.
+const usChartUrl=(code,range='3mo')=>'https://query1.finance.yahoo.com/v8/finance/chart/'+encodeURIComponent(usSymbol(code))+'?interval=1d&range='+range;
+// 확정 일봉(오래된 날 → 최근 날) → 한국 5일·20일 조건과 같은 지표(순수). 봉이 모자란 지표는 null.
 function usStat(b){
  const n=b.length,at=k=>b[n-k],avg=(from,to,f)=>{let sum=0,k=0;for(let i=from;i<=to&&i<=n;i++){sum+=f(at(i));k++}return k?sum/k:null},won=x=>x.c*x.v;
- let h20p=null;for(let i=2;i<=21&&i<=n;i++)if(h20p===null||at(i).h>h20p)h20p=at(i).h;
- return {n,day:n?at(1).d:null,close:n?at(1).c:null,c5:n>=6?at(6).c:null,ma5:avg(1,5,x=>x.c),v5:avg(1,5,won),v5p:n>=10?avg(6,10,won):null,h20p,v20:avg(2,21,won),vol20:avg(2,21,x=>x.v)};
+ const top=to=>{let hi=null;for(let i=2;i<=to&&i<=n;i++)if(hi===null||at(i).h>hi)hi=at(i).h;return hi},long=n>=61;
+ let upv20=0,dnv20=0;for(let i=1;i<=20&&i<n;i++){const x=at(i),was=at(i+1).c;if(x.c>was)upv20+=won(x);else if(x.c<was)dnv20+=won(x)}
+ return {n,day:n?at(1).d:null,close:n?at(1).c:null,c5:n>=6?at(6).c:null,ma5:avg(1,5,x=>x.c),v5:avg(1,5,won),v5p:n>=10?avg(6,10,won):null,h20p:top(21),v20:avg(2,21,won),vol20:avg(2,21,x=>x.v),
+  c20:long?at(21).c:null,ma20:long?avg(1,20,x=>x.c):null,ma60:long?avg(1,60,x=>x.c):null,h60p:long?top(61):null,upv20,dnv20};
 }
 // 공개 시세 답 → {at, want, stat, 오늘 고가}. 종목·통화·시간대가 다르거나 형식이 바뀌면 null.
 function usParse(text,code,t){
@@ -146,13 +149,23 @@ function usBase(v,t=v.at){
 const usAvg=x=>x.ratio>0?x.price*x.volume/x.ratio:null;
 // 목록에서 주식만, 시가총액·평균 거래대금 하한을 넘는 종목. 모르는 값(예비 목록)은 빼지 않고 뒤에서 일봉으로 다시 본다.
 function usPool(rows,c=US_DEFAULTS){return rows.filter(x=>{const a=usAvg(x);return !x.etf&&US_CODE.test(x.code)&&(x.mcap===null||x.mcap>=c.minCap*1e8)&&(a===null||a>=c.minValue*1e6)}).sort((a,b)=>b.usd-a.usd)}
-// 5일 후보(순수). 한국 5일 조건과 같다: 종가>5일선, 최근 5일 거래대금>직전 5일, 20일 고점 근처, 확정 일봉 10일 이상.
-function usSwingRows(pool,bars,c=US_DEFAULTS){
+// 5일·20일 후보(순수). 한국과 같은 조건이다.
+// 5일: 종가>5일선, 최근 5일 거래대금>직전 5일, 20일 고점 근처, 확정 일봉 10일 이상.
+// 20일: 20일선>60일선, 60일 고점 근처, 최근 20일 오른 날 거래대금>내린 날 거래대금, 확정 일봉 61일 이상.
+function usSwingRows(pool,bars,c=US_DEFAULTS,period='5d'){
+ const near=(s,hi)=>s.close>=hi*(1-c.near/100),far=(s,hi,name)=>s.close>hi?name+' 고점 돌파':name+' 고점 '+pct((s.close/hi-1)*100);
  const read=pool.map(x=>[x,bars.get(x.code)?.stat]).filter(([,s])=>s?.day),day=read.reduce((a,[,s])=>s.day>a?s.day:a,''),out=[];
  for(const [x,s] of read){
-  if(s.day!==day||s.n<10||!(s.c5>0)||!(s.close>s.ma5)||!(s.v5>s.v5p)||!(s.close>=s.h20p*(1-c.near/100))||!(s.v20>=c.minValue*1e6))continue;
-  const ret=(s.close/s.c5-1)*100,why=['5일 '+pct(ret),'5일선 위'];if(s.v5p>0)why.push('거래대금 직전 5일의 '+(s.v5/s.v5p).toFixed(1)+'배');
-  why.push(s.close>s.h20p?'20일 고점 돌파':'20일 고점 '+pct((s.close/s.h20p-1)*100));if(x.mcap===null)why.push('시총 확인 못 함');
+  if(s.day!==day||!(s.v20>=c.minValue*1e6))continue;
+  let ret,why;
+  if(period==='20d'){
+   if(s.n<61||!(s.c20>0)||!(s.ma20>s.ma60)||!near(s,s.h60p)||!(s.upv20>s.dnv20))continue;
+   ret=(s.close/s.c20-1)*100;why=['20일 '+pct(ret),'20일선>60일선',far(s,s.h60p,'60일'),s.dnv20>0?'상승일 거래대금 '+(s.upv20/s.dnv20).toFixed(1)+'배':'상승일 거래대금 우위'];
+  }else{
+   if(s.n<10||!(s.c5>0)||!(s.close>s.ma5)||!(s.v5>s.v5p)||!near(s,s.h20p))continue;
+   ret=(s.close/s.c5-1)*100;why=['5일 '+pct(ret),'5일선 위'];if(s.v5p>0)why.push('거래대금 직전 5일의 '+(s.v5/s.v5p).toFixed(1)+'배');why.push(far(s,s.h20p,'20일'));
+  }
+  if(x.mcap===null)why.push('시총 확인 못 함');
   out.push({code:x.code,name:x.name,price:x.price,rate:x.rate,value:x.usd,mcap:x.mcap,ret,why});
  }
  return {day,read:read.length,rows:out.sort((a,b)=>b.ret-a.ret).slice(0,20)};
@@ -174,11 +187,12 @@ function usDayRows(pool,bars,base,c=US_DEFAULTS){
 function usMethodLines(period,c=US_DEFAULTS){
  const n=v=>Number(v).toLocaleString('ko-KR');
  return ['후보: 아래 미국 목록(거래 활발·상승 상위 공개 목록)에 든 종목 안에서만 고릅니다. 미국 전체 종목에서 고른 것이 아닙니다.',
-  period==='5d'?'5일: 종가가 5일선 위, 최근 5일 거래대금이 그 전 5일보다 많고, 20일 고점에서 '+c.near+'% 안(돌파 포함). 확정 일봉 10일 이상 필요. 정렬은 5일 수익률이 높은 순입니다.'
+  period==='20d'?'20일: 20일선이 60일선 위(상승 추세), 60일 고점에서 '+c.near+'% 안(돌파 포함), 최근 20일 동안 오른 날 거래대금이 내린 날보다 많음. 확정 일봉 61일 이상 필요. 정렬은 20일 수익률이 높은 순입니다.'
+  :period==='5d'?'5일: 종가가 5일선 위, 최근 5일 거래대금이 그 전 5일보다 많고, 20일 고점에서 '+c.near+'% 안(돌파 포함). 확정 일봉 10일 이상 필요. 정렬은 5일 수익률이 높은 순입니다.'
    :'단타: 거래량이 3개월 평균의 '+c.dayMult+'배 이상(정규장 중에는 지난 시간 비율로 환산)이고, '+c.dayRate+'% 이상 오르고, 당일 고가에서 '+c.near+'% 안에 있는 종목. 정렬은 거래대금 순입니다.',
-  period==='5d'?'일봉은 끝난 정규장까지만 씁니다. 장중인 오늘 봉은 조건에 넣지 않고, 가격·등락률·거래대금만 지금 목록 값입니다.':'장이 열리기 전이나 휴일에는 지난 정규장 하루치로 판정합니다.',
+  period!=='day'?'일봉은 끝난 정규장까지만 씁니다. 장중인 오늘 봉은 조건에 넣지 않고, 가격·등락률·거래대금만 지금 목록 값입니다.':'장이 열리기 전이나 휴일에는 지난 정규장 하루치로 판정합니다.',
   '한국과 다른 점: 하한이 달러입니다(시가총액 '+n(c.minCap)+'억 달러, 평균 거래대금 '+n(c.minValue)+'백만 달러). 단타는 거래대금이 아니라 거래량을 평균과 비교하고, 미국은 테마 자료가 없어 테마 대장 표시와 우선이 없습니다. ETF는 뺍니다.',
-  '미국의 20일·60일 후보는 아직 없습니다.'];
+  '미국은 단타·5일·20일까지만 고릅니다. 60일 후보는 없습니다.'];
 }
 // 주도주 결과 → 화면 행(순수). 이유 칸에는 네 조건의 실제 값을 적는다.
 function leadRows(v){return (v?.leaders||[]).slice(0,20).map(x=>({code:x.code,name:x.name,price:x.price,rate:x.rate,value:x.value,why:[...(x.top?['대장주 · '+x.top]:x.themes.slice(0,1)),...x.conds.filter(c=>c.key!=='rate'&&c.key!=='value').map(c=>c.text)]}))}
@@ -232,14 +246,14 @@ function create(ctx,{post,read,usTop=()=>root.MYInvestUsTopV1,pick=()=>root.MYIn
   if(prefs.tab!=='etf'&&(!progress||now()-progress.at>600000))call('krxBackfillStatus',{}).then(p=>{progress={at:now(),v:p};drawFoot()},()=>{progress={at:now(),v:null}});
  }
  // 일봉을 12종목씩 차례로 받아 이 화면의 기억에만 둔다. 서버가 붐비거나 한 묶음이 모두 실패하면 거기서 멈춘다. 돌려주는 값은 멈춘 까닭(없으면 '').
- async function usBars(codes,good,alive,step){
+ async function usBars(codes,good,alive,step,range='3mo'){
   const fn=read||(typeof getTxt==='function'?getTxt:root.getTxt),held=e=>e&&(e.bad?now()-e.at<US_BAD_MS:good(e)),need=codes.filter(c=>!held(bars.get(c)));
   if(need.length&&typeof fn!=='function')return 'NO_TRANSPORT';
   for(let i=0;i<need.length;i+=US_BATCH){
    const part=need.slice(i,i+US_BATCH);let code='';
-   const got=await Promise.all(part.map(async s=>{try{return usParse(await fn(usChartUrl(s),{onReadError:e=>{code=e?.code||code}}),s,now())}catch{return null}}));
+   const got=await Promise.all(part.map(async s=>{try{return usParse(await fn(usChartUrl(s,range),{onReadError:e=>{code=e?.code||code}}),s,now())}catch{return null}}));
    const stop=/RATE_LIMIT|BUSY|COOLDOWN|AUTH|DENIED|CLOSED/.test(code)||got.every(x=>!x);
-   got.forEach((e,k)=>{if(e)bars.set(part[k],e);else if(!stop)bars.set(part[k],{bad:true,at:now()})});
+   got.forEach((e,k)=>{if(e)bars.set(part[k],range==='1y'?{...e,year:true}:e);else if(!stop)bars.set(part[k],{bad:true,at:now()})});
    while(bars.size>400)bars.delete(bars.keys().next().value);
    if(!alive())return 'GONE';if(stop)return code||'NETWORK';
    step?.(need.length-Math.min(need.length,i+US_BATCH));
@@ -259,10 +273,11 @@ function create(ctx,{post,read,usTop=()=>root.MYInvestUsTopV1,pick=()=>root.MYIn
    const v=await api.shared.load({force:again});if(!alive())return;
    if(!v?.ok){us={key,at:now(),rows:[],failed:true,msg:v?.message||'미국 목록을 받지 못했어요.'};draw();return}
    const want=usDoneDay(now()),old=v.stale?'지난 목록 · ':'';
-   if(period==='5d'){
+   if(period!=='day'){
     const all=usPool(v.rows,c),pool=all.slice(0,US_SWING_MAX);
-    const show=(left,why)=>{const r=usSwingRows(pool,bars,c);set(r.rows,old+(r.day?r.day+'(뉴욕) 확정 일봉까지 · ':'')+'목록 '+v.rows.length+'종목 중 기준을 넘는 주식 '+all.length+'개'+(all.length>pool.length?'에서 거래대금 상위 '+pool.length+'개':'')+' · 일봉 확인 '+r.read+'개'+(left?' · 나머지 '+left+'개 받는 중':''),why)};
-    const why=await usBars(pool.map(x=>x.code),e=>e.want===want,alive,left=>{if(left)show(left)});if(alive())show(0,why);
+    const show=(left,why)=>{const r=usSwingRows(pool,bars,c,period);set(r.rows,old+(r.day?r.day+'(뉴욕) 확정 일봉까지 · ':'')+'목록 '+v.rows.length+'종목 중 기준을 넘는 주식 '+all.length+'개'+(all.length>pool.length?'에서 거래대금 상위 '+pool.length+'개':'')+' · 일봉 확인 '+r.read+'개'+(left?' · 나머지 '+left+'개 받는 중':''),why)};
+    // 1년치를 받아 둔 종목은 5일에도 그대로 쓴다. 3개월치만 있는 종목은 61일이 안 되면 20일에서 1년치로 다시 받는다.
+    const long=period==='20d',why=await usBars(pool.map(x=>x.code),e=>e.want===want&&(!long||e.year===true||e.stat.n>=61),alive,left=>{if(left)show(left)},long?'1y':'3mo');if(alive())show(0,why);
    }else{
     const base=usBase(v,now()),pool=usDayPool(v.rows,base,c).slice(0,US_DAY_MAX);
     const why=await usBars(pool.map(x=>x.code),e=>now()-e.at<US_HI_MS||!base.live&&e.want===base.day,alive);
@@ -302,7 +317,7 @@ function create(ctx,{post,read,usTop=()=>root.MYInvestUsTopV1,pick=()=>root.MYIn
   const bar=el('div',null,'t2p-bar'),tabs=el('div',null,'t2p-seg'),per=el('div',null,'t2p-seg'),sort=el('div',null,'t2p-seg');
   const seg=(box,items,cur,on)=>{box.replaceChildren();for(const [k,label] of items){const b=el('button',label);b.type='button';b.setAttribute('aria-pressed',String(k===cur));b.addEventListener('click',()=>on(k));box.append(b)}};
   redraw=()=>{
-   if(market==='US'){// 미국은 일반 종목의 단타·5일만. 한국에서 고른 탭과 기간은 그대로 기억해 둔다.
+   if(market==='US'){// 미국은 일반 종목의 단타·5일·20일만. 한국에서 고른 탭과 기간은 그대로 기억해 둔다.
     seg(tabs,[['stock','일반 종목']],'stock',()=>{});sort.replaceChildren();sort.hidden=true;
     seg(per,[['lead','주도주'],...Object.entries(US_PERIODS)],prefs.usLead?'lead':prefs.usPeriod,k=>{prefs=k==='lead'?{...prefs,usLead:true}:{...prefs,usLead:false,usPeriod:k};usJob++;usBusy=null;savePrefs(storage(),prefs);redraw();void load()});return}
    seg(tabs,[['stock','일반 종목'],['etf','ETF']],prefs.tab,k=>{prefs={...prefs,tab:k};savePrefs(storage(),prefs);redraw();void load()});

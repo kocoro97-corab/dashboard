@@ -115,7 +115,7 @@ DashboardPages.register('home',()=>{
   set('homev4-risk','위험',risk[0]+(recent?' · VIX '+v.price.toFixed(1):''),risk[1],'VIX 기준 변동성 위험도 · 20 이상 경계 · 30 이상 높음');
  }
  // ---- shared datasets shown on home (read from the shared layer's caches; no own requests) ----
- let lastThemes=null,lastAgenda=null,lastFlow=null,storedThemes=null,storedThemesAsked=false,usBusy=false,krBusy=false;
+ let lastThemes=null,lastAgenda=null,lastFlow=null,storedThemes=null,storedThemesAsked=false,themeRead=null,usBusy=false,krBusy=false;
  let lastNews=null;
  function renderNews(view){
   // Reads the shared market-news render (#nl_mk); text only, https links only.
@@ -134,13 +134,19 @@ DashboardPages.register('home',()=>{
  function needShared(){
   const hub=root.MYInvestDataHub;if(!hub||!active)return;
   const ctx=ctxRef,ids=['themes.day','news.feed','calendar.near',...(effective()==='KR'?['flow.kr']:[])];
-  for(const id of ids)hub.need(id).then(()=>{if(active&&ctxRef===ctx&&viewRef)render(viewRef,ctxRef)},()=>{});
+  for(const id of ids)hub.need(id).then(v=>{if(id==='themes.day'&&ctxRef===ctx)themeRead=v;if(active&&ctxRef===ctx&&viewRef)render(viewRef,ctxRef)},()=>{});
   // After a reload the sectors menu restores today's theme record from IndexedDB; reuse it here too.
   if(!storedThemesAsked&&!(typeof THM!=='undefined'&&THM.length)){
    storedThemesAsked=true;const session=root.MYInvestDataFreshnessPolicyV1?.observationScope?.('KR',Date.now());
    const read=session&&ctx?.development?.()===true?root.MYInvestFinalPublicSeriesIdbV1?.readKrDay?.('theme',session):null;
    Promise.resolve(read).then(record=>{if(record&&root.MYInvestSectorPublicPreviewV1?.krDayFresh?.(record,session)===true&&Array.isArray(record.rows)){storedThemes=record;if(active&&viewRef)render(viewRef,ctxRef)}}).catch(()=>{});
   }
+ }
+ // 홈에 보일 테마가 없을 때의 까닭. 조회 상태가 먼저고, 상태가 없으면 공용 조회의 답으로 본다.
+ function themeWhy(ctx){
+  const kind=typeof THM_STATUS!=='undefined'?THM_STATUS?.kind??null:null;
+  if(ctx?.authenticated?.()===false)return 'login';if(kind==='ready')return 'none';if(kind)return kind;
+  return themeRead===false?'failed':themeRead==='partial'?'partial':themeRead==='skipped'?null:'loading';
  }
  const hm=t=>{const d=new Date(t);return Number.isFinite(d.getTime())?d.toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hour12:false}):'미확인'};
  const heatColor=r=>{const a=Math.min(.85,.2+Math.abs(r)/8);return r>0?'rgba(214,64,64,'+a+')':r<0?'rgba(58,118,214,'+a+')':'rgba(110,120,140,.35)'};
@@ -256,7 +262,7 @@ DashboardPages.register('home',()=>{
   const band=view.querySelector('.homev4-session');if(band)root.MYInvestLeaderRadarV1?.renderSession(band,now);
   const leadSum=view.querySelector('.homev4-leadsum'),radar=root.MYInvestLeaderRadarV1;
   if(leadSum&&radar?.renderHomeSummary){
-   const live=typeof THM!=='undefined'&&Array.isArray(THM)&&THM.length?THM:null,themes=live??storedThemes?.rows??[];
+   const live=typeof THM!=='undefined'&&Array.isArray(THM)&&THM.length?THM:null,themes=live??storedThemes?.rows??[],themeState=themes.length?null:themeWhy(ctx);
    const trend=root.MYInvestMarketTrendV1?.cached?.(region)??[];
    // 오늘의 주도주는 TOP20·투자 전략과 같은 기준(leader-pick-v1)으로 고른다. 미국 시간(또는 미국 선택)에는 미국 목록에서 고르고, 5분 넘으면 다시 받는다.
    const pick=root.MYInvestLeaderPickV1,usSvc=region==='US'?root.MYInvestUsTopV1:null,usv=usSvc?.shared?.peek?.()||null,old=t=>!t||Date.now()-t>5*60000,redraw=()=>{if(active&&viewRef===view)render(view,ctx)};
@@ -265,8 +271,8 @@ DashboardPages.register('home',()=>{
    // 한국은 장중 5분·장 밖 1시간 동안 받아 둔 결과를 그대로 돌려주므로(모듈 안에서 지킴) 그릴 때마다 불러도 서버에 묻지 않는다.
    if(region!=='US'&&pick&&!krBusy){krBusy=true;pick.shared.kr({themes}).catch(()=>null).then(v=>{krBusy=false;if(v&&v!==lv)redraw()})}
    const us=usSvc?{api:usSvc,value:usv,loading:usBusy}:null;
-   const key=JSON.stringify([region,live?THM_AT:storedThemes?.received??null,themes.length,trend.map(x=>[x.id,x.at,x.last]),usv?.receivedAt??null,usBusy,lv&&[lv.received,lv.msg||'',lv.note||'',(lv.leaders||[]).slice(0,3).map(x=>[x.code,x.rate,x.top])]]);
-   if(leadSum.dataset.key!==key){leadSum.dataset.key=key;radar.renderHomeSummary(leadSum,{themes,trend,us,lead:pick?{api:pick,value:lv,loading:region==='US'?usBusy:krBusy}:null,onPick:(r,theme)=>root.MYInvestStockSelection?.open(r.code,{name:r.name,theme,source:'home',...(r.market==='US'?{market:'US'}:{})}),onOpen:()=>{root.location.hash='#/market'},onUs:()=>{root.location.hash='#/leaders'}})}
+   const key=JSON.stringify([region,live?THM_AT:storedThemes?.received??null,themes.length,themeState,trend.map(x=>[x.id,x.at,x.last]),usv?.receivedAt??null,usBusy,lv&&[lv.received,lv.msg||'',lv.note||'',(lv.leaders||[]).slice(0,3).map(x=>[x.code,x.rate,x.top])]]);
+   if(leadSum.dataset.key!==key){leadSum.dataset.key=key;radar.renderHomeSummary(leadSum,{themes,themeState,trend,us,lead:pick?{api:pick,value:lv,loading:region==='US'?usBusy:krBusy}:null,onPick:(r,theme)=>root.MYInvestStockSelection?.open(r.code,{name:r.name,theme,source:'home',...(r.market==='US'?{market:'US'}:{})}),onOpen:()=>{root.location.hash='#/market'},onUs:()=>{root.location.hash='#/leaders'}})}
   }
   renderThemes(view);renderAgenda(view);renderToday(view,ctx,snap);renderMyNews(view,ctx,snap);renderFlow(view);renderNews(view);
   renderEditor(view);
@@ -363,7 +369,7 @@ DashboardPages.register('home',()=>{
   });
  }
  return {
-  mount(container,ctx){active=true;ctxRef=ctx;storedThemes=null;storedThemesAsked=false;preferences=saved();editing=false;draft=null;lastEditorKey=null;lastRegion=effective();durableRef=root.MYInvestMarketSavedPanelV1?.mountDurableReference?.('home');legacy.mount(container,ctx);root.addEventListener?.('myinvest:market-lane',showMarketLane);root.addEventListener?.('myinvest:krx-close-reference',showMarketLane);tick()},
+  mount(container,ctx){active=true;ctxRef=ctx;storedThemes=null;storedThemesAsked=false;themeRead=null;preferences=saved();editing=false;draft=null;lastEditorKey=null;lastRegion=effective();durableRef=root.MYInvestMarketSavedPanelV1?.mountDurableReference?.('home');legacy.mount(container,ctx);root.addEventListener?.('myinvest:market-lane',showMarketLane);root.addEventListener?.('myinvest:krx-close-reference',showMarketLane);tick()},
   refresh:(ctx,force)=>legacy.refresh(ctx,force),
   resume(ctx){
    if(!active)return;

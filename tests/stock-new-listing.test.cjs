@@ -87,3 +87,13 @@ test('저장된 일봉을 못 읽어도 안내는 그대로 나오고, 정상 �
  const r=await page({daily:{'0999Z0':Error('x'),'005930':Error('x')}}).open('0999Z0');assert.match(r.text,/종목 목록에 없는 종목입니다/);assert.equal(r.panel,undefined);
  const x=page({getTxt:async()=>yahoo('111110.KS',60,{first:1})}),ok=await x.open('111110');assert.match(ok.text,/분석 완료 · 일봉 60개/);assert.equal(ok.full,true);assert.equal(ok.panel,undefined);assert.deepEqual(x.asked,[],'정상 종목은 서버 일봉을 더 묻지 않음');
 });
+test('원천이 막혀 서버 저장본으로 분석하면 그렇게 적고, 새로 받은 자료로 기억하지 않는다',async()=>{
+ const keep=globalThis.isSavedCopy,kept=[];
+ const open=async saved=>{globalThis.isSavedCopy=(u,t)=>saved&&/range=1y/.test(u)&&typeof t==='string';const x=page({getTxt:async()=>yahoo('TSTA',90)});
+  kept.length=0;x.root.MYInvestPublicOhlcvReceiptsV1={begin:()=>({}),current:()=>true,readCompleteDaily:()=>null,remember:()=>false};
+  x.root.MYInvestFinalPublicSeriesIdbV1={readStockTechnical:async()=>null,rememberStockTechnical:async d=>{kept.push(d.symbol)}};return x.open('TSTA')};
+ try{
+  const a=await open(true);assert.match(a.text,/지금 시세를 받지 못해 서버에 저장된 마지막 확정 일봉\(2026-12-24\)으로 계산/);assert.match(a.text,/Yahoo Finance \(TSTA\) · 서버 저장본/);assert.deepEqual(kept,[]);
+  const b=await open(false);assert.match(b.text,/분석 완료/);assert.doesNotMatch(b.text,/서버 저장본|저장된 마지막/);assert.deepEqual(kept,['TSTA']);
+ }finally{if(keep===undefined)delete globalThis.isSavedCopy;else globalThis.isSavedCopy=keep}
+});

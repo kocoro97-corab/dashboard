@@ -111,3 +111,10 @@ test('미국 보유 종목: 장 밖에서 등락률을 못 받은 종목이 남�
   let n=0;const [c]=await run(async()=>{if(++n===2)got=true});assert.equal(n,2,'받으면 더 묻지 않음');assert.equal(c.at(-1),'fresh');
  }finally{[globalThis.MYInvestQuoteHubV1,globalThis.MYInvestLiveRefreshV1]=keep}
 });
+test('미국 보유 종목이 바뀔 때만 일봉 저장 대상을 맞추고, 실패해도 시세 조회와 무관하다',()=>{
+ const old=globalThis.MYInvestStockStoreV1;let n=0;globalThis.MYInvestStockStoreV1={shared:{syncUs:()=>{n++;return n===2?Promise.reject(Error('끊김')):n===3?undefined:Promise.resolve()}}};
+ try{const inst=H.create({now:()=>0,usFill:async()=>{}});assert.deepEqual(inst.usCodes(),[]);
+  inst.holdUs(['TSTB','TSTA']);assert.deepEqual(inst.usCodes(),['TSTA','TSTB']);assert.equal(n,1);inst.holdUs(['TSTA','TSTB']);assert.equal(n,1);inst.holdUs([]);assert.equal(n,1);
+  inst.holdUs(['TSTC']);inst.holdUs(['TSTD']);assert.equal(n,3);inst.usCodes().push('X');assert.deepEqual(inst.usCodes(),['TSTD']);
+ }finally{if(old===undefined)delete globalThis.MYInvestStockStoreV1;else globalThis.MYInvestStockStoreV1=old}
+});

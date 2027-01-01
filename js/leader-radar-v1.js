@@ -346,7 +346,9 @@ function themeNames(el,t){const s=el('span',null,t.theme+(t.all.length>1?' 외 '
 // Home one-line summary: top leaders, money-flow theme and market trend lights.
 // us: 미국 시간대이면 {api:MYInvestUsTopV1, value:마지막 응답}. 둘째 칸은 급등 1위.
 // lead: {api:주도주 고르기 모듈, value:결과, loading}. 오늘의 주도주는 TOP20·투자 전략과 같은 기준(leader-pick-v1)의 앞 세 종목이다.
-function renderHomeSummary(host,{themes,trend=[],us=null,lead=null,onPick,onOpen,onUs}={}){
+// themeState: 테마가 없을 때의 까닭(loading|failed|partial|none|login). 이유를 모르면 '—'.
+const THEME_WHY={loading:'테마 불러오는 중',failed:'테마 자료를 못 받았어요',partial:'테마를 일부만 받아 아직 못 정했어요',none:'지금 오르는 테마가 없어요',login:'로그인하면 보여요'};
+function renderHomeSummary(host,{themes,themeState=null,trend=[],us=null,lead=null,onPick,onOpen,onUs}={}){
  const doc=host?.ownerDocument||root.document;if(!doc||!host)return null;
  style(doc,host);const el=make(doc);
  const wrap=el('div','ldr-home');wrap.dataset.module='leader-home-v1';
@@ -364,7 +366,7 @@ function renderHomeSummary(host,{themes,trend=[],us=null,lead=null,onPick,onOpen
  }else{
  const money=flow(themes)[0]||null;
  const f=part('돈 몰리는 테마');
- if(money){const s=el('span','ldr-home-val',money.theme+' '+(money.share===null?'':(money.share*100).toFixed(0)+'%'));s.title='주도 테마 안 거래대금 비중 1위 · 상승률 '+money.rateRank+'위';f.append(s)}else f.append(el('span','ldr-home-muted','—'));
+ if(money){const s=el('span','ldr-home-val',money.theme+' '+(money.share===null?'':(money.share*100).toFixed(0)+'%'));s.title='주도 테마 안 거래대금 비중 1위 · 상승률 '+money.rateRank+'위';f.append(s)}else f.append(el('span','ldr-home-muted',themes?.length?'테마 거래대금 값이 없어요':Object.hasOwn(THEME_WHY,themeState)?THEME_WHY[themeState]:'—'));
  }
  const m=part('시장 추세');
  if(trend.length)for(const x of trend.slice(0,4)){const t=tone(x),c=el('button','ldr-home-light '+(t.cls||''));c.type='button';c.textContent=x.name.replace('필라델피아 ','');c.title=x.name+' · '+t.text+' · 눌러서 시장 화면';c.addEventListener('click',()=>onOpen?.());m.append(c)}

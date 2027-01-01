@@ -1,0 +1,100 @@
+// 미국 일봉 서버 저장본: 확정된 날만 저장, 장 밖에서는 외부 조회 없이 응답, 장중에는 예비, 코드만 저장(합성 응답 + 실제 SQLite).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {sqliteD1} from './helpers/sqlite-d1.mjs';
+import {chartText} from './helpers/us-daily-fixture.mjs';
+import {createUsDaily,slimUsDaily,usDailyKey,usDailyOp,usDailyPicks,usDailyUrl,usQuiet,usSettledDay,US_DAILY} from '../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/us-daily.mjs';
+import {createGateway} from '../relay/worker/dev-relay-candidate/active-worker-1fd5de3a.mjs';
+const ny=s=>Date.parse(s+':00-05:00'),Y3=c=>usDailyUrl(c).replace('1y','3mo'),DAY=86400000;
+const memory=()=>{const m=new Map();return {m,get:async k=>structuredClone(m.get(k)),put:async(k,v)=>{m.set(k,structuredClone(v))}}};
+const codeOf=u=>u.split('/chart/')[1].split('?')[0];
+function rig(start){
+ const c={t:ny(start),db:sqliteD1(),storage:memory(),asked:[],top:null,tops:0,reply:null};
+ c.store=createUsDaily({db:c.db,now:()=>c.t});
+ c.run=async when=>{if(when)c.t=ny(when);c.asked=[];return usDailyOp({storage:c.storage,env:{MARKET_D1:c.db},now:()=>c.t,usTop:async()=>{c.tops++;if(c.top instanceof Error)throw c.top;return c.top},
+  fetchImpl:async u=>{const code=codeOf(u);c.asked.push(code);return c.reply?c.reply(code):new Response(chartText(code,usSettledDay(c.t)),{status:200})}})};
+ return c;
+}
+test('확정 거래일: 마감 45분 뒤부터 그날, 그 전과 휴장일·주말은 직전 거래일',()=>{
+ for(const [at,day,quiet] of [['2026-12-30T09:29','2026-12-29',true],['2026-12-30T09:30','2026-12-29',false],['2026-12-30T16:00','2026-12-29',false],['2026-12-30T16:44','2026-12-29',false],['2026-12-30T16:45','2026-12-30',true],['2026-12-30T23:59','2026-12-30',true],['2026-12-31T05:00','2026-12-30',true],['2027-01-01T12:00','2026-12-31',true],['2027-01-03T12:00','2026-12-31',true],['2027-01-04T08:00','2026-12-31',true],
+  ['2026-12-24T13:44','2026-12-23',false],['2026-12-24T13:45','2026-12-24',true]])assert.deepEqual([usSettledDay(ny(at)),usQuiet(ny(at))],[day,quiet],at);
+ assert.equal(usSettledDay(Date.parse('2027-07-06T16:45:00-04:00')),'2027-07-06','여름 시간');assert.equal(usSettledDay(Date.parse('2027-07-06T16:44:00-04:00')),'2027-07-02');
+});
+test('주소: 화면이 쓰는 1년·3개월 일봉만',()=>{
+ assert.deepEqual(usDailyKey(usDailyUrl('AAPL')),{code:'AAPL',column:'y1'});assert.deepEqual(usDailyKey(Y3('BRK-B')),{code:'BRK-B',column:'m3'});
+ for(const u of [null,usDailyUrl('005930.KS'),usDailyUrl('%5EDJI'),usDailyUrl('AAPL')+'&x=1',usDailyUrl('AAPL').replace('1y','1d'),usDailyUrl('aapl'),usDailyUrl('AAPL').replace('query1','query2')])assert.equal(usDailyKey(u),null,String(u));
+});
+test('저장 본문: 수정 종가를 빼고 값은 그대로, 3개월 본문은 같은 자료의 뒷부분',()=>{
+ const text=chartText('AAPL','2026-12-30'),v=slimUsDaily(text,'AAPL','2026-12-30'),a=JSON.parse(text).chart.result[0],b=JSON.parse(v.y1).chart.result[0],m=JSON.parse(v.m3).chart.result[0];
+ assert.deepEqual(b.meta,{...a.meta,range:'1y'});assert.deepEqual(b.timestamp,a.timestamp);assert.equal(b.indicators.adjclose,undefined);assert.deepEqual(b.indicators.quote[0].volume,a.indicators.quote[0].volume);
+ for(const k of ['open','high','low','close'])b.indicators.quote[0][k].forEach((x,i)=>assert.ok(Math.abs(x/a.indicators.quote[0][k][i]-1)<1e-7));
+ const n=m.timestamp.length;assert.ok(n>=61&&n<=66,String(n));assert.equal(m.meta.range,'3mo');assert.deepEqual(m.timestamp,a.timestamp.slice(-n));assert.equal(m.meta.chartPreviousClose,b.indicators.quote[0].close.at(-n-1));
+ assert.ok(v.y1.length+v.m3.length<30000,'종목 하나 30KB 안: '+(v.y1.length+v.m3.length));
+});
+test('저장하지 않는 답: 다른 종목·통화·시간대·거래일, 빈 마지막 종가, 짝이 안 맞는 배열',()=>{
+ const ok=(t,c='AAPL',d='2026-12-30')=>slimUsDaily(t,c,d);assert.ok(ok(chartText('AAPL','2026-12-30')));
+ assert.equal(ok(chartText('MSFT','2026-12-30')),null);assert.equal(ok(chartText('AAPL','2026-12-29')),null,'아직 그날 봉이 없음');assert.equal(ok(chartText('AAPL','2026-12-31')),null);
+ assert.equal(ok(chartText('AAPL','2026-12-30',{meta:{currency:'CAD'}})),null);assert.equal(ok(chartText('AAPL','2026-12-30',{meta:{exchangeTimezoneName:'America/Toronto'}})),null);
+ assert.equal(ok(chartText('AAPL','2026-12-30',{meta:{regularMarketTime:ny('2026-12-29T16:00')/1000}})),null);
+ assert.equal(ok(chartText('AAPL','2026-12-30',{close:(i,n)=>i===n-1?null:100})),null);assert.equal(ok('{'),null);assert.equal(ok('{}'),null);
+ const j=JSON.parse(chartText('AAPL','2026-12-30'));j.chart.result[0].indicators.quote[0].volume.pop();assert.equal(ok(JSON.stringify(j)),null);
+});
+test('보낸 종목 올리기: 코드만, 모양이 틀리면 거절, 같은 목록은 다시 쓰지 않음, 기한은 줄지 않음',async()=>{
+ const c=rig('2026-12-30T20:00');
+ for(const bad of [null,'AAPL',['aapl'],['005930'],['AAPL','A;B'],[1],Array(61).fill('AAPL')])assert.equal((await c.store.watch(bad)).status,'invalid',JSON.stringify(bad));
+ assert.throws(()=>c.db.raw.prepare('SELECT * FROM us_daily_v1').all(),'틀린 요청은 표도 만들지 않는다');
+ assert.deepEqual(await c.store.watch(['AAPL','BRK-B','AAPL']),{status:'ok',count:2});
+ const cols=c.db.raw.prepare('PRAGMA table_info(us_daily_v1)').all().map(x=>x.name);assert.deepEqual(cols,['code','until','day','at','y1','m3'],'누구의 종목인지·수량·금액 칸이 없다');
+ const w=c.db.stats().writes;await c.store.watch(['AAPL','BRK-B']);assert.equal(c.db.stats().writes,w);
+ await c.store.want(['AAPL'],US_DAILY.PICK_MS);assert.equal(c.db.raw.prepare("SELECT until FROM us_daily_v1 WHERE code='AAPL'").get().until,c.t+30*DAY);
+ assert.deepEqual(await c.store.watch([]),{status:'ok',count:0});
+});
+test('표가 차면 새 종목은 받지 않고 있던 종목의 기한만 늘린다',async()=>{
+ const c=rig('2026-12-30T20:00');const az='ABCDEFGHIJKLMNOPQRSTUVWXYZ',all=Array.from({length:US_DAILY.ROWS_MAX},(_,i)=>'Q'+az[Math.floor(i/26)%26]+az[i%26]);
+ for(let i=0;i<all.length;i+=60)await c.store.want(all.slice(i,i+60),4*DAY);
+ const n=()=>c.db.raw.prepare('SELECT COUNT(*) n FROM us_daily_v1').get().n;assert.equal(n(),300);
+ await c.store.watch(['AAPL',all[0]]);assert.equal(n(),300);assert.equal(c.db.raw.prepare('SELECT until FROM us_daily_v1 WHERE code=?').get(all[0]).until,c.t+30*DAY);
+ c.t+=5*DAY;await c.store.prune();assert.equal(n(),1,'기한이 지난 것은 지운다');
+});
+test('예약 실행: 장중·마감 45분 전에는 쉬고, 그 뒤 12종목씩 받아 하루 한 번으로 끝낸다',async()=>{
+ const c=rig('2026-12-30T12:00');await c.store.watch(Array.from({length:30},(_,i)=>'T'+String.fromCharCode(65+i%26)+(i>25?'B':'A')));
+ assert.equal((await c.run()).status,'open');assert.equal((await c.run('2026-12-30T16:40')).status,'open');assert.equal(c.asked.length,0);
+ let r=await c.run('2026-12-30T16:45');assert.deepEqual([r.status,r.saved,c.asked.length],['ok',12,12]);
+ r=await c.run('2026-12-30T16:50');assert.equal(r.saved,12);r=await c.run('2026-12-30T16:55');assert.equal(r.saved,6);
+ assert.equal((await c.run('2026-12-30T17:00')).status,'done');
+ const reads=c.db.stats();for(let m=5;m<60;m+=5)assert.equal((await c.run('2026-12-30T17:'+String(m).padStart(2,'0'))).status,'done');assert.deepEqual(c.db.stats(),reads,'끝난 뒤 한 시간은 D1도 보지 않는다');
+ await c.store.watch(['NEW']);await c.run('2026-12-30T18:00');assert.deepEqual(c.asked,['NEW'],'새로 올라온 종목만');
+ await c.run('2026-12-31T17:00');assert.equal(c.asked.length,12,'다음 거래일에는 다시');
+ await c.run('2026-12-31T17:05');await c.run('2026-12-31T17:10');await c.run('2027-01-02T10:00');await c.run('2027-01-02T11:30');assert.equal(c.asked.length,0,'연휴에는 받지 않는다');
+});
+test('예약 실행: 표도 종목도 없으면 외부 조회 없이 끝난다',async()=>{const c=rig('2026-12-30T17:00');assert.equal((await c.run()).status,'done');assert.equal(c.asked.length,0)});
+test('원천이 막히면 30분 쉬고 저장본을 지키며, 틀린 종목은 하루 세 번까지만 묻는다',async()=>{
+ const c=rig('2026-12-30T17:00');await c.store.watch(['AAPL','GONE']);
+ c.reply=()=>new Response('x',{status:429});assert.equal((await c.run()).status,'blocked');assert.equal((await c.run('2026-12-30T17:25')).status,'rest');assert.equal(c.asked.length,0);
+ c.reply=code=>code==='GONE'?new Response('{}',{status:404}):new Response(chartText(code,'2026-12-30'),{status:200});
+ assert.deepEqual((({status,saved,failed})=>({status,saved,failed}))(await c.run('2026-12-30T17:30')),{status:'ok',saved:1,failed:1});
+ await c.run('2026-12-30T17:35');await c.run('2026-12-30T17:40');assert.deepEqual(c.asked,['GONE']);
+ assert.equal((await c.run('2026-12-30T17:45')).status,'done');await c.run('2026-12-30T19:00');assert.equal(c.asked.length,0);
+ // 다음 날 원천이 막혀도 어제 저장본은 남는다.
+ c.reply=()=>{throw Error('NET')};await c.run('2026-12-31T17:00');const f=await c.store.fallback(usDailyUrl('AAPL'));assert.match(f.body,/"symbol":"AAPL"/);assert.equal(await c.store.fresh(usDailyUrl('AAPL')),null,'어제 것을 오늘 것으로 주지 않는다');
+});
+test('주도주 후보: 주식만, 시총 20억 달러 이상(모르면 포함), 거래대금 순 60개, 거래일마다 한 번만 묻는다',async()=>{
+ const row=(s,o={})=>({s,p:10,v:1000,mc:5e9,t:'EQ',...o}),at=ny('2026-12-30T17:00');
+ assert.deepEqual(usDailyPicks({at,rows:[row('AAA'),row('BRK.B',{v:9000}),row('SPY',{t:'ETF'}),row('TINY',{mc:1e9}),row('UNK',{mc:null,v:2000}),row('BAD1')]},at),['BRK-B','UNK','AAA']);
+ assert.deepEqual(usDailyPicks({at:at-5*DAY,rows:[row('AAA')]},at),[]);assert.deepEqual(usDailyPicks(null,at),[]);
+ assert.equal(usDailyPicks({at,rows:Array.from({length:90},(_,i)=>row('A'+String.fromCharCode(65+i%26)+String.fromCharCode(65+Math.floor(i/26))))},at).length,60);
+ const c=rig('2026-12-30T17:00');c.top=Error('X');assert.equal((await c.run()).status,'done');await c.run('2026-12-30T17:30');assert.equal(c.tops,1);
+ c.top={at,rows:[row('AAA')]};const r=await c.run('2026-12-30T18:05');assert.equal(r.saved,1);assert.equal(c.tops,2);await c.run('2026-12-30T19:30');await c.run('2026-12-30T21:00');assert.equal(c.tops,2);
+});
+const GAS='https://script.google.com/macros/s/SYNTHETIC_TEST_DEPLOYMENT/exec',expected={freshTestEnvironment:true,testEnvironment:'nh-staging',gatewayVersion:2,storeEngine:'account-store-v2',scriptHash:'1'.repeat(64),sheetHash:'2'.repeat(64),sourceDigest:'3'.repeat(64)};
+test('공개 읽기: 장 밖에서는 저장본, 장중에는 외부, 외부 실패면 지난 저장본이라고 알린다',async()=>{
+ const c=rig('2026-12-30T17:00');await c.store.watch(['AAPL']);await c.run();let up=200;const calls=[];
+ const fetcher=async(url,opts)=>{if(url===GAS){const b=JSON.parse(opts.body);return Response.json(b.action==='appVersion'?{success:true,...expected}:{success:true,mustChangePassword:false})}calls.push(url);return new Response(up===200?'{"live":1}':'x',{status:up})};
+ const g=createGateway({upstream:GAS,expected},fetcher,{},null,[],null,null,c.store);await g.verify();const tok='a'.repeat(64),ask=async(...u)=>g.publicBatch(u,tok);
+ let [a,b,z]=await ask(usDailyUrl('AAPL'),Y3('AAPL'),usDailyUrl('MSFT'));assert.equal(a.source,'snap');assert.equal(a.stale,undefined);assert.match(a.text,/"range":"1y"/);assert.match(b.text,/"range":"3mo"/);assert.equal(a.receivedAt,c.t);assert.match(z.text,/live/);assert.deepEqual(calls,[usDailyUrl('MSFT')]);
+ c.t=ny('2026-12-31T09:00');assert.equal((await ask(usDailyUrl('AAPL')))[0].source,'snap','개장 전');
+ c.t=ny('2026-12-31T10:00');const before=c.db.stats().reads;[a]=await ask(usDailyUrl('AAPL'));assert.match(a.text,/live/);assert.equal(c.db.stats().reads,before,'장중에는 저장소를 보지 않는다');
+ up=502;[a]=await ask(usDailyUrl('AAPL'));assert.equal(a.stale,true);assert.match(a.text,/"symbol":"AAPL"/);[a]=await ask(usDailyUrl('MSFT'));assert.equal(a.ok,false);
+ c.t=ny('2027-01-12T10:00');[a]=await ask(usDailyUrl('AAPL'));assert.equal(a.ok,false,'열흘이 지난 저장본은 쓰지 않는다');
+ up=200;c.db.raw.exec('DROP TABLE us_daily_v1');c.t=ny('2027-01-12T18:00');[a]=await ask(usDailyUrl('AAPL'));assert.match(a.text,/live/,'표가 없어도 지금처럼 동작');
+});

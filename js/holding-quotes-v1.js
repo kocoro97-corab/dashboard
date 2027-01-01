@@ -70,7 +70,7 @@ function create({post,now=()=>Date.now(),daily=()=>root.MYInvestKrxStockDailyV1?
  const lastDay=()=>Object.values(intra).reduce((d,e)=>e.day>d?e.day:d,'')||null;
  // 미국 보유 종목코드(계좌 화면이 그린 것). 장중 5분, 그 밖에는 구간이 바뀔 때 한 번만 묻고(등락률이 빈 종목이 남으면 5분 간격으로 두 번까지 더), 다른 읽기가 있으면 다음 차례로 미룬다.
  // 새 종목이 들어오면 1분 주기를 기다리지 않고 곧 묻는다(화면이 그려진 뒤에야 미국 종목을 알 수 있어, 화면을 연 순간의 조회에는 빠진다).
- function holdUs(list){const before=usCodes.join(',');usCodes=[...new Set((list||[]).filter(c=>typeof c==='string'&&US.test(c)))].sort().slice(0,US_MAX);if(usCodes.length&&usCodes.join(',')!==before)askUs(US_SOON);return usCodes.length}
+ function holdUs(list){const before=usCodes.join(',');usCodes=[...new Set((list||[]).filter(c=>typeof c==='string'&&US.test(c)))].sort().slice(0,US_MAX);if(usCodes.length&&usCodes.join(',')!==before){askUs(US_SOON);try{root.MYInvestStockStoreV1?.shared?.syncUs?.()?.catch?.(()=>{})}catch{}}return usCodes.length}
  // 곧 묻기. 다른 읽기가 있어 미뤄지면 5초마다 다시 보고, 2분이 지나면 1분 주기에 맡긴다.
  function askUs(ms){if(!started)return;usUntil=now()+US_LATER_FOR;soonUs(ms)}
  function soonUs(ms){
@@ -143,7 +143,7 @@ function create({post,now=()=>Date.now(),daily=()=>root.MYInvestKrxStockDailyV1?
   root.addEventListener?.('myinvest:page-refreshed',e=>{const p=e?.detail?.page;if(['accounts','home'].includes(p))void fill();if(p==='accounts')askUs(0)});
   setInterval(()=>{const h=String(root.location?.hash||'');if(root.document?.hidden===true)return;if(/#\/(accounts|home)?/.test(h))void fill();if(/^#\/accounts/.test(h))void fillUs()},60000);
  }
- return {fill,prices,rate,lastDay,holdUs,fillUs,usState,codes,start};
+ return {fill,prices,rate,lastDay,holdUs,fillUs,usState,usCodes:()=>usCodes.slice(),codes,start};
 }
 const api={create,merge,codes,krOpen,phase,usPhase};
 if(typeof module==='object'&&module.exports)module.exports=api;

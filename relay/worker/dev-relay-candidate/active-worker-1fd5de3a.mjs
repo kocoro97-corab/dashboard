@@ -13,6 +13,7 @@ async function collectStatus(env, history) {
   return out;
 }
 import {createPublicSnap, createFutureClose, snapKey} from "./myinvest-index-close-worker-local/worker/public-snap.mjs";
+import {createUsDaily, usDailyKey} from "./myinvest-index-close-worker-local/worker/us-daily.mjs";
 import {createAiMarketBrief, egressCaller, geminiEgressOp, aiBriefGateOp, newsOp, newsCaller, outlookShape, OUTLOOK_MISSING} from "./myinvest-index-close-worker-local/worker/ai-market-brief.mjs";
 import {createReview} from "./myinvest-index-close-worker-local/worker/review-notes.mjs";
 import {createUsTop, usTopGateOp} from "./myinvest-index-close-worker-local/worker/us-top.mjs";
@@ -928,7 +929,7 @@ async function bounded(response, limit = MAX_RESPONSE) {
     throw failure("RELAY_RESPONSE_INVALID");
   }
 }
-function createGateway(config, fetcher = fetch, proof = {}, readSignal = null, marks = null, shared = null, snap = null) {
+function createGateway(config, fetcher = fetch, proof = {}, readSignal = null, marks = null, shared = null, snap = null, daily = null) {
   async function post(payload) {
     let url = config.upstream, options = { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8", "Accept": "application/json" }, body: JSON.stringify({ ...payload, stagingBinding: config.expected.sheetHash }), redirect: "manual", signal: readSignal || AbortSignal.timeout(12e4) };
     for (let hop = 0; hop < 4; hop++) {
@@ -1042,14 +1043,15 @@ function createGateway(config, fetcher = fetch, proof = {}, readSignal = null, m
       if (viaGas?.code === "DEV_NEWS_UPSTREAM_HTTP") marks?.push("gasnews;desc=http" + (Number.isInteger(viaGas.upstreamHttp) ? viaGas.upstreamHttp : 0));
     }
     // 서버 우선: 60초 안의 저장본이 있으면 외부 조회 없이 쓴다. 외부 실패 때는 12시간 안의 저장본으로 대신한다.
-    const snapOk = snap && snapKey(url);
-    if (snapOk) { const hit = await snap.fresh(url); if (hit) { info.source = "snap"; info.at = hit.at; marks?.push("snap;desc=fresh"); return hit.body; } }
+    // 미국 종목 일봉(1년·3개월)은 확정 저장본(us-daily)이 같은 일을 한다. 그 저장본은 예약 실행만 쓴다.
+    const snapOk = snap && snapKey(url), held = snapOk ? snap : daily && usDailyKey(url) ? daily : null;
+    if (held) { const hit = await held.fresh(url); if (hit) { info.source = "snap"; info.at = hit.at; marks?.push("snap;desc=fresh"); return hit.body; } }
     try {
       const text = await readUpstream(url, marks, info);
       if (snapOk) await snap.put(url, text).catch(() => false);
       return text;
     } catch (error) {
-      if (snapOk) { const old = await snap.fallback(url); if (old) { info.source = "snap"; info.at = old.at; info.stale = true; marks?.push("snap;desc=stale"); return old.body; } }
+      if (held) { const old = await held.fallback(url); if (old) { info.source = "snap"; info.at = old.at; info.stale = true; marks?.push("snap;desc=stale"); return old.body; } }
       throw error;
     }
   }
@@ -1098,6 +1100,8 @@ function validatePayload(body) {
   // 장중 5분 흐름 읽기·관심 종목·매매일 고정(공개 종목 코드만, 계좌 자료 없음).
   if (action === "krxIntraday") { keys.push("codes"); if ("day" in body) keys.push("day"); }
   if (action === "krxWatch" && "codes" in body) keys.push("codes");
+  // 서버에 일봉을 저장해 둘 미국 종목 코드(보유·관심). 코드만 받는다.
+  if (action === "usWatch") keys.push("codes");
   if (action === "krxIntradayTop" && "top" in body) keys.push("top");
   if (action === "krxIntradayPin") keys.push("day", "codes");
   // 테마 일별 요약 저장(산업·테마 화면이 보냄)·추이 읽기.
@@ -1324,7 +1328,7 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
         throw failure("RELAY_BAD_REQUEST", 400);
       }
       if (!body || Array.isArray(body) || typeof body !== "object" || ["token", "backendUrl", "gasUrl", "targetUrl", "stagingBinding"].some((k) => k in body)) throw failure("RELAY_BAD_REQUEST", 400);
-      const action = body.action, allowed = auth.has(action) || config.market && (action === "publicFetch" || action === "publicFetchBatch" || env.MYINVEST_KRX_DISPLAY_ENABLED === "true" && (action === "krxSavedClose" || action === "krxStockDaily" || action === "krxLeaders" || action === "krxStockSeries" || action === "krxIntraday" || action === "krxIntradayTop" || action === "krxWatch" || action === "krxIntradayPin" || action === "krxThemeSave" || action === "krxThemes" || action === "dailyBarSave" || action === "sectorPreviewSave" || action === "sectorPreviewRead" || action === "krxPeriodTop" || action === "krxLeaderChange" || action === "krxDayTop" || action === "krxBackfillStatus" || action === "alertRules" || action === "alertTest" || action === "krxEtfTop" || action === "publicSnapshot" || action === "aiMarketBrief" || action === "usTop" || action === "moveReasons" || action === "stockNews" || action === "leaderReview")) || config.futures && action === "nhQuotes" || config.accounts && reads.has(action) || config.store && writes.has(action);
+      const action = body.action, allowed = auth.has(action) || config.market && (action === "publicFetch" || action === "publicFetchBatch" || env.MYINVEST_KRX_DISPLAY_ENABLED === "true" && (action === "krxSavedClose" || action === "krxStockDaily" || action === "krxLeaders" || action === "krxStockSeries" || action === "krxIntraday" || action === "krxIntradayTop" || action === "krxWatch" || action === "usWatch" || action === "krxIntradayPin" || action === "krxThemeSave" || action === "krxThemes" || action === "dailyBarSave" || action === "sectorPreviewSave" || action === "sectorPreviewRead" || action === "krxPeriodTop" || action === "krxLeaderChange" || action === "krxDayTop" || action === "krxBackfillStatus" || action === "alertRules" || action === "alertTest" || action === "krxEtfTop" || action === "publicSnapshot" || action === "aiMarketBrief" || action === "usTop" || action === "moveReasons" || action === "stockNews" || action === "leaderReview")) || config.futures && action === "nhQuotes" || config.accounts && reads.has(action) || config.store && writes.has(action);
       if (!allowed) throw failure("RELAY_SCOPE_BLOCKED", 403);
       const bearer = request.headers.get("Authorization");
       if (["appVersion", "login"].includes(action)) {
@@ -1347,7 +1351,7 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
       }
       lease = (await quota.json()).lease;
       if (typeof lease !== "string") throw failure("RELAY_CONFIG_INVALID", 503);
-      const readSignal = (action === "publicFetch" || action === "publicFetchBatch" || action === "krxSavedClose" || action === "krxStockDaily" || action === "krxLeaders" || action === "krxStockSeries" || action === "krxIntraday" || action === "krxIntradayTop" || action === "krxWatch" || action === "krxIntradayPin" || action === "krxThemeSave" || action === "krxThemes" || action === "dailyBarSave" || action === "sectorPreviewSave" || action === "sectorPreviewRead" || action === "krxPeriodTop" || action === "krxLeaderChange" || action === "krxDayTop" || action === "krxBackfillStatus" || action === "alertRules" || action === "alertTest" || action === "krxEtfTop" || action === "publicSnapshot" || action === "aiMarketBrief" || action === "usTop" || action === "moveReasons" || action === "stockNews" || action === "leaderReview") ? readDeadline() : null, gateway = gatewayFactory(config, fetcher, proof, readSignal, marks, gate, (action === "publicFetch" || action === "publicFetchBatch") && env.MYINVEST_KRX_DISPLAY_ENABLED === "true" && typeof env.MARKET_D1?.prepare === "function" ? createPublicSnap({db:env.MARKET_D1}) : null), v0 = Date.now(), metadata = await readWithin(() => gateway.verify(), readSignal);
+      const readSignal = (action === "publicFetch" || action === "publicFetchBatch" || action === "krxSavedClose" || action === "krxStockDaily" || action === "krxLeaders" || action === "krxStockSeries" || action === "krxIntraday" || action === "krxIntradayTop" || action === "krxWatch" || action === "usWatch" || action === "krxIntradayPin" || action === "krxThemeSave" || action === "krxThemes" || action === "dailyBarSave" || action === "sectorPreviewSave" || action === "sectorPreviewRead" || action === "krxPeriodTop" || action === "krxLeaderChange" || action === "krxDayTop" || action === "krxBackfillStatus" || action === "alertRules" || action === "alertTest" || action === "krxEtfTop" || action === "publicSnapshot" || action === "aiMarketBrief" || action === "usTop" || action === "moveReasons" || action === "stockNews" || action === "leaderReview") ? readDeadline() : null, gateway = gatewayFactory(config, fetcher, proof, readSignal, marks, gate, (action === "publicFetch" || action === "publicFetchBatch") && env.MYINVEST_KRX_DISPLAY_ENABLED === "true" && typeof env.MARKET_D1?.prepare === "function" ? createPublicSnap({db:env.MARKET_D1}) : null, (action === "publicFetch" || action === "publicFetchBatch") && env.MYINVEST_KRX_DISPLAY_ENABLED === "true" && typeof env.MARKET_D1?.prepare === "function" ? createUsDaily({db:env.MARKET_D1}) : null), v0 = Date.now(), metadata = await readWithin(() => gateway.verify(), readSignal);
       marks.push("verify;dur=" + (Date.now() - v0));
       let result;
       if (action === "appVersion") result = { ...metadata, relayProfile: "persistent", developmentUserLayout: !!(config.accounts && config.store), developmentPublicMarket: config.market, developmentPublicFutures: config.futures, developmentIndustryMarket: config.market, developmentFuturesReadVersion: 2, developmentReadResilienceVersion: 1, developmentFiveMinuteReferenceVersion: config.market ? 1 : 0, developmentPublicBatchVersion: config.market ? 1 : 0, developmentPublicBatchMax: config.market ? PUBLIC_BATCH_MAX : 0, developmentAccountReads: config.accounts, developmentExternalStore: config.store, developmentExternalTestStore: false };
@@ -1536,6 +1540,13 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
         if (value.status === "invalid") throw failure("RELAY_BAD_REQUEST", 400);
         if (value.status === "empty") result = { success: false, code: "KRX_EMPTY", layer: "krx" };
         else result = action === "krxIntraday" ? { success: true, day: value.day, fields: value.fields, series: value.series } : action === "krxWatch" ? { success: true, codes: value.codes } : { success: true };
+      }
+      else if (action === "usWatch") {
+        if (await readWithin(() => publicSessionOk(body.token, gateway.post, marks, gate), readSignal) !== true) throw failure("AUTH_REQUIRED", 401);
+        const value = await readWithin(() => createUsDaily({db:env.MARKET_D1}).watch(body.codes), readSignal);
+        if (value.status === "invalid") throw failure("RELAY_BAD_REQUEST", 400);
+        // 다른 사람이 보낸 종목을 알 수 없도록 받은 개수만 돌려준다.
+        result = { success: true, count: value.count };
       }
       else if (action === "publicFetch") {
         const info = {}, text = await readWithin(() => gateway.public(body.url, body.token, info), readSignal);

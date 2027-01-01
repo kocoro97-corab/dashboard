@@ -147,3 +147,8 @@ test('a cancelled waiter settles before the revoked loader drains; remaining wai
  await new Promise(r=>setImmediate(r));assert.equal(calls,2);finish[1]('new');
  await seen;assert.equal(await survivor,'new');
 });
+test('서버 저장본이 준 지난 본문은 새로 받은 자료로 나눠 쓰지 않는다',()=>{
+ const {base,api,context}=fixture(),a=api.begin();context.isSavedCopy=(u,t)=>u===url&&t===raw;
+ assert.equal(api.remember(url,raw,a,base),false);assert.equal(api.read(url),null);
+ context.isSavedCopy=()=>false;assert.equal(api.remember(url,raw,a,base),true);assert.equal(api.read(url).at,base);
+});

@@ -248,6 +248,8 @@ async function publicAnalysis(sym,{signal,force=false,onPrior}={}){
   if(raw===null||raw===undefined){if(signal?.aborted||scope&&!current())throw Error('READ_CANCELLED');throw readFailure(readError)}
   try{j=JSON.parse(raw)}catch{}
  }else j=await getJSON(url,{signal});
+ // 원천이 막혀 서버가 지난 확정 일봉을 준 경우: 분석은 하되 새로 받은 자료로 기억하지 않고, 화면에 적는다.
+ const savedCopy=!shared&&typeof isSavedCopy==='function'&&isSavedCopy(url,raw);
  const r=j?.chart?.result?.[0],q=r?.indicators?.quote?.[0],meta=r?.meta||{};
  const validationStart=tech?.clock?.();
  if(!Array.isArray(r?.timestamp)||!q||meta.symbol!==provider||meta.currency!==(isKrCode(sym)?'KRW':'USD'))throw Error('INVALID_CHART_IDENTITY');
@@ -263,7 +265,7 @@ async function publicAnalysis(sym,{signal,force=false,onPrior}={}){
   status:'unavailable',reason:session?.reason||'세션 검증 모듈 미연결'};
  if(signal?.aborted||scope&&!current())throw Error('READ_CANCELLED');
  const basis=typeof meta.priceBasis==='string'&&['raw','split-adjusted','total-return-adjusted'].includes(meta.priceBasis)?meta.priceBasis:'unspecified';
- const data={symbol:sym,provider,currency:meta.currency,exchange,basis,bars,source:'Yahoo Finance ('+provider+')',
+ const data={symbol:sym,provider,currency:meta.currency,exchange,basis,bars,source:'Yahoo Finance ('+provider+')'+(savedCopy?' · 서버 저장본':''),...(savedCopy?{savedCopy:true}:{}),
   legacyCompatible:bars.length===r.timestamp.length,observedAt:bars.at(-1).t,receivedAt:shared?.at??Date.now(),startedAt:shared?Math.min(startedAt,shared.at):startedAt,sessionProof,
   analysisVersion:tech?.VERSION};
  tech?.measure?.('inputValidationMs',validationStart);
@@ -278,7 +280,7 @@ async function publicAnalysis(sym,{signal,force=false,onPrior}={}){
  else if(data.sourceContentHash&&saved?.sourceContentHash&&data.sourceContentHash!==saved.sourceContentHash)
   root.MYInvestWebPerformance?.dataUse?.('stock','changed_input');
  if(current()&&!shared)receipts.remember(url,raw,scope,data.receivedAt);
- if(store)void store.rememberStockTechnical(data,current).catch(()=>{});
+ if(store&&!savedCopy)void store.rememberStockTechnical(data,current).catch(()=>{});
  root.InstrumentNames?.ingest(sym,meta);
  return data;
 }
@@ -368,7 +370,7 @@ function create(){
    const known=holdingsFor(sym).rows;
    if(known.some(({h})=>h.currency!==data.currency))throw Error('CHART_CURRENCY_MISMATCH');
    const kept=Date.now()-data.receivedAt>=300000;
-   status.textContent='분석 완료 · 일봉 '+data.bars.length+'개 · '+(kept?'장 마감 뒤 '+new Date(data.receivedAt).toLocaleString('ko-KR')+'에 받은 자료(다음 장까지 그대로 씀)':new Date().toLocaleString('ko-KR'));
+   status.textContent='분석 완료 · 일봉 '+data.bars.length+'개 · '+(data.savedCopy?'지금 시세를 받지 못해 서버에 저장된 마지막 확정 일봉('+new Date(data.bars.at(-1).t).toISOString().slice(0,10)+')으로 계산':kept?'장 마감 뒤 '+new Date(data.receivedAt).toLocaleString('ko-KR')+'에 받은 자료(다음 장까지 그대로 씀)':new Date().toLocaleString('ko-KR'));
    display(data.bars,data.source,sym,new Date(data.receivedAt).toLocaleString('ko-KR'),data.currency,data);
    timing?.first();outcome='ready';
   }catch(error){

@@ -113,13 +113,13 @@ test('시장 버튼은 일반 종목 왼쪽에 둘뿐이고, 한 버튼을 누�
  t.swap.listeners.click();await wait();assert.equal(t.page.getStatus().market,'US');assert.equal(us(),1,'받아 둔 목록이 있으면 새로 받지 않음');
  t.page.unmount();
 });
-test('미국일 때 기간별 후보는 단타와 5일만 보이고, 시장 버튼은 같은 자리에 남아 한국으로 돌아올 수 있다',async()=>{
+test('미국일 때 기간별 후보는 단타·5일·20일만 보이고, 시장 버튼은 같은 자리에 남아 한국으로 돌아올 수 있다',async()=>{
  const asks=[],t=withPanel({...base,market:'US'},async()=>payload);t.ctx.extPost=async a=>{asks.push(a);return {success:false}};await wait();
  const names=()=>t.bar.children.slice(1).filter(e=>!e.hidden).flatMap(e=>e.children.map(b=>b.textContent));
- assert.equal(t.panel.hidden,false);assert.equal(t.panel.className,'t2p');assert.equal(t.bar.children[0],t.group);assert.deepEqual(names(),['일반 종목','주도주','단타','5일']);assert.match(text(t.panel),/미국 전체 순위가 아닙니다/);
+ assert.equal(t.panel.hidden,false);assert.equal(t.panel.className,'t2p');assert.equal(t.bar.children[0],t.group);assert.deepEqual(names(),['일반 종목','주도주','단타','5일','20일']);assert.match(text(t.panel),/미국 전체 순위가 아닙니다/);
  assert.deepEqual(asks.filter(a=>/^krx/.test(a)),[],'미국일 때 한국 후보를 묻지 않음');
  t.swap.listeners.click();await wait();assert.equal(t.bar.children[0],t.group);assert.deepEqual(names(),['일반 종목','ETF','주도주','단타','5일','20일','60일']);assert.equal(t.page.getStatus().market,'KR');assert.ok(asks.includes('krxDayTop'));
- t.swap.listeners.click();await wait();assert.deepEqual(names(),['일반 종목','주도주','단타','5일']);
+ t.swap.listeners.click();await wait();assert.deepEqual(names(),['일반 종목','주도주','단타','5일','20일']);
  t.page.unmount();
 });
 // 2026-12-14부터 있던 멈춤: 평일 09시 뒤 '전 종목(KRX)' 기준에서 장중 순위를 받지 못하면 그리기와 받기가 쉬지 않고 서로를 불렀다.
@@ -196,4 +196,22 @@ test('한국 장중 신고가: 오늘 장이 열린 뒤 받은 값만 장중으�
  for(const day of ['2026-12-28','2026-12-30']){c=await run({...rec,day});if(c.length)assert.doesNotMatch(c[0],/장중 236일/)}
  // 장이 열리기 전 값, 지표 기준일이 이미 오늘, 휴장일, 늦게 여는 날의 9시대는 장중이 아니다.
  for(const o of [{now:five,at:'2026-12-30T08:50:00+09:00'},{now:five,at:ten,day:'2026-12-30'},{now:five,at:ten,closed:['2026-12-30']},{now:'2027-01-04T09:40:00+09:00',at:'2027-01-04T09:30:00+09:00',...eve}]){c=await run(o);assert.doesNotMatch(c[0],/장중 236일/);assert.match(c[0],/236일 신고가/)}
+});
+test('한국 화면을 며칠 켜 두면: 지표 기준일이 지난 거래일보다 이를 때만 30분 간격으로 다시 받고, 실패해도 있던 값을 지킨다',async()=>{
+ const {ctx,factory}=load({mv:2,market:'KR',metric:'turnover',filter:'all',layout:'cards',basis:'theme'},async()=>({success:false}));
+ let now=Date.parse('2027-01-05T01:00:00Z'),tick=null,asked=0,last='2027-01-04',give='2027-01-04';const RealDate=Date;
+ ctx.Date=class extends RealDate{constructor(...a){super(...(a.length?a:[now]))}static now(){return now}};
+ ctx.setInterval=f=>{tick=f;return 1};ctx.clearInterval=()=>{};ctx.MYInvestMarketRestV1={lastDay:()=>last};
+ ctx.MYInvestStockStoreV1={shared:{leaders:async()=>{asked++;return give?{ok:true,map:vm.runInContext("new Map([['000010',{new20:true}]])",ctx),storedDays:237,day:give,has52:true}:{ok:false,map:new Map(),storedDays:0,day:null}},intraday:async()=>null,syncWatch:async()=>({})}};
+ ctx.THM=[{no:'1',name:'테마가',rate:3,rows:[{code:'000010',name:'가상일',rate:3,val:900,price:1000}],top:[]}];ctx.THM_AT=now;ctx.THM_STATUS={kind:'ready'};
+ const page=factory(),host=ctx.document.createElement('div'),go=async min=>{now+=min*60000;tick();await new Promise(r=>setTimeout(r,2))};
+ page.mount(host,{subscribe:()=>()=>{},authenticated:()=>true,sectors:async()=>{}});await new Promise(r=>setTimeout(r,5));assert.equal(asked,1);
+ await go(600);assert.equal(asked,1,'기준일이 맞으면 오래 켜 두어도 다시 묻지 않음');
+ last='2027-01-05';give=null;await go(1);assert.equal(asked,2,'날이 바뀌면 다시 받음');assert.match(text(host),/신고가 판정: KRX 일봉 237일 보관\(기준 2027-01-04\)/,'실패해도 있던 값 유지');
+ await go(1);await go(28);assert.equal(asked,2,'30분 안에는 다시 묻지 않음');
+ ctx.document.hidden=true;await go(30);assert.equal(asked,2,'화면을 안 볼 때는 묻지 않음');
+ ctx.document.hidden=false;give='2027-01-05';await go(1);assert.equal(asked,3);assert.match(text(host),/기준 2027-01-05/);await go(300);assert.equal(asked,3);
+ let reply;last='2027-01-06';ctx.MYInvestStockStoreV1.shared.leaders=()=>new Promise(r=>{reply=r});await go(31);assert.equal(typeof reply,'function');
+ assert.ok(walk(host).some(e=>e.tagName==='SPAN'&&e.textContent==='20일 신고가'),'다시 받는 동안에도 배지 유지');
+ page.unmount();
 });
