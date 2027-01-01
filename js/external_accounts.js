@@ -215,7 +215,10 @@ const extEsc=v=>String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&l
 async function extPost(action,extra={}){
   if(action==='saveExternalHoldings'&&window.ExternalAccountUI){if(ExternalAccountUI.capable())extra={...extra,externalAccountsVersion:1};else if((extra.holdings||[]).some(x=>x.accountId||x.accountType==='GENERAL'))throw Error('STORE_CLIENT_UPGRADE_REQUIRED')}
 
+  // 휴장일(주말 포함)에는 시세·순위를 묻지 않고 직전 마감 자료를 돌려준다(market-rest-v1.js).
+  const rest=window.MYInvestMarketRestV1?.shared;if(rest?.waiting(rest.action.market(action)))await rest.ready;
   const token=LS('invest_session_token');if(!token)throw new Error('로그인이 필요합니다.');
+  const closed=rest?.action.take(action,extra);if(closed)return closed;
   function failure(message,diagnostic){const error=new Error(message);error.diagnostic=diagnostic;return error}
   let response;
   try{response=await (typeof post==='function'?post({action,token,...extra}):fetch(MYP(),{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({action,token,...extra})}))}
@@ -231,7 +234,8 @@ async function extPost(action,extra={}){
   }
   let data;try{data=JSON.parse(await response.text())}catch(error){throw failure('GAS JSON 응답 아님 — 배포 주소·접근권한 확인',{layer:'gas',code:'GAS_NON_JSON',http:response.status})}
   if(token!==LS('invest_session_token')){const error=new Error('세션이 변경됐습니다.');error.name='StaleSession';throw error}
-  if(!data||data.success!==true){const diagnostic=SafeDiagnostics.diagnostic({...data,http:response.status});throw failure(SafeDiagnostics.message(data),diagnostic)}return data;
+  if(!data||data.success!==true){const diagnostic=SafeDiagnostics.diagnostic({...data,http:response.status});throw failure(SafeDiagnostics.message(data),diagnostic)}
+  rest?.action.put(action,extra,data);return data;
 }
 // Same-tab account snapshots only. Never persists, and never extends the
 // independent 30-second quote validity or the caller's explicit refresh.

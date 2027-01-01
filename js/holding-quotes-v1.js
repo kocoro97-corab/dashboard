@@ -12,13 +12,15 @@
 'use strict';
 const CODE=/^[0-9][0-9A-Z]{5}$/,US=/^[A-Z]{1,5}$/,INTRA_TTL=10*60000,CLOSE_TTL=20*3600000,REFRESH_OPEN=5*60000,REFRESH_CLOSED=3600000,US_RETRY=2,US_SOON=1500,US_LATER=5000,US_LATER_FOR=2*60000,INTRA_KEEP=7*86400000,MAX=50,US_MAX=20;
 const kst=t=>new Date(t+9*3600000);
-function krOpen(at){const k=kst(at),w=k.getUTCDay(),m=k.getUTCHours()*60+k.getUTCMinutes();return w>0&&w<6&&m>=540&&m<=935}
+// 쉬는 날(주말·휴장일)인지. 달력 모듈이 없으면 요일만 본다.
+const resting=(market,at)=>root.MYInvestMarketRestV1?.off?.(market,at)===true;
+function krOpen(at){if(resting('KR',at))return false;const k=kst(at),w=k.getUTCDay(),m=k.getUTCHours()*60+k.getUTCMinutes();return w>0&&w<6&&m>=540&&m<=935}
 const dayOf=t=>kst(t).toISOString().slice(0,10);
 // 저장본이 바뀌는 구간. 구간이 바뀌면 기다리지 않고 다시 읽는다(08시: 전날 종가 공개, 15:40: 그날 마지막 5분 기록).
-function phase(at){const k=kst(at),w=k.getUTCDay(),m=k.getUTCHours()*60+k.getUTCMinutes();return dayOf(at)+(w===0||w===6?'휴일':m<480?'새벽':m<540?'개장 전':m<940?'장중':'마감')}
+function phase(at){const k=kst(at),w=k.getUTCDay(),m=k.getUTCHours()*60+k.getUTCMinutes();return dayOf(at)+(w===0||w===6||resting('KR',at)?'휴일':m<480?'새벽':m<540?'개장 전':m<940?'장중':'마감')}
 function usPhase(at){
  try{const p=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit',weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(at)).map(x=>[x.type,x.value]));
-  const m=Number(p.hour)*60+Number(p.minute),off=['Sat','Sun'].includes(p.weekday);return {open:!off&&m>=570&&m<965,key:p.month+p.day+(off?'휴일':m<570?'개장 전':m<965?'장중':'마감')}}catch{return {open:false,key:''}}
+  const m=Number(p.hour)*60+Number(p.minute),off=['Sat','Sun'].includes(p.weekday)||resting('US',at);return {open:!off&&m>=570&&m<965,key:p.month+p.day+(off?'휴일':m<570?'개장 전':m<965?'장중':'마감')}}catch{return {open:false,key:''}}
 }
 const num=v=>typeof v==='number'&&Number.isFinite(v);
 // 계좌 화면의 국내 보유 종목 코드(외부계좌 확인된 코드 + NH 국내 보유).

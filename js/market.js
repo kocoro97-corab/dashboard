@@ -10,9 +10,12 @@ const FQ={},FST={},NQ={};
 async function nhFetch(items,{signal}={}){
   const tk=LS('invest_session_token');
   if(!tk)return{ok:false,msg:'로그인 토큰 없음',code:'NH_AUTH_MISSING',layer:'browser'};
+  // 한국 휴장일에는 국내 지수 선물도 쉬므로 받아 둔 마지막 값을 쓴다(market-rest-v1.js).
+  const rest=globalThis.MYInvestMarketRestV1?.shared;if(rest?.waiting('KR'))await rest.ready;
   const controller=new AbortController();
   const cancel=()=>controller.abort();
   if(signal?.aborted)return {ok:false,code:'NH_TIMEOUT'};
+  const closed=rest?.action.take('nhQuotes',{items});if(closed)return {ok:true,data:closed.data,errors:{}};
   signal?.addEventListener('abort',cancel,{once:true});
   const timeout=setTimeout(cancel,25000);
   try{
@@ -26,6 +29,7 @@ async function nhFetch(items,{signal}={}){
       return{ok:false,msg:'NH 선물 응답 데이터 형식 오류',code:'NH_DATA_INVALID',layer:'unknown',http:r.status};
     }
     const errors={};Object.keys(j.errors||{}).filter(k=>items.some(x=>x.k===k)).forEach(k=>{errors[k]=SafeDiagnostics.message(j.errors[k],'NH_UPSTREAM')});
+    if(tk===LS('invest_session_token'))rest?.action.put('nhQuotes',{items},j);
     return{ok:true,data:j.data,errors};
   }catch(e){
     const timedOut=e&&e.name==='AbortError';

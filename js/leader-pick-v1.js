@@ -95,7 +95,7 @@ function usPool(v,day){
 const whyText=c=>c==='NOT_RELAY'?'주도주는 개발 중계로 연결했을 때만 볼 수 있어요.':/AUTH|로그인/.test(c)?'로그인 후 표시돼요.':/SCOPE_BLOCKED|BAD_REQUEST/.test(c)?'서버에 새 주도주 기준이 아직 올라가지 않았어요.':/EMPTY/.test(c)?'오늘 5분 기록이 아직 없어요.':/BUSY|RATE_LIMIT|COOLDOWN/.test(c)?'서버가 붐벼 받지 못했어요. 잠시 뒤 다시 확인해요.':'받지 못했어요. 잠시 뒤 다시 확인해요.';
 function create({post,read,top,now=()=>Date.now()}={}){
  const held={KR:null,US:null},busy={KR:null,US:null},charts=new Map();
- const krOpen=()=>{const d=new Date(now()+KST),m=d.getUTCHours()*60+d.getUTCMinutes(),w=d.getUTCDay();return w>0&&w<6&&m>=535&&m<950};
+ const krOpen=()=>{if(root.MYInvestMarketRestV1?.off?.('KR',now()))return false;const d=new Date(now()+KST),m=d.getUTCHours()*60+d.getUTCMinutes(),w=d.getUTCDay();return w>0&&w<6&&m>=535&&m<950};
  const keep=(market,value,key)=>{held[market]={at:now(),key,value:Object.freeze({...value,received:now()})};return held[market].value};
  // 테마만 새로 왔으면 받아 둔 하루 기록으로 다시 고르기만 한다(서버에 묻지 않는다).
  const again=(h,themes,key)=>{const {received,note,failed}=h.value;h.key=key;h.value=Object.freeze({ok:true,...krResult(h.raw,themes),received,...(failed?{note,failed}:{})});return h.value};

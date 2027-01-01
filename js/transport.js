@@ -98,9 +98,16 @@
   }
   // 서버 저장본(publicSnapshot)으로 미리 채운 공개 시세. 같은 로그인·범위 안에서만, 관측 뒤 ttl 안에서만 쓴다.
   const seeded=new Map();let seedHits=0;
+  // 휴장일(주말 포함)에는 직전 마감 자료만 쓴다(market-rest-v1.js). 그 모듈이 없으면 평소와 같다.
+  const marketRest=()=>root.MYInvestMarketRestV1?.shared||null;
+  function takeRest(url){
+    const e=marketRest()?.url.take(url);
+    return e?{ok:true,status:200,rested:true,receivedAt:e.at,text:async()=>e.text}:null;
+  }
   function seedPublic(url,text,at,ttl=60000){
     const token=typeof LS==='function'?LS('invest_session_token'):null;
     if(typeof url!=='string'||!/^https:\/\//.test(url)||typeof text!=='string'||!text||text.length>65536||!Number.isSafeInteger(at)||at>Date.now()+60000||!token)return false;
+    marketRest()?.url.put(url,text,at);// 쉬는 날이면 마감 자료로도 남긴다(거래일에는 아무 일도 하지 않는다).
     const life=Math.max(1000,Math.min(600000,Number(ttl)||60000));if(Date.now()-at>=life)return false;
     const old=seeded.get(url);if(old&&old.at>at&&old.token===token)return false;
     seeded.delete(url);seeded.set(url,{text,at,token,scope:scopeEpoch,until:at+life});while(seeded.size>64)seeded.delete(seeded.keys().next().value);
@@ -137,7 +144,7 @@
     const needed=j=>keepShared&&j.sharedPublic&&(destination===undefined||
       sharedDestination(j.sharedTag,destination));
     epoch++;if(!keepShared)sharedEpoch++;if(!keepAccount)accountEpoch++;
-    if(destination===undefined){scopeEpoch++;clearSalvage();seeded.clear();}
+    if(destination===undefined){scopeEpoch++;clearSalvage();seeded.clear();marketRest()?.clear();}
     for(const job of [...waiting,...running])
       if(!needed(job)&&!(keepAccount&&job.accountRead))job.cancel(failure('SESSION_CHANGED'),destination===undefined?'scope_invalidated':'route_change');
     if(destination!==undefined&&(!keepShared||!['home','market'].includes(destination)))pendingSaved.clear();
@@ -578,6 +585,7 @@
   }
   async function publicRead(url,options){
     options=options||{};
+    {const rest=isRelay()?marketRest():null;if(rest?.waiting(rest.url.market(url)))await rest.ready;}
     const started=config(),access=started.devAccessCode,mode=started.mode,token=typeof LS==='function'?LS('invest_session_token'):null,endpoint=started.endpoint,generation=epoch,sharedGeneration=sharedEpoch,route=root.location?.hash;
     const marketShared=options.sharedPublic===true&&options.sharedTag===marketTag&&mode==='relay'&&started.persistentRelay===true&&
       started.devSession===true&&started.publicMarket===true&&!!marketPage()&&root.document?.hidden!==true&&
@@ -591,6 +599,8 @@
       (mode!=='relay'||started===root.MYINVEST_TRANSPORT_CONFIG)&&mode===config().mode&&access===config().devAccessCode&&endpoint===config().endpoint&&(consumerShared||!options.signal?.aborted)&&token===(typeof LS==='function'?LS('invest_session_token'):null);
     const waitForCooldown=options.waitForCooldown!==false;
     if(options.signal?.aborted)throw abortError();
+    // 쉬는 날의 마감 자료는 바뀌지 않으므로 '다시 조회'여도 묻지 않는다.
+    if(mode==='relay'&&token){const closed=takeRest(url);if(closed)return closed;}
     if(mode==='relay'&&options.dailyForce!==true&&options.force!==true){const reused=takeSalvage(url,started,token)||takeSeed(url,token);if(reused)return reused;}
     if(mode==='relay'&&!waitForCooldown&&readClock()<pauseUntil){
       const error=cooldownError();
@@ -625,6 +635,7 @@
       if(!response.ok||!data||data.success!==true||typeof data.text!=='string'){
         const safe=new Set(['AUTH_REQUIRED','RELAY_PUBLIC_URL_DENIED','RELAY_PUBLIC_FAILED','RELAY_RATE_LIMIT','RELAY_BUSY','RELAY_UPSTREAM_NETWORK','RELAY_REDIRECT_DENIED','RELAY_GAS_ACCESS_REQUIRED','RELAY_TARGET_MISMATCH','RELAY_ACCESS_CLOSED','RELAY_RESPONSE_TOO_LARGE']);const e=failure(safe.has(data?.code)?data.code:'RELAY_PUBLIC_FAILED');e.http=response.status;const hint=response.headers?.get?.('Retry-After');if(hint!=null)e.retryAfter=String(hint).slice(0,128);if(['relay','gas','nh'].includes(data?.layer))e.verifiedLayer=data.layer;if(e.code==='RELAY_PUBLIC_FAILED'&&Number.isInteger(data?.upstreamHttp)&&data.upstreamHttp>=100&&data.upstreamHttp<=599)e.upstreamHttp=data.upstreamHttp;throw e;
       }
+      if(data.stale!==true&&token===(typeof LS==='function'?LS('invest_session_token'):null))marketRest()?.url.put(url,data.text);
       return {ok:true,status:response.status,...(data.stale===true?{stale:true}:{}),text:async()=>data.text};
     };
     // Shared public reads are single-attempt: navigation must not abort the retry

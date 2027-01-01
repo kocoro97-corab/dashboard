@@ -49,7 +49,7 @@ function create({now=()=>Date.now(),persist=true}={}){
   try{const v=await run();const ok=!!valid(v);record(kind,provider,{ok,ms:now()-t0,reason:ok?undefined:'empty'});return v}
   catch(error){const busy=/RELAY_BUSY|RELAY_RATE|429|503/.test(String(error?.code||error?.message||''));const aborted=error?.name==='AbortError';if(!aborted)record(kind,provider,{ok:false,ms:now()-t0,reason:busy?'busy':'network'});throw error}
  }
- function isSession(t){const k=new Date(t+9*3600000),d=k.getUTCDay(),m=k.getUTCHours()*60+k.getUTCMinutes();return d>0&&d<6&&m>=540&&m<=930}
+ function isSession(t){if(root.MYInvestMarketRestV1?.off?.('KR',t))return false;const k=new Date(t+9*3600000),d=k.getUTCDay(),m=k.getUTCHours()*60+k.getUTCMinutes();return d>0&&d<6&&m>=540&&m<=930}
  function score(kind,provider){
   const e=stats.get(key(kind,provider));if(!e||!e.samples.length)return null;
   const s=e.samples,okRate=s.filter(x=>x.ok).length/s.length,med=median(s.filter(x=>x.ok).map(x=>x.ms))??SLOW_MS*2;
