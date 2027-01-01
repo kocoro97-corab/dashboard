@@ -59,6 +59,8 @@ function create({post,now=()=>Date.now(),storage=()=>{try{return root.localStora
  // 답의 count는 서버 표에 실제로 들어간 개수다. 모자라면(표가 참) 보낸 것으로 적지 않고 나중에 다시 보낸다. 주인이 아닌 계정이면 한 시간 쉰다.
  async function syncUs(){
   if(usJob)return usJob;
+  // 저장본은 중계에만 있다. 중계가 아닌 연결(GAS 직접)에는 코드를 보내지 않는다.
+  if(root.DashboardTransport?.isRelay?.()!==true)return {ok:false,skipped:true};
   const s=storage(),t=now();let list=[],sent={};if(t<usRest)return {ok:false,skipped:true};
   try{list=(root.MYInvestHoldingQuotesV1?.shared?.usCodes?.()||[]).slice()}catch{}
   try{const a=JSON.parse(s?.getItem(WATCH_KEY)||'[]');if(Array.isArray(a))list.push(...a)}catch{}
