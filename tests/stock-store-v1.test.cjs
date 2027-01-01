@@ -54,14 +54,15 @@ test('미국 종목: 코드만, 겹침 없이 최대 60개, 일주일에 한 번
  const st=mem(),calls=[],keep=globalThis.MYInvestHoldingQuotesV1;let t=1e12,held=['TST.B','TSTA'],mode='ok';
  const watch=a=>st.setItem('myinvest_sector_watch_v2',JSON.stringify(a)),only=()=>calls.filter(c=>c[0]==='usWatch');
  globalThis.MYInvestHoldingQuotesV1={shared:{codes:async()=>[],usCodes:()=>held}};
- const s=create({now:()=>t,storage:()=>st,post:async(a,b)=>{calls.push([a,b]);if(mode==='throw')throw Error('거절');return mode==='ok'?{success:true,count:1}:{success:false}}});
+ const s=create({now:()=>t,storage:()=>st,post:async(a,b)=>{calls.push([a,b]);if(mode==='throw')throw Error('거절');return mode==='ok'?{success:true,count:b.codes?.length}:mode==='full'?{success:true,count:b.codes.length-1}:mode==='other'?{success:true,status:'failed',reason:'OWNER_ONLY'}:mode==='old'?{success:true}:{success:false}}});
  try{
   watch(['TSTA','TSTC','005930','tst','TOOLONG','<x>',null,5]);
   await Promise.all([s.syncUs(),s.syncUs()]);assert.equal(only().length,1,'겹치지 않음');assert.deepEqual(only()[0],['usWatch',{codes:['TST-B','TSTA','TSTC']}],'보유 먼저, 코드만');
   assert.equal((await s.syncUs()).skipped,true);t+=6*86400000;await s.syncUs();assert.equal(only().length,1);
   watch(['TSTC','TSTD']);await s.syncUs();assert.deepEqual(only()[1][1].codes,['TSTD']);
   t+=1.5*86400000;await s.syncUs();assert.deepEqual(only()[2][1].codes,['TST-B','TSTA','TSTC'],'일주일이 지난 것만 다시');
-  for(const m of ['bad','throw']){mode=m;watch(['TSTE'+(m==='bad'?'':'X')]);const n=only().length;assert.equal((await s.syncUs()).ok,false);await s.syncUs();assert.equal(only().length,n+1);t+=10*60000}
+  for(const m of ['bad','throw','full','old']){mode=m;watch(['TSTE','TSTE'+{bad:'B',throw:'X',full:'F',old:'O'}[m]]);const n=only().length;assert.equal((await s.syncUs()).ok,false);await s.syncUs();assert.equal(only().length,n+1);t+=10*60000;assert.ok(!Object.keys(JSON.parse(st.getItem('myinvest_stock_store_us_v1'))).some(c=>c.startsWith('TSTE')),m+': 다 들어가지 않았으면 보낸 것으로 적지 않는다')}
+  mode='other';{const n=only().length;await s.syncUs();t+=59*60000;await s.syncUs();assert.equal(only().length,n+1,'주인이 아닌 계정은 한 시간 쉰다');t+=60000;await s.syncUs();assert.equal(only().length,n+2);t+=60*60000}
   mode='ok';held=[];watch(Array.from({length:90},(_,i)=>'Q'+String.fromCharCode(65+i%26)+String.fromCharCode(65+(i/26|0))));await s.syncUs();assert.equal(only().at(-1)[1].codes.length,60);
   watch(['TSTZ']);await s.syncWatch();await new Promise(r=>setTimeout(r,2));assert.deepEqual(only().at(-1)[1].codes,['TSTZ'],'관심 종목을 맞출 때 함께');
   const saved=st.getItem('myinvest_stock_store_us_v1');assert.ok(Object.entries(JSON.parse(saved)).every(([k,v])=>/^[A-Z]{1,5}(-[A-Z])?$/.test(k)&&Number.isFinite(v)));

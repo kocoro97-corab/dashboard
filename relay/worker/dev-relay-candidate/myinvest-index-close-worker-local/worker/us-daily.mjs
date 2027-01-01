@@ -58,12 +58,14 @@ export function createUsDaily({db,now=Date.now}={}){
   const r=await load(k,t);return r&&t-r.at<US_DAILY.STALE_MS?{body:r.body,at:r.at}:null;
  }
  // 저장할 종목을 올린다. 기한이 하루 넘게 늘 때만 쓰고, 표가 찼으면 새 종목은 받지 않는다(이미 있는 것의 기한만 늘린다).
+ // count는 보낸 것 가운데 표에 실제로 있는 개수다(표가 차서 못 들어간 것은 세지 않는다).
  async function want(codes,ms){
   if(!Array.isArray(codes)||codes.length>US_DAILY.WATCH_MAX||!codes.every(c=>typeof c==='string'&&SYMBOL.test(c)))return {status:'invalid'};
   const list=[...new Set(codes)];if(!list.length)return {status:'ok',count:0};
   const put=()=>db.prepare('INSERT INTO us_daily_v1 (code,until) SELECT value,?2 FROM json_each(?1) WHERE (SELECT COUNT(*) FROM us_daily_v1)<?3 OR value IN (SELECT code FROM us_daily_v1) ON CONFLICT(code) DO UPDATE SET until=excluded.until WHERE us_daily_v1.until<excluded.until-86400000').bind(JSON.stringify(list),now()+ms,US_DAILY.ROWS_MAX).run();
   try{await put()}catch{await db.prepare(SCHEMA).run();await put()}
-  return {status:'ok',count:list.length};
+  const r=await db.prepare('SELECT COUNT(*) AS n FROM us_daily_v1 WHERE code IN (SELECT value FROM json_each(?1))').bind(JSON.stringify(list)).first();
+  return {status:'ok',count:Number(r?.n)||0};
  }
  const watch=codes=>want(codes,US_DAILY.WATCH_MS);
  // 기한이 지났거나 상한을 넘은 종목을 지운다(기한이 많이 남은 것부터 남긴다).

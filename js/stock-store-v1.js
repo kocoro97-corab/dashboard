@@ -9,7 +9,7 @@
  * - pinTrades(rows): 원장에 저장한 국내 매매의 (매매일, 종목) 장중 기록을 1년 보관하도록 고정.
  * - review(): 주도주·대장주 선정 기록과 마감 채점, 그날 장 결과(leaderReview, 10분 보관. 지난 쪽은 1시간).
  * 공개 종목 코드·시세만 보낸다. 계좌번호·수량·금액은 보내지 않는다. */
-const CODE=/^[0-9][0-9A-Z]{5}$/,WATCH_KEY='myinvest_sector_watch_v2',SYNC_KEY='myinvest_stock_store_watch_v1',US_CODE=/^[A-Z]{1,5}(?:[.-][A-Z])?$/,US_KEY='myinvest_stock_store_us_v1',US_MAX=60,US_AGAIN=7*86400000,US_REST=10*60000;
+const CODE=/^[0-9][0-9A-Z]{5}$/,WATCH_KEY='myinvest_sector_watch_v2',SYNC_KEY='myinvest_stock_store_watch_v1',US_CODE=/^[A-Z]{1,5}(?:[.-][A-Z])?$/,US_KEY='myinvest_stock_store_us_v1',US_MAX=60,US_AGAIN=7*86400000,US_REST=10*60000,US_OTHER=60*60000;
 const LEADER_TTL=10*60000,INTRADAY_TTL=2*60000,FAIL_TTL=20000,THEME_GAP=30*60000,THEME_WAIT=5*60000,REVIEW_TTL=10*60000,REVIEW_OLD=60*60000,KST=9*3600000;
 const kstDay=t=>new Date(t+KST).toISOString().slice(0,10);
 function create({post,now=()=>Date.now(),storage=()=>{try{return root.localStorage}catch{return null}}}={}){
@@ -56,6 +56,7 @@ function create({post,now=()=>Date.now(),storage=()=>{try{return root.localStora
  }
  // 미국 관심·보유 종목의 코드만 보낸다(수량·금액·계좌 없음). 서버는 30일 동안 그 종목의 일봉을 저장해 둔다.
  // 보유 목록은 계좌 화면을 연 뒤에만 알 수 있으므로, 이번 주에 아직 안 보낸 코드가 있을 때만 보낸다. 거절되거나 실패하면 10분 쉰다.
+ // 답의 count는 서버 표에 실제로 들어간 개수다. 모자라면(표가 참) 보낸 것으로 적지 않고 나중에 다시 보낸다. 주인이 아닌 계정이면 한 시간 쉰다.
  async function syncUs(){
   if(usJob)return usJob;
   const s=storage(),t=now();let list=[],sent={};if(t<usRest)return {ok:false,skipped:true};
@@ -65,7 +66,7 @@ function create({post,now=()=>Date.now(),storage=()=>{try{return root.localStora
   try{const v=JSON.parse(s?.getItem(US_KEY)||'null');if(v&&typeof v==='object')for(const [k,at] of Object.entries(v))if(US_CODE.test(k)&&at<=t&&t-at<US_AGAIN)sent[k]=at}catch{}
   const fresh=list.filter(c=>!Object.hasOwn(sent,c));if(!fresh.length)return {ok:true,skipped:true};
   usJob=(async()=>{
-   try{const d=await call('usWatch',{codes:fresh});if(d?.success===true){for(const c of fresh)sent[c]=t;try{s?.setItem(US_KEY,JSON.stringify(sent))}catch{usRest=t+US_REST}return {ok:true,count:fresh.length}}}catch{}
+   try{const d=await call('usWatch',{codes:fresh});if(d?.reason==='OWNER_ONLY'){usRest=now()+US_OTHER;return {ok:false}}if(d?.success===true&&d.count>=fresh.length){for(const c of fresh)sent[c]=t;try{s?.setItem(US_KEY,JSON.stringify(sent))}catch{usRest=t+US_REST}return {ok:true,count:fresh.length}}}catch{}
    usRest=now()+US_REST;return {ok:false};
   })().finally(()=>{usJob=null});
   return usJob;

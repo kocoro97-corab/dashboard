@@ -33,6 +33,14 @@ export function parseNaverStock(o,day){
  const value=raw!=null?Math.round(raw):mil!=null?Math.round(mil*1e6):null,volume=num(o.accumulatedTradingVolumeRaw??o.accumulatedTradingVolume);
  const high=num(o.highPrice);return [code,price,rate,Number.isSafeInteger(value)?value:null,Number.isSafeInteger(volume)?volume:null,Number.isSafeInteger(high)&&high>=price&&high<=price*2?high:null];
 }
+// 네이버에 실제로 닿는지 작은 조회 한 번으로 본다(값은 쓰지 않는다). 휴장 중에도 미리 알 수 있게 예약 실행 객체가 하루 몇 번만 부른다.
+export async function probeNaver({fetchImpl=globalThis.fetch,timeoutMs=8000}={}){
+ let http=null;
+ try{const r=await fetchImpl(NAVER+'005930',{method:'GET',redirect:'manual',signal:AbortSignal.timeout(timeoutMs),headers:{Accept:'application/json'}});http=r.status;
+  if(http===200&&Array.isArray((await r.json())?.datas))return {status:'ok',http};
+ }catch{}
+ return {status:'blocked',http};
+}
 // 요약 병합(순수): last = {code:[price,rate,value,volume,t,hi]}. 같은 슬롯을 다시 넣어도 결과가 같다.
 // hi는 원천이 준 오늘 고가(5분 사이에 찍고 내려온 값까지 들어감). 원천에 없으면 5분마다 본 값 중 최고.
 export function mergeSummary(last,rows,t){
@@ -69,10 +77,11 @@ export function createIntradayCollector({db,fetchImpl=globalThis.fetch,now=Date.
   for(const q of ['SELECT code FROM krx_watch_v1','SELECT code FROM krx_pin_v1 WHERE day=?']){const st=db.prepare(q);const r=await (q.includes('?')?st.bind(day):st).all();for(const x of r?.results||[])if(CODE.test(x.code))out.add(x.code)}
   return [...out];
  }
- async function fetchBatch(codes,day,signal){
+ // net: 정상 답이 하나라도 왔는지와 마지막 오류 번호. 접속이 막힌 것과 오늘 체결이 없는 것을 가린다.
+ async function fetchBatch(codes,day,signal,net){
   const deadline=AbortSignal.timeout(timeoutMs),s=signal?AbortSignal.any([signal,deadline]):deadline;
   try{const r=await fetchImpl(NAVER+codes.join(','),{method:'GET',redirect:'manual',signal:s,headers:{Accept:'application/json'}});
-   if(r.status!==200)return [];const j=await r.json();const list=Array.isArray(j?.datas)?j.datas:[];
+   if(r.status!==200){net.http=r.status;return []}const j=await r.json();if(!Array.isArray(j?.datas))return [];const list=j.datas;net.reached=true;
    return list.map(o=>parseNaverStock(o,day)).filter(x=>x&&codes.includes(x[0]));
   }catch{return []}
  }
@@ -83,9 +92,9 @@ export function createIntradayCollector({db,fetchImpl=globalThis.fetch,now=Date.
   if(krxHoliday(slot.day))return {status:'holiday',...slot};
   const list=await candidates(slot.day);if(!list.length)return {status:'no-candidates'};
   const groups=[];for(let i=0;i<list.length;i+=BATCH)groups.push(list.slice(i,i+BATCH));
-  const rows=[];let gi=0;
-  await Promise.all(Array.from({length:Math.min(CONC,groups.length)},async()=>{while(gi<groups.length){const g=groups[gi++];rows.push(...await fetchBatch(g,slot.day,signal))}}));
-  if(!rows.length)return {status:'empty',...slot};
+  const rows=[],net={reached:false,http:null};let gi=0;
+  await Promise.all(Array.from({length:Math.min(CONC,groups.length)},async()=>{while(gi<groups.length){const g=groups[gi++];rows.push(...await fetchBatch(g,slot.day,signal,net))}}));
+  if(!rows.length)return net.reached?{status:'empty',...slot}:{status:'blocked',...slot,http:net.http};
   const st=[];
   for(let i=0;i<rows.length;i+=ROWS_PER_STMT){const part=rows.slice(i,i+ROWS_PER_STMT);
    st.push(db.prepare('INSERT OR IGNORE INTO krx_tick_v1 (day,code,t,price,rate,value,volume) VALUES '+part.map(()=>'(?,?,?,?,?,?,?)').join(',')).bind(...part.flatMap(r=>[slot.day,r[0],slot.t,r[1],r[2],r[3],r[4]])))}

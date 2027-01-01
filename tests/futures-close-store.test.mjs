@@ -40,9 +40,9 @@ test('한 휴장 동안 종목마다 한 번만 쓰고, 공개 시세 칸만 담
 });
 test('읽기: 사흘 넘는 연휴와 개장 15분 전(1월 4일은 09:45)까지 쓰고, 그 뒤와 보통 거래일에는 D1을 읽지 않는다',async()=>{
  const c=store('2026-12-30T16:00');await c.s.save(both());
- for(const at of ['2026-12-31T00:30','2027-01-02T12:00','2027-01-03T15:46','2027-01-03T23:59','2027-01-04T00:01','2027-01-04T09:44']){c.t=kst(at);const r=await c.s.read(['k3','k4']);
+ for(const at of ['2026-12-31T06:10','2027-01-01T00:30','2027-01-02T12:00','2027-01-03T15:46','2027-01-03T23:59','2027-01-04T00:01','2027-01-04T09:44']){c.t=kst(at);const r=await c.s.read(['k3','k4']);
   assert.equal(r.k3?.p,400.5,at);assert.equal(r.k4?.p,1500.5,at);assert.equal(r.k4.savedAt,kst('2026-12-30T16:00'));assert.equal(r.k4.receivedAt,new Date(kst('2026-12-30T16:00')).toISOString())}
- const before=c.db.stats().reads;for(const at of ['2027-01-04T09:45','2027-01-04T10:00','2027-01-04T20:00','2027-01-05T08:00','2026-12-30T16:10']){c.t=kst(at);assert.deepEqual(await c.s.read(['k3','k4']),{},at)}
+ const before=c.db.stats().reads;for(const at of ['2026-12-31T00:00','2026-12-31T06:09','2027-01-04T09:45','2027-01-04T10:00','2027-01-04T20:00','2027-01-05T08:00','2026-12-30T16:10']){c.t=kst(at);assert.deepEqual(await c.s.read(['k3','k4']),{},at)}
  assert.equal(c.db.stats().reads,before);
 });
 test('설 연휴(2월 5일 금 ~ 10일 수 개장 전)와 보통 주말',async()=>{
@@ -81,8 +81,8 @@ test('중계가 저장본을 주는 때에는 화면도 그 값을 받아들이�
  for(let t=Date.parse('2026-12-04T00:00:00Z');t<Date.parse('2027-12-31T00:00:00Z');t+=864e5){const day=new Date(t).toISOString().slice(0,10);if(!R.off('KR',t))assert.equal(krxOpenMinute(day),P.openMinute(day),day)}
  let asked=0,given=0,long=0;const c={t:0,day:null},exp={code:'A068C000',expiry:'20281214'};
  const s=createFutureClose({now:()=>c.t,db:{prepare:()=>({bind:(...k)=>({all:async()=>{asked++;return {results:[{url:k[0],at:kst(c.day+'T16:00'),body:JSON.stringify({day:c.day,q:{...K4,...exp,observedAt:kst(c.day+'T15:45')}})}]}}})})}});
- for(c.t=kst('2026-12-20T00:10');c.t<kst('2027-12-28T00:00');c.t+=97*60000){c.day=R.lastDay('KR',c.t);const r=await s.read(['k4']),seen=kst(c.day+'T15:45');
-  if(r.k4){given++;assert.equal(R.unopenedSince(seen,c.t),true,new Date(c.t).toISOString());if(c.t-seen>4*864e5)long++}else if(R.off('KR',c.t))assert.fail('쉬는 날에는 늘 준다: '+new Date(c.t).toISOString())}
+ for(c.t=kst('2026-12-20T00:10');c.t<kst('2027-12-28T00:00');c.t+=97*60000){c.day=R.lastDay('KR',c.t);const k=new Date(c.t+9*36e5),tail=k.getUTCHours()*60+k.getUTCMinutes()<370&&!R.off('KR',c.t-864e5);const r=await s.read(['k4']),seen=kst(c.day+'T15:45');
+  if(r.k4){given++;assert.ok(!(R.off('KR',c.t)&&tail),'밤 거래 중에는 주지 않는다');assert.equal(R.unopenedSince(seen,c.t),true,new Date(c.t).toISOString());if(c.t-seen>4*864e5)long++}else if(R.off('KR',c.t)&&!tail)assert.fail('쉬는 첫날 새벽 말고는 늘 준다: '+new Date(c.t).toISOString())}
  assert.equal(given,asked);assert.ok(given>1500&&long>20,given+' '+long);
 });
 
@@ -106,6 +106,13 @@ test('중계: 휴장 전날 한 번 저장되면 쉬는 날에는 NH에 묻지 �
  w.nh=()=>({success:true,data:both({p:1},{p:1}),errors:{}});
  for(const at of ['2026-12-31T10:00','2027-01-02T12:00','2027-01-03T15:46','2027-01-03T20:00']){w.at(at);const n=w.asked(),r=await w.send();assert.equal(r.success,true);assert.equal(r.data.k4.p,1500.5,at);assert.equal(r.data.k3.p,400.5);assert.deepEqual(r.errors,{});assert.equal(w.asked(),n,at+' NH에 묻지 않음');assert.equal(r.data.k3.observedAt,null)}
  assert.equal(w.db.stats().writes,2);
+});
+test('중계: 토요일 새벽 06:10까지는 저장본이 있어도 예전처럼 NH 값을 묻고, 그 뒤부터 저장본을 쓴다',async t=>{
+ const day={observedAt:kst('2027-01-15T15:45')},w=worker(t,'2027-01-15T16:00',{nh:()=>({success:true,data:both({},day),errors:{}})});await w.send();assert.equal(rowsOf(w.db).length,2);
+ for(const at of ['2027-01-16T00:00','2027-01-16T05:30','2027-01-16T06:09']){w.at(at);w.nh=()=>({success:true,data:both({p:410,t:'05:29:00'},{p:1510,observedAt:kst(at)-60000}),errors:{}});
+  const n=w.asked(),r=await w.send();assert.equal(w.asked(),n+1,at);assert.deepEqual([r.data.k3.p,r.data.k4.p],[410,1510],at);assert.equal(r.data.k4.savedAt,undefined)}
+ w.nh=()=>({success:true,data:{k3:{...K3,p:411}},errors:{k4:'NH_NO_PRICE'}});const part=await w.send();assert.equal(part.data.k4,undefined,'빠진 것도 예전처럼 빠진 채로');
+ w.at('2027-01-16T06:10');const n=w.asked(),r=await w.send();assert.equal(w.asked(),n);assert.deepEqual([r.data.k3.p,r.data.k4.p],[400.5,1500.5]);assert.equal(r.data.k4.savedAt,kst('2027-01-15T16:00'));
 });
 test('중계: 1월 4일 개장 전에는 평소처럼 묻고, 4일이 지나 빠진 k4만 저장본으로 채운다. 09:45부터는 채우지 않는다',async t=>{
  const w=worker(t,'2026-12-30T16:00');await w.send();w.nh=()=>({...STALE,data:{k3:{...K3,p:401}}});

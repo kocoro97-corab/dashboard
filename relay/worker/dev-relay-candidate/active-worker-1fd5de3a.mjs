@@ -104,7 +104,7 @@ async function revokePublicSession(token, gate) {
 // 세션은 맞지만 주인이 아니면 "NOT_OWNER"를 돌려주므로 부르는 쪽은 반드시 === true로 비교한다.
 async function publicSessionOk(token, post, marks = null, shared = null, owner = false) {
   const { key: base, skey: pkey, rkey } = await publicSessionKeys(token), now = Date.now();
-  const key = owner ? base + "|owner" : base, skey = owner ? await hex64("owner-session-v1|" + base) : pkey;
+  const okey = await hex64("owner-session-v1|" + base), key = owner ? base + "|owner" : base, skey = owner ? okey : pkey;
   if ((PUBLIC_REVOKED_LOCAL.get(base) || 0) > now) { marks?.push("sess;desc=revoked;dur=0"); return false; }
   // A request is authorised at one point: a shared positive read without a revoke key, or a GAS
   // check whose positive entry the gate accepted. Requests authorised before a revoke complete;
@@ -117,14 +117,15 @@ async function publicSessionOk(token, post, marks = null, shared = null, owner =
   } else if ((KRX_SESSION_OK.get(key) || 0) > now) { marks?.push("sess;desc=hit;dur=0"); return true; }
   const t0 = Date.now(), r = await post({ action: "sessionInfo", token });
   marks?.push("sess;desc=gas;dur=" + (Date.now() - t0));
-  const valid = r?.success === true && !r.mustChangePassword, ok = valid && (!owner || r.isAdmin === true && r.canReadPrivateBriefing !== false);
+  const valid = r?.success === true && !r.mustChangePassword, own = valid && r.isAdmin === true && r.canReadPrivateBriefing !== false, ok = valid && (!owner || own);
   if (valid && !ok) return "NOT_OWNER";
   if (ok) {
     if (shared) {
       // Revoked while GAS was being asked: the gate refuses the entry, and so does this request.
-      const put = await memoPut(shared, skey, 6e4, true, { unlessRevoked: rkey });
-      if (put?.refused === true) { marks?.push("sess;desc=revoked-late;dur=0"); return false; }
-    } else { if (KRX_SESSION_OK.size >= 256) KRX_SESSION_OK.clear(); KRX_SESSION_OK.set(key, now + 6e4); }
+      // 주인이면 이 답 하나로 두 확인(로그인, 주인)을 함께 남긴다: 주인만 쓰는 읽기가 GAS에 한 번 더 묻지 않는다.
+      const put = await Promise.all((own ? [pkey, okey] : [skey]).map((k) => memoPut(shared, k, 6e4, true, { unlessRevoked: rkey })));
+      if (put.some((x) => x?.refused === true)) { marks?.push("sess;desc=revoked-late;dur=0"); return false; }
+    } else { if (KRX_SESSION_OK.size >= 256) KRX_SESSION_OK.clear(); for (const k of own ? [base, base + "|owner"] : [key]) KRX_SESSION_OK.set(k, now + 6e4); }
   } else KRX_SESSION_OK.delete(key);
   return ok;
 }
@@ -994,12 +995,10 @@ function createGateway(config, fetcher = fetch, proof = {}, readSignal = null, m
     }
   }, async public(url, token, info = {}) {
     if (!allowedMarketUrl(url)) throw failure("RELAY_PUBLIC_URL_DENIED", 403);
-    if (!await publicSessionOk(token, post, marks, shared)) throw failure("AUTH_REQUIRED", 401);
-    return readPublic(url, token, marks, info);
+    return readPublic(url, token, marks, info, await publicReader([url], token));
   }, async publicBatch(urls, token) {
     if (!Array.isArray(urls) || urls.length < 1 || urls.length > PUBLIC_BATCH_MAX || new Set(urls).size !== urls.length || !urls.every((u) => allowedMarketUrl(u))) throw failure("RELAY_PUBLIC_URL_DENIED", 403);
-    if (!await publicSessionOk(token, post, marks, shared)) throw failure("AUTH_REQUIRED", 401);
-    const b0 = Date.now(), out = urls.map(() => void 0), lanes = {}, queue = urls.map((url, i) => ({ url, i, host: new URL(url).hostname }));
+    const saved = await publicReader(urls, token), b0 = Date.now(), out = urls.map(() => void 0), lanes = {}, queue = urls.map((url, i) => ({ url, i, host: new URL(url).hostname }));
     let active = 0, bytes = 0, closed = false, finish;
     const done = new Promise((resolve) => { finish = resolve; });
     const timer = setTimeout(() => { closed = true; finish(); }, PUBLIC_BATCH_DEADLINE);
@@ -1012,7 +1011,7 @@ function createGateway(config, fetcher = fetch, proof = {}, readSignal = null, m
         if ((lanes[item.host] || 0) >= lane) { k++; continue; }
         queue.splice(k, 1); active++; lanes[item.host] = (lanes[item.host] || 0) + 1;
         const info = {};
-        readPublic(item.url, token, null, info).then((text) => {
+        readPublic(item.url, token, null, info, saved).then((text) => {
           if (bytes + text.length > PUBLIC_BATCH_BYTES) settle(item, { url: item.url, ok: false, code: "RELAY_RESPONSE_TOO_LARGE" });
           else { bytes += text.length; settle(item, { url: item.url, ok: true, text, source: info.source || "direct", receivedAt: info.source === "snap" ? info.at : (/* @__PURE__ */ new Date()).toISOString(), ...(info.stale ? { stale: true } : {}) }); }
         }, (error) => settle(item, { url: item.url, ok: false, code: publicCodes.has(error.code) ? error.code : "RELAY_PUBLIC_FAILED", ...(Number.isInteger(error.upstreamHttp) && error.upstreamHttp >= 100 && error.upstreamHttp <= 599 ? { upstreamHttp: error.upstreamHttp } : {}) })).finally(() => { active--; lanes[item.host]--; pump(); });
@@ -1025,7 +1024,15 @@ function createGateway(config, fetcher = fetch, proof = {}, readSignal = null, m
     // Unfinished reads at the deadline fail on their own; finished ones are kept.
     return urls.map((url, i) => out[i] ?? { url, ok: false, code: "RELAY_UPSTREAM_NETWORK" });
   } };
-  async function readPublic(url, token, marks, info = {}) {
+  // 공개 읽기의 로그인 확인. 미국 일봉 저장본은 주인의 보유·관심 종목에서 나온 것이라, 다른 계정에 저장본으로 답하면 무엇을 저장했는지
+  // 짐작할 수 있다. 그래서 주인일 때만 저장본을 돌려주고, 다른 로그인 계정은 늘 원천에서 읽게 한다.
+  async function publicReader(urls, token) {
+    const who = daily && urls.some((u) => usDailyKey(u)) ? await publicSessionOk(token, post, marks, shared, true) : "NOT_OWNER";
+    if (who === true) return daily;
+    if (who !== "NOT_OWNER" || !await publicSessionOk(token, post, marks, shared)) throw failure("AUTH_REQUIRED", 401);
+    return null;
+  }
+  async function readPublic(url, token, marks, info = {}, saved = null) {
     // Approved 2026-12-10: Google News answers Cloudflare with intermittent 429/503, so a TEST GAS
     // that advertises developmentNewsRss fetches it (UrlFetchApp). Any GAS-side failure falls back
     // to the direct read once; the query was already checked by allowedMarketUrl.
@@ -1044,7 +1051,7 @@ function createGateway(config, fetcher = fetch, proof = {}, readSignal = null, m
     }
     // 서버 우선: 60초 안의 저장본이 있으면 외부 조회 없이 쓴다. 외부 실패 때는 12시간 안의 저장본으로 대신한다.
     // 미국 종목 일봉(1년·3개월)은 확정 저장본(us-daily)이 같은 일을 한다. 그 저장본은 예약 실행만 쓴다.
-    const snapOk = snap && snapKey(url), held = snapOk ? snap : daily && usDailyKey(url) ? daily : null;
+    const snapOk = snap && snapKey(url), held = snapOk ? snap : saved && usDailyKey(url) ? saved : null;
     if (held) { const hit = await held.fresh(url); if (hit) { info.source = "snap"; info.at = hit.at; marks?.push("snap;desc=fresh"); return hit.body; } }
     try {
       const text = await readUpstream(url, marks, info);
@@ -1542,11 +1549,16 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
         else result = action === "krxIntraday" ? { success: true, day: value.day, fields: value.fields, series: value.series } : action === "krxWatch" ? { success: true, codes: value.codes } : { success: true };
       }
       else if (action === "usWatch") {
-        if (await readWithin(() => publicSessionOk(body.token, gateway.post, marks, gate), readSignal) !== true) throw failure("AUTH_REQUIRED", 401);
-        const value = await readWithin(() => createUsDaily({db:env.MARKET_D1}).watch(body.codes), readSignal);
-        if (value.status === "invalid") throw failure("RELAY_BAD_REQUEST", 400);
-        // 다른 사람이 보낸 종목을 알 수 없도록 받은 개수만 돌려준다.
-        result = { success: true, count: value.count };
+        // 주인만 보낼 수 있다(다른 계정이 표를 채우지 못하게).
+        const who = await readWithin(() => publicSessionOk(body.token, gateway.post, marks, gate, true), readSignal);
+        if (who === "NOT_OWNER") result = { success: true, status: "failed", reason: "OWNER_ONLY" };
+        else {
+          if (who !== true) throw failure("AUTH_REQUIRED", 401);
+          const value = await readWithin(() => createUsDaily({db:env.MARKET_D1}).watch(body.codes), readSignal);
+          if (value.status === "invalid") throw failure("RELAY_BAD_REQUEST", 400);
+          // 보낸 것 가운데 표에 실제로 있는 개수만 돌려준다.
+          result = { success: true, count: value.count };
+        }
       }
       else if (action === "publicFetch") {
         const info = {}, text = await readWithin(() => gateway.public(body.url, body.token, info), readSignal);

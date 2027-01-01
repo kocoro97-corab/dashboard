@@ -29,15 +29,15 @@ test('krxStockDaily → 일봉 보관 → krxLeaders·krxStockSeries, 과거 채
   }finally{globalThis.fetch=orig}
 });
 
-async function setup({session=true}={}){
+async function setup({session=true,owner=false}={}){
   const {sqliteD1}=await import('./helpers/sqlite-d1.mjs');const mod=await import(MOD);
   const rows=new Map(),storage={get:async k=>structuredClone(rows.get(k)),put:async(k,v)=>rows.set(k,structuredClone(v)),delete:async k=>rows.delete(k),transaction:async fn=>fn(storage)};
   const actor=new mod.RelayGate({storage},{}),gate={fetch:async(u,o)=>actor.fetch(new Request(u,o))};
-  const fetcher=async(url,opts)=>{const b=JSON.parse(opts.body);const v=b.action==='appVersion'?{success:true,...expected}:session?{success:true,mustChangePassword:false}:{success:false,error:'로그인이 필요합니다'};return new Response(JSON.stringify(v),{status:200,headers:{'Content-Type':'application/json'}})};
+  const asked=[];const fetcher=async(url,opts)=>{const b=JSON.parse(opts.body);asked.push(b.action);const v=b.action==='appVersion'?{success:true,...expected}:session?{success:true,mustChangePassword:false,...(owner?{isAdmin:true}:{})}:{success:false,error:'로그인이 필요합니다'};return new Response(JSON.stringify(v),{status:200,headers:{'Content-Type':'application/json'}})};
   const handler=mod.createHandler({fetcher}),db=sqliteD1();
   const env={MYINVEST_ENABLED:'true',MYINVEST_EXPECTED_METADATA:JSON.stringify(expected),MYINVEST_GAS_URL:GAS,MYINVEST_PUBLIC_HOST:HOST,MYINVEST_PUBLIC_MARKET:'true',MYINVEST_PUBLIC_FUTURES:'true',MYINVEST_ACCOUNT_READS:'false',MYINVEST_EXTERNAL_STORE:'false',MYINVEST_KRX_DISPLAY_ENABLED:'true',KRX_API_KEY:'SYNTHETIC',MARKET_D1:db,GATE:{idFromName:()=>1,get:()=>gate}};
   const send=async(body,e=env)=>{const r=await handler(new Request('https://'+HOST+'/api',{method:'POST',headers:{Origin:'https://kocoro97-corab.github.io','X-MyInvest-Dev-Client':'dashboard-v2-dev','Content-Type':'application/json','CF-Connecting-IP':'192.0.2.1',Authorization:'Bearer '+'b'.repeat(64)},body:JSON.stringify(body)}),e,{waitUntil:()=>{}});return {status:r.status,...(await r.json())}};
-  return {send,db,env};
+  return {send,db,env,asked};
 }
 test('관심 종목·매매일 고정·장중 흐름 읽기, 허용 키만',async()=>{
   const {send,db}=await setup();
@@ -51,14 +51,24 @@ test('관심 종목·매매일 고정·장중 흐름 읽기, 허용 키만',asyn
   for(const body of [{action:'krxIntradayTop',top:0},{action:'krxIntradayTop',top:20,codes:['005930']}]){const r=await send(body);assert.ok(r.status>=400,JSON.stringify(body))}
   for(const body of [{action:'krxWatch',codes:Array(51).fill(0).map((_,i)=>String(100000+i))},{action:'krxIntraday'},{action:'krxIntradayPin',day:'2026-12-14'},{action:'krxIntraday',codes:['005930'],extra:1}]){const r=await send(body);assert.ok(r.status>=400,JSON.stringify(body).slice(0,80))}
 });
-test('미국 일봉을 저장할 종목 보내기: 코드만 받고 개수만 돌려주며, 로그인과 모양을 확인한다',async()=>{
-  const {send,db,env}=await setup();
+test('미국 일봉을 저장할 종목 보내기: 주인만, 코드만 받고 표에 들어간 개수만 돌려주며, 로그인과 모양을 확인한다',async()=>{
+  const {send,db,env}=await setup({owner:true});
   assert.deepEqual(await send({action:'usWatch',codes:['AAPL','MSFT']}).then(({status,success,count,codes})=>({status,success,count,codes})),{status:200,success:true,count:2,codes:undefined});
   const r=await send({action:'usWatch',codes:['NVDA']});assert.equal(r.count,1);assert.ok(!JSON.stringify(r).includes('AAPL'),'먼저 보낸 종목을 알려 주지 않는다');
   assert.deepEqual(db.raw.prepare('SELECT code FROM us_daily_v1 ORDER BY code').all().map(x=>x.code),['AAPL','MSFT','NVDA']);
   for(const body of [{action:'usWatch'},{action:'usWatch',codes:['005930']},{action:'usWatch',codes:'AAPL'},{action:'usWatch',codes:['AAPL'],qty:1}]){const x=await send(body);assert.equal(x.status,400,JSON.stringify(body))}
   const out=await setup({session:false}),no=await out.send({action:'usWatch',codes:['AAPL']});assert.equal(no.status,401);assert.throws(()=>out.db.raw.prepare('SELECT 1 FROM us_daily_v1').all(),'로그인하지 않으면 아무것도 쓰지 않는다');
+  const other=await setup(),r2=await other.send({action:'usWatch',codes:['AAPL']});assert.deepEqual([r2.status,r2.success,r2.reason,r2.count],['failed',true,'OWNER_ONLY',undefined]);assert.throws(()=>other.db.raw.prepare('SELECT 1 FROM us_daily_v1').all(),'다른 로그인 계정도 쓰지 못한다');
+  const az='ABCDEFGHIJKLMNOPQRSTUVWXYZ',add=db.raw.prepare('INSERT INTO us_daily_v1 (code,until) VALUES (?,?)');for(let i=0;i<297;i++)add.run('Q'+az[i/26|0]+az[i%26],Date.now()+9e9);
+  assert.equal((await send({action:'usWatch',codes:['AAPL','AMD']})).count,1,'표가 차서 못 들어간 것은 세지 않는다');db.raw.exec("DELETE FROM us_daily_v1 WHERE code LIKE 'Q__'");
   const off=await send({action:'usWatch',codes:['AMD']},{...env,MYINVEST_KRX_DISPLAY_ENABLED:'false'});assert.ok(off.status>=400);assert.equal(db.raw.prepare('SELECT COUNT(*) n FROM us_daily_v1').get().n,3);
+});
+test('주인 확인: 로그인 확인 한 번으로 함께 끝나고, 로그아웃하면 둘 다 바로 막힌다. 다른 계정은 로그인만 확인된다',async()=>{
+  const me=await setup({owner:true}),n=()=>me.asked.filter(x=>x==='sessionInfo').length;
+  assert.equal((await me.send({action:'krxLeaders',minValue:0})).success,true);assert.equal(n(),1);assert.equal((await me.send({action:'usWatch',codes:['AAPL']})).count,1);assert.equal(n(),1,'GAS에 다시 묻지 않는다');
+  await me.send({action:'logout'});for(const b of [{action:'usWatch',codes:['MSFT']},{action:'krxLeaders',minValue:0}])assert.equal((await me.send(b)).status,401,b.action);
+  const b=await setup({owner:true});await b.send({action:'usWatch',codes:['AAPL']});await b.send({action:'krxLeaders',minValue:0});assert.equal(b.asked.filter(x=>x==='sessionInfo').length,1,'순서가 반대여도 한 번');
+  const o=await setup();await o.send({action:'krxLeaders',minValue:0});assert.equal((await o.send({action:'usWatch',codes:['AAPL']})).reason,'OWNER_ONLY','로그인 확인이 주인 확인을 대신하지 않는다');
 });
 test('테마 요약은 오늘 것만 저장, 추이는 날짜별 상위',async()=>{
   const {send}=await setup();const today=new Date(Date.now()+9*3600000).toISOString().slice(0,10);

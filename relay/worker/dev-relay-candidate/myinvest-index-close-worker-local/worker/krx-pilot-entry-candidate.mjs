@@ -3,7 +3,7 @@ import active,{RelayGate as ActiveGate} from '../../active-worker-1fd5de3a.mjs';
 export * from '../../active-worker-1fd5de3a.mjs';
 import {composeKrxCloseRelay} from './krx-close-relay-entry.mjs';
 import {createKrxPilotHost} from './krx-pilot-host.mjs';
-import {createIntradayCollector,intradaySlot} from './krx-intraday-collect.mjs';
+import {createIntradayCollector,intradaySlot,probeNaver} from './krx-intraday-collect.mjs';
 import {createKrxStockHistory} from './krx-stock-history.mjs';
 import {createKrxStockDailyRead,krxLatestCandidate} from './krx-stock-daily-read.mjs';
 import {createAlerts} from './krx-alerts.mjs';
@@ -60,7 +60,7 @@ export async function runStockStore(event,env,opts={}){
  if(history&&res?.status!=='held'&&!intradaySlot(event.scheduledTime))try{const r=await reviewFor(env,{now:opts.now,fetchImpl:opts.fetchImpl}).offMarket(event.scheduledTime);if(r)res.review=r}catch{res.review='failed'}
  // 진단 화면용 실행 기록: 실패해도 수집 결과에는 영향 없음.
  if(res?.status!=='held'&&history)try{
-  const v=JSON.stringify({status:String(res.status),day:res.day||null,etf:res.etf||null,alerts:res.alerts||null,...(res.review?{review:res.review}:{}),...(res.stat?{stat:res.stat}:{})});
+  const v=JSON.stringify({status:String(res.status),day:res.day||null,etf:res.etf||null,alerts:res.alerts||null,...(res.review?{review:res.review}:{}),...(res.http!=null?{http:res.http}:{}),...(opts.after?{object:opts.after}:{}),...(res.stat?{stat:res.stat}:{})});
   await history.runSet('store',v,event.scheduledTime,OK_STATUS.has(res.status));
  }catch{}
  return res;
@@ -136,6 +136,15 @@ export async function runPublicWarm(event,env,{now=Date.now,fetchImpl=globalThis
 // 그래서 처리 시간 기준이 넉넉한(요청당 30초) 별도 이름 객체 안에서 돌리고, 예약 실행은 부르기만 한다.
 const CRON_OBJECT='cron-v1',CRON_KEY='cron-v1',CRON_WAIT_MS=270000;
 const settled=r=>r.status==='fulfilled'?{ok:true,value:r.value??null}:{ok:false,error:String(r.reason?.message||r.reason).slice(0,200)};
+// 장이 쉬는 동안에는 수집이 네이버를 부르지 않아 막혀 있어도 알 수 없다. 객체가 6시간에 한 번 작은 조회로 확인해 실행 기록 'naver'에 남긴다.
+const NAVER_KEY='naver-v1',NAVER_GAP=6*3600000;
+async function naverCheck(storage,env,at,store){
+ try{
+  if(['ok','empty','blocked'].includes(store?.value?.status)||at-(await storage.get(NAVER_KEY)||0)<NAVER_GAP)return null;
+  await storage.put(NAVER_KEY,at);const r=await probeNaver();
+  await createKrxStockHistory({db:env.MARKET_D1}).runSet('naver',JSON.stringify(r),at,r.status==='ok');return r.status;
+ }catch{return 'failed'}
+}
 async function cronWork(event,env){
  const [close,store,warm]=await Promise.allSettled([renewStoredRights(env?.MARKET_D1).then(()=>closeRelay.scheduled(event,env)),runStockStore(event,env),runPublicWarm(event,env)]);
  return {close:settled(close),store:settled(store),warm:settled(warm)};
@@ -149,7 +158,10 @@ async function cronRun(event,env){
   for(let i=0;i<2;i++)try{
    const r=await env.GATE.get(env.GATE.idFromName(CRON_OBJECT),{locationHint:'apac'}).fetch('https://gate/cron',{method:'POST',body,signal:AbortSignal.timeout(CRON_WAIT_MS)});
    const v=r.ok?await r.json():null;if(v?.kind!==CRON_OBJECT)break;
-   return v.status==='dup'?skipped('dup'):v;
+   if(v.status==='dup')return skipped('dup');
+   // 객체가 있는 곳에서만 네이버가 막혔을 수 있다. 막혔으면 기록도 알림도 아직 없으므로(둘 다 시세를 받은 뒤에만 한다) 종목 저장만 여기서 한 번 더 한다.
+   if(v.store?.value?.status==='blocked'){const [again]=await Promise.allSettled([runStockStore(event,env,{after:'blocked'})]);return {...v,store:settled(again),object:'blocked'}}
+   return v;
   }catch(e){if(e?.name==='TimeoutError')return skipped('timeout')}
  }
  return cronWork(event,env);
@@ -167,7 +179,8 @@ export class RelayGate extends ActiveGate{
   // 같은 시각은 한 번만: 일을 시작하기 전에 적는다.
   if(!(at>(await this.jobStorage.get(CRON_KEY)||0)))return Response.json({kind:CRON_OBJECT,status:'dup'});
   await this.jobStorage.put(CRON_KEY,at);
-  return Response.json({kind:CRON_OBJECT,...await cronWork({cron:input.cron,scheduledTime:at},this.jobEnv)});
+  const done=await cronWork({cron:input.cron,scheduledTime:at},this.jobEnv),naver=await naverCheck(this.jobStorage,this.jobEnv,at,done.store);
+  return Response.json({kind:CRON_OBJECT,...done,...(naver?{naver}:{})});
  }
 }
 
@@ -175,9 +188,9 @@ export default Object.freeze(Object.create(Object.getPrototypeOf(closeRelay),{
  ...Object.getOwnPropertyDescriptors(closeRelay),
  scheduled:{enumerable:true,value:async(event,env)=>{
   const [main,news,us]=await Promise.allSettled([cronRun(event,env),runStockNews(event,env),runUsDaily(event,env)]);
-  const none={ok:false,error:null},{close=none,store=none,warm=none}=main.status==='fulfilled'?main.value:{};
+  const none={ok:false,error:null},{close=none,store=none,warm=none,object=null,naver=null}=main.status==='fulfilled'?main.value:{};
   // Workers Logs(무료, 켜져 있을 때만 저장)에 실행당 한 줄: 상태 이름만, 값·비밀값 없음.
-  try{console.log(JSON.stringify({kind:'scheduled',close:close.ok?close.value?.status??null:'failed',store:store.ok?store.value?.status??null:'failed',day:store.value?.day??null,etf:store.value?.etf??null,warm:warm.ok?warm.value?.status??null:'failed',news:news.status==='fulfilled'?[news.value?.status,news.value?.disc,news.value?.alert,news.value?.news].filter(Boolean).join('/')||null:'failed',us:us.status==='fulfilled'?[us.value?.status,us.value?.saved].filter(x=>x!=null).join('/')||null:'failed',error:store.ok?null:store.error}))}catch{}
+  try{console.log(JSON.stringify({kind:'scheduled',close:close.ok?close.value?.status??null:'failed',store:store.ok?store.value?.status??null:'failed',day:store.value?.day??null,etf:store.value?.etf??null,warm:warm.ok?warm.value?.status??null:'failed',news:news.status==='fulfilled'?[news.value?.status,news.value?.disc,news.value?.alert,news.value?.news].filter(Boolean).join('/')||null:'failed',us:us.status==='fulfilled'?[us.value?.status,us.value?.saved].filter(x=>x!=null).join('/')||null:'failed',error:store.ok?null:store.error,...(object?{object}:{}),...(naver?{naver}:{})}))}catch{}
   return {...(close.ok&&close.value&&typeof close.value==='object'?close.value:{status:'failed'}),stockStore:store.ok?store.value?.status:'failed',publicWarm:warm.ok?warm.value?.status:'failed',stockNews:news.status==='fulfilled'?news.value?.status:'failed',usDaily:us.status==='fulfilled'?us.value?.status:'failed'};
  }},
 }));

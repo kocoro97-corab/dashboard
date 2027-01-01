@@ -103,7 +103,7 @@ export function createPublicSnap({db,now=Date.now}={}){
 
 // ---- 국내 지수 선물(NH A01·A06)의 낮 장 마지막 값 ----
 // 휴장일에 화면이 열릴 때마다 NH에 묻지 않도록, 화면이 물어 온 답이 지나갈 때 낮 장의 마지막 값을 남겼다가 다음 개장 전까지 쓴다(새 외부 조회 없음).
-// - 남기는 때: 내일이 쉬는 거래일의 15:50~18:00, 또는 쉬는 날(밤 거래가 끝난 06:10 뒤). 한 휴장 동안 종목마다 한 번만 쓴다.
+// - 남기는 때: 내일이 쉬는 거래일의 15:50~18:00, 또는 쉬는 날(밤 거래가 끝난 06:10 뒤). 쉬는 첫날 새벽 06:10까지는 밤 거래가 이어지므로 저장본을 쓰지 않고 그대로 묻는다. 한 휴장 동안 종목마다 한 번만 쓴다.
 // - 밤 거래 값은 남기지 않는다. k4는 거래 시각으로 가리고, k3은 거래 날짜가 오지 않으므로 같은 답의 k4가 낮 장 값일 때만 남긴다(k3에 적힌 시:분이 낮 장이 아니면 역시 버린다).
 // - 공개 시세 칸만 골라 담는다. 키가 Yahoo 주소가 아니라서 공개 읽기·묶음·예약 저장에는 걸리지 않는다.
 const FUTURES={k3:['A01','코스피200 선물'],k4:['A06','코스닥150 선물']},futureKey=k=>'nh-future-close:'+k;
@@ -139,10 +139,12 @@ export function createFutureClose({db,now=Date.now}={}){
   }catch{}
   return out;
  }
- const resting=(t=now())=>!krOpen(clock('KR',t).day);
+ // 거래일 바로 다음 쉬는 날(토요일, 휴장 첫날)의 새벽: 전날 밤 거래가 아직 끝나지 않았다.
+ const nightTail=n=>n.minute<NIGHT_END&&!krOpen(n.day)&&krOpen(shift(n.day,-1));
+ const resting=(t=now())=>{const n=clock('KR',t);return !krOpen(n.day)&&!nightTail(n)};
  // 쉬는 날과, 쉬는 날 바로 다음 거래일의 개장 전에만 저장본이 있다.
  async function read(ks){
-  const t=now(),n=clock('KR',t);if(!beforeOpen(n)||krOpen(n.day)&&krOpen(shift(n.day,-1)))return {};
+  const t=now(),n=clock('KR',t);if(!beforeOpen(n)||nightTail(n)||krOpen(n.day)&&krOpen(shift(n.day,-1)))return {};
   const day=lastKr(n.day);return day?load(ks,day,t):{};
  }
  function saveDay(t){

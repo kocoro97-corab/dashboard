@@ -53,7 +53,7 @@ test('표가 차면 새 종목은 받지 않고 있던 종목의 기한만 늘�
  const c=rig('2026-12-30T20:00');const az='ABCDEFGHIJKLMNOPQRSTUVWXYZ',all=Array.from({length:US_DAILY.ROWS_MAX},(_,i)=>'Q'+az[Math.floor(i/26)%26]+az[i%26]);
  for(let i=0;i<all.length;i+=60)await c.store.want(all.slice(i,i+60),4*DAY);
  const n=()=>c.db.raw.prepare('SELECT COUNT(*) n FROM us_daily_v1').get().n;assert.equal(n(),300);
- await c.store.watch(['AAPL',all[0]]);assert.equal(n(),300);assert.equal(c.db.raw.prepare('SELECT until FROM us_daily_v1 WHERE code=?').get(all[0]).until,c.t+30*DAY);
+ assert.deepEqual(await c.store.watch(['AAPL',all[0]]),{status:'ok',count:1},'표에 있는 것만 센다');assert.equal(n(),300);assert.equal(c.db.raw.prepare('SELECT until FROM us_daily_v1 WHERE code=?').get(all[0]).until,c.t+30*DAY);
  c.t+=5*DAY;await c.store.prune();assert.equal(n(),1,'기한이 지난 것은 지운다');
 });
 test('예약 실행: 장중·마감 45분 전에는 쉬고, 그 뒤 12종목씩 받아 하루 한 번으로 끝낸다',async()=>{
@@ -88,8 +88,8 @@ test('주도주 후보: 주식만, 시총 20억 달러 이상(모르면 포함),
 });
 const GAS='https://script.google.com/macros/s/SYNTHETIC_TEST_DEPLOYMENT/exec',expected={freshTestEnvironment:true,testEnvironment:'nh-staging',gatewayVersion:2,storeEngine:'account-store-v2',scriptHash:'1'.repeat(64),sheetHash:'2'.repeat(64),sourceDigest:'3'.repeat(64)};
 test('공개 읽기: 장 밖에서는 저장본, 장중에는 외부, 외부 실패면 지난 저장본이라고 알린다',async()=>{
- const c=rig('2026-12-30T17:00');await c.store.watch(['AAPL']);await c.run();let up=200;const calls=[];
- const fetcher=async(url,opts)=>{if(url===GAS){const b=JSON.parse(opts.body);return Response.json(b.action==='appVersion'?{success:true,...expected}:{success:true,mustChangePassword:false})}calls.push(url);return new Response(up===200?'{"live":1}':'x',{status:up})};
+ const c=rig('2026-12-30T17:00');await c.store.watch(['AAPL']);await c.run();let up=200;const calls=[],who={isAdmin:true};let info=0;
+ const fetcher=async(url,opts)=>{if(url===GAS){const b=JSON.parse(opts.body);return Response.json(b.action==='appVersion'?{success:true,...expected}:(info++,{success:true,mustChangePassword:false,...who}))}calls.push(url);return new Response(up===200?'{"live":1}':'x',{status:up})};
  const g=createGateway({upstream:GAS,expected},fetcher,{},null,[],null,null,c.store);await g.verify();const tok='a'.repeat(64),ask=async(...u)=>g.publicBatch(u,tok);
  let [a,b,z]=await ask(usDailyUrl('AAPL'),Y3('AAPL'),usDailyUrl('MSFT'));assert.equal(a.source,'snap');assert.equal(a.stale,undefined);assert.match(a.text,/"range":"1y"/);assert.match(b.text,/"range":"3mo"/);assert.equal(a.receivedAt,c.t);assert.match(z.text,/live/);assert.deepEqual(calls,[usDailyUrl('MSFT')]);
  c.t=ny('2026-12-31T09:00');assert.equal((await ask(usDailyUrl('AAPL')))[0].source,'snap','개장 전');
@@ -97,4 +97,13 @@ test('공개 읽기: 장 밖에서는 저장본, 장중에는 외부, 외부 실
  up=502;[a]=await ask(usDailyUrl('AAPL'));assert.equal(a.stale,true);assert.match(a.text,/"symbol":"AAPL"/);[a]=await ask(usDailyUrl('MSFT'));assert.equal(a.ok,false);
  c.t=ny('2027-01-12T10:00');[a]=await ask(usDailyUrl('AAPL'));assert.equal(a.ok,false,'열흘이 지난 저장본은 쓰지 않는다');
  up=200;c.db.raw.exec('DROP TABLE us_daily_v1');c.t=ny('2027-01-12T18:00');[a]=await ask(usDailyUrl('AAPL'));assert.match(a.text,/live/,'표가 없어도 지금처럼 동작');
+});
+test('미국 일봉 저장본은 주인에게만: 다른 로그인 계정은 저장본이 있든 없든 똑같이 원천 답이나 실패를 받고, 저장소도 읽지 않는다',async()=>{
+ const c=rig('2026-12-30T17:00');await c.store.watch(['AAPL']);await c.run();let up=200,ok=true;const calls=[],asked=[];
+ const fetcher=async(url,opts)=>{if(url===GAS){const b=JSON.parse(opts.body);asked.push(b.action);return Response.json(b.action==='appVersion'?{success:true,...expected}:{success:ok,mustChangePassword:false,isAdmin:false})}calls.push(url);return new Response(up===200?'{"live":1}':'x',{status:up})};
+ const marks=[],g=createGateway({upstream:GAS,expected},fetcher,{},null,marks,null,null,c.store);await g.verify();const tok='b'.repeat(64),before=c.db.stats().reads,shape=({url,receivedAt,...x})=>x;
+ for(const at of ['2026-12-30T17:00','2026-12-31T10:00'])for(up of [200,502]){c.t=ny(at);const [a,b]=await g.publicBatch([usDailyUrl('AAPL'),usDailyUrl('MSFT')],tok);assert.deepEqual(shape(a),shape(b),at+' '+up);assert.equal(a.ok,up===200);assert.equal(a.source,up===200?'direct':undefined)}
+ up=200;const info={};assert.match(await g.public(usDailyUrl('AAPL'),tok,info),/live/);assert.equal(info.source,'direct');assert.equal(c.db.stats().reads,before);assert.ok(!marks.some(m=>m.startsWith('snap')));assert.equal(calls.length,9);
+ const n=asked.length;await g.publicBatch(['https://query1.finance.yahoo.com/v8/finance/chart/%5EVIX?interval=1d&range=1d'],tok);assert.equal(asked.length,n,'다른 시세의 로그인 확인은 그대로 60초 재사용');
+ ok=false;for(const f of [()=>g.public(usDailyUrl('AAPL'),'c'.repeat(64)),()=>g.publicBatch([usDailyUrl('AAPL')],'c'.repeat(64))])await assert.rejects(f,e=>e.code==='AUTH_REQUIRED'&&e.status===401);
 });
