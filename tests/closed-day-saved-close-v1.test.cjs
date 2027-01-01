@@ -246,3 +246,34 @@ test('20시 전에 받은 미국 시세를 마감 자료로 받아들이는 조�
  // 목요일 저녁 것은 금요일 거래가 있으므로 받지 않는다.
  const s=screen('2027-01-08T06:55'),u=yahoo('^GSPC');assert.equal(s.rest.url.put(u,body('^GSPC','2027-01-08T06:00',610,600)),false);
 });
+// ---- 사흘 넘는 연휴의 국내 지수 선물(중계가 저장해 둔 낮 장의 마지막 값) ----
+const FUT3={p:400,prev:399,code:'A0173000',expiry:'20270311',contractVerified:true,observedAt:null,t:'15:44:59'},FUT4={p:1500,prev:1490,code:'A0673000',expiry:'20270311',contractVerified:true,observedAt:kst('2026-12-30T15:45'),t:'15:45:00'};
+function futures(at,data,opt={}){
+ const s=screen(at,opt);s.nh=0;s.data=data;Object.assign(s.ctx,{SafeDiagnostics:require('../js/diagnostics.js'),hms:()=>'',post:async()=>{s.nh++;return {ok:true,status:200,text:async()=>JSON.stringify({success:true,data:s.data,errors:{}})}}});
+ s.ctx.NHF={k3:'A01',k4:'A06'};s.ask=()=>s.ctx.fillNH(['k3','k4']);return s;
+}
+test('1월 3일 오후와 저녁: 저장된 선물 값은 4일이 지나도 나오고, 저장한 시각을 그대로 적으며 다시 묻지 않는다',async()=>{
+ const savedAt=kst('2026-12-30T16:00'),data={k3:{...FUT3,savedAt},k4:{...FUT4,savedAt}};
+ for(const at of ['2027-01-03T15:44','2027-01-03T15:46','2027-01-03T20:00']){
+  const s=futures(at,data),r=await s.ask();assert.equal(r.ok,2,at);assert.equal(s.q('k4').p,1500);assert.equal(s.at('k4'),savedAt);assert.equal(s.at('k3'),savedAt);
+  assert.equal(s.line('k4'),'NH · 12-30 마감');assert.match(s.line('k3'),/^NH · 거래 시각 미확인/);assert.doesNotMatch(s.line('k3'),/마감|12-30|수신/,'거래 시각을 모르는 값은 마감이라 하지 않음');
+  assert.equal(s.get('closedQuote("k4")'),true);assert.equal(s.get('closedQuote("k3")'),true);s.c.t+=600000;await s.ask();assert.equal(s.nh,1);assert.equal(s.at('k4'),savedAt);
+ }
+});
+test('1월 4일 개장 전(10시 개장)에는 저장된 값을 보이되 평소처럼 다시 묻고, 09:45부터는 4일 지난 값을 쓰지 않는다',async()=>{
+ const data={k3:FUT3,k4:{...FUT4,savedAt:kst('2026-12-30T16:00')}};
+ const s=futures('2027-01-04T09:30',data);await s.ask();assert.equal(s.q('k4').p,1500);assert.equal(s.at('k4'),s.c.t,'거래일에는 받은 시각(평소처럼 1분마다 다시 묻게)');assert.equal(s.get('closedQuote("k4")'),false);assert.match(s.line('k4'),/12-30/);assert.doesNotMatch(s.line('k4'),/01-04|수신/);
+ await s.ask();assert.equal(s.nh,2);
+ const open=futures('2027-01-04T09:45',data);await open.ask();assert.equal(open.q('k4'),undefined);assert.equal(open.q('k3').p,400);
+});
+test('거래일의 4일 제한은 그대로이고, 저장 시각이 이상하면 지금 받은 것으로 본다',async()=>{
+ const wed=futures('2027-01-13T10:00',{k3:FUT3,k4:{...FUT4,observedAt:kst('2027-01-08T15:45')}});await wed.ask();assert.equal(wed.q('k4'),undefined);assert.equal(wed.q('k3').p,400);
+ const older=futures('2027-01-03T20:00',{k4:{...FUT4,observedAt:kst('2026-12-29T15:45')}});await older.ask();assert.equal(older.q('k4'),undefined,'직전 거래일 것이 아니면 연휴에도 막는다');
+ for(const savedAt of ['2026-12-30',-1,0,1.5,kst('2027-01-09T00:00'),null]){const s=futures('2027-01-02T10:00',{k4:{...FUT4,savedAt}});await s.ask();assert.equal(s.at('k4'),s.c.t,String(savedAt))}
+});
+test('선물 관측의 연휴 판단: 직전 거래일 것이고 그 뒤 낮 장이 열리지 않았을 때만',()=>{
+ const F=screen('2027-01-01T17:30').ctx.MYInvestMarketRestV1.unopenedSince,seen=kst('2026-12-30T15:45');
+ for(const [at,ok] of [['2026-12-31T00:30',true],['2027-01-03T23:00',true],['2027-01-04T09:44',true],['2027-01-04T09:45',false],['2027-01-05T08:00',false]])assert.equal(F(seen,kst(at)),ok,at);
+ assert.equal(F(kst('2027-02-05T15:45'),kst('2027-02-10T08:44')),true,'설 연휴');assert.equal(F(kst('2027-02-05T15:45'),kst('2027-02-10T08:45')),false);
+ for(const bad of [NaN,0,-1,undefined,kst('2027-01-03T23:01')])assert.equal(F(bad,kst('2027-01-03T23:00')),false);
+});

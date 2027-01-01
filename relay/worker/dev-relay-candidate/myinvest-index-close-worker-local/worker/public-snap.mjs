@@ -5,9 +5,10 @@
 // - 화면은 publicSnapshot 한 번으로 저장본 묶음을 받아 첫 화면을 바로 그린다.
 // - 쉬는 시장(주말·휴장일)의 지수는 마감 자료가 한 번 저장돼 있으면 다시 묻지 않고, 그 저장본은 다음 거래일까지 쓴다.
 //   환율·해외 선물은 늘 묻고, 변동성 지수와 금리는 주말에만 쉰다(화면 js/market-rest-v1.js와 같은 기준). 달력에 없는 평일은 여는 날로 본다.
+// - 국내 지수 선물(NH)의 낮 장 마지막 값은 아래 createFutureClose가 같은 표에 두 행으로 남긴다.
 // 공개 시세 본문만 다루며 계좌·토큰은 저장하지 않는다.
-import {krxHoliday} from '../krx-schedule-2027.mjs';
-import {usTradingDay} from './us-top.mjs';
+import {krxHoliday,krxOpenMinute} from '../krx-schedule-2027.mjs';
+import {usAfterClose,usTradingDay} from './us-top.mjs';
 const YAHOO='https://query1.finance.yahoo.com/v8/finance/chart/';
 export const WARM_SYMBOLS=Object.freeze(['^KS11','^KQ11','^GSPC','^IXIC','^DJI','^SOX','^VIX','^NDX','^RUT','KRW=X','DX-Y.NYB','^TNX','^IRX','GC=F','CL=F','NQ=F','ES=F','YM=F']);
 export const quoteUrl=s=>YAHOO+encodeURIComponent(s)+'?interval=1d&range=1d';
@@ -39,9 +40,20 @@ export function restingSince(url,at){
  }catch{}return null;
 }
 // 저장본이 직전 거래일의 마감 자료인지(그날 20시 뒤나 쉬는 날에 받은 것).
-export function closingCopy(url,copyAt,at){
+// 본문을 함께 주면 20시 전에 받은 미국 지수도 본문의 원천 시각으로 가린다(예약 저장은 토 07시, 뉴욕 금요일 저녁에 멈춘다).
+export function closingCopy(url,copyAt,at,body=null){
  const last=restingSince(url,at);if(!last||!(copyAt<=at))return false;
- const c=clock(REST.get(url)[0],copyAt);return c.day>last||c.day===last&&c.minute>=EVENING;
+ const [market,own]=REST.get(url),c=clock(market,copyAt);if(c.day>last||c.day===last&&c.minute>=EVENING)return true;
+ return market==='US'&&body!==null&&lateQuote(url,own,body,copyAt,last);
+}
+// 원천 시각이 그날 정규장 마감 뒤이고 마감 45분 뒤에 받은 것인지(화면 js/market-rest-v1.js earlyClose와 같은 기준). 금리의 마지막 값은 마감 직전(15:59)으로 적힌다.
+const LATE=45,RATE=new Set(['^TNX','^IRX'].map(quoteUrl));
+function lateQuote(url,own,body,copyAt,last){
+ try{
+  const seen=JSON.parse(body)?.chart?.result?.[0]?.meta?.regularMarketTime*1000;if(!Number.isFinite(seen)||seen>copyAt)return false;
+  const got=usAfterClose(copyAt),o=usAfterClose(seen+(own&&RATE.has(url)?2*60000:0));
+  return got.day===last&&got.after!==null&&got.after>=LATE&&o.day===last&&o.after!==null;
+ }catch{return false}
 }
 export function createPublicSnap({db,now=Date.now}={}){
  if(typeof db?.prepare!=='function')throw TypeError('PUBLIC_SNAP_CONFIG');
@@ -55,16 +67,16 @@ export function createPublicSnap({db,now=Date.now}={}){
   const r=await db.prepare('INSERT INTO pub_snap_v1 (url,body,at) VALUES (?,?,?) ON CONFLICT(url) DO UPDATE SET body=excluded.body,at=excluded.at WHERE pub_snap_v1.at<?').bind(url,body,t,t-WRITE_GAP).run();
   return (r?.meta?.changes??1)>0;
  }
- const usable=(url,at,t)=>t-at>=0&&(t-at<STALE_MS||closingCopy(url,at,t));
+ const usable=(url,e,t)=>t-e.at>=0&&(t-e.at<STALE_MS||closingCopy(url,e.at,t,e.body));
  async function fresh(url){const e=await get(url).catch(()=>null);return e&&now()-e.at>=0&&now()-e.at<FRESH_MS?e:null}
- async function fallback(url){const e=await get(url).catch(()=>null);return e&&usable(url,e.at,now())?e:null}
+ async function fallback(url){const e=await get(url).catch(()=>null);return e&&usable(url,e,now())?e:null}
  // 화면 첫 그리기용 묶음: 요청한 주소 중 저장본이 있는 것만(외부 조회 없음).
  async function snapshot(urls){
   if(!Array.isArray(urls)||urls.length<1||urls.length>SNAP_MAX||new Set(urls).size!==urls.length||!urls.every(snapKey))return {status:'invalid'};
   await ensure();
   const t=now(),marks=urls.map(()=>'?').join(','),since=urls.some(u=>restingSince(u,t))?0:t-STALE_MS;
   const r=await db.prepare('SELECT url,body,at FROM pub_snap_v1 WHERE url IN ('+marks+') AND at>?').bind(...urls,since).all();
-  return {status:'ok',items:(r?.results||[]).filter(x=>x.at>t-STALE_MS||closingCopy(x.url,x.at,t)).map(x=>({url:x.url,text:x.body,at:x.at}))};
+  return {status:'ok',items:(r?.results||[]).filter(x=>x.at>t-STALE_MS||closingCopy(x.url,x.at,t,x.body)).map(x=>({url:x.url,text:x.body,at:x.at}))};
  }
  // 예약 실행: 기본 목록을 받아 저장. 1분 안에 이미 받은 것은 건너뛴다.
  async function warm(fetchImpl,at=now()){
@@ -87,4 +99,66 @@ export function createPublicSnap({db,now=Date.now}={}){
   return {status:'ok',ok,failed,skipped:skip.size,...(done.size?{resting:done.size}:{})};
  }
  return {get,put,fresh,fallback,snapshot,warm};
+}
+
+// ---- 국내 지수 선물(NH A01·A06)의 낮 장 마지막 값 ----
+// 휴장일에 화면이 열릴 때마다 NH에 묻지 않도록, 화면이 물어 온 답이 지나갈 때 낮 장의 마지막 값을 남겼다가 다음 개장 전까지 쓴다(새 외부 조회 없음).
+// - 남기는 때: 내일이 쉬는 거래일의 15:50~18:00, 또는 쉬는 날(밤 거래가 끝난 06:10 뒤). 한 휴장 동안 종목마다 한 번만 쓴다.
+// - 밤 거래 값은 남기지 않는다. k4는 거래 시각으로 가리고, k3은 거래 날짜가 오지 않으므로 같은 답의 k4가 낮 장 값일 때만 남긴다(k3에 적힌 시:분이 낮 장이 아니면 역시 버린다).
+// - 공개 시세 칸만 골라 담는다. 키가 Yahoo 주소가 아니라서 공개 읽기·묶음·예약 저장에는 걸리지 않는다.
+const FUTURES={k3:['A01','코스피200 선물'],k4:['A06','코스닥150 선물']},futureKey=k=>'nh-future-close:'+k;
+const DAY_OPEN=525,DAY_SETTLED=950,NIGHT_OPEN=1080,NIGHT_END=370;
+const shift=(day,n)=>new Date(Date.parse(day+'T00:00:00Z')+n*DAY).toISOString().slice(0,10);
+const krOpen=day=>trading('KR',day);
+function lastKr(day){for(let i=1;i<=20;i++){const d=shift(day,-i);if(krOpen(d))return d}return null}
+const beforeOpen=n=>!krOpen(n.day)||n.minute<krxOpenMinute(n.day)-15;
+const num=v=>Number.isFinite(v)?v:null,daytime=m=>m>=DAY_OPEN&&m<NIGHT_OPEN;
+// 그 거래일 낮 장의 값으로 볼 수 있으면 공개 칸만 담은 새 객체, 아니면 null. 만기일 저녁의 옛 종목과 만기가 지난 종목도 버린다.
+function futureRow(k,q,day,at){
+ const [prefix,name]=FUTURES[k]||[];if(!prefix||!q||typeof q!=='object')return null;
+ const x=String(q.expiry||''),c=String(q.code||'');
+ if(q.contractVerified!==true||!/^\d{8}$/.test(x)||x<=day.replace(/-/g,'')||x<clock('KR',at).day.replace(/-/g,''))return null;
+ if(!new RegExp('^'+prefix+'[0-9][1-9ABC]000$').test(c)||c[3]!==x[3]||c[4]!=='123456789ABC'[Number(x.slice(4,6))-1])return null;
+ if(!(num(q.p)>0)||!(num(q.prev)>0))return null;
+ const seen=num(q.observedAt),t=/^[0-9:]{6,8}$/.test(q.t||'')?q.t:'';
+ if(seen!==null){const o=clock('KR',seen);if(o.day!==day||!daytime(o.minute))return null}
+ else{if(k==='k4')return null;const d=t.replace(/:/g,'');if(d.length===6&&!daytime(Number(d.slice(0,2))*60+Number(d.slice(2,4))))return null}
+ return {p:q.p,prev:q.prev,basis:num(q.basis),code:c,name,t,expiry:x,contractVerified:true,observedAt:seen,observationKind:seen?'trade':null,marketState:'UNVERIFIED',delayStatus:'UNVERIFIED',volume:num(q.volume),turnover:num(q.turnover)};
+}
+export function createFutureClose({db,now=Date.now}={}){
+ if(typeof db?.prepare!=='function')throw TypeError('FUTURE_CLOSE_CONFIG');
+ const names=ks=>[...new Set(ks)].filter(k=>Object.hasOwn(FUTURES,k));
+ // 저장본은 답을 늦추지 않는다: 1.5초 안에 못 읽거나 표가 없으면 없는 것으로 친다.
+ async function load(ks,day,t){
+  const out={},keys=names(ks).map(futureKey);if(!keys.length)return out;let timer;
+  const read=Promise.resolve().then(()=>db.prepare('SELECT url,body,at FROM pub_snap_v1 WHERE url IN ('+keys.map(()=>'?').join(',')+')').bind(...keys).all());
+  const r=await Promise.race([read,new Promise(r=>{timer=setTimeout(r,1500)})]).catch(()=>null).finally(()=>clearTimeout(timer));
+  for(const x of r?.results||[])try{
+   const k=x.url.slice(futureKey('').length),v=JSON.parse(x.body),q=v?.day===day&&Number.isSafeInteger(x.at)&&x.at>0&&x.at<=t?futureRow(k,v.q,day,t):null;
+   if(q)out[k]={...q,receivedAt:new Date(x.at).toISOString(),savedAt:x.at};
+  }catch{}
+  return out;
+ }
+ const resting=(t=now())=>!krOpen(clock('KR',t).day);
+ // 쉬는 날과, 쉬는 날 바로 다음 거래일의 개장 전에만 저장본이 있다.
+ async function read(ks){
+  const t=now(),n=clock('KR',t);if(!beforeOpen(n)||krOpen(n.day)&&krOpen(shift(n.day,-1)))return {};
+  const day=lastKr(n.day);return day?load(ks,day,t):{};
+ }
+ function saveDay(t){
+  const n=clock('KR',t);if(!krOpen(n.day))return n.minute>=NIGHT_END?lastKr(n.day):null;
+  return n.minute>=DAY_SETTLED&&n.minute<NIGHT_OPEN&&!krOpen(shift(n.day,1))?n.day:null;
+ }
+ // 지나가는 답에서 남길 것만 쓴다. 실패해도 답에는 영향이 없고, 이미 쓸 만한 저장본이 있으면 그대로 둔다.
+ async function save(data){
+  try{
+   const t=now(),day=saveDay(t);if(!day)return 0;
+   const rows={};for(const k of ['k4','k3']){const q=futureRow(k,data?.[k],day,t);if(q&&(k==='k4'||rows.k4))rows[k]=q}
+   const have=await load(Object.keys(rows),day,t),need=Object.entries(rows).filter(([k])=>!have[k]);let n=0;
+   if(need.length)await db.prepare(SCHEMA).run();
+   for(const [k,q] of need){await db.prepare('INSERT INTO pub_snap_v1 (url,body,at) VALUES (?,?,?) ON CONFLICT(url) DO UPDATE SET body=excluded.body,at=excluded.at').bind(futureKey(k),JSON.stringify({day,q}),t).run();n++}
+   return n;
+  }catch{return 0}
+ }
+ return Object.freeze({resting,read,save});
 }

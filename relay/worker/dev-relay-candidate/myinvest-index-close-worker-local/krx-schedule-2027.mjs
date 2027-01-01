@@ -5,6 +5,8 @@ const LATE_OPEN={'2027-01-04':600};
 const FROM='2026-12-03',THROUGH='2027-12-31';
 // 평일 휴장일인지. 일정에 없는 날(기간 밖)은 여는 날로 본다(예약 실행이 평소처럼 돈다).
 export const krxHoliday=day=>typeof day==='string'&&day>=FROM&&day<=THROUGH&&CLOSED.has(day);
+// 정규장이 열리는 시각(분). 늦게 여는 날만 다르다.
+export const krxOpenMinute=day=>LATE_OPEN[day]||540;
 export function krxSchedule2027(){
  const from=FROM,through=THROUGH,days=[];
  for(let t=Date.parse(from);t<=Date.parse(through);t+=86400000){

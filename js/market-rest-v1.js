@@ -107,6 +107,12 @@ function earlyClose(url,text,at){
   const [from]=closeSpan(id,got.day),o=clock('US',seen);return o.day===got.day&&o.minute>=from&&got.minute>=from+LATE?got.day:null;
  }catch{return null}
 }
+// 이 시각의 거래일 뒤로 국내 지수 선물의 낮 장이 아직 열리지 않았는지(쉬는 날이거나 개장 전이고, 직전 거래일의 것). 선물은 주식보다 15분 먼저 연다.
+function unopenedSince(seen,at=Date.now()){
+ if(!Number.isFinite(seen)||seen<=0||seen>at)return false;const n=clock('KR',at);
+ if(!off('KR',at)&&n.minute>=(root.MyInvestKrxSavedClosePanel?.openMinute?.(n.day)??540)-15)return false;
+ return clock('KR',seen).day>=lastDay('KR',at);
+}
 // 봉이 적힌 날(그 시장 시각).
 const barDay=(id,t)=>{const m=quoteMarket(id);return m&&Number.isFinite(t)?clock(m,t).day:null};
 // 쉬는 시장의 직전 거래일. 거래일이면 null.
@@ -209,7 +215,7 @@ function create({now=()=>Date.now(),store=(()=>{try{return root.indexedDB?disk(r
   state:()=>({...stats,held:held.size,bytes,loaded})};
  return Object.freeze(api);
 }
-const api={off,open,lastDay,closeDay,resting,closeOf,barDay,restSince,indexUrl,urlMarket,actionKey,answerDay,textDay,create};
+const api={off,open,lastDay,closeDay,resting,closeOf,unopenedSince,barDay,restSince,indexUrl,urlMarket,actionKey,answerDay,textDay,create};
 if(typeof module==='object'&&module.exports)module.exports=api;
 else{root.MYInvestMarketRestV1=api;if(!root.__MYINVEST_TEST_NO_AUTOSTART)api.shared=create()}
 })(globalThis);

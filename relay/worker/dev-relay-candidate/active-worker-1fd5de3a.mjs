@@ -12,7 +12,7 @@ async function collectStatus(env, history) {
   try { const m = await env.MARKET_D1.prepare("SELECT (SELECT calls FROM krx_stock_daily_meter_v1 WHERE day=?1) AS krx, (SELECT calls FROM krx_etf_meter_v1 WHERE day=?1) AS etf").bind(new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10)).first(); out.calls = { krx: m?.krx ?? 0, etf: m?.etf ?? 0 }; } catch {}
   return out;
 }
-import {createPublicSnap, snapKey} from "./myinvest-index-close-worker-local/worker/public-snap.mjs";
+import {createPublicSnap, createFutureClose, snapKey} from "./myinvest-index-close-worker-local/worker/public-snap.mjs";
 import {createAiMarketBrief, egressCaller, geminiEgressOp, aiBriefGateOp, newsOp, newsCaller, outlookShape, OUTLOOK_MISSING} from "./myinvest-index-close-worker-local/worker/ai-market-brief.mjs";
 import {createReview} from "./myinvest-index-close-worker-local/worker/review-notes.mjs";
 import {createUsTop, usTopGateOp} from "./myinvest-index-close-worker-local/worker/us-top.mjs";
@@ -1251,6 +1251,22 @@ function futureResult(result, items) {
   }
   return { success: true, data, errors };
 }
+// 국내 지수 선물: 휴장일에는 로그인만 확인하고 저장해 둔 낮 장의 마지막 값을 먼저 쓴다. 모자랄 때만 GAS(NH)에 묻는다.
+// 휴장 뒤 첫 개장 전에는 평소처럼 묻되, NH 쪽 4일 제한으로 빠진 종목을 저장본으로 채운다. 저장본이 없거나 못 읽으면 예전과 같다.
+async function readFutures(body, { post, store, session, later }) {
+  const ids = body.items.map((x) => x.k), rest = store?.resting() === true;
+  let held = {};
+  if (rest && await session() === true) {
+    held = await store.read(ids);
+    if (ids.every((k) => held[k])) return { success: true, data: held, errors: {} };
+  }
+  const result = futureResult(await post(body), body.items);
+  if (!store || result?.success !== true) return result;
+  later(store.save(result.data));
+  if (!rest && ids.some((k) => !result.data[k])) held = await store.read(ids);
+  for (const k of ids) if (held[k] && (rest || !result.data[k])) { result.data[k] = held[k]; delete result.errors[k]; }
+  return result;
+}
 async function readWithin(operation, signal) {
   if (!signal) return operation();
   if (signal.aborted) throw failure("RELAY_UPSTREAM_NETWORK");
@@ -1527,11 +1543,12 @@ function createHandler({ fetcher = fetch, gatewayFactory = createGateway, readDe
         result = { success: true, text, ...(info.stale ? { stale: true } : {}) };
       }
       else if (action === "publicFetchBatch") result = { success: true, items: await gateway.publicBatch(body.urls, body.token) };
+      else if (action === "nhQuotes") result = await readFutures(body, { post: gateway.post, session: () => publicSessionOk(body.token, gateway.post, marks, gate), later: (p) => ctx?.waitUntil?.(p),
+        store: env.MYINVEST_KRX_DISPLAY_ENABLED === "true" && typeof env.MARKET_D1?.prepare === "function" ? createFutureClose({db:env.MARKET_D1}) : null });
       else {
         attemptedWrite = writes.has(action);
         if (action === "logout") marks.push("revoke;desc=" + await revokePublicSession(body.token, gate));
         result = await gateway.post(body);
-        if (action === "nhQuotes") result = futureResult(result, body.items);
       }
       if (result.success !== true) result = { success: false, code: safeCode.has(result.code) ? result.code : "GAS_REJECTED", layer: ["gas", "storage", "nh", "krx"].includes(result.layer) ? result.layer : "gas", ...safeMessages.has(result.message) ? { message: result.message } : {}, ...(result.layer === "krx" && typeof result.tradingDay === "string" && /^\d{4}-\d\d-\d\d$/.test(result.tradingDay) ? { tradingDay: result.tradingDay } : {}), mustChangePassword: result.mustChangePassword === true };
       return reply(200, result);

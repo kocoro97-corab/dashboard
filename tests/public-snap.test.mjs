@@ -84,3 +84,28 @@ test('쉬는 날 판단은 화면과 같고, 달력에 없는 평일은 여는 �
  for(const s of ['KRW=X','GC=F','NQ=F','DX-Y.NYB'])assert.equal(restingSince(quoteUrl(s),kst('2027-01-02T12:00')),null,s);
  assert.equal(restingSince(quoteUrl('^VIX'),kst('2027-01-01T20:00')),null,'평일 휴장일의 변동성 지수는 묻는다');assert.equal(restingSince(quoteUrl('^VIX'),kst('2027-01-03T12:00')),'2027-01-01');
 });
+test('보통 주말: 토요일 07시 전에 받은 미국 지수도 본문의 시각이 마감 뒤면 첫 화면·실패 대신·AI 요약에 쓴다',async()=>{
+ const {gatherMarket}=await import('../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/ai-market-brief.mjs');
+ const quote=(s,seen,price=610)=>JSON.stringify({chart:{result:[{meta:{symbol:s,regularMarketTime:kst(seen)/1000,regularMarketPrice:price,chartPreviousClose:600}}]}});
+ const at=async(saved,seen,when,s='^GSPC')=>{let t=kst(saved);const db=sqliteD1(),snap=createPublicSnap({db,now:()=>t}),u=quoteUrl(s);await snap.put(u,typeof seen==='string'&&seen[0]==='2'?quote(s,seen):seen);t=kst(when);
+  const shown=(await snap.snapshot([u])).items.length===1,spare=!!await snap.fallback(u);assert.equal(shown,spare);return shown};
+ for(const when of ['2027-01-09T18:56','2027-01-10T20:00','2027-01-11T05:59'])assert.equal(await at('2027-01-09T06:55','2027-01-09T06:00',when),true,when);
+ assert.equal(await at('2027-01-09T06:45','2027-01-09T06:00','2027-01-10T12:00'),true,'마감 45분 뒤부터');assert.equal(await at('2027-01-09T06:44','2027-01-09T06:00','2027-01-10T12:00'),false);
+ assert.equal(await at('2027-01-09T06:55','2027-01-09T05:59','2027-01-10T12:00'),false,'장중 값');assert.equal(await at('2027-01-09T06:55','2027-01-09T05:59','2027-01-10T12:00','^TNX'),true,'금리는 15:59가 마지막');
+ assert.equal(await at('2027-01-09T06:55','2027-01-08T06:00','2027-01-10T12:00'),false,'전날 마감 값');assert.equal(await at('2027-01-08T06:55','2027-01-08T06:00','2027-01-10T12:00'),false,'전날 저장본');
+ assert.equal(await at('2027-01-09T06:55','2027-01-09T07:30','2027-01-10T12:00'),false,'받은 때보다 뒤의 시각');for(const bad of ['{깨짐','{}','null'])assert.equal(await at('2027-01-09T06:55',bad,'2027-01-10T12:00'),false,bad);
+ assert.equal(await at('2027-01-09T06:55','2027-01-09T06:00','2027-01-10T12:00','NQ=F'),false,'해외 선물·환율은 그대로 12시간');
+ assert.equal(await at('2027-01-09T06:55','2027-01-09T06:00','2027-01-11T14:01'),false,'뉴욕 월요일이 되면 쓰지 않는다');
+ assert.equal(await at('2027-11-27T04:55','2027-11-27T03:00','2027-11-28T12:00'),true,'일찍 닫는 날(13시)');
+ // AI 요약도 같은 저장본을 읽는다. 값마다 제 기준 시각이 적힌다.
+ let t=kst('2027-01-09T06:55');const db=sqliteD1(),snap=createPublicSnap({db,now:()=>t});await snap.put(quoteUrl('^GSPC'),quote('^GSPC','2027-01-09T06:00'));await snap.put(quoteUrl('KRW=X'),quote('KRW=X','2027-01-09T06:50',1300));t=kst('2027-01-10T20:00');
+ const g=await gatherMarket({db,now:()=>t,readNews:async()=>null}),text=JSON.stringify(g);assert.equal(g.counts.indices,1);assert.match(text,/610/);assert.match(text,/0?1[-./월 ]+0?9[^"]{0,8}06:00 기준/);assert.doesNotMatch(text,/1,?300/);
+});
+test('보통 주말의 저장본 판정(뉴욕 20시 전에 받은 것)은 화면과 같다',async()=>{
+ const {createRequire}=await import('node:module'),q=createRequire(import.meta.url),{closingCopy}=await import('../relay/worker/dev-relay-candidate/myinvest-index-close-worker-local/worker/public-snap.mjs');globalThis.__MYINVEST_TEST_NO_AUTOSTART=true;
+ globalThis.MYInvestMarketHolidays=q('../js/calendar-market-holidays.js');q('../js/kr-completed-session-calendar-v1.js');q('../js/krx-saved-close-panel.js');globalThis.MYInvestUsTopV1=q('../js/us-top-v1.js');const R=q('../js/market-rest-v1.js');let yes=0,no=0;
+ for(const s of ['^GSPC','^VIX','^TNX'])for(const day of ['2027-01-09','2027-03-13','2027-03-20','2027-07-03','2027-11-27'])for(let h=3.5;h<9;h+=.25)for(const back of [0,15,45,46,60,75,120,1440]){
+  const saved=kst(day+'T00:00')+h*3600000,seen=saved-back*60000,at=kst(day+'T00:00')+36*3600000,u=quoteUrl(s),text=JSON.stringify({chart:{result:[{meta:{symbol:s,regularMarketTime:seen/1000,regularMarketPrice:1,chartPreviousClose:1}}]}});
+  let now=saved;const r=R.create({now:()=>now,store:null});r.url.put(u,text);now=at;const want=r.url.held(u),got=closingCopy(u,saved,at,text);if(want)yes++;else no++;assert.equal(got,want,s+' '+new Date(saved).toISOString()+' -'+back)}
+ assert.ok(yes>50&&no>50,yes+' '+no);
+});
