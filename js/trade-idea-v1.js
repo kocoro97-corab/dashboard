@@ -13,7 +13,8 @@ const usApi=()=>root.MYInvestUsTopV1||(node?require('./us-top-v1.js'):null);
 const KR=/^[0-9][0-9A-Z]{5}$/,KST=9*3600000,fin=v=>typeof v==='number'&&Number.isFinite(v);
 // 오늘 저가를 본 시각이 LIVE_MS보다 늦으면 어디까지 본 값인지 기준 줄에 적고, LOW_LATE_MS보다 늦으면 모른다고 알린다.
 // 국내 일봉은 20분쯤 늦게 오는 원천이 있고 5분마다 다시 받으므로, 정상으로 늦은 자료에 경고가 늘 붙지 않게 30분으로 둔다.
-const LIVE_MS=15*60000,LOW_LATE_MS=30*60000;
+// 다만 가격이 손절가 위 NEAR_STOP% 안이면 그 사이 이미 깼을 수 있으므로 LIVE_MS부터 바로 알린다.
+const LIVE_MS=15*60000,LOW_LATE_MS=30*60000,NEAR_STOP=1;
 const kday=t=>new Date(t+KST).toISOString().slice(0,10),kmin=t=>{const d=new Date(t+KST);return d.getUTCHours()*60+d.getUTCMinutes()};
 const hm=m=>{const x=((Math.round(m)%1440)+1440)%1440;return String(Math.floor(x/60)).padStart(2,'0')+':'+String(x%60).padStart(2,'0')};
 const md=d=>typeof d==='string'&&d.length>=10?d.slice(5,10).replace('-','/'):'';
@@ -129,8 +130,9 @@ function build({symbol,analysis,mode='swing',now=Date.now(),holdings=[]}={}){
  // 오늘 저가를 어디까지 봤는지. 장중에는 지금, 장이 끝난 뒤에는 마감 시각과 견준다(저녁에 오전 봉이 남은 경우). 마감이 확인된 봉은 끝까지 본 것이다.
  const seenLow=today&&fin(analysis.observedAt)&&dayOf(analysis.observedAt)===time.day?analysis.observedAt:null,whole=!!today&&!!dates&&!forming;
  const gap=whole?0:seenLow===null?Infinity:Math.min(now,time.end)-seenLow,traded=live||base===time.day;
- if(reached&&traded&&!maybe&&gap>LIVE_MS&&gap<=LOW_LATE_MS)out.basis+=' · 오늘 저가는 '+kstText(seenLow,now)+'까지 본 값';
- const low=!reached?'':maybe?'오늘 저가가 손절가보다 낮았는데 고점 앞인지 뒤인지는 몰라요.':traded&&gap>LOW_LATE_MS?(seenLow===null?'오늘 저가는':kstText(seenLow,now)+' 뒤 저가는')+' 아직 몰라요. 손절가를 이미 깼는지 확인하세요.':'';
+ const lateMs=price<=pull.stop*(1+NEAR_STOP/100)?LIVE_MS:LOW_LATE_MS;
+ if(reached&&traded&&!maybe&&gap>LIVE_MS&&gap<=lateMs)out.basis+=' · 오늘 저가는 '+kstText(seenLow,now)+'까지 본 값';
+ const low=!reached?'':maybe?'오늘 저가가 손절가보다 낮았는데 고점 앞인지 뒤인지는 몰라요.':traded&&gap>lateMs?(seenLow===null?'오늘 저가는':kstText(seenLow,now)+' 뒤 저가는')+' 아직 몰라요. 손절가를 이미 깼는지 확인하세요.':'';
  if(live)return reached?done('zone',head+' · '+zone,how,low):done('wait',wait,how);
  return done(reached?'zone':'wait',reached?head+' · 다음 장에서 다시 확인':wait,how,low,(time.open?'받아 둔 값이 오래됐어요. ':'')+(reached?'마지막으로 받은 가격이 '+n+'차 매수 가격 아래예요. ':'')+(day?'그날 고점이 정해지면 가격이 바뀌어요.':'새 시세를 받으면 다시 계산해요.'));
 }

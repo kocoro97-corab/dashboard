@@ -131,9 +131,9 @@ test('화면 코드는 판정·손절 계산을 따로 갖지 않고 같은 카�
 
 // 2026-12-30 독립 검토 재현: 어제(12/29) 주도주, 20봉 고점 100,000원, 앞선 10봉 저점 96,100원. 오늘 봉은 진행 중.
 const TODAY='2026-12-30';// 앞 시험이 남긴 5분 기록과 섞이지 않게 여기서는 000050을 쓴다.
-function fallen(price,{low=price,high=99000,final=false}={}){
+function fallen(price,{low=price,high=99000,final=false,floor=96100}={}){
  const x=series(TODAY,{base:97000,step:0,w:900,vol:3e6});
- x.bars.forEach((b,i)=>Object.assign(b,{o:97000,h:98000,l:i<29?95000:96100,c:97000}));
+ x.bars.forEach((b,i)=>Object.assign(b,{o:97000,h:98000,l:i<29?Math.min(95000,floor):floor,c:97000}));
  Object.assign(x.bars.at(-2),{o:97200,h:100000,l:97000,c:99800});
  Object.assign(x.bars.at(-1),{o:98900,h:high,l:low,c:price});
  return {...x,open:final?[]:[TODAY]};
@@ -202,15 +202,24 @@ test('최근 거래일은 마감 전에 받아 둔 전날 봉이 남아 있고 �
   assert.equal(at(4,[]),'recent');assert.equal(at(5,[]),null);assert.equal(at(0,[]),'recent');
  }finally{globalThis.MYInvestLeaderPickV1=saved}
 });
-test('손절: 저가를 본 시각은 가격 시각이 아니라 지금과 견주고, 정상으로 늦은 자료에는 경고 대신 어디까지 본 값인지만 적는다',()=>{
- const x=fallen(97500),build=(ago,priceAgo)=>{quotes.set('000050',{price:96900,observedAt:TEN-priceAgo*60000});const i=I.build({symbol:'000050',analysis:analysis(x,{open:x.open,observedAt:TEN-ago*60000}),mode:'swing',now:TEN});quotes.clear();assert.equal(i.state,'zone');assert.equal(i.live,true);return i};
+test('손절: 저가를 본 시각은 가격 시각이 아니라 지금과 견주고, 손절가가 멀 때 정상으로 늦은 자료에는 경고 대신 어디까지 본 값인지만 적는다',()=>{
+ const x=fallen(97500,{floor:92000}),build=(ago,priceAgo)=>{quotes.set('000050',{price:96900,observedAt:TEN-priceAgo*60000});const i=I.build({symbol:'000050',analysis:analysis(x,{open:x.open,observedAt:TEN-ago*60000}),mode:'swing',now:TEN});quotes.clear();assert.equal(i.state,'zone');assert.equal(i.live,true);return i};
  let i=build(15,1);assert.doesNotMatch(i.why.join(' ')+i.basis,/저가는/);
  for(const [ago,priceAgo] of [[16,1],[25,1],[30,15]]){i=build(ago,priceAgo);assert.doesNotMatch(i.why.join(' '),/저가는/);assert.match(i.basis,/ · 오늘 저가는 09:\d\d까지 본 값$/)}
  // 가격이 14분 전, 봉이 31분 전이면 둘 사이는 17분이지만 지금부터는 31분이다. 가격이 언제 것이든 같은 말을 한다.
  for(const priceAgo of [1,14]){i=build(31,priceAgo);assert.match(i.why.join(' '),/09:34 뒤 저가는 아직 몰라요\. 손절가를 이미 깼는지 확인하세요/);assert.doesNotMatch(i.basis,/저가는/)}
 });
+test('손절: 가격이 손절가 위 1% 안이면 오늘 저가를 본 지 15분만 지나도 바로 확인하라고 적는다',()=>{
+ const x=fallen(97500),build=(ago,price)=>{quotes.set('000050',{price,observedAt:TEN-60000});const i=I.build({symbol:'000050',analysis:analysis(x,{open:x.open,observedAt:TEN-ago*60000}),mode:'swing',now:TEN});quotes.clear();return i};
+ // 손절가는 96,100원, 그 1% 위는 97,061원이다. 1차 가격(97,000원)까지가 모두 그 안이다.
+ let i=build(15,96900);assert.equal(i.state,'zone');assert.equal(i.plan.stop,96100);assert.doesNotMatch(i.why.join(' ')+i.basis,/저가는/);
+ for(const ago of [16,25,30])for(const price of [96110,96900]){i=build(ago,price);assert.equal(i.state,'zone');assert.equal(i.plan.stop,96100);assert.match(i.why.join(' '),/09:\d\d 뒤 저가는 아직 몰라요\. 손절가를 이미 깼는지 확인하세요/);assert.doesNotMatch(i.basis,/저가는/)}
+ // 경계: 손절가가 95,900원이면 1% 위는 96,859원이다.
+ const y=fallen(97500,{floor:95900}),at=price=>{quotes.set('000050',{price,observedAt:TEN-60000});const i=I.build({symbol:'000050',analysis:analysis(y,{open:y.open,observedAt:TEN-20*60000}),mode:'swing',now:TEN});quotes.clear();assert.equal(i.plan.stop,95900);return i};
+ i=at(96850);assert.match(i.why.join(' '),/저가는 아직 몰라요/);i=at(96870);assert.doesNotMatch(i.why.join(' '),/저가는/);assert.match(i.basis,/오늘 저가는 09:45까지 본 값$/);
+});
 test('손절: 장이 끝난 뒤에도 봉이 오전 것이면 그 뒤 저가를 모른다고 적고, 마감까지 본 봉과 다음 날 장 전에는 적지 않는다',()=>{
- const x=fallen(96900,{low:96500}),build=(seen,now,open=x.open)=>I.build({symbol:'000050',analysis:analysis(x,{open,observedAt:seen}),mode:'swing',now}),NIGHT=kst(TODAY+'T18:00:00');
+ const x=fallen(96900,{low:96500,floor:92000}),build=(seen,now,open=x.open)=>I.build({symbol:'000050',analysis:analysis(x,{open,observedAt:seen}),mode:'swing',now}),NIGHT=kst(TODAY+'T18:00:00');
  let i=build(TEN-5*60000,NIGHT);assert.equal(i.state,'zone');assert.match(i.title,/다음 장에서 다시 확인/);assert.match(i.why.join(' '),/10:00 뒤 저가는 아직 몰라요/);
  i=build(kst(TODAY+'T15:30:00'),NIGHT);assert.doesNotMatch(i.why.join(' ')+i.basis,/저가는/);
  i=build(kst(TODAY+'T15:10:00'),NIGHT);assert.doesNotMatch(i.why.join(' '),/저가는/);assert.match(i.basis,/오늘 저가는 15:10까지/);
