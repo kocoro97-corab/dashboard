@@ -221,7 +221,7 @@ function todayOf(r,{hub=root.MYInvestQuoteHubV1,us=root.MYInvestUsTopV1,hold=roo
  return x&&finite(x.rate)?pack(x.rate,x.at,'Yahoo 미국 목록'):p;
 }
 // 해외 종목의 오늘 등락률이 빈 까닭(짧은 글, 값이 있거나 국내 종목이면 null). 순수 함수.
-const US_WHY={off:'지금 연결에서는 미국 시세를 받지 않아요',none:'시세를 받을 수 있는 종목코드가 아니거나 한 번에 받는 20종목을 넘었어요',wait:'시세 차례를 기다리는 중이에요',busy:'시세를 받는 중이에요',failed:'시세를 받지 못했어요. 잠시 뒤 다시 받아요'};
+const US_WHY={off:'지금 연결에서는 미국 시세를 받지 않아요',none:'시세를 받을 수 있는 종목코드가 아니거나 한 번에 받는 20종목을 넘었어요',wait:'시세 차례를 기다리는 중이에요',busy:'시세를 받는 중이에요',failed:'시세를 받지 못했어요. 잠시 뒤 다시 받아요',rest:'시세를 받지 못했어요. 다음 미국 장 때 다시 받아요'};
 function todayWhy(r,{hold=root.MYInvestHoldingQuotesV1?.shared,...rest}={}){
  if(r?.market!=='overseas')return null;
  const code=peekCode(r);

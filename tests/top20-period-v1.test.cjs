@@ -145,6 +145,14 @@ test('시장을 바꾸면 늦게 온 앞 시장의 답은 버리고, 한국으�
  w.panel.mount(w.root,{market:'US'});await w.settle();w.panel.setMarket('KR');await w.settle();assert.ok(w.asks.includes('krxPeriodTop'));assert.deepEqual(w.names(),['1. 가상한국']);
  go({ok:true,at:US_NOW,rows:many(3)});await w.settle();assert.deepEqual(w.names(),['1. 가상한국']);assert.equal(w.urls.length,0);w.panel.unmount();
 }));
+test('미국 단타 화면: 켜 둔 채 장이 끝나면 새로 묻지 않고 상태 글만 바뀌고, 글이 같으면 다시 그리지 않는다',()=>onScreen(async()=>{
+ const w=usScreen({list:()=>({ok:true,at:US_NOW,rows:many(3)}),read:async s=>usChart(s),saved:{usPeriod:'day'}});
+ w.panel.mount(w.root,{market:'US'});await w.settle();assert.match(w.text(),/오늘 정규장 진행 중 기준/);
+ const first=w.find('1. 가상AAA (AAA)'),asked=[w.lists,w.urls.length];assert.ok(first);
+ w.t+=60000;w.panel.tick();assert.equal(w.find('1. 가상AAA (AAA)'),first,'장중에는 그대로 둠');
+ w.t=Date.parse('2026-12-29T21:00:30Z');w.panel.tick();assert.doesNotMatch(w.text(),/진행 중/);assert.match(w.text(),/지난 정규장 2026-12-29\(뉴욕\) 마감 전에 받은 값 기준/);
+ assert.deepEqual([w.lists,w.urls.length],asked,'글만 바꾸고 조회하지 않음');w.panel.unmount();w.panel.tick();
+}));
 test('미국 기준 숫자: 범위 밖 값은 기본값이고 한국 기준과 섞이지 않는다',()=>{
  const p=T.loadPrefs({getItem:()=>JSON.stringify({usPeriod:'60d',criteria:{near:7},usCriteria:{near:99,minCap:50}})});assert.equal(p.usPeriod,'day');assert.deepEqual(p.usCriteria,{...T.US_DEFAULTS,minCap:50});assert.equal(p.criteria.near,7);
  assert.match(T.usMethodLines('5d').join('\n'),/미국 전체 종목에서 고른 것이 아닙니다[\s\S]*20일·60일 후보는 아직 없습니다/);

@@ -80,11 +80,12 @@ function create({post,now=()=>Date.now(),daily=()=>root.MYInvestKrxStockDailyV1?
  function usKnown(c){try{return num(root.MYInvestQuoteHubV1.read(c)?.rate)}catch{return false}}
  // 조회를 시작한 화면. 도중에 메뉴를 옮기면 공용 시세 읽기가 스스로 그만둔다.
  const usScope=()=>{let g=null;try{g=root.DashboardTransport.readState?.()?.generation??null}catch{}return String(root.location?.hash||'')+'|'+g};
- // 등락률이 아직 없는 미국 종목의 조회 상태: off(이 연결에서는 안 받음) · none(대상 아님) · wait(차례 기다림) · busy(받는 중) · failed(물었지만 못 받음).
+ // 등락률이 아직 없는 미국 종목의 조회 상태: off(이 연결에서는 안 받음) · none(대상 아님) · wait(차례 기다림) · busy(받는 중) · failed(물었지만 못 받음, 곧 다시 물음) · rest(못 받았고 다음 미국 장까지 다시 묻지 않음).
  function usState(code){
   if(root.DashboardTransport?.isRelay?.()!==true)return 'off';
   if(!usCodes.includes(code))return US.test(code)&&usCodes.length<US_MAX?'wait':'none';
-  return usBusy?'busy':usAsked.has(code)?'failed':'wait';
+  if(usBusy)return 'busy';if(!usAsked.has(code))return 'wait';
+  const p=usPhase(now());return !p.open&&!usRetry&&p.key===usKey?'rest':'failed';
  }
  async function fillUs(){
   if(usBusy)return {status:'later'};

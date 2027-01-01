@@ -80,6 +80,16 @@ test('미국: 받은 지 5분 지나면 refresh가 새로 받고, 자동 모드�
  assert.ok(timers.some(t=>t.ms===60000),'1분 시장 확인 타이머');
  p2.unmount();assert.ok(cleared>=1,'화면을 떠나면 타이머 정리');
 });
+test('미국을 직접 고른 화면도 1분마다 장 상태를 보고, 장이 끝나면 글을 바꾼다',async()=>{
+ const calls=[],timers=[];const {ctx,factory}=load({mv:2,market:'US',metric:'turnover',filter:'all',usFilter:'all',layout:'cards',basis:'theme'},async a=>{calls.push(a);return payload});
+ ctx.__t=payload.at+60000;vm.runInContext('Date.now=()=>globalThis.__t',ctx);ctx.setInterval=(f,ms)=>{timers.push({f,ms});return timers.length};ctx.clearInterval=()=>{};let ticks=0;
+ ctx.MYInvestTop20PeriodV1={create:()=>({mount:v=>{const h=ctx.document.createElement('section');v.prepend(h);return h},setMarket(){},tick(){ticks++},refresh(){},unmount(){}})};
+ const page=factory(),host=ctx.document.createElement('div');page.mount(host,{subscribe:()=>()=>{}});await new Promise(r=>setTimeout(r,10));
+ const minute=timers.find(t=>t.ms===60000),card=()=>walk(host).find(e=>e.className==='ldt-card');assert.match(text(host),/미국 정규장 · /);
+ const before=card();minute.f();assert.equal(card(),before,'글이 같으면 다시 그리지 않음');assert.equal(ticks,1);
+ ctx.__t=Date.parse('2026-12-22T21:00:30Z');minute.f();assert.doesNotMatch(text(host),/미국 정규장 · /);assert.match(text(host),/미국 장 후\(마감 전에 받은 값\)/);
+ page.unmount();
+});
 // 실제 기간별 후보 패널까지 함께 띄운다(버튼이 '일반 종목' 왼쪽에 놓이는지 보려고).
 function withPanel(prefs,post){
  const r=load(prefs,post);r.ctx.setTimeout=()=>0;r.ctx.clearTimeout=()=>{};

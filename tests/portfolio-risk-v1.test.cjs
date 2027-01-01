@@ -218,7 +218,7 @@ test('해외 종목의 오늘 등락률이 비면 까닭을 알려 주고, 값�
  const R=require('../js/portfolio-risk-v1.js'),now=Date.parse('2026-12-22T02:00:00Z'),opt=(state,rate=null)=>({hold:{usState:()=>state},hub:{read:()=>rate===null?null:{rate,observedAt:now}},us:null,now});
  const row=(over={})=>({code:'TSTA',market:'overseas',currency:'USD',country:'미국',...over}),why=(r,o=opt('wait'))=>R.todayWhy(r,o);
  assert.match(why(row({country:''})),/국가가 비어/);assert.match(why(row({country:'일본',currency:'JPY'})),/미국 종목만.*일본/);assert.match(why(row({currency:'EUR'})),/통화\(EUR\)/);assert.match(why(row({code:'900011'})),/종목코드/);
- assert.equal(new Set(['off','none','wait','busy','failed'].map(s=>why(row(),opt(s)))).size,5,'상태마다 다른 글');assert.match(why(row(),opt('failed')),/받지 못했어요/);
+ assert.equal(new Set(['off','none','wait','busy','failed','rest'].map(s=>why(row(),opt(s)))).size,6,'상태마다 다른 글');assert.match(why(row(),opt('failed')),/받지 못했어요.*잠시 뒤/);assert.match(why(row(),opt('rest')),/받지 못했어요.*다음 미국 장/);
  assert.equal(why(row(),{...opt('wait'),hold:{usState:()=>{throw Error('x')}}}),why(row()),'상태를 못 읽어도 멈추지 않음');
  assert.equal(why(row(),opt('failed',1.5)),null);assert.equal(why({code:'900010',market:'domestic'}),null);assert.equal(R.todayWhy(null),null);
  const notes=R.todayNotes(['가','나','다','라','라'].map((x,i)=>({name:'가상'+x,row:row({code:'TST'+'ABCDD'[i]})})).concat({name:'가상국가없음',row:row({country:''})}),opt('failed'));

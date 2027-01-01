@@ -374,7 +374,8 @@ function create(){
    const dlBtn=dl?.button?.('배치');if(dlBtn)bar.append(dlBtn);dlDetach=dl?.detach||null;
    off=ctx.subscribe?.(()=>draw());root.addEventListener?.('myinvest:theme-preview',onTheme);
    // 장 시간 자동: 장 밖(21~23시 반, 07~09시)에도 1분마다 시장이 바뀌었는지 본다. 바뀌었을 때만 다시 그림(draw의 비교 키에 시장 포함).
-   root.clearInterval?.(marketTimer);marketTimer=root.setInterval?.(()=>{if(view&&prefs.market==='AUTO')draw()},60000)??null;
+   // 미국은 장이 끝난 순간 '정규장'이라는 글도 바뀌도록 함께 본다(비교 키에 장 상태 글 포함).
+   root.clearInterval?.(marketTimer);marketTimer=root.setInterval?.(()=>{if(!view)return;if(prefs.market==='AUTO'||mkt()==='US')draw();periodPanel?.tick?.()},60000)??null;
    if(!themes().rows.length)readStored(ctx);
   },
   async refresh(ctx,force=false){

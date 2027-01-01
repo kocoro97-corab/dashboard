@@ -80,6 +80,12 @@ test('미국: 등락률·거래대금을 넘은 종목만 종합 순으로 일�
  const w=await s.us({need:20});assert.equal(asked.length,14,'이미 받은 일봉은 다시 묻지 않음');assert.deepEqual(w.leaders.slice(0,3).map(x=>x.code),['AB','AC','AD'],'더 찾아도 앞 순서는 그대로');assert.equal(w.left,0);
  assert.equal(await s.us({need:3}),w);assert.match(P.basisText(w,live),/12\/28 미국장 기준/);
 });
+test('미국: 장이 끝나면 다시 고르지 않아도 기준 글이 정규장에서 바뀌고, 지난 값으로 본다',async()=>{
+ const s=P.create({read:async u=>chart(codeOf(u)),top:topOf(list([usRow('AAA',5,3e9)])),now:()=>live}),v=await s.us({need:3}),end=Date.parse('2026-12-28T21:00:30Z');
+ assert.match(P.basisText(v,live),/^정규장 · 12\/28/);assert.equal(P.late(v,live),false);
+ assert.match(P.basisText(v,end),/^장 후\(마감 전에 받은 값\) · 12\/28/);assert.equal(P.late(v,end),true);
+ assert.match(P.basisText(v,end+86400000-7200000),/^정규장\(지난 정규장 값\)/,'다음 날 장중에는 지난 값');
+});
 test('미국: 서버가 붐비면 거기서 멈추고 확인 못 한 수를 알린다. 목록을 못 받으면 까닭을 말한다',async()=>{
  const rows=Array.from({length:14},(_,i)=>usRow('A'+String.fromCharCode(65+i),20-i,3e10-i*1e9));let n=0;
  const s=P.create({read:async(u,o)=>{if(++n>6){o.onReadError({code:'RELAY_BUSY'});throw Error('x')}return chart(codeOf(u),{hi:120})},top:topOf(list(rows)),now:()=>live});

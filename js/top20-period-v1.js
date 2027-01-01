@@ -186,7 +186,7 @@ const US_BARS=new Map();
 function create(ctx,{post,read,usTop=()=>root.MYInvestUsTopV1,pick=()=>root.MYInvestLeaderPickV1,bars=US_BARS,storage=()=>{try{return root.localStorage}catch{return null}},now=()=>Date.now()}={}){
  const send=()=>post||(typeof extPost==='function'?extPost:root.extPost);
  let prefs=loadPrefs(storage()),host=null,body=null,foot=null,methodList=null,state={key:null,at:0,rows:null,msg:''},progress=null,busy=false,failures=0,retryTimer=null;
- let market='KR',us={key:null,at:0,rows:null,msg:''},usJob=0,usBusy=null,redraw=null,rebuildForm=null,critBox=null,picked={KR:null,US:null},picking=false;
+ let market='KR',us={key:null,at:0,rows:null,msg:''},usJob=0,usBusy=null,redraw=null,rebuildForm=null,critBox=null,picked={KR:null,US:null},picking=false,shown='';
  const isLead=()=>market==='US'?prefs.usLead:prefs.lead&&prefs.tab==='stock';
  // 실패한 결과는 20초만 붙들고, 화면이 떠 있으면 30초 간격으로 두 번까지 스스로 다시 조회한다.
  const FAIL_HOLD_MS=20000,AUTO_RETRIES=2;
@@ -253,7 +253,7 @@ function create(ctx,{post,read,usTop=()=>root.MYInvestUsTopV1,pick=()=>root.MYIn
   const job=++usJob,alive=()=>!!host&&job===usJob;usBusy=key;
   // 같은 조건을 다시 볼 때는 보던 목록을 둔 채 뒤에서 바꾼다.
   if(us.key!==key||!us.rows?.length){us={key,at:us.key===key?us.at:0,rows:null,msg:'미국 목록 받는 중…'};draw()}
-  const set=(rows,msg,why='')=>{us={key,at:now(),rows,failed:!!why,msg:msg+(why?' · '+(/AUTH/.test(why)?'로그인 후 표시됩니다.':/DENIED|NO_TRANSPORT/.test(why)?'서버가 일봉을 주지 않습니다.':(/RATE_LIMIT|BUSY|COOLDOWN/.test(why)?'서버가 붐벼':'원천에서')+' 일봉을 다 받지 못했습니다. 잠시 뒤 다시 조회해 주세요.'):'')};draw()};
+  const set=(rows,msg,why='')=>{us={key,at:now(),rows,failed:!!why,get msg(){return (typeof msg==='function'?msg():msg)+(why?' · '+(/AUTH/.test(why)?'로그인 후 표시됩니다.':/DENIED|NO_TRANSPORT/.test(why)?'서버가 일봉을 주지 않습니다.':(/RATE_LIMIT|BUSY|COOLDOWN/.test(why)?'서버가 붐벼':'원천에서')+' 일봉을 다 받지 못했습니다. 잠시 뒤 다시 조회해 주세요.'):'')}};draw()};
   try{
    const api=usTop();if(!api){set([],'미국 목록 모듈을 불러오지 못했습니다.');return}
    const v=await api.shared.load({force:again});if(!alive())return;
@@ -266,7 +266,8 @@ function create(ctx,{post,read,usTop=()=>root.MYInvestUsTopV1,pick=()=>root.MYIn
    }else{
     const base=usBase(v,now()),pool=usDayPool(v.rows,base,c).slice(0,US_DAY_MAX);
     const why=await usBars(pool.map(x=>x.code),e=>now()-e.at<US_HI_MS||!base.live&&e.want===base.day,alive);
-    if(alive())set(usDayRows(pool,bars,base,c),old+(base.live?'오늘 정규장 진행 중':'지난 정규장'+(base.day?' '+base.day+'(뉴욕)':'')+(base.part?' 마감 전에 받은 값':' 하루치'))+' 기준 · 목록 '+v.rows.length+'종목 안에서 고름',why);
+    // 장이 끝나면 글도 바뀌어야 하므로, 받은 때의 말이 아니라 그리는 때의 장 상태로 적는다.
+    if(alive())set(usDayRows(pool,bars,base,c),()=>{const b=usBase(v,now());return old+(b.live?'오늘 정규장 진행 중':'지난 정규장'+(b.day?' '+b.day+'(뉴욕)':'')+(b.part?' 마감 전에 받은 값':' 하루치'))+' 기준 · 목록 '+v.rows.length+'종목 안에서 고름'},why);
    }
   }catch{if(alive())set(us.rows||[],'미국 후보를 만들지 못했습니다.','ERROR')}
   finally{if(job===usJob)usBusy=null}
@@ -279,7 +280,7 @@ function create(ctx,{post,read,usTop=()=>root.MYInvestUsTopV1,pick=()=>root.MYIn
   if(!body)return;body.replaceChildren();drawFoot();drawMethod();
   if(critBox)critBox.hidden=isLead();
   const US=market==='US',LD=isLead(),state=LD?leadState():US?us:krState(),price=n=>!Number.isFinite(n)?'—':US?'$'+n.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}):n.toLocaleString('ko-KR'),money=n=>US?usTop()?.usd?.(n)??'—':eok(n);
-  if(state.msg)body.append(el('p',state.msg,'t2p-muted'));
+  shown=state.msg||'';if(shown)body.append(el('p',shown,'t2p-muted'));
   if(state.failed){const again=el('button','다시 조회','t2p-again');again.type='button';again.addEventListener('click',()=>{failures=0;void (LD?loadLead(true):US?loadUs(true,true):load(true))});body.append(again);if(!US&&!LD)return}
   const rows=state.rows||[];
   if(LD&&!rows.length)return;
@@ -292,6 +293,8 @@ function create(ctx,{post,read,usTop=()=>root.MYInvestUsTopV1,pick=()=>root.MYIn
   body.append(ol);
  }
  const krState=()=>state;
+ // 화면을 켜 둔 채 장이 끝난 때: 상태 글이 달라졌을 때만 다시 그린다. 새로 묻지 않는다.
+ function tick(){if(host&&(isLead()?leadState():market==='US'?us:krState()).msg!==shown)draw()}
  // 주도주 칸의 상태 글: 기준 시각과, 덜 확인했거나 없을 때의 까닭.
  function leadState(){const v=picked[market],P=pick();if(!v)return {rows:null,msg:'주도주 고르는 중…'};
   return {rows:v.ok?leadRows(v):[],failed:!picking&&v.failed===true,msg:[v.ok?P?.basisText(v,now()):'',P?.countText(v)||v.msg||'',picking?'새로 확인하는 중…':''].filter(Boolean).join(' · ')}}
@@ -342,7 +345,7 @@ function create(ctx,{post,read,usTop=()=>root.MYInvestUsTopV1,pick=()=>root.MYIn
   redraw?.();rebuildForm?.();draw();void load();
  }
  function unmount(){if(retryTimer!==null){clearTimeout(retryTimer);retryTimer=null}failures=0;usJob++;usBusy=null;host?.remove();host=body=foot=methodList=redraw=rebuildForm=critBox=null;picking=false}
- return {mount,unmount,setMarket,refresh:(force)=>load(!!force)};
+ return {mount,unmount,setMarket,tick,refresh:(force)=>load(!!force)};
 }
 const api=Object.freeze({PERIODS,DEFAULTS,LIMITS,loadPrefs,periodRows,krElapsed,dayRows,etfRows,etfNetNote,methodLines,US_DEFAULTS,US_PERIODS,usDoneDay,usChartUrl,usParse,usStat,usBase,usPool,usSwingRows,usDayPool,usDayRows,usMethodLines,leadRows,create});
 if(typeof module==='object'&&module.exports)module.exports=api;

@@ -94,6 +94,12 @@ test('미국 보유 종목: 받는 도중 메뉴를 옮겨 끊기면 5분을 기
  globalThis.location.hash='#/accounts/holdings';L.on({detail:{page:'accounts'}});await L.step();assert.deepEqual(L.asked[2],['TSTC'],'계좌로 돌아오면 묻음');
  L.usFill=async()=>{throw Error('끊김')};L.inst.holdUs(['TSTD']);await L.step();assert.equal(L.inst.usState('TSTD'),'failed');
 }));
+test('미국 보유 종목: 장 밖에서 다시 물을 차례가 남았으면 failed, 다 물었으면 다음 장까지 rest, 장중에는 늘 failed',()=>usLab(async L=>{
+ L.t=Date.parse('2026-12-14T22:00:00Z');L.inst.holdUs(['TSTA']);await L.step();assert.equal(L.inst.usState('TSTA'),'failed','5분 뒤 한 번 더 물음');
+ for(let i=0;i<2;i++){L.t+=5*60000;await L.inst.fillUs()}
+ assert.equal(L.asked.length,3);assert.equal(L.inst.usState('TSTA'),'rest');
+ L.t=Date.parse('2026-12-15T15:00:00Z');assert.equal(L.inst.usState('TSTA'),'failed','장이 열리면 곧 다시 물음');await L.inst.fillUs();assert.equal(L.inst.usState('TSTA'),'failed');
+}));
 test('미국 보유 종목: 장 밖에서 등락률을 못 받은 종목이 남으면 5분 간격으로 두 번까지만 더 묻고, 받으면 그친다',async()=>{
  let t=Date.parse('2026-12-14T22:00:00Z'),got=false;const asked=[],keep=[globalThis.MYInvestQuoteHubV1,globalThis.MYInvestLiveRefreshV1];
  globalThis.MYInvestLiveRefreshV1=undefined;globalThis.MYInvestQuoteHubV1={fresh:()=>got,read:()=>got?{rate:1}:{rate:null}};
