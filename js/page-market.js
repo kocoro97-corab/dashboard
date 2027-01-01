@@ -35,7 +35,9 @@ function quote(id){
  const q=typeof Q!=='undefined'&&Q[id];if(!q||typeof q.p!=='number'||!Number.isFinite(q.p))return null;
  const p=q.p,prev=typeof q.prev==='number'?q.prev:null,failed=q.refreshFailed===true;
  const expired=(typeof QT!=='undefined'&&root.MYInvestDataFreshnessPolicyV1?.ageExpired(QT[id],root.MYInvestDataFreshnessPolicyV1.marketQuoteTtl(id)))===true;
- return {p,stale:failed||expired,staleReason:failed?'최근 갱신 실패':expired?'수신 유효시간 지남 또는 미확인':'',
+ // 쉬는 시장의 직전 거래일 마감 값은 오래된 자료로 적지 않는다.
+ const closeDay=root.MYInvestMarketRestV1?.closeOf?.(id,q.observedAt)??null;
+ return {p,closeDay,stale:!closeDay&&(failed||expired),staleReason:closeDay?'':failed?'최근 갱신 실패':expired?'수신 유효시간 지남 또는 미확인':'',
   delta:Number.isFinite(prev)&&prev!==0?(p-prev)/prev*100:null,source:typeof SRC!=='undefined'?({N:'Naver',Y:'Yahoo',D:'Daum',H:'NH',W:'NH PLUG 실시간',F:'NH선물',K:'KIS',C:'코스콤',I:'IBKR',X:'dxFeed',M:'수동'}[SRC[id]]||'출처 미확인'):'출처 미확인',
   observed:timeLabel(q.observedAt,'관측시각 미확인'),received:typeof QT!=='undefined'?timeLabel(QT[id],'수신시각 미확인'):'수신시각 미확인'};
 }
@@ -45,9 +47,9 @@ function cardQuote(id,now,durableRef){
  // 홈과 같은 공용 규칙으로 값을 고른다(같은 값·같은 등락률·같은 출처 문구).
  const S=root.MYInvestMarketQuoteViewV1;if(!S?.observe)return legacyCardQuote(id,now,durableRef);
  const m=S.observe(id,{now,durableRef});if(!m?.valid)return null;
- const reference=m.kind!=='live'||m.stale===true;
+ const reference=!m.closeDay&&(m.kind!=='live'||m.stale===true);
  return {p:m.price,delta:m.delta??null,stale:reference||m.expired===true,staleReason:reference?'실시간 아님':m.expired?'수신 유효시간 지남':'',source:m.closeReference?'KRX 공식 마감':m.source,
-  observed:(m.barTimeOnly?'원본 봉 시각 ':'')+timeLabel(m.observedAt,'관측시각 미확인'),received:m.receivedAt!=null?timeLabel(m.receivedAt,'수신시각 미확인'):'수신시각 미제공',
+  observed:(m.barTimeOnly?'원본 봉 시각 ':'')+timeLabel(m.observedAt,'관측시각 미확인'),received:m.receivedAt!=null?timeLabel(m.receivedAt,'수신시각 미확인'):'수신시각 미제공',closeDay:m.closeDay||null,
   closeReference:m.closeReference||null,origin:m.origin,tradingDay:m.tradingDay,durableShown:!!m.durableShown,contractReference:m.contractReference===true,shared:m,line:S.sourceLine(m)};
 }
 function legacyCardQuote(id,now,durableRef){
@@ -66,6 +68,11 @@ function legacyCardQuote(id,now,durableRef){
  const p=previousNhFutureForDisplay(id,now);
  return p?{p:p.price,delta:null,stale:true,staleReason:p.referenceOnly?'실시간 아님':'NH 최근 갱신 실패',source:p.referenceOnly?p.source+' · '+p.contractCode+' · 만기 '+p.expiry:'NH · 마지막 정상값',contractReference:p.referenceOnly===true,
   observed:timeLabel(p.observedAt,'관측시각 미확인'),received:timeLabel(p.receivedAt,'수신시각 미확인')}:null;
+}
+// 쉬는 시장의 차트가 직전 거래일 마감까지 담고 있으면 그 날짜. 일봉은 마지막 봉도 그날 것이어야 한다.
+function closeOfChart(id,period,meta,last){
+ const R=root.MYInvestMarketRestV1,t=meta?.regularMarketTime,day=Number.isFinite(t)?R?.closeOf?.(id,t*1000)??null:null;if(!day||period!=='일')return day;
+ return R.barDay(id,last*1000)===day?day:null;
 }
 function format(v){return Number.isFinite(v)?v.toLocaleString('ko-KR',{maximumFractionDigits:3}):'미연결'}
 function create(){
@@ -121,7 +128,7 @@ function create(){
   setText(c.delta,q&&q.delta!==null?(q.delta>0?'+':'')+q.delta.toFixed(2)+'%':'등락 미확인');
   const style=q&&q.delta!==null?(q.delta>0?'market-up':q.delta<0?'market-down':'market-flat'):'';
   if(c.delta.className!==style)c.delta.className=style;
-  const full=q?q.source+(q.stale?' · 이전 자료 · '+q.staleReason:'')+' · 관측 '+q.observed+' · 수신 '+q.received:'시세 미연결 · 상세 화면에서 연결 상태 확인';
+  const full=q?.closeDay?q.source+' · '+q.closeDay+' 마감 · 관측 '+q.observed+' · 휴장일이라 다시 받지 않음':q?q.source+(q.stale?' · 이전 자료 · '+q.staleReason:'')+' · 관측 '+q.observed+' · 수신 '+q.received:'시세 미연결 · 상세 화면에서 연결 상태 확인';
   setAttr(c.node,'title',name+' · '+full);setAttr(c.node,'aria-label',name+' · '+(q?format(q.p):'미연결'));
   const time=q?.received.match(/\d{2}:\d{2}:\d{2}/)?.[0];
   setText(c.provenance,q?.line?q.line:q?.closeReference?'KRX 공식 마감 · '+q.closeReference.tradingDay+(q.origin?' · 리비전 '+q.origin.finalRevision:'')+' · 실시간 아님':q?.tradingDay?q.source+' · '+q.tradingDay+' · 실시간 아님':q?(q.contractReference?q.source+' · 실시간 아님':q.stale?'이전 자료':q.source)+(time?' · '+time:''):'수신 없음');
@@ -147,12 +154,12 @@ function create(){
   const now=Date.now(),ids=chosen(region).filter(id=>byId(id)),models=ids.map(id=>({id,q:id==='TICK'?tickObservation(now):cardQuote(id,now,durableRef)}));
   if(!ids.length)models.push({id:'empty',q:null});
   const counts={current:0,reference:0,missing:0};
-  for(const {id,q} of models){if(id!=='empty'&&id!=='TICK')counts[!q?'missing':q.stale||q.closeReference||q.contractReference||q.tradingDay?'reference':'current']++}
+  for(const {id,q} of models){if(id!=='empty'&&id!=='TICK')counts[!q?'missing':q.closeDay||q.stale||q.closeReference||q.contractReference||q.tradingDay?'reference':'current']++}
   setText(coverage,'수신 유효 '+counts.current+' · 마감/이전 참고 '+counts.reference+' · 미연결 '+counts.missing+' · NYSE $TICK 별도');
   paintCards(models,createCard,renderCard);
   drawRisk(now);drawReference(ids);drawFlow();drawAgenda();
   for(const cell of models)if(cell.q?.durableShown)durableRef?.shown(cell.id);
-  if(models.some(x=>x.id!=='TICK'&&x.q&&Number.isFinite(x.q.p)&&x.q.p>0&&!x.q.stale))durableRef?.currentShown?.();
+  if(models.some(x=>x.id!=='TICK'&&x.q&&Number.isFinite(x.q.p)&&x.q.p>0&&!x.q.stale&&!x.q.closeReference))durableRef?.currentShown?.();
  }
  // Rule-based risk appetite from quotes already in the shared store (no extra request).
  // Observation only, not a trading signal; missing inputs are listed, never assumed.
@@ -214,7 +221,7 @@ function create(){
   const items=ALL.filter(d=>d.id!=='TICK'&&!selected.includes(d.id)).map(d=>({d,q:quote(d.id)})).filter(x=>x.q&&!x.q.stale);
   const key=JSON.stringify(items.map(x=>[x.d.id,x.q.p,x.q.delta]));if(key===lastRef)return;lastRef=key;
   refRow.hidden=!items.length;
-  refRow.replaceChildren(...items.map(({d,q})=>{const b=btn('',()=>openChart(d.id));const v=el('span',format(q.p)+(q.delta!==null?' · '+(q.delta>0?'+':'')+q.delta.toFixed(2)+'%':''));if(q.delta!==null)v.className=q.delta>0?'market-up':q.delta<0?'market-down':'';b.append(el('span',d.name),v);setAttr(b,'title',d.name+' · '+q.source+' · 수신 '+q.received+' · 다른 메뉴에서 수신된 공유 시세');return b}));
+  refRow.replaceChildren(...items.map(({d,q})=>{const b=btn('',()=>openChart(d.id));const v=el('span',format(q.p)+(q.delta!==null?' · '+(q.delta>0?'+':'')+q.delta.toFixed(2)+'%':''));if(q.delta!==null)v.className=q.delta>0?'market-up':q.delta<0?'market-down':'';b.append(el('span',d.name),v);setAttr(b,'title',d.name+' · '+q.source+(q.closeDay?' · '+q.closeDay.slice(5)+' 마감':' · 수신 '+q.received)+' · 다른 메뉴에서 수신된 공유 시세');return b}));
  }
  function edit(){const panel=dialog('전체 지표 · 표시 및 우선순위 편집');const draft=[...chosen(region)];const profileName={unfold:'폴드 펼침',fold:'폴드 접힘',pc:'PC',tabL:'탭 가로',tabP:'탭 세로'}[deviceLayout()?.current?.()]||'이 화면';const hint=el('p','체크한 지표를 순서대로 모두 표시합니다. ▲▼로 순서를 바꾸세요. 이 목록은 '+profileName+' 화면용으로 저장되고, 로그인한 기기 간에 서버로 맞춰집니다.','mini');panel.append(hint);const search=el('input');search.placeholder='지표 검색';search.setAttribute('aria-label','지표 검색');panel.append(search);const rows=el('div',undefined,'miv-editor');panel.append(rows);
  function render(){rows.replaceChildren();const sorted=[...ALL].sort((a,b)=>{const i=draft.indexOf(a.id),j=draft.indexOf(b.id);return (i<0?999:i)-(j<0?999:j)});sorted.filter(x=>x.name.toLowerCase().includes(search.value.toLowerCase())).forEach(d=>{const row=el('div',undefined,'miv-edit-row'),check=el('input');check.type='checkbox';check.checked=draft.includes(d.id);check.setAttribute('aria-label',d.name+' 표시');check.addEventListener('change',()=>{if(check.checked&&!draft.includes(d.id))draft.push(d.id);if(!check.checked){const i=draft.indexOf(d.id);if(i>=0)draft.splice(i,1)}render()});row.append(check,el('span',d.name+(draft.includes(d.id)?' · '+(draft.indexOf(d.id)+1)+'순위':'')));[-1,1].forEach(dir=>{const b=btn(dir<0?'▲':'▼',()=>{const i=draft.indexOf(d.id),j=i+dir;if(i>=0&&j>=0&&j<draft.length){[draft[i],draft[j]]=[draft[j],draft[i]];render()}});const i=draft.indexOf(d.id);b.disabled=i<0||i+dir<0||i+dir>=draft.length;row.append(b)});rows.append(row)})}
@@ -225,7 +232,7 @@ function create(){
   const d=byId(id),panel=dialog(d.name+' · 확대 차트');panel.classList.add('miv-chart-panel');
   const contractSummary=el('p',contractNote(id)||'','mini');if(contractNote(id))panel.append(contractSummary);
   const quoteSummary=el('p','','mini');panel.append(quoteSummary);
-  function updateSummary(){const value=cardQuote(id,Date.now(),durableRef);contractSummary.textContent=value?.contractReference?'이전 계약 참고값 · 현재 계약과 구분':contractNote(id)||'';quoteSummary.textContent=value?format(value.p)+' · '+(value.contractReference?'지수 포인트 · 이전 계약':unitFor(id))+(value.delta!==null?' · 등락 '+(value.delta>0?'+':'')+value.delta.toFixed(2)+'%':' · 등락률 미확인')+(value.stale?' · 이전 자료 · '+value.staleReason:'')+' · 출처 '+value.source+' · 관측 '+value.observed+' · 수신 '+value.received:'현재 시세 미연결'}
+  function updateSummary(){const value=cardQuote(id,Date.now(),durableRef);contractSummary.textContent=value?.contractReference?'이전 계약 참고값 · 현재 계약과 구분':contractNote(id)||'';quoteSummary.textContent=value?format(value.p)+' · '+(value.contractReference?'지수 포인트 · 이전 계약':unitFor(id))+(value.delta!==null?' · 등락 '+(value.delta>0?'+':'')+value.delta.toFixed(2)+'%':' · 등락률 미확인')+(value.stale?' · 이전 자료 · '+value.staleReason:'')+' · 출처 '+value.source+(value.closeDay?' · '+value.closeDay.slice(5)+' 마감':' · 관측 '+value.observed+' · 수신 '+value.received):'현재 시세 미연결'}
   updateSummary();
   if(id==='k4'){
    const note=el('p','1순위 NH 선물 현재가 · 외부 참고 심볼은 TradingView KRX:KQI1! 연속선물입니다. 연속선물은 개별 월물과 가격이 다를 수 있고, 차트 값은 대시보드 카드로 자동 전송되지 않습니다.','mini');
@@ -240,7 +247,7 @@ function create(){
   const countInput=el('input');countInput.type='range';countInput.min='2';countInput.max='200';countInput.step='1';countInput.setAttribute('aria-label','차트 표시 봉 수');
   controls.append(zoomOut,countInput,zoomIn,reset,countLabel);
   panel.append(periods,controls,graph,info);
-  let chartBars=[],visibleCount=60,selected='일',receivedAt='',lastCanvas=null,referenceWidth=null,resizeFrame=null;
+  let chartBars=[],visibleCount=60,selected='일',receivedAt='',chartClose=null,lastCanvas=null,referenceWidth=null,resizeFrame=null;
   const effectiveWidth=()=>lastCanvas?lastCanvas.getBoundingClientRect().width/(root.visualViewport?.scale||1):0;
   function syncViewport(){resizeFrame=null;if(!alive||!modal||!chartBars.length||!lastCanvas)return;const width=effectiveWidth();if(width<=0)return;if(referenceWidth&&Math.abs(width-referenceWidth)>1){visibleCount=clamp(Math.round(visibleCount*width/referenceWidth),2,chartBars.length);drawBars()}referenceWidth=width}
   const queueResize=()=>{if(resizeFrame===null)resizeFrame=requestAnimationFrame(syncViewport)};
@@ -264,7 +271,7 @@ function create(){
    [[5,'#f5b942'],[20,'#b494f5']].forEach(([n,color])=>{ctx.strokeStyle=color;ctx.lineWidth=2;ctx.beginPath();let started=false;for(let i=chartBars.length-bars.length;i<chartBars.length;i++){if(i<n-1)continue;const key=n+':'+i;if(!movingAverages.has(key))movingAverages.set(key,chartBars.slice(i-n+1,i+1).reduce((sum,c)=>sum+c.c,0)/n);const avg=movingAverages.get(key),x=pad+(i-(chartBars.length-bars.length)+.5)*step;if(!started){ctx.moveTo(x,y(avg));started=true}else ctx.lineTo(x,y(avg))}ctx.stroke()});
    ctx.fillStyle='#d4dce8';ctx.fillText('캔들 · 거래량 · MA5(노랑) · MA20(보라)',pad,H-8);
    countInput.max=String(chartBars.length);countInput.value=String(visibleCount);countLabel.textContent='표시 '+visibleCount+' / 수신 '+chartBars.length+'봉';zoomIn.disabled=visibleCount<=2;zoomOut.disabled=visibleCount>=chartBars.length;
-   info.textContent='봉: '+selected+' · 표시 '+visibleCount+'/'+chartBars.length+'봉 · 원천: Yahoo Finance · 공용 중계 · 수신 '+receivedAt+' · 마지막 봉 '+new Date(chartBars.at(-1).t*1000).toLocaleString('ko-KR')+' · 데이터 지연 가능'+(chartBars.length<20?' · MA20 표본 부족':'')+(chartBars.length<5?' · MA5 표본 부족':'')+(bars.some(c=>!Number.isFinite(c.v))?' · 거래량 미확인':'');
+   info.textContent='봉: '+selected+' · 표시 '+visibleCount+'/'+chartBars.length+'봉 · 원천: Yahoo Finance · 공용 중계 · '+(chartClose?chartClose.slice(5)+' 마감':'수신 '+receivedAt)+' · 마지막 봉 '+new Date(chartBars.at(-1).t*1000).toLocaleString('ko-KR')+' · 데이터 지연 가능'+(chartBars.length<20?' · MA20 표본 부족':'')+(chartBars.length<5?' · MA5 표본 부족':'')+(bars.some(c=>!Number.isFinite(c.v))?' · 거래량 미확인':'');
   }
   async function render(period){
    selected=period;periods.querySelectorAll('button').forEach(b=>b.disabled=b.textContent===period);const epoch=++request;movingAverages.clear();chartBars=[];lastCanvas=null;referenceWidth=null;controls.style.display='none';graph.textContent='실제 OHLCV 데이터 조회 중…';info.textContent='시세 제공처: Yahoo Finance · 공용 중계 · 수신 확인 중';
@@ -286,7 +293,8 @@ function create(){
      }
     }
     const shared=saved&&Date.now()-saved.at<30000?saved:broad;
-    const raw=shared?.raw??await getTxt(url),at=shared?.at??Date.now();
+    // 기기에 남겨 둔 마감 자료를 쓰면 그것을 처음 받은 시각을 적는다.
+    let heldAt=null;const raw=shared?.raw??await getTxt(url,{onReceipt:t=>{heldAt=t}}),at=shared?.at??(Number.isSafeInteger(heldAt)&&heldAt<=Date.now()?heldAt:Date.now());
     if(!raw)throw Error('unavailable');
     const result=JSON.parse(raw)?.chart?.result?.[0],q=result?.indicators?.quote?.[0];if(!result||!q||!Array.isArray(result.timestamp)||result.meta?.symbol!==id)throw Error('empty');
     let previous=0;for(const t of result.timestamp){if(!Number.isSafeInteger(t)||t<=previous||t>Date.now()/1000+300)throw Error('invalid-time');previous=t}
@@ -295,7 +303,7 @@ function create(){
     if(period==='년'&&typeof qAgg==='function')bars=qAgg(bars.map(c=>({...c,t:c.t*1000})),3).map(c=>({...c,t:c.t/1000}));
     if(epoch!==request||!modal)return;if(bars.length<2)throw Error('few');
     if(scope&&!shared)receipts.remember(url,raw,scope,at);
-    chartBars=bars;visibleCount=Math.min(60,bars.length);receivedAt=new Date(at).toLocaleString('ko-KR');graph.replaceChildren();const canvas=el('canvas');canvas.width=1000;canvas.height=480;canvas.style.width='100%';canvas.style.height='auto';canvas.style.touchAction='pan-y';let pinchDistance=0;canvas.addEventListener('touchstart',e=>{if(e.touches.length===2){pinchDistance=Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY)}},{passive:true});canvas.addEventListener('touchmove',e=>{if(e.touches.length!==2||!pinchDistance)return;e.preventDefault();const distance=Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY);if(distance>pinchDistance*1.12){changeZoom(1);pinchDistance=distance}else if(distance<pinchDistance/1.12){changeZoom(-1);pinchDistance=distance}},{passive:false});canvas.addEventListener('touchend',()=>{pinchDistance=0});graph.append(canvas);lastCanvas=canvas;controls.style.display='flex';drawBars();referenceWidth=effectiveWidth();
+    chartBars=bars;visibleCount=Math.min(60,bars.length);receivedAt=new Date(at).toLocaleString('ko-KR');chartClose=closeOfChart(id,period,result.meta,bars.at(-1).t);graph.replaceChildren();const canvas=el('canvas');canvas.width=1000;canvas.height=480;canvas.style.width='100%';canvas.style.height='auto';canvas.style.touchAction='pan-y';let pinchDistance=0;canvas.addEventListener('touchstart',e=>{if(e.touches.length===2){pinchDistance=Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY)}},{passive:true});canvas.addEventListener('touchmove',e=>{if(e.touches.length!==2||!pinchDistance)return;e.preventDefault();const distance=Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY);if(distance>pinchDistance*1.12){changeZoom(1);pinchDistance=distance}else if(distance<pinchDistance/1.12){changeZoom(-1);pinchDistance=distance}},{passive:false});canvas.addEventListener('touchend',()=>{pinchDistance=0});graph.append(canvas);lastCanvas=canvas;controls.style.display='flex';drawBars();referenceWidth=effectiveWidth();
    }catch{if(epoch!==request||!modal)return;graph.textContent='OHLCV 수신 실패 · 실제 차트를 표시할 수 없습니다.';info.textContent='원천: Yahoo Finance · 공용 중계 · 수신 실패 · 임의 차트 미표시'}
   }
   Object.keys(rangeMap).forEach(p=>periods.append(btn(p,()=>render(p))));render('일')

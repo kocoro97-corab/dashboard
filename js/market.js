@@ -15,7 +15,7 @@ async function nhFetch(items,{signal}={}){
   const controller=new AbortController();
   const cancel=()=>controller.abort();
   if(signal?.aborted)return {ok:false,code:'NH_TIMEOUT'};
-  const closed=rest?.action.take('nhQuotes',{items});if(closed)return {ok:true,data:closed.data,errors:{}};
+  const closed=rest?.action.peek?.('nhQuotes',{items});if(closed)return {ok:true,data:closed.data.data,errors:{},heldAt:closed.at};
   signal?.addEventListener('abort',cancel,{once:true});
   const timeout=setTimeout(cancel,25000);
   try{
@@ -130,7 +130,7 @@ async function fillNH(requested=Object.keys(NHF),{isCurrent,signal}={}){
   if(!r.ok){ids.forEach(id=>{traceFuture('nh',id,r.stage||futureLinkFailure(r.code,r.http));retainNhFutureOnFailure(id,r.code,r.http);delete NQ[id];if(SRC[id]==='H'){delete Q[id];delete SRC[id];delete QT[id]};window.ReadStatus?.note({code:r.code,http:r.http,verifiedLayer:r.layer},{scope:'public',key:'future:'+id})});NH_STATUS='실패 · '+r.msg+' · '+t;return{ok:0,fail:ids.length}}
   let ok=0;const ds=[],er=[];
   ids.forEach(id=>{const d=r.data[id],validObservation=d&&Number.isFinite(d.observedAt)&&d.observedAt>0&&d.observedAt<=Date.now()+300000&&Date.now()-d.observedAt<=4*86400000;
-    if(d&&(id!=='k4'||validObservation&&validNhFutureContract(d))&&Number.isFinite(d.p)&&d.p>0&&Number.isFinite(d.prev)&&d.prev>0&&typeof d.code==='string'&&new RegExp('^'+NHF[id]+'[0-9][1-9ABC]000$').test(d.code)){NQ[id]={p:d.p,prev:d.prev,basis:d.basis,t:d.t||t,at:t,code:d.code,expiry:d.expiry||null,contractVerified:d.contractVerified===true};Q[id]={p:d.p,prev:d.prev,observedAt:d.observedAt||null,contractCode:d.code||null,expiry:d.expiry||null,contractVerified:d.contractVerified===true,observationKind:d.observationKind||null,marketState:d.marketState||'UNVERIFIED',delayStatus:d.delayStatus||'UNVERIFIED',volume:Number.isFinite(d.volume)?d.volume:null,turnover:Number.isFinite(d.turnover)?d.turnover:null};SRC[id]='H';QT[id]=Date.now();rememberNhFuture(id,d);rootFutureStatus(id,null);traceFuture('nh',id,'applied_memory');ok++;ds.push(id+':'+d.code+'('+d.dir+')')}
+    if(d&&(id!=='k4'||validObservation&&validNhFutureContract(d))&&Number.isFinite(d.p)&&d.p>0&&Number.isFinite(d.prev)&&d.prev>0&&typeof d.code==='string'&&new RegExp('^'+NHF[id]+'[0-9][1-9ABC]000$').test(d.code)){NQ[id]={p:d.p,prev:d.prev,basis:d.basis,t:d.t||t,at:t,code:d.code,expiry:d.expiry||null,contractVerified:d.contractVerified===true};Q[id]={p:d.p,prev:d.prev,observedAt:d.observedAt||null,contractCode:d.code||null,expiry:d.expiry||null,contractVerified:d.contractVerified===true,observationKind:d.observationKind||null,marketState:d.marketState||'UNVERIFIED',delayStatus:d.delayStatus||'UNVERIFIED',volume:Number.isFinite(d.volume)?d.volume:null,turnover:Number.isFinite(d.turnover)?d.turnover:null,...(r.heldAt?{closedCopy:true}:{})};SRC[id]='H';QT[id]=r.heldAt??Date.now();rememberNhFuture(id,d);rootFutureStatus(id,null);traceFuture('nh',id,'applied_memory');ok++;ds.push(id+':'+d.code+'('+d.dir+')')}
     else{const providerError=(r.errors||{})[id];traceFuture('nh',id,!d?'missing_payload':id==='k4'&&!validObservation?'invalid_observation':![d.p,d.prev].every(v=>Number.isFinite(v)&&v>0)?'invalid_quote':'invalid_contract');retainNhFutureOnFailure(id,providerError||(!d?'NH_NO_PRICE':'REJECTED_DATA'));delete NQ[id];if(SRC[id]==='H'){delete Q[id];delete SRC[id];delete QT[id]};rootFutureStatus(id,providerError||(!d?'NH_NO_PRICE':id==='k4'&&!validObservation?'NH_OBSERVATION':id==='k4'&&!validNhFutureContract(d)?'NH_CONTRACT':'NH_NO_PRICE'));er.push(id+': '+((r.errors||{})[id]||(d?'계약·관측시각 또는 시세 검증 실패':'응답 없음')))}});
   NH_STATUS='선물 '+ok+'/'+ids.length+' 성공 · '+t+(ds.length?' · '+ds.join(' '):'')+(er.length?' · 실패 '+er.join(' / '):'');
   return{ok:ok,fail:ids.length-ok};
@@ -268,6 +268,36 @@ function rememberIndexClose(symbol,q,source,observedAt,receivedAt){
   }catch{}
 }
 const naverObservedAt=o=>{const t=Date.parse(o?.localTradedAt??'');return Number.isSafeInteger(t)&&/[+-]\d{2}:?\d{2}$|Z$/.test(String(o.localTradedAt))&&!/^OPEN$/i.test(String(o?.marketStatus??''))?t:null};
+// ---- 쉬는 시장의 지수 ----
+// 휴장일(한국·미국 따로)에는 서버에 저장된 직전 거래일 마감본을 먼저 쓰고, 그것으로 채운 지수는 네이버·Yahoo에 묻지 않는다.
+// 마감본이 없거나 직전 거래일 마감 값이 아니면 평소 길로 한 번 묻고, 그 답을 다음 거래일까지 쓴다(market-rest-v1.js).
+const CLOSED_SNAPSHOT_WAIT_MS=3000;
+const quoteUrl=s=>'https://query1.finance.yahoo.com/v8/finance/chart/'+encodeURIComponent(s)+'?interval=1d&range=1d';
+const NAVER_KR_INDEX=[['^KS11','KOSPI'],['^KQ11','KOSDAQ']],naverKrIndexUrl=c=>'https://polling.finance.naver.com/api/realtime/domestic/index/'+c;
+const NAVER_US_INDEX={'.INX':'^GSPC','.IXIC':'^IXIC','.DJI':'^DJI','.SOX':'^SOX','.VIX':'^VIX'},naverUsIndexUrl=codes=>'https://stock.naver.com/api/polling/worldstock/index?reutersCodes='+codes.join(',');
+function heldClose(id,rest){
+  const e=rest.url.take(quoteUrl(id));if(!e)return null;
+  let m;try{m=JSON.parse(e.text)?.chart?.result?.[0]?.meta}catch{}
+  const prev=m?.chartPreviousClose??m?.previousClose,observedAt=Number.isFinite(m?.regularMarketTime)?m.regularMarketTime*1000:null;
+  if(String(m?.symbol||'').toUpperCase()!==id.toUpperCase()||!Number.isFinite(m.regularMarketPrice)||m.regularMarketPrice<=0||!Number.isFinite(prev)||prev<=0||!closedDayOf(id,observedAt))return null;
+  return {q:{p:m.regularMarketPrice,prev,observedAt},at:e.at};
+}
+async function fillClosedIndices(symbols,onQuote,live){
+  const done=new Set(),rest=window.MYInvestMarketRestV1?.shared,token=LS('invest_session_token');if(!rest||!token)return done;
+  if(!rest.state?.().loaded)await rest.ready;
+  const take=()=>{for(const id of symbols){if(done.has(id)||!live()||token!==LS('invest_session_token'))continue;const v=heldClose(id,rest);if(!v)continue;
+    Q[id]=v.q;SRC[id]='Y';QT[id]=v.at;rememberIndexClose(id,v.q,'Y',v.q.observedAt,v.at);done.add(id);if(typeof onQuote==='function')onQuote(id)}};
+  take();
+  // 마감본이 없어 네이버에 이미 물은 지수는 그 답이 있으므로 서버에 거듭 묻지 않는다.
+  const left=symbols.filter(id=>!done.has(id)),us=Object.keys(NAVER_US_INDEX).filter(c=>left.includes(NAVER_US_INDEX[c]));
+  const asked=new Set([...NAVER_KR_INDEX.filter(([,c])=>rest.url.held(naverKrIndexUrl(c))).map(([id])=>id),...(us.length&&rest.url.held(naverUsIndexUrl(us))?us.map(c=>NAVER_US_INDEX[c]):[])]);
+  const join=window.MYInvestMarketSnapshotV1?.shared?.join;
+  if(live()&&typeof join==='function'&&left.some(id=>!asked.has(id)&&!rest.url.held(quoteUrl(id)))){
+    let timer;try{await Promise.race([join(),new Promise(r=>{timer=setTimeout(r,CLOSED_SNAPSHOT_WAIT_MS)})])}catch{}finally{clearTimeout(timer)}
+    take();
+  }
+  return done;
+}
 // Bodies the relay served from its stored copy because the provider did not answer.
 const STALE_BODY=new WeakSet();
 async function getJSON(u,options={}){let at,stale=false;const x=await getTxt(u,{...options,onReceipt:v=>{at=v},onStale:()=>{stale=true}});try{const j=JSON.parse(x);if(j&&typeof j==='object'){if(at!==undefined)RECEIPT_AT.set(j,at);if(stale)STALE_BODY.add(j)}return j}catch(e){options.onReadFailure?.('malformed_response');return null}}
@@ -414,15 +444,15 @@ async function fillNaver(want,fr,onQuote=null,{includeFlow=true,forceFlow=false,
     if(used){W.delete(k);fr.add(k);n++;if(typeof onQuote==='function')onQuote(k)}
   }
   const t0=Date.now();
-  const put=(k,o,j)=>{const q=nq(o);if(current()&&q&&W.has(k)&&!fr.has(k)){Q[k]=q;SRC[k]='N';QT[k]=receiptAt(j);rememberIndexClose(k,q,'N',naverObservedAt(o),QT[k]);fr.add(k);n++;if(typeof onQuote==='function')onQuote(k);return 1}return 0};
+  const put=(k,o,j)=>{const q=nq(o);if(current()&&q&&W.has(k)&&!fr.has(k)){const seen=naverObservedAt(o);if(closedDayOf(k,seen))q.observedAt=seen;Q[k]=q;SRC[k]='N';QT[k]=receiptAt(j);rememberIndexClose(k,q,'N',naverObservedAt(o),QT[k]);fr.add(k);n++;if(typeof onQuote==='function')onQuote(k);return 1}return 0};
   // 관리자가 네이버보다 다른 조회처를 먼저 쓰라고 하면(연속 실패·낮은 점수) 이번엔 넘긴다. 호출자가 넘긴 목록을 받을 때만.
   const sm=skipped instanceof Set?SOURCES():null;
   if(sm)for(const k of [...W]){const kind=sourceKind(k);let pass=false;try{pass=!!kind&&sm.skip(kind,'N')}catch{}if(pass){W.delete(k);skipped.add(k)}}
   const track=(kind,url,handle)=>{const p=sourceProbe();return read(url,p.opts).then(j=>{let got=0;try{got=j?handle(j):0}finally{p.done(kind,'N',got>0,current)}})};
   const sum=a=>a.reduce((x,y)=>x+y,0);
-  [['^KS11','KOSPI'],['^KQ11','KOSDAQ']].forEach(([k,c])=>{if(W.has(k))T.push(track('krIndex','https://polling.finance.naver.com/api/realtime/domestic/index/'+c,j=>put(k,narr(j)[0],j)))});
-  const wi={'.INX':'^GSPC','.IXIC':'^IXIC','.DJI':'^DJI','.SOX':'^SOX','.VIX':'^VIX'},wk=Object.keys(wi).filter(c=>W.has(wi[c]));
-  if(wk.length)T.push(track('worldIndex','https://stock.naver.com/api/polling/worldstock/index?reutersCodes='+wk.join(','),j=>sum(narr(j).map(o=>{const rc=o?.reutersCode??o?.symbolCode;return Object.hasOwn(wi,rc)?put(wi[rc],o,j):0}))));
+  NAVER_KR_INDEX.forEach(([k,c])=>{if(W.has(k))T.push(track('krIndex',naverKrIndexUrl(c),j=>put(k,narr(j)[0],j)))});
+  const wi=NAVER_US_INDEX,wk=Object.keys(wi).filter(c=>W.has(wi[c]));
+  if(wk.length)T.push(track('worldIndex',naverUsIndexUrl(wk),j=>sum(narr(j).map(o=>{const rc=o?.reutersCode??o?.symbolCode;return Object.hasOwn(wi,rc)?put(wi[rc],o,j):0}))));
   [['majors/rpc',{FX_USDKRW:'KRW=X','.DXY':'DX-Y.NYB'}],['majors/bond',{'US10YT=RR':'^TNX'}],['energy',{CLcv1:'CL=F',LCOcv1:'BZ=F'}]].forEach(([ep,m])=>{
   if(Object.values(m).some(k=>W.has(k)))T.push(track('macro','https://stock.naver.com/api/securityService/marketindex/'+ep,j=>sum(narr(j).map(o=>{const k=m[o.reutersCode];return k?put(k,o,j):0}))))});
   const kr=[...W].filter(isKR),mine=[],hedges=[];
@@ -445,7 +475,7 @@ async function fillNaver(want,fr,onQuote=null,{includeFlow=true,forceFlow=false,
 async function quote(s,signal,report,probe){
   let failure;
   const base=report?{signal,marketCore:true,onReadFailure:stage=>{failure=stage}}:signal?{signal,marketCore:true}:undefined;
-  const j=await getJSON('https://query1.finance.yahoo.com/v8/finance/chart/'+encodeURIComponent(s)+'?interval=1d&range=1d',
+  const j=await getJSON(quoteUrl(s),
     probe?{...(base||{}),onReadError:probe.opts.onReadError,onReadFailure:stage=>{failure=stage;probe.opts.onReadFailure(stage)}}:base);
   const m=j&&j.chart&&j.chart.result&&j.chart.result[0]&&j.chart.result[0].meta;
   if(!m){report?.(failure||(j?'missing_payload':'unverified_response'));return null;}
@@ -596,6 +626,13 @@ async function refreshPublicQuoteLanes(want,onQuote,{includeFlow=true,forceFlow=
   if(!current()||signal?.aborted||!symbols.length&&!flow)return;
   const found=new Set(),skipped=new Set(),got=new Set();
   const live0=()=>current()&&!signal?.aborted,add0=k=>{got.add(k);if(typeof onQuote==='function')onQuote(k)};
+  // 쉬는 시장의 지수는 서버 마감본으로 먼저 채우고, 못 채운 것만 아래 조회처에 묻는다. 거래일에는 건너뛴다.
+  const closed=symbols.filter(s=>window.MYInvestMarketRestV1?.resting?.(s)===true);
+  if(closed.length){
+   const done=await fillClosedIndices(closed,onQuote,live0).catch(()=>new Set());
+   symbols=symbols.filter(s=>!done.has(s));
+   if(!live0()||!symbols.length&&!flow)return;
+  }
   // 네이버 묶음이 늦을 때 넘길 곳: 관리자 순서의 NH·다음 중 지금 쓸 수 있고 쉬는 중이 아닌 곳을 번갈아.
   let turn=0;
   const hedge=codes=>{let order=['NH','D'];try{const o=SOURCES()?.order('krStock');if(o)order=o.filter(x=>x==='NH'||x==='D')}catch{}
@@ -640,6 +677,10 @@ async function refreshPublicQuoteLanes(want,onQuote,{includeFlow=true,forceFlow=
 }
 
 const HOME_MARKET_READ_BUDGET_MS=12000;
+// 쉬는 시장의 값이 직전 거래일 마감 값이면 그 날짜, 아니면 null.
+const closedDayOf=(id,observedAt)=>window.MYInvestMarketRestV1?.closeOf?.(id,observedAt)??null;
+// 이미 직전 거래일 마감 자료로 채운 것인지(날짜가 확인된 지수, 또는 휴장일에 받아 둔 국내 지수 선물).
+const closedQuote=id=>{const q=Q[id];return !!q&&Number.isFinite(q.p)&&q.p>0&&(!!closedDayOf(id,q.observedAt)||q.closedCopy===true&&window.MYInvestMarketRestV1?.resting?.(id)===true)};
 const DEV_GLOBAL_READ_BUDGET_MS=25000;
 let MK_BUSY=false, marketRefreshOwner=null;
 async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,homeRegion,force=false,isCurrent}={}){   // '시장 종합' 카드(지수·선물·수급)만 갱신
@@ -697,6 +738,8 @@ async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,homeR
     const decisions=new Map();
     const quoteRequest=id=>{
       if(decisions.has(id))return decisions.get(id);
+      // 쉬는 시장의 직전 거래일 마감 값은 다음 거래일까지 바뀌지 않는다.
+      if(!force&&closedQuote(id)){decisions.set(id,'defer');return 'defer'}
       const lane=quoteLane(id);
       const ownVenue=lane==='fx'||lane==='futures'||id==='k3'||id==='k4'||Object.hasOwn(FUT,id)||/^(?:\^TNX|\^IRX|\^TYX)$/.test(id);
       const marketState=ownVenue?'unknown':lane==='krEquity'?krState:usClosed?'closed':'unknown';
@@ -813,7 +856,7 @@ async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,homeR
     if(!current())return;
     markUnreceived();
     const required=[...new Set([...want,...futures])], finishedAt=Date.now();
-    const liveDecision=id=>!['defer','reuse-final'].includes(decisions.get(id));
+    const liveDecision=id=>!['defer','reuse-final'].includes(decisions.get(id))&&!closedQuote(id);
     const valid=id=>liveDecision(id)&&usable(id)&&(policy?policy.ageExpired(QT[id],ttl(id),finishedAt)===false:true);
     const got=required.filter(valid).length;
     const dated=required.filter(id=>!liveDecision(id)).length;
@@ -822,6 +865,8 @@ async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,homeR
     st.textContent='갱신 '+hms(new Date())+' · '+(degraded?'일부 미수신 · ':'')+'성공 '+got+'/'+required.length+(dated?' · 마지막 저장 시세 '+dated+'건':'')+(hasNH?' · 선물 NH '+nh.ok+'/'+(nh.ok+nh.fail):'')+(fu.ok+fu.fail?' · 다음 '+fu.ok+'/'+(fu.ok+fu.fail):'')+' · 출처 '+srcSummary(required);
     if(degraded)return {dataState:'degraded'};
     const expirations=required.filter(liveDecision).map(id=>QT[id]+ttl(id));
+    // 쉬는 시장의 마감 값은 바뀌지 않으므로 화면을 오갈 때마다 다시 점검하지 않는다(5분).
+    for(const id of required)if(closedQuote(id))expirations.push(finishedAt+300000);
     for(const id of required)if(decisions.get(id)==='reuse-final')
       expirations.push(window.MyInvestKrxSavedClosePanel?.finalReuseProof?.(id,finishedAt)?.until??finishedAt);
     return {dataState:'ready',expiresAt:expirations.length&&policy?Math.min(...expirations):finishedAt};

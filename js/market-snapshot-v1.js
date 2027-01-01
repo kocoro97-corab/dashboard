@@ -29,8 +29,11 @@ function symbols(extra=[]){
 }
 function create({post,transport=()=>root.DashboardTransport,now=()=>Date.now(),token=()=>{try{return typeof LS==='function'?LS('invest_session_token'):null}catch{return null}}}={}){
  const send=()=>post||(typeof extPost==='function'?extPost:root.extPost);
- let lastAt=0,lastInput=0,busy=false,timer=null,stats={reads:0,seeded:0,failed:0,lastAt:null,stale:0};
- async function pull(force=false){
+ let lastAt=0,lastInput=0,busy=false,running=null,timer=null,stats={reads:0,seeded:0,failed:0,lastAt:null,stale:0};
+ function pull(force=false){if(busy)return Promise.resolve({status:'skipped'});const p=read(force);running=p;const end=()=>{if(running===p)running=null};p.then(end,end);return p}
+ // 이미 읽는 중이면 그것을 함께 기다린다(쉬는 날 지수는 이 저장본을 먼저 본다).
+ const join=()=>running??pull();
+ async function read(force){
   const t=transport(),fn=send();
   if(busy||!token()||typeof fn!=='function'||typeof t?.seedPublic!=='function'||!t.isRelay?.())return {status:'skipped'};
   const open=sessionOpen(now()),gap=open?GAP_OPEN:GAP_CLOSED;
@@ -62,7 +65,7 @@ function create({post,transport=()=>root.DashboardTransport,now=()=>Date.now(),t
   for(const ev of ['pointerdown','keydown','wheel','touchstart'])root.addEventListener?.(ev,()=>{lastInput=now()},{passive:true,capture:true});
   timer=setInterval(()=>{if(idle())void pull()},5000);
  }
- return {pull,start,symbols,state:()=>({...stats})};
+ return {pull,join,start,symbols,state:()=>({...stats})};
 }
 const api={create,symbols,sessionOpen,quoteUrl,BASE};
 if(typeof module==='object'&&module.exports)module.exports=api;

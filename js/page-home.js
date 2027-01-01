@@ -73,16 +73,16 @@ DashboardPages.register('home',()=>{
  function renderCard(card,{id,name,observation:m,expired}){
   if(id==='empty')return;
   if(m.closeReference){
-   setText(card.value,num(m.price)+unit(id));setText(card.change,m.delta!=null?pct(m.delta)+' · 마감':'장중 시세 미수신 · 공식 마감 참고값');
+   setText(card.value,num(m.price)+unit(id));setText(card.change,m.delta!=null?pct(m.delta)+(m.closeDay?'':' · 마감'):'장중 시세 미수신 · 공식 마감 참고값');
    const cs='homev4-percent '+(m.delta!=null?dir(m.delta):'neutral');if(card.change.className!==cs)card.change.className=cs;
    const origin=m.origin;
-   const full='KRX 공식 마감 · '+m.closeReference.tradingDay+(origin?' · 리비전 '+origin.finalRevision:'')+' · 실시간 아님';setText(card.source,full);setAttr(card.source,'title',full);return;
+   const full='KRX 공식 마감 · '+m.closeReference.tradingDay+(origin?' · 리비전 '+origin.finalRevision:'')+' · 실시간 아님';setText(card.source,m.closeDay?root.MYInvestMarketQuoteViewV1.sourceLine(m):full);setAttr(card.source,'title',full);return;
   }
   setText(card.value,m.valid?num(m.price)+unit(id):'미수신');
   setText(card.change,m.valid?pct(m.delta):'등락률 미확인');
   const style='homev4-percent '+dir(m.delta??null);
   if(card.change.className!==style)card.change.className=style;
-  const full=m.valid?m.source+(m.tradingDay?' · '+m.tradingDay:'')+' · '+(m.observedAt?(m.barTimeOnly?'원본 봉 시각 ':'원천 ')+time(m.observedAt):'원천 관측시각 미제공')+' · '+(m.receivedAt?'수신 '+time(m.receivedAt):'수신시각 미확인')+(!m.savedReference&&(m.stale||expired)?' · 수신 유효시간 지남 또는 미확인':''):'조회된 시세 없음'+(id==='k4'?' · NH 코스닥150 선물 계약/시세 확인 필요':id==='k3'?' · NH/Daum 선물 시세 미수신':'');
+  const full=m.valid&&m.closeDay?m.source+' · '+m.closeDay+' 마감 · 원천 '+time(m.observedAt)+' · 휴장일이라 다시 받지 않음':m.valid?m.source+(m.tradingDay?' · '+m.tradingDay:'')+' · '+(m.observedAt?(m.barTimeOnly?'원본 봉 시각 ':'원천 ')+time(m.observedAt):'원천 관측시각 미제공')+' · '+(m.receivedAt?'수신 '+time(m.receivedAt):'수신시각 미확인')+(!m.savedReference&&(m.stale||expired)?' · 수신 유효시간 지남 또는 미확인':''):'조회된 시세 없음'+(id==='k4'?' · NH 코스닥150 선물 계약/시세 확인 필요':id==='k3'?' · NH/Daum 선물 시세 미수신':'');
   // 보이는 출처 줄은 글로벌 시장 화면과 같은 문구, 자세한 시각은 마우스를 올리면 보인다.
   const line=m.valid&&root.MYInvestMarketQuoteViewV1?.sourceLine?root.MYInvestMarketQuoteViewV1.sourceLine(m):full;
   setText(card.source,line);setAttr(card.source,'title',full);
@@ -92,9 +92,9 @@ DashboardPages.register('home',()=>{
   box.append(label,value);return {node:box,value};
  }
  function renderSupport(card,{id,observation:m,expired}){
-  const reference=!!(m.closeReference||m.savedReference||m.stale||expired);
+  const reference=!m.closeDay&&!!(m.closeReference||m.savedReference||m.stale||expired);
   const d=m.delta!=null?' · '+pct(m.delta):'';
-  const note=!m.valid?'':m.closeReference?(d?d+' · 마감':' · 공식 마감 참고값'):m.savedReference||m.kind==='saved'?(d?d+' · 저장 종가':' · 저장 참고값'):reference?(d?d+' · 이전 자료':' · 이전 자료'):' · '+pct(m.delta);
+  const note=!m.valid?'':m.closeDay?d+' · '+m.closeDay.slice(5)+' 마감':m.closeReference?(d?d+' · 마감':' · 공식 마감 참고값'):m.savedReference||m.kind==='saved'?(d?d+' · 저장 종가':' · 저장 참고값'):reference?(d?d+' · 이전 자료':' · 이전 자료'):' · '+pct(m.delta);
   setText(card.value,m.valid?num(m.price)+unit(id)+note:'미수신');setAttr(card.value,'title',card.value.textContent);
   const style=dir(m.valid?(m.delta??null):null);if(card.value.className!==style)card.value.className=style;
  }
@@ -224,7 +224,7 @@ DashboardPages.register('home',()=>{
   mainCards(main.length?main:[{id:'empty'}],createCard,renderCard);
   const secondary=marketPolicy.SECONDARY[region].filter(([id])=>!preferences[region].includes(id)).map(model);
   supportCards(secondary,createSupport,renderSupport);
-  const classify=({observation:m,expired})=>!m.valid?'missing':m.closeReference||m.savedReference||m.stale||expired?'reference':'current';
+  const classify=({observation:m,expired})=>!m.valid?'missing':m.closeDay||m.closeReference||m.savedReference||m.stale||expired?'reference':'current';
   const counts={current:0,reference:0,missing:0};
   for(const cell of main)counts[classify(cell)]++;
   setText(view.querySelector('.homev4-coverage'),'수신 유효 '+counts.current+' · 마감/이전 참고 '+counts.reference+' · 미수신 '+counts.missing);setAttr(view.querySelector('.homev4-coverage'),'title','홈 핵심 지수 수신 상태 · 실시간 보장 아님');

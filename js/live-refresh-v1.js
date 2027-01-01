@@ -59,13 +59,19 @@ function decide({page,status={},now,loggedIn,visible,lastAt=0,fails=0,finalDone=
  }
  const closing=sessions.find(s=>s.state==='closing'&&!finalDone[page+':'+s.market+':'+s.day]);
  if(closing)return {run:true,final:true,finalKey:page+':'+closing.market+':'+closing.day,force:true,market:closing.market,reason:'final'};
- return {run:false,reason:'closed',holiday:sessions.length>0&&sessions.every(s=>s.holiday)};
+ return {run:false,reason:'closed',holiday:sessions.length>0&&sessions.every(s=>s.holiday),rest:sessions.map(s=>s.market),now};
 }
 const pad=n=>String(n).padStart(2,'0');
 // 사용자 기준 한국 시각으로 표시한다(기기 시간대와 무관).
 function clock(t){const p=parts(t,'Asia/Seoul').sec;return pad(Math.floor(p/3600))+':'+pad(Math.floor(p/60)%60)+':'+pad(p%60)}
 function every(ms){return ms<MIN?Math.round(ms/SEC)+'초':Math.round(ms/MIN)+'분'}
+// 쉬는 날에는 시세를 다시 묻지 않으므로 화면에 들어온 시각 대신 달력이 말하는 직전 거래일을 적는다.
+function restDays(d){
+ const R=root.MYInvestMarketRestV1;if(d.reason!=='closed'||!d.rest?.length||!R?.restSince)return [];
+ const out=d.rest.map(m=>[m,R.restSince(m,d.now)]);return out.every(([,day])=>day)?out:[];
+}
 function label(d,lastAt){
+ const rest=restDays(d);if(rest.length)return (d.holiday?'휴장일':'휴장')+' · 자동 갱신 멈춤 · 직전 거래일 '+rest.map(([m,day])=>(rest.length>1?(m==='KR'?'국내 ':'미국 '):'')+day.slice(5)).join(' · ');
  const last=lastAt?'마지막 갱신 '+clock(lastAt):'갱신 기록 없음';
  if(d.reason==='open')return last+' · 장중 '+every(d.every)+(d.every>d.base?' (조회 지연으로 늘림)':'')+' 주기';
  if(d.reason==='final')return last+' · 마감 확정치 확인 중';
@@ -95,7 +101,7 @@ function start(){
  }
  function paint(d){const b=ensureBadge();if(!b)return;const text=label(d,lastAt);
   if(b.title!==text){b.title=text;const l=doc.createElement('span'),sh=doc.createElement('span');l.className='lrf-l';sh.className='lrf-s';l.textContent=text;
-   sh.textContent=(lastAt?clock(lastAt):'—')+(d.reason==='open'?' · '+every(d.every):d.reason==='closed'?' · 마감':'');b.replaceChildren(l,sh)}
+   const rest=restDays(d),days=[...new Set(rest.map(x=>x[1].slice(5)))];sh.textContent=days.length?'휴장 · '+days.join('/'):(lastAt?clock(lastAt):'—')+(d.reason==='open'?' · '+every(d.every):d.reason==='closed'?' · 마감':'');b.replaceChildren(l,sh)}
   b.dataset.state=d.reason==='open'?(d.every>d.base?'slow':'open'):d.reason;}
  function tick(){
   const {page,status:st}=status();

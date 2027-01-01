@@ -168,7 +168,7 @@ function logout(){
   stopSessionTimer();
   const tk=LS('invest_session_token');
   if(tk){try{post({action:'logout',token:tk}).catch(()=>{})}catch(e){}}   // 서버 세션도 즉시 폐기
-  window.MYInvestMarketRestV1?.shared?.clear({disk:true});   // 휴장일에 남겨 둔 시세도 지움
+  window.MYInvestMarketRestV1?.shared?.clear({disk:true});   // 휴장일에 남겨 둔 시세도 지움(공개 지수 마감 자료만 남는다)
   if(typeof clearAccountState==='function')clearAccountState();
   if(typeof stopTimers==='function')stopTimers();   // 자동 갱신 종료
   AUTH_STORAGE.removeItem('invest_session_token');

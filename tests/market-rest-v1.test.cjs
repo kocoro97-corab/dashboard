@@ -12,7 +12,7 @@ const chart=s=>'https://query1.finance.yahoo.com/v8/finance/chart/'+encodeURICom
 const body=(when,price=100)=>JSON.stringify({chart:{result:[{meta:{regularMarketTime:kst(when)/1000,regularMarketPrice:price}}]}});
 const KOSPI=chart('^KS11'),SPX=chart('^GSPC');
 const box=(t,store=null)=>{const c={t};c.r=R.create({now:()=>c.t,store});return c};
-const fakeDisk=(rows=[])=>{const m=new Map(rows.map(e=>[e.key,e]));return {m,all:async()=>[...m.values()],put:async e=>{m.set(e.key,structuredClone(e))},drop:async k=>k.forEach(x=>m.delete(x)),clear:async()=>m.clear()}};
+const fakeDisk=(rows=[])=>{const m=new Map(rows.map(e=>[e.key,e]));return {m,all:async()=>[...m.values()],put:async e=>{m.set(e.key,structuredClone(e))},drop:async k=>k.forEach(x=>m.delete(x)),clear:async()=>m.clear(),prune:async ok=>{for(const k of [...m.keys()])if(!ok(k))m.delete(k)}}};
 
 test('달력: 한국과 미국을 따로 보고, 늦은 개장·조기 폐장·모르는 해를 구분한다',()=>{
  const at=kst('2026-12-31T23:40');// 한국은 연말 휴장, 미국은 정규장
@@ -73,14 +73,14 @@ test('실패·일부만 온 답·지난 값은 보관하지 않고, 요청 내�
  const a=c.r.action.take('nhExternalQuotes',q);a.prices['900010'].price=999;assert.equal(c.r.action.take('nhExternalQuotes',q).prices['900010'].price,1,'받은 쪽이 고쳐도 보관본은 그대로');
  for(const name of ['externalHoldings','saveExternalHoldings','publicSnapshot','toString']){assert.equal(c.r.action.market(name),null,name);assert.equal(c.r.action.put(name,{},{success:true,rows:[1],day:'2026-12-30'}),false)}
 });
-test('기기에는 코드 없는 공개 시세만 남고, 다시 열어도 묻지 않으며, 로그아웃하면 모두 지운다',async()=>{
+test('기기에는 코드 없는 공개 시세만 남고, 다시 열어도 묻지 않으며, 로그아웃하면 정해진 지수만 남기고 지운다',async()=>{
  const store=fakeDisk(),c=box(kst('2027-01-01T10:00'),store);assert.equal(c.r.waiting('KR'),true);assert.equal(c.r.waiting(null),false);await c.r.ready;assert.equal(c.r.waiting('KR'),false);
  c.r.url.put(KOSPI,body('2026-12-30T15:30'));c.r.action.put('krxDayTop',{},{success:true,day:'2026-12-30',rows:[['900010']]});
  c.r.action.put('nhExternalQuotes',{codes:['900010']},{success:true,prices:{'900010':{price:1,observedAt:null}}});
  assert.equal(c.r.state().held,3);assert.equal(store.m.size,2);assert.ok(![...store.m.keys()].some(k=>k.includes('codes')));
  const again=box(kst('2027-01-02T10:00'),store);await again.r.ready;assert.ok(again.r.url.take(KOSPI));assert.ok(again.r.action.take('krxDayTop',{}));
  c.r.clear();assert.equal(c.r.state().held,2,'접속이 바뀌면 코드 담은 답만 버림');
- await c.r.clear({disk:true});assert.equal(c.r.state().held,0);assert.equal(store.m.size,0);
+ await c.r.clear({disk:true});assert.equal(c.r.state().held,1);assert.deepEqual([...store.m.keys()],['url|'+KOSPI],'지수 마감 자료만 남음');assert.ok(c.r.url.take(KOSPI));assert.equal(c.r.action.take('krxDayTop',{}),null);
  const old=fakeDisk([{key:'url|'+KOSPI,market:'KR',text:body('2026-12-30T15:30'),at:kst('2027-01-01T10:00'),last:'2026-12-30',final:true,keep:true},{key:'x',text:5}]);
  const later=box(kst('2027-01-04T11:00'),old);await later.r.ready;assert.equal(old.m.size,0,'지난 것과 깨진 것은 지움');
 });
@@ -129,7 +129,7 @@ test('순위 요청: 휴장일에는 한 번만, 계좌 요청과 거래일은 �
  f.storage.invest_session_token=null;await assert.rejects(f.ask('krxDayTop'),/로그인/);
  const d=accounts('2027-01-04T11:00');for(let i=0;i<3;i++)await d.ask('krxDayTop');assert.equal(d.asked.length,3);
 });
-test('로그아웃 코드는 기기에 남긴 휴장일 자료를 지운다',()=>{
+test('로그아웃 코드는 기기에 남긴 휴장일 자료를 정리한다(지수 말고는 지움)',()=>{
  const src=fs.readFileSync('js/auth.js','utf8'),body=src.slice(src.indexOf('function logout('));let got=null;
  assert.match(body.slice(0,2500),/MYInvestMarketRestV1\?\.shared\?\.clear\(\{disk:true\}\)/);
 });
