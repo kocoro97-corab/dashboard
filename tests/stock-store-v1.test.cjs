@@ -28,9 +28,14 @@ test('테마 요약: 평일 휴장일 날짜로는 저장하지 않고, 10시 �
  try{
   globalThis.MYInvestMarketRestV1=require('../js/market-rest-v1.js');
   for(const d of ['2026-12-31T10:00','2027-01-01T10:00','2027-02-08T10:00'])assert.equal((await go(d)).skipped,true,d);
-  assert.equal((await go('2027-01-04T10:05')).ok,true);assert.equal((await go('2029-05-01T10:00')).ok,true,'달력에 없는 해는 평소처럼');
+  // 장이 열리기 전에 받은 것은 직전 거래일 값이다. 저장은 1분 뒤에 하므로 저장하는 때가 아니라 받기 시작한 때로 본다.
+  for(const d of ['2027-01-04T00:30','2027-01-04T07:30','2027-01-04T09:30','2027-01-04T10:04'])assert.equal((await go(d)).skipped,true,d);
+  const at=w=>({at:Date.parse(w+':00+09:00')});t=Date.parse('2027-01-04T10:05:30+09:00');assert.equal((await s.saveThemes(top,at('2027-01-04T10:04'))).skipped,true);
+  assert.equal((await s.saveThemes(top,at('2026-12-30T15:00'))).skipped,true,'지난 거래일에 받은 것');assert.deepEqual(days,[]);
+  assert.equal((await go('2027-01-04T10:05')).ok,true);
+  assert.equal((await go('2027-01-05T08:59')).skipped,true);assert.equal((await go('2027-01-05T09:05')).ok,true,'평소에는 9시 개장');assert.equal((await go('2027-01-05T20:00')).ok,true,'마감 뒤에도 저장');assert.equal((await go('2029-05-01T10:00')).ok,true,'달력에 없는 해는 평소처럼');
   delete globalThis.MYInvestMarketRestV1;assert.equal((await go('2030-01-01T10:00')).ok,true,'휴장일 모듈이 없어도 평소처럼');
-  assert.deepEqual(days,['2027-01-04','2029-05-01','2030-01-01']);
+  assert.deepEqual(days,['2027-01-04','2027-01-05','2027-01-05','2029-05-01','2030-01-01']);
  }finally{for(const k in keep)if(keep[k]===undefined)delete globalThis[k];else globalThis[k]=keep[k]}
 });
 test('매매일 고정: 최근 국내 매매만, 날짜별 묶음',async()=>{

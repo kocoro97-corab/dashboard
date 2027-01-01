@@ -77,3 +77,10 @@ test('a theme that moves across a page boundary between reads is recovered by on
  r=await run({second:drift});
  assert.equal(r.status,'partial','a theme missing from both reads keeps the list unverified');assert.equal(r.listReads,6);
 });
+test('테마 요약 저장에는 받기 시작한 시각을 함께 넘긴다(개장 전에 받은 것을 개장 뒤에 저장하지 않도록)',async()=>{
+ const f=setup(),saved=[];let later=null,clock=Date.parse('2027-01-04T09:59:00+09:00');
+ f.ctx.Date=class extends Date{static now(){return clock}};f.ctx.setTimeout=fn=>{later=fn;return 1};f.ctx.clearTimeout=()=>{};
+ f.ctx.MYInvestStockStoreV1={shared:{saveThemes:async(top,o)=>{saved.push([top.length,o.at])}}};
+ const get=f.ctx.getJSON;f.ctx.getJSON=async u=>{clock+=30000;return get(u)};const began=clock;
+ await vm.runInContext('fetchTopThemes()',f.ctx);assert.ok(clock>began);clock+=60000;later();assert.equal(saved.length,1);assert.ok(saved[0][0]>0);assert.equal(saved[0][1],began);
+});

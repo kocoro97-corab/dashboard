@@ -44,6 +44,17 @@ test('더 옛날 날짜의 답은 잠정: 오전에는 한 시간, 낮에 받으
  c.t=kst('2027-01-02T00:10');assert.equal(c.r.url.take(KOSPI),null);
  c.r.url.put(KOSPI,body('2026-12-30T15:30',200));assert.equal(c.r.url.put(KOSPI,body('2026-12-29T15:30')),false,'확정된 것을 옛 답으로 덮지 않음');assert.match(c.r.url.take(KOSPI).text,/200/);
 });
+test('서버가 일봉으로 만드는 순위는 낮에 하루 늦은 것을 받아도 한 시간 뒤 다시 묻고, 직전 거래일 자료가 오면 그친다',()=>{
+ const late={success:true,day:'2026-12-29',rows:[['900010']]},last={...late,day:'2026-12-30'},q={days:20};
+ for(const name of ['krxPeriodTop','krxEtfTop','krxDayTop','krxLeaders'])for(const day of ['2027-01-01','2027-01-02']){
+  const c=box(kst(day+'T13:00'));assert.equal(c.r.action.put(name,q,late),true);
+  c.t=kst(day+'T13:59');assert.ok(c.r.action.take(name,q),name);c.t=kst(day+'T14:00');assert.equal(c.r.action.take(name,q),null,name);
+  c.t=kst(day+'T15:50');assert.equal(c.r.action.put(name,q,last),true);
+  for(const t of [day+'T23:59','2027-01-03T12:00']){c.t=kst(t);assert.equal(c.r.action.take(name,q).day,'2026-12-30',name+t)}
+ }
+ // 5분 기록은 쉬는 날에 새로 쌓이지 않으므로 그날은 다시 묻지 않는다.
+ const c=box(kst('2027-01-01T13:00'));assert.equal(c.r.action.put('krxIntradayTop',{},late),true);c.t=kst('2027-01-01T23:50');assert.ok(c.r.action.take('krxIntradayTop',{}));
+});
 test('오늘 날짜의 지수가 오면 달력이 틀린 것으로 보고 그날은 평소처럼 묻는다',()=>{
  let t=kst('2027-01-11T10:30');while(!R.off('KR',t)||[0,6].includes(new Date(t).getUTCDay()))t+=86400000;// 달력의 첫 평일 휴장일
  const day=new Date(t).toISOString().slice(0,10),c=box(t),stock=chart('900010.KS');c.r.url.put(stock,body(R.lastDay('KR',t)+'T15:30'));assert.ok(c.r.url.take(stock));

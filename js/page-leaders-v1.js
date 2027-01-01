@@ -121,8 +121,10 @@ function create(){
  // 평일 09:00 이후이고 오늘 KRX 확정치가 아직 없으면 장중 기록을 쓴다(장 마감 후에도 확정치가 들어올 때까지 마지막 5분 기록).
  // 휴장일에는 오늘 기록이 없으므로 묻지 않는다(확정치만 보인다). 늦게 여는 날은 여는 시각부터 묻는다.
  function wantLive(){const k=kstNow(),cal=root.MyInvestKrxSavedClosePanel;return mkt()==='KR'&&prefs.basis==='krx'&&k.wd>0&&k.wd<6&&cal?.dayStatus?.(k.day)!=='closed'&&k.m>=(cal?.openMinute?.(k.day)??540)&&!(krx.value?.ok&&krx.value.tradingDay>=k.day)}
- // 오늘 장이 열린 뒤 받은 값인가. 지표 기준일이 이미 오늘이면 오늘 고가가 그 안에 들어 있으므로 장중으로 보지 않는다.
- function afterOpen(at){const k=kstNow(),cal=root.MyInvestKrxSavedClosePanel;if(!finite(at)||k.wd<1||k.wd>5||cal?.dayStatus?.(k.day)==='closed'||!(stats.value?.day<k.day))return false;
+ // 지표가 바로 전 거래일까지 들어 있는가. 오늘이면 오늘 고가가 이미 들어 있고, 더 옛날이면(일봉이 밀린 날) 그 사이 고가를 몰라 장중 신고가를 말할 수 없다.
+ const statsReady=()=>!!stats.value?.day&&stats.value.day===root.MYInvestMarketRestV1?.lastDay?.('KR',Date.now());
+ // 오늘 장이 열린 뒤 받은 값인가.
+ function afterOpen(at){const k=kstNow(),cal=root.MyInvestKrxSavedClosePanel;if(!finite(at)||k.wd<1||k.wd>5||cal?.dayStatus?.(k.day)==='closed'||!statsReady())return false;
   const open=Date.parse(k.day+'T00:00:00+09:00')+(cal?.openMinute?.(k.day)??540)*60000;return at>=open&&at<=Date.now()+60000}
  // 실패한 답에는 받은 시각이 없다. 시각이 없으면 '5분 지남'으로 보여 그리기→조회→그리기가 쉬지 않고 돌아 화면이 굳으므로,
  // 받은 답에는 성공이든 실패든 시각을 꼭 남긴다(실패도 5분 붙들고, 장중 1분 주기 갱신과 조회 버튼은 그대로 새로 묻는다).
@@ -240,7 +242,7 @@ function create(){
   if(liveOn&&(live.state==='idle'||live.state==='done'&&Date.now()-(live.value?.receivedAt||0)>5*60000))loadLive(false);
   const lv=liveOn&&live.value?.ok&&live.value.day===k.day?live.value:null;
   if(lv){
-   r=rankLive(lv.rows,krx.value?.ok?krx.value.rows:[],t.rows,prefs,undefined,sm,{today:stats.value?.day<k.day,themeToday:afterOpen(t.at)});
+   r=rankLive(lv.rows,krx.value?.ok?krx.value.rows:[],t.rows,prefs,undefined,sm,{today:statsReady(),themeToday:afterOpen(t.at)});
    const hm=lv.t.slice(0,2)+':'+lv.t.slice(2),closed=k.m>935;
    tag(closed?'오늘 장 마감 집계 '+hm+' · '+md(k.day)+' 확정치 전':'실시간 '+hm+' 기준 · 5분 간격','live');
    status.textContent=METRICS[prefs.metric]+' 순 · '+FILTERS[prefs.filter]+' · 오늘 장중 거래대금 기록 '+lv.rows.length+'종목(전 영업일 거래대금 상위 100 + 관심)'+(r.added?' + 오늘 상위 테마 구성종목 '+r.added+'개':'')+' · 전체 시장 순위 아님 · 확정치는 KRX 공개 뒤 자동 전환';

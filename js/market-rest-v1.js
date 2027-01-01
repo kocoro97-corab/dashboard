@@ -3,6 +3,7 @@
  * 한 번만 받아 두었다가 다음 거래일까지 그것만 돌려준다. '다시 조회'를 눌러도 같다(쉬는 날에는 바뀔 값이 없다).
  *  - 확정: 답에 적힌 날짜가 직전 거래일이거나(날짜가 없는 답은 쉬는 날에 받은 것) → 다음 거래일까지 다시 묻지 않는다.
  *  - 잠정: 답의 날짜가 더 옛날이면(일봉이 아직 안 올라온 아침, 거래가 멈춘 종목) 오전에는 한 시간에 한 번, 낮 12시 뒤에 받은 것은 다음 날 한 번만 더 묻는다.
+ *    서버가 일봉으로 만드는 순위·지표는 쉬는 날 오후에도 채워지므로, 직전 거래일 자료가 올 때까지 한 시간에 한 번 묻는다.
  *  - 오늘 날짜의 값이 오면 달력이 틀린 것이므로 그날은 평소처럼 묻는다.
  *  - 실패한 답·일부만 온 답·서버가 대신 준 지난 값은 보관하지 않는다.
  * 거래일에는 아무것도 바꾸지 않는다. 환율·해외 선물·금리·뉴스·계좌는 다루지 않는다(국내 지수 선물은 한국 휴장일에 함께 쉰다).
@@ -12,6 +13,8 @@
 'use strict';
 const HOUR=3600000,DAY=24*HOUR,ZONE={KR:'Asia/Seoul',US:'America/New_York'},EVENING=1200,NOON=720,NIGHT_END=370;
 const MAX_ENTRIES=400,MAX_BYTES=12e6,MAX_ONE=600000,DB='myinvest-v2-market-rest-v1',STORE='closed-day',WAIT_MS=1500;
+// 중계가 일봉을 채운 뒤에 바뀌는 답(5분 기록은 쉬는 날에 쌓이지 않으므로 뺀다).
+const FILLED_LATER=/^krx(?!Intraday)/;
 const KR_CODE=/^[0-9][0-9A-Z]{5}$/,DATE=/^\d{4}-\d\d-\d\d$/,formats={};
 // ---- 달력 ----
 function clock(market,at){
@@ -107,7 +110,7 @@ function create({now=()=>Date.now(),store=(()=>{try{return root.indexedDB?disk(r
  const remove=key=>{const e=held.get(key);if(e){bytes-=e.text.length;held.delete(key)}};
  const live=(e,t)=>{
   if(!off(e.market,t)||e.last!==lastDay(e.market,t)||t<e.at)return false;if(e.final)return true;
-  const a=clock(e.market,e.at),n=clock(e.market,t);return closedDay(e.market,a.day)&&a.minute>=NOON?a.day===n.day:t-e.at<HOUR;
+  const a=clock(e.market,e.at),n=clock(e.market,t);return closedDay(e.market,a.day)&&a.minute>=NOON&&!FILLED_LATER.test(e.key)?a.day===n.day:t-e.at<HOUR;
  };
  const ready=loaded?Promise.resolve():(async()=>{const mine=era;
   try{const t=now(),gone=[];
