@@ -49,7 +49,7 @@ function cardQuote(id,now,durableRef){
  const m=S.observe(id,{now,durableRef});if(!m?.valid)return null;
  const reference=!m.closeDay&&(m.kind!=='live'||m.stale===true);
  return {p:m.price,delta:m.delta??null,stale:reference||m.expired===true,staleReason:reference?'실시간 아님':m.expired?'수신 유효시간 지남':'',source:m.closeReference?'KRX 공식 마감':m.source,
-  observed:(m.barTimeOnly?'원본 봉 시각 ':'')+timeLabel(m.observedAt,'관측시각 미확인'),received:m.receivedAt!=null?timeLabel(m.receivedAt,'수신시각 미확인'):'수신시각 미제공',closeDay:m.closeDay||null,
+  observed:(m.barTimeOnly?'원본 봉 시각 ':'')+timeLabel(m.observedAt,'관측시각 미확인'),received:m.receivedAt!=null?timeLabel(m.receivedAt,'수신시각 미확인'):'수신시각 미제공',closeDay:m.closeDay||null,untimed:m.untimed===true,
   closeReference:m.closeReference||null,origin:m.origin,tradingDay:m.tradingDay,durableShown:!!m.durableShown,contractReference:m.contractReference===true,shared:m,line:S.sourceLine(m)};
 }
 function legacyCardQuote(id,now,durableRef){
@@ -232,7 +232,7 @@ function create(){
   const d=byId(id),panel=dialog(d.name+' · 확대 차트');panel.classList.add('miv-chart-panel');
   const contractSummary=el('p',contractNote(id)||'','mini');if(contractNote(id))panel.append(contractSummary);
   const quoteSummary=el('p','','mini');panel.append(quoteSummary);
-  function updateSummary(){const value=cardQuote(id,Date.now(),durableRef);contractSummary.textContent=value?.contractReference?'이전 계약 참고값 · 현재 계약과 구분':contractNote(id)||'';quoteSummary.textContent=value?format(value.p)+' · '+(value.contractReference?'지수 포인트 · 이전 계약':unitFor(id))+(value.delta!==null?' · 등락 '+(value.delta>0?'+':'')+value.delta.toFixed(2)+'%':' · 등락률 미확인')+(value.stale?' · 이전 자료 · '+value.staleReason:'')+' · 출처 '+value.source+(value.closeDay?' · '+value.closeDay.slice(5)+' 마감':' · 관측 '+value.observed+' · 수신 '+value.received):'현재 시세 미연결'}
+  function updateSummary(){const value=cardQuote(id,Date.now(),durableRef);contractSummary.textContent=value?.contractReference?'이전 계약 참고값 · 현재 계약과 구분':contractNote(id)||'';quoteSummary.textContent=value?format(value.p)+' · '+(value.contractReference?'지수 포인트 · 이전 계약':unitFor(id))+(value.delta!==null?' · 등락 '+(value.delta>0?'+':'')+value.delta.toFixed(2)+'%':' · 등락률 미확인')+(value.stale?' · 이전 자료 · '+value.staleReason:'')+' · 출처 '+value.source+(value.closeDay?' · '+value.closeDay.slice(5)+' 마감':value.untimed?' · 거래 시각 미확인 · 휴장일':' · 관측 '+value.observed+' · 수신 '+value.received):'현재 시세 미연결'}
   updateSummary();
   if(id==='k4'){
    const note=el('p','1순위 NH 선물 현재가 · 외부 참고 심볼은 TradingView KRX:KQI1! 연속선물입니다. 연속선물은 개별 월물과 가격이 다를 수 있고, 차트 값은 대시보드 카드로 자동 전송되지 않습니다.','mini');

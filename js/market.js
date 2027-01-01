@@ -629,6 +629,9 @@ async function refreshPublicQuoteLanes(want,onQuote,{includeFlow=true,forceFlow=
   // 쉬는 시장의 지수는 서버 마감본으로 먼저 채우고, 못 채운 것만 아래 조회처에 묻는다. 거래일에는 건너뛴다.
   const closed=symbols.filter(s=>window.MYInvestMarketRestV1?.resting?.(s)===true);
   if(closed.length){
+   // 서버 답을 기다리는 것은 쉬는 지수뿐이다. 함께 묶인 종목·변동성 지수·수급은 먼저 묻는다.
+   const others=symbols.filter(s=>!closed.includes(s));
+   if(others.length||flow)return Promise.all([fetchGroup(others,flow),fetchGroup(closed,false)]);
    const done=await fillClosedIndices(closed,onQuote,live0).catch(()=>new Set());
    symbols=symbols.filter(s=>!done.has(s));
    if(!live0()||!symbols.length&&!flow)return;

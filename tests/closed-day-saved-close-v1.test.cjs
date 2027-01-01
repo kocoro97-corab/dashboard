@@ -9,14 +9,15 @@ const disk=()=>{const m=new Map();return {m,all:async()=>[...m.values()],put:asy
  prune:async ok=>{for(const k of [...m.keys()])if(!ok(k))m.delete(k)}}};
 const SCRIPTS=['calendar-market-holidays','kr-completed-session-calendar-v1','krx-saved-close-panel','data-freshness-policy-v1','home-market-policy','us-top-v1','market-rest-v1','market-snapshot-v1','transport','market-quote-view-v1','live-refresh-v1','market'];
 // 한 번 연 화면. server: 서버 저장본(심볼 → [원천 시각, 저장 시각, 값]). store를 이어 주면 같은 기기에서 다시 연 것이다.
-function screen(at,{server={},store=disk(),naverAt='2026-12-30T15:30',naverOpen=false,snapshot}={}){
+function screen(at,{server={},store=disk(),naverAt='2026-12-30T15:30',naverOpen=false,snapshot,daily=()=>'[]',yahooAt=at}={}){
  const c={t:kst(at),token:'a'.repeat(64)},asked=[],snaps=[],endpoint='https://synthetic-closed-relay.workers.dev/api';
  class Clock extends Date{constructor(...a){super(...(a.length?a:[c.t]))}static now(){return c.t}}
  const naver=s=>({itemCode:s,reutersCode:s,closePrice:'200',compareToPreviousClosePrice:'2',compareToPreviousPrice:{code:'2'},localTradedAt:naverAt+':00+09:00',marketStatus:naverOpen?'OPEN':'CLOSE'});
  const answer=u=>{
   if(u.startsWith('https://polling.finance.naver.com/'))return JSON.stringify({datas:[naver(u.split('/').pop())]});
   if(u.startsWith('https://stock.naver.com/api/polling/worldstock/index'))return JSON.stringify({datas:u.split('=')[1].split(',').map(naver)});
-  const m=/\/chart\/([^?]+)\?/.exec(u);return m?body(decodeURIComponent(m[1]),at,1300,1290):'{}'};
+  if(u.startsWith('https://m.stock.naver.com/api/index/'))return daily(u);
+  const m=/\/chart\/([^?]+)\?/.exec(u);return m?body(decodeURIComponent(m[1]),yahooAt,1300,1290):'{}'};
  const location=new URL('https://kocoro97-corab.github.io/dashboard-v2-dev/');location.hash='#/home';
  const ctx=vm.createContext({console,URL,Response,AbortController,Event,CustomEvent,Intl,Date:Clock,performance:{now:()=>c.t},location,setTimeout:(f,ms,...a)=>{const h=setTimeout(f,ms,...a);if(ms===500||ms>5000)h.unref();return h},clearTimeout,setInterval:()=>0,clearInterval(){},
   document:{hidden:false,addEventListener(){},querySelector:()=>null,createElement:()=>({style:{},dataset:{},append(){},setAttribute(){}})},__MYINVEST_TEST_NO_AUTOSTART:true,
@@ -149,8 +150,8 @@ test('글로벌 시장 카드·확대 차트: 마감 날짜를 적고 이전 자
  vm.runInContext('(()=>{const root=window,timeLabel=(t,none)=>t?String(t):none;'+between('page-market.js','function quote(id){','function create(){')+';globalThis.market={quote,cardQuote,closeOfChart}})()',s.ctx);
  const q=s.ctx.market.cardQuote('^KS11',s.c.t);assert.equal(q.closeDay,'2026-12-30');assert.equal(q.stale,false);assert.equal(q.line,'네이버 · 12-30 마감');
  const r=s.ctx.market.quote('^KS11');assert.equal(r.stale,false);assert.equal(r.closeDay,'2026-12-30');assert.equal(s.ctx.market.quote('^KQ11').stale,true,'날짜를 모르는 오래된 값은 그대로 이전 자료');
- const expr=between('page-market.js',"quoteSummary.textContent=value?",'}\n').slice('quoteSummary.textContent='.length),sum=vm.runInNewContext('value=>'+expr,{id:'^KS11',format:String,unitFor:()=>'지수 포인트'})(q);
- assert.match(sum,/출처 네이버 · 12-30 마감$/);assert.doesNotMatch(sum,/이전 자료|수신/);
+ const expr=between('page-market.js',"quoteSummary.textContent=value?",'}\n').slice('quoteSummary.textContent='.length),show=vm.runInNewContext('value=>'+expr,{id:'^KS11',format:String,unitFor:()=>'지수 포인트'}),sum=show(q);
+ assert.match(sum,/출처 네이버 · 12-30 마감$/);s.get('Q.k4={p:900,prev:890};SRC.k4="H";QT.k4='+s.c.t);assert.match(show(s.ctx.market.cardQuote('k4',s.c.t)),/출처 NH · 거래 시각 미확인 · 휴장일$/);assert.doesNotMatch(sum,/이전 자료|수신/);
  const bar=kst('2026-12-30T09:00')/1000,meta={regularMarketTime:seen/1000},C=s.ctx.market.closeOfChart;
  assert.equal(C('^KS11','일',meta,bar),'2026-12-30');assert.equal(C('^KS11','일',meta,bar-86400),null,'마지막 봉이 전날이면 마감이라 하지 않음');assert.equal(C('^KS11','주',meta,bar-86400*2),'2026-12-30');
  assert.equal(C('^KS11','일',{},bar),null);assert.equal(C('KRW=X','일',meta,bar),null);
@@ -171,4 +172,77 @@ test('시장 새로 고침: 채워진 마감 값은 다시 점검하지 않고 �
  s.ctx.NHF={};const r=await s.ctx.refreshMarket([...KR,...US,'KRW=X']);
  assert.ok(wanted.includes('KRW=X'));for(const id of [...KR,...US])assert.ok(!wanted.includes(id),id);assert.deepEqual(s.asked.filter(index),[]);
  const only=await s.ctx.refreshMarket(KR,{homeOnly:true});assert.equal(only.dataState,'ready');assert.ok(only.expiresAt>s.c.t,'화면을 오갈 때마다 다시 점검하지 않음');
+});
+
+// ---- 독립 검토에서 나온 것 ----
+const DAILY=(c,p)=>'https://m.stock.naver.com/api/index/'+c+'/price?pageSize=60&page='+p;
+const rows=days=>JSON.stringify(days.map(d=>({localTradedAt:d,closePrice:'1,000.00',openPrice:'990.00',highPrice:'1,010.00',lowPrice:'980.00'})));
+const chartOf=s=>{vm.runInContext(between('chart.js','async function nvChart(','async function loadQ(')+';globalThis.nvChart=nvChart',s.ctx);return ()=>s.ctx.nvChart('^KS11',0,2)};
+test('종목 화면 상세 차트의 지수 일봉·월봉: 휴장일에는 한 번만 묻고, 다시 로그인하거나 날이 바뀌어도 그것을 쓴다',async()=>{
+ const daily=u=>u.endsWith('page=1')?rows(['2026-12-30','2026-12-29']):rows(['2026-09-30']),month=yahoo('^KS11','?interval=1mo&range=10y');
+ const s=screen('2027-01-01T17:30',{daily,yahooAt:'2026-12-30T15:30'}),chart=chartOf(s);assert.equal((await chart()).length,3);await s.ctx.getJSON(month);
+ assert.deepEqual(s.asked.sort(),[DAILY('KOSPI',1),DAILY('KOSPI',2),month].sort());
+ s.c.t+=3600000;assert.equal((await chart()).length,3);await s.ctx.getJSON(month);assert.equal(s.asked.length,3,'한 시간 뒤');
+ await s.logout();s.c.token='b'.repeat(64);assert.equal((await chart()).length,3);await s.ctx.getJSON(month);assert.equal(s.asked.length,3,'다시 로그인');
+ const next=screen('2027-01-03T09:00',{store:s.store});assert.equal((await chartOf(next)()).length,3);await next.ctx.getJSON(month);assert.deepEqual(next.asked,[],'이틀 뒤 새로 열기');
+ const open=screen('2027-01-04T10:00',{store:s.store,daily});await chartOf(open)();assert.equal(open.asked.length,2,'거래일에는 평소처럼 묻는다');
+});
+test('지수 일봉이 덜 올라온 때 받은 것은 두 쪽을 함께 다시 받아, 이은 자리가 어긋나지 않는다',async()=>{
+ let late=true;const daily=u=>u.endsWith('page=1')?rows([late?'2026-12-29':'2026-12-30']):rows([late?'2026-09-29':'2026-09-30']);
+ const s=screen('2026-12-31T09:00',{daily}),chart=chartOf(s);await chart();s.c.t+=600000;await chart();assert.equal(s.asked.length,2,'한 시간 안에는 다시 묻지 않음');
+ late=false;s.c.t+=3600000;const got=await chart();assert.equal(s.asked.length,4);assert.deepEqual([...got].map(x=>new Date(x.t).toISOString().slice(0,10)),['2026-09-30','2026-12-30']);
+ s.c.t+=7200000;await chart();assert.equal(s.asked.length,4,'직전 거래일 자료가 온 뒤에는 묻지 않음');
+ // 첫 쪽만 새로 받은 상태면 둘째 쪽은 옛것을 쓰지 않는다.
+ const r=s.rest;r.url.put(DAILY('KOSDAQ',1),rows(['2026-12-29']));r.url.put(DAILY('KOSDAQ',2),rows(['2026-09-29']));assert.equal(r.url.held(DAILY('KOSDAQ',2)),true);
+ s.c.t+=600000;r.url.put(DAILY('KOSDAQ',1),rows(['2026-12-30']));assert.equal(r.url.held(DAILY('KOSDAQ',1)),true);assert.equal(r.url.held(DAILY('KOSDAQ',2)),false);
+});
+test('로그아웃 뒤 남는 지수 일봉·월봉 주소도 글자까지 맞는 것뿐이다',()=>{
+ const ok=screen('2027-01-01T17:30').ctx.MYInvestMarketRestV1.indexUrl;
+ for(const u of [DAILY('KOSPI',1),DAILY('KOSDAQ',2),yahoo('^KS11','?interval=1mo&range=10y')])assert.equal(ok(u),true,u);
+ for(const u of [DAILY('KOSPI',3),DAILY('KOSPI',1)+'&q=900010',DAILY('KOSPI',1)+'#900010',DAILY('KPI200',1),'https://m.stock.naver.com/api/stock/900010/price?pageSize=60&page=1',yahoo('900010.KS','?interval=1mo&range=10y')])assert.equal(ok(u),false,u);
+});
+test('보통 주말: 중계가 토요일 아침에 마지막으로 저장한 미국 지수도 마감본으로 쓰고 바깥에 묻지 않는다',async()=>{
+ const copy=(saved='2027-01-09T06:55',seen='2027-01-09T06:00')=>({'^GSPC':[seen,saved,610],'^VIX':[seen,saved,15]}),ids=['^GSPC','^VIX'];
+ const s=screen('2027-01-09T17:30',{server:copy()});await s.fill(ids);assert.deepEqual(s.asked,[]);
+ for(const id of ids)assert.equal(s.line(id),'Yahoo · 01-08 마감');assert.equal(s.at('^GSPC'),kst('2027-01-09T06:55'));
+ const sun=screen('2027-01-10T20:00',{store:s.store});await sun.fill(ids);assert.deepEqual(sun.asked,[]);assert.deepEqual(sun.snaps,[]);
+ const mon=screen('2027-01-11T14:01',{store:s.store});await mon.fill(['^GSPC']);assert.equal(mon.asked.length,1,'뉴욕 월요일이 되면 평소처럼 묻는다');
+ // 토요일 아침(뉴욕은 아직 금요일)에 연 화면은 평소처럼 묻되, 받아 둔 저장본은 그날 오후부터 쓴다.
+ const am=screen('2027-01-09T09:00',{server:copy()});await am.ctx.MYInvestMarketSnapshotV1.shared.pull();
+ const pm=screen('2027-01-09T20:00',{store:am.store});await pm.fill(['^GSPC']);assert.deepEqual(pm.asked,[]);assert.equal(pm.line('^GSPC'),'Yahoo · 01-08 마감');
+ for(const [saved,seen,why] of [['2027-01-09T06:30','2027-01-09T06:00','마감 직후에 받은 값'],['2027-01-09T06:55','2027-01-09T05:30','장중 값'],['2027-01-08T06:55','2027-01-08T06:00','전날 저장본']]){
+  const n=screen('2027-01-09T17:30',{server:copy(saved,seen)});await n.fill(['^GSPC']);assert.equal(n.asked.length,1,why);assert.notEqual(n.q('^GSPC').p,610,why);
+ }
+});
+test('국내 지수 선물의 밤 거래 값(18시부터)은 마감으로 적지 않는다',()=>{
+ const s=screen('2027-01-09T01:00'),{closeOf}=s.ctx.MYInvestMarketRestV1,now=s.c.t;
+ for(const id of ['k3','k4']){assert.equal(closeOf(id,kst('2027-01-08T17:59'),now),'2027-01-08');for(const t of ['18:00','23:50'])assert.equal(closeOf(id,kst('2027-01-08T'+t),now),null,t)}
+ s.get('Q.k4={p:900,prev:890,observedAt:'+kst('2027-01-08T23:50')+'};SRC.k4="H";QT.k4='+now);assert.equal(s.get('closedQuote("k4")'),false,'밤 거래 중에는 다시 묻는다');assert.doesNotMatch(s.line('k4'),/마감/);
+ assert.equal(closeOf('^KS11',kst('2027-01-08T18:30'),now),'2027-01-08','지수는 밤 거래가 없다');
+});
+test('서버가 답하지 않아도 지수가 아닌 종목과 변동성 지수는 기다리지 않는다',async()=>{
+ const s=screen('2027-01-01T17:30',{snapshot:()=>new Promise(()=>{})}),t=performance.now(),when={};
+ await s.ctx.refreshPublicQuoteLanes(['^KS11','900010','^GSPC','^VIX'],k=>{when[k]=performance.now()-t},{includeFlow:false});
+ assert.ok(when['900010']<1500,'종목 '+when['900010']);assert.ok(when['^VIX']<1500,'변동성 지수 '+when['^VIX']);assert.ok(when['^KS11']>=2900&&when['^GSPC']>=2900,JSON.stringify(when));
+ assert.equal(s.asked.filter(u=>u===NKR('KOSPI')).length,1);assert.equal(new Set(s.asked).size,s.asked.length,'같은 주소를 두 번 묻지 않음');
+});
+test('거래 시각이 없는 국내 지수 선물: 쉬는 날에는 받은 시각 대신 모른다고 적고, 거래일은 그대로다',()=>{
+ const put=(s,o='')=>s.get('Q.k3={p:400,prev:399'+o+'};SRC.k3="H";QT.k3='+s.c.t),s=screen('2027-01-01T17:33');put(s);assert.equal(s.line('k3'),'NH · 거래 시각 미확인');
+ put(s,',observedAt:'+kst('2026-12-30T15:45'));assert.equal(s.line('k3'),'NH · 12-30 마감');
+ put(s,',observedAt:'+kst('2026-12-30T10:00'));assert.equal(s.line('k3'),'NH · 12-30 10:00','거래 시각이 있으면 그대로 적음');
+ const day=screen('2026-12-30T10:00');put(day);assert.equal(day.line('k3'),'NH · 수신 10:00');
+});
+test('20시 전에 받은 미국 시세를 마감 자료로 받아들이는 조건',()=>{
+ const put=(at,seen,id='^GSPC',q='?interval=1d&range=1d')=>{const s=screen(at),u=yahoo(id,q);s.rest.url.put(u,body(id,seen,610,600));s.c.t=kst('2027-01-09T17:30');return s.rest.url.held(u)};
+ const fri='2027-01-09T06:55',end='2027-01-09T06:00';
+ assert.equal(put(fri,end),true);assert.equal(put('2027-01-09T06:45',end),true,'마감 45분 뒤부터');assert.equal(put('2027-01-09T06:44',end),false);
+ assert.equal(put(fri,'2027-01-09T05:59'),false,'장중 값');assert.equal(put(fri,'2027-01-09T05:59','^TNX'),true,'금리 지수는 15:59가 마지막');
+ assert.equal(put(fri,'2027-01-08T06:10'),false,'전날 마감 값');assert.equal(put(fri,'2027-01-09T07:30'),false,'받은 때보다 뒤의 시각');
+ assert.equal(put(fri,end,'AAPL'),false,'개별 종목');assert.equal(put(fri,end,'^GSPC','?interval=1d&range=3mo'),false,'차트');
+ const old=screen(fri);assert.equal(old.rest.url.put(yahoo('^GSPC'),body('^GSPC','2027-01-08T06:10',610,600)),false,'전날 마감 값은 잠시도 남기지 않음');
+ // 평일 휴장(1월 1일) 전날의 변동성 지수는 휴장일에도 따로 도는 값이라 남기지 않는다.
+ const eve=screen('2027-01-01T06:55'),v=yahoo('^VIX'),g=yahoo('^GSPC');for(const [u,id] of [[v,'^VIX'],[g,'^GSPC']])eve.rest.url.put(u,body(id,'2027-01-01T06:15',15,14));
+ assert.equal(eve.rest.url.put(v,body('^VIX','2027-01-01T06:15',15,14)),false);eve.c.t=kst('2027-01-01T17:30');assert.equal(eve.rest.url.held(g),true);assert.equal(eve.rest.url.held(v),false);
+ // 목요일 저녁 것은 금요일 거래가 있으므로 받지 않는다.
+ const s=screen('2027-01-08T06:55'),u=yahoo('^GSPC');assert.equal(s.rest.url.put(u,body('^GSPC','2027-01-08T06:00',610,600)),false);
 });

@@ -20,6 +20,8 @@ function globalsOf(o){
 }
 // 직전 거래일 마감 값이면 표시를 붙인다. 쉬는 날에는 바뀔 값이 없으므로 오래됨·받기 실패로 적지 않는다.
 function closed(id,m,now){
+ // 원천이 거래 시각을 주지 않는 국내 지수 선물(NH A01): 쉬는 날 받은 시각을 적으면 오늘 거래된 값처럼 보이므로 모른다고 적게 한다.
+ if((id==='k3'||id==='k4')&&m.valid&&m.observedAt==null&&root.MYInvestMarketRestV1?.resting?.(id,now)===true)return {...m,untimed:true};
  const day=m.valid&&m.observedAt!=null?root.MYInvestMarketRestV1?.closeOf?.(id,m.observedAt,now)??null:null;if(!day)return m;
  return m.closeReference?{...m,closeDay:day}:{...m,closeDay:day,stale:false,timely:false,expired:false,...(m.refreshFailed?{refreshFailed:false}:{})};
 }
@@ -82,7 +84,7 @@ function sourceLine(m,{short=false}={}){
  if(m.kind==='saved'||m.savedReference)return String(m.source||'저장 자료').replace(/ · 실시간 아님$/,'')+(m.tradingDay&&!String(m.source||'').includes(m.tradingDay)?' · '+m.tradingDay:'')+' · 실시간 아님';
  if(m.kind==='nh-prev')return m.source;
  const day=kstDay(m.observedAt),today=kstDay(Date.now());
- const when=m.observedAt!=null?(day!==today?day.slice(5)+' ':'')+hm(m.observedAt):m.receivedAt!=null?'수신 '+(restDay(m.id)&&kstDay(m.receivedAt)!==today?kstDay(m.receivedAt).slice(5)+' ':'')+hm(m.receivedAt):'';
+ const when=m.untimed?'거래 시각 미확인':m.observedAt!=null?(day!==today?day.slice(5)+' ':'')+hm(m.observedAt):m.receivedAt!=null?'수신 '+(restDay(m.id)&&kstDay(m.receivedAt)!==today?kstDay(m.receivedAt).slice(5)+' ':'')+hm(m.receivedAt):'';
  // 다시 받기에 실패해 이전 값을 그대로 보여 줄 때는 '이전 자료', 오래된 관측은 '실시간 아님'.
  return m.source+(when?' · '+when:'')+(m.refreshFailed?' · 이전 자료':m.stale||m.expired?' · 실시간 아님':'');
 }
