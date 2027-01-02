@@ -94,6 +94,13 @@ test('a saved close older than four days is not displayed',async()=>{
  const f=panel({closes:{'^GSPC':rec()}});await flush();
  assert.ok(f.r.get('^GSPC'));f.advance(4*86400000);assert.equal(f.r.get('^GSPC'),null);
 });
+test('연휴가 길어 4일이 지나도 가장 최근 마감이면 보여 주고, 장이 열리면 거둔다',async()=>{
+ const seen=Date.parse('2026-12-30T15:30:00+09:00'),f=panel({at:seen+3600000,closes:{'^KS11':rec({symbol:'^KS11',market:'KR',tradingDay:'2026-12-30',observedAt:seen,receivedAt:seen+1,storedAt:seen+2,source:'N'})}});await flush();
+ let open=false;const asked=[];f.root.MYInvestMarketRestV1={latestClose:(...a)=>{asked.push(a);return open?null:'2026-12-30'}};
+ assert.ok(f.r.get('^KS11'));assert.equal(asked.length,0,'4일 안에는 달력을 보지 않는다');
+ f.advance(4.5*86400000);assert.equal(f.r.get('^KS11').tradingDay,'2026-12-30');assert.deepEqual(asked[0],['^KS11',seen,seen+3600000+4.5*86400000]);
+ open=true;assert.equal(f.r.get('^KS11'),null);
+});
 test('no reads before the login is verified',async()=>{
  let reads=0;const f=panel({closes:{'^GSPC':rec()},stage:'PENDING'});
  f.root.MYInvestFinalPublicSeriesIdbV1.readIndexCloses=async()=>{reads++;return {}};await flush();

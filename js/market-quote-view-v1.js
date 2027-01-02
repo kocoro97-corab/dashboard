@@ -55,7 +55,7 @@ function observe(id,opts={}){
   // KRX 공식 마감값과 같은 거래일 값이면 공식값을 쓰고, 등락률은 같은 날 전일값으로 낸다.
   const krx=cands.find(c=>c.krx);
   if(krx&&!pick.krx&&krx.day&&krx.day===pick.day)pick=krx;
-  const m={...pick.m};
+  const m={id,...pick.m};
   if(m.delta==null){const same=cands.find(c=>c!==pick&&c.day&&c.day===pick.day&&c.prev);const prev=pick.prev??same?.prev??null;m.delta=pct(m.price,prev);m.prev=prev}
   const shown={...m,durableShown:!!pick.disk};return pick.m.kind==='saved'?shown:closed(id,shown,now);
  }
@@ -68,10 +68,12 @@ function nhPrevView(id,p){
   source:p.referenceOnly?p.source+' · '+p.contractCode+' · 만기 '+p.expiry+' · 이전 자료(실시간 아님)':'NH · 마지막 정상값'};
 }
 // 시장 방향·심리 판정에 쓸 수 있는 값인가(두 화면 같은 기준): 등락률이 있고, 최근 받았거나 원천 관측이 4일 이내.
+// 4일이 지났어도 직전 거래일 마감 값이고 그 뒤로 장이 열리지 않았으면 쓴다(긴 연휴 끝과 그다음 개장 전).
 function usable(m,now=Date.now()){
  if(!m?.valid||m.delta==null||!num(m.delta))return false;
  if(m.kind==='live'&&(m.timely||m.closeDay))return true;
- const at=m.observedAt??null;return at!==null&&now-at<=4*DAY&&at<=now+300000;
+ const at=m.observedAt??null;if(at===null||at>now+300000)return false;
+ return now-at<=4*DAY||!!root.MYInvestMarketRestV1?.latestClose?.(m.id,at,now);
 }
 // 쉬는 날에는 전날 받아 둔 값을 계속 쓰므로 받은 날짜도 적는다.
 const restDay=id=>root.MYInvestMarketRestV1?.resting?.(id)===true;

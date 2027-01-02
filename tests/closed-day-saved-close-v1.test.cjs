@@ -277,3 +277,50 @@ test('선물 관측의 연휴 판단: 직전 거래일 것이고 그 뒤 낮 장
  assert.equal(F(kst('2027-02-05T15:45'),kst('2027-02-10T08:44')),true,'설 연휴');assert.equal(F(kst('2027-02-05T15:45'),kst('2027-02-10T08:45')),false);
  for(const bad of [NaN,0,-1,undefined,kst('2027-01-03T23:01')])assert.equal(F(bad,kst('2027-01-03T23:00')),false);
 });
+
+// ---- 시장 방향: 연휴가 길어 직전 거래일 마감이 4일을 넘긴 때 ----
+// 두 화면(홈·글로벌 시장)이 부르는 모양 그대로 판정한다.
+const direction=(s,region='KR',now=s.c.t,durableRef)=>{const V=s.ctx.MYInvestMarketQuoteViewV1,quotes=s.get('Q'),sources=s.get('SRC'),received=s.get('QT');
+ return s.ctx.HomeMarketPolicy.marketRegime(region,quotes,sources,received,now,{observe:id=>V.observe(id,{now,quotes,sources,received,durableRef}),usable:V.usable})};
+const put=(s,id,seen,{p=101,prev=100,src='Y',got=s.c.t}={})=>s.get('Q["'+id+'"]={p:'+p+',prev:'+prev+(seen?',observedAt:'+kst(seen):'')+'};SRC["'+id+'"]="'+src+'";QT["'+id+'"]='+got);
+test('1월 4일 개장 전: 네이버가 막혀 Yahoo의 12-30 마감을 받아도 국내 시장 방향을 판단하고, 10시에 열리면 그 값을 쓰지 않는다',async()=>{
+ for(const [at,ok] of [['2027-01-03T15:31',true],['2027-01-04T00:01',true],['2027-01-04T09:00',true],['2027-01-04T09:59',true],['2027-01-04T10:00',false],['2027-01-04T10:30',false],['2027-01-05T08:00',false]]){
+  const s=screen(at,{yahooAt:'2026-12-30T15:30'}),plain=s.ctx.fetch;
+  s.ctx.fetch=async(u,o)=>/naver\.com/.test(JSON.parse(o.body).url)?new Response('{"success":false}',{status:502}):plain(u,o);
+  await s.fill(KR);assert.equal(s.q('^KS11').p,1300,at);assert.equal(s.src('^KS11'),'Y',at);
+  const j=direction(s);assert.equal(j.status,ok?'last-close':'insufficient',at);
+  if(ok)assert.equal(j.title,'최근 확인 종가 기준 · 주요 지수 동반 상승',at);else assert.equal(j.title,'시장 방향 판단 보류',at);
+ }
+});
+test('1월 4일 개장 전: 기기에 남은 저장 종가나 KRX 공식 마감만 있어도 같은 판단을 한다',()=>{
+ const seen=kst('2026-12-30T15:30'),ref={get:id=>KR.includes(id)?{price:99,valid:true,prev:100,delta:-1,stale:true,savedReference:true,tradingDay:'2026-12-30',observedAt:seen,receivedAt:seen,source:'네이버 저장 종가 2026-12-30 · 실시간 아님'}:null};
+ for(const [at,ok] of [['2027-01-03T18:00',true],['2027-01-04T09:30',true],['2027-01-04T10:00',false]]){
+  const disk=screen(at);assert.equal(direction(disk,'KR',disk.c.t,ref).status,ok?'last-close':'insufficient','저장 종가 '+at);
+  const krx=screen(at);krx.ctx.MyInvestKrxSavedClosePanel={...krx.ctx.MyInvestKrxSavedClosePanel,latestDatedCloseForDisplay:id=>({price:99,tradingDay:'2026-12-30',closeAt:seen,revision:1})};
+  const j=direction(krx,'KR',krx.c.t,ref);assert.equal(j.status,ok?'last-close':'insufficient','KRX '+at);if(ok)assert.match(j.title,/동반 하락/);
+ }
+});
+test('진짜로 오래된 값은 개장 전에도 판정에 넣지 않는다: 그 전 거래일, 장중에 멈춘 값, 날짜를 모르는 지수',()=>{
+ const usable=(id,seen,at,kind='live')=>{const s=screen(at);return s.ctx.MYInvestMarketQuoteViewV1.usable({id,valid:true,delta:1,kind,observedAt:kst(seen)},s.c.t)},at='2027-01-04T09:30';
+ assert.equal(usable('^KS11','2026-12-30T15:30',at),true);
+ for(const [id,seen] of [['^KS11','2026-12-29T15:30'],['^KS11','2026-12-30T15:29'],['^KS11','2026-12-30T14:00'],['^KS11','2025-12-30T15:30'],['KRW=X','2026-12-30T16:00'],['GC=F','2026-12-30T16:00'],['900010.KS','2026-12-30T15:30'],[undefined,'2026-12-30T15:30']])assert.equal(usable(id,seen,at),false,id+' '+seen);
+ const s=screen(at);put(s,'^KS11','2026-12-30T15:30');put(s,'^KQ11','2026-12-29T15:30');assert.equal(direction(s).status,'insufficient','한 지수라도 오래됐으면 보류');
+ const open=screen('2027-01-04T10:05');put(open,'^KS11',null,{src:'N'});put(open,'^KQ11','2026-12-30T15:30');assert.equal(direction(open).status,'insufficient','열린 뒤 한 지수만 새로 왔으면 보류');
+ put(open,'^KQ11',null,{src:'N'});assert.equal(direction(open).status,'observed','두 지수가 모두 오면 평소처럼');
+ const bare=screen(at);bare.ctx.MYInvestMarketRestV1=undefined;put(bare,'^KS11','2026-12-30T15:30');put(bare,'^KQ11','2026-12-30T15:30');assert.equal(direction(bare).status,'insufficient','달력을 못 읽으면 4일 제한 그대로');
+});
+test('다른 긴 휴장: 설 연휴 끝과 다음 개장 전에도 판단하고, 미국은 연휴·조기 폐장·개장 전후가 그대로다',()=>{
+ const on=(at,rows,region='KR')=>{const s=screen(at);for(const [id,seen] of rows)put(s,id,seen);return direction(s,region).status},kr=t=>KR.map(id=>[id,t]),us=t=>US.map(id=>[id,t]);
+ for(const [at,want] of [['2027-02-09T15:31','last-close'],['2027-02-09T23:00','last-close'],['2027-02-10T08:59','last-close'],['2027-02-10T09:00','insufficient']])assert.equal(on(at,kr('2027-02-05T15:30')),want,'설 '+at);
+ assert.equal(on('2027-02-10T08:59',kr('2027-02-04T15:30')),'insufficient','설 전전 거래일');
+ // 미국: 금요일 마감(1월 15일)에서 마틴 루서 킹의 날 다음 날 개장(화요일 23:30 KST)까지는 4일이 안 되므로 예전과 같다.
+ for(const at of ['2027-01-18T23:00','2027-01-19T23:29'])assert.equal(on(at,us('2027-01-16T06:00'),'US'),'last-close','미국 '+at);
+ assert.equal(on('2027-01-20T06:01',us('2027-01-16T06:00'),'US'),'insufficient','미국도 4일이 지나고 장이 열렸으면 보류');
+ assert.equal(on('2027-01-04T09:30',us('2027-01-01T06:00'),'US'),'last-close','같은 아침의 미국 방향');
+ const L=screen('2027-01-04T09:30').ctx.MYInvestMarketRestV1.latestClose,f=(id,seen,at)=>L(id,kst(seen),kst(at));
+ assert.equal(f('^GSPC','2026-12-25T03:00','2026-12-28T23:29'),'2026-12-24','조기 폐장일 마감');assert.equal(f('^GSPC','2026-12-25T03:00','2026-12-28T23:30'),null,'뉴욕 9시 30분 개장');
+ assert.equal(f('^GSPC','2027-03-13T06:00','2027-03-15T22:29'),'2027-03-12','서머타임 시작 뒤 개장은 한국 22시 30분');assert.equal(f('^GSPC','2027-03-13T06:00','2027-03-15T22:30'),null);
+ assert.equal(f('k4','2026-12-30T15:45','2027-01-04T09:44'),'2026-12-30');assert.equal(f('k4','2026-12-30T15:45','2027-01-04T09:45'),null,'선물은 15분 먼저 연다');
+ assert.equal(f('^KS11','2026-12-30T15:30','2026-12-30T16:00'),null,'그날 장이 끝난 뒤는 이 판단을 쓰지 않는다(4일 제한으로 충분)');
+ for(const bad of [NaN,0,-1,undefined,null,'2026-12-30'])assert.equal(L('^KS11',bad,kst('2027-01-04T09:30')),null);
+});

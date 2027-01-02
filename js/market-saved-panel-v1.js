@@ -343,9 +343,11 @@ function mountDurableReference(page){
    if(lastCloseRestore.hit)announce();
   }).catch(()=>{if(closeEpoch===generation)lastCloseRestore={page,requested:CLOSE_SYMBOLS.length,hit:0,readMs:null,at:Date.now(),failed:true};});
  }
+ // 4일까지 보여 주되, 직전 거래일 마감 값이고 그 뒤로 장이 열리지 않았으면 연휴가 길어도 보여 준다.
+ const closeKept=(symbol,seen,at)=>at-seen<CLOSE_MAX_AGE||!!root.MYInvestMarketRestV1?.latestClose?.(symbol,seen,at);
  function savedClose(symbol,at){
   const r=closes[symbol];
-  if(!r||!allowed()||session()!==closeOwner||!(r.observedAt<=at)||at-r.observedAt>=CLOSE_MAX_AGE)return null;
+  if(!r||!allowed()||session()!==closeOwner||!(r.observedAt<=at)||!closeKept(symbol,r.observedAt,at))return null;
   let shape=closeShapes.get(symbol);
   if(!shape||shape.observedAt!==r.observedAt)closeShapes.set(symbol,shape=Object.freeze({price:r.price,valid:true,prev:Number.isFinite(r.prev)&&r.prev>0?r.prev:null,delta:Number.isFinite(r.prev)&&r.prev>0?(r.price/r.prev-1)*100:null,stale:true,
    savedReference:true,savedClose:true,tradingDay:r.tradingDay,observedAt:r.observedAt,receivedAt:r.receivedAt,storedAt:r.storedAt,
