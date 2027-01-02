@@ -97,6 +97,43 @@ test('방금 새로 받은 목록에서도 후보가 남는다: 목록 시각이
  }
  assert.deepEqual(usDailyPicks({at:at+US_DAILY.SKEW_MS+1,rows:[row('AAA')]},at),[],'먼 앞날의 시각은 믿지 않는다');assert.deepEqual(usDailyPicks({rows:[row('AAA')]},at),[]);
 });
+test('목록 시각의 여유는 딱 1분이다: 1분 앞선 것은 쓰고, 그보다 조금이라도 앞서면 쓰지 않는다',()=>{
+ const at=ny('2026-12-30T17:00'),f=ahead=>usDailyPicks({at:at+ahead,rows:[{s:'AAA',p:10,v:1000,mc:5e9,t:'EQ'}]},at).length;
+ assert.equal(f(60000),1);for(const ahead of [60001,61000,120000,600000])assert.equal(f(ahead),0,String(ahead));assert.equal(US_DAILY.SKEW_MS,60000);
+});
+// D1이 막힌 모양: 쓰기만(하루 쓰기 한도) 또는 읽기까지. 객체 저장소는 따로라 그대로 쓸 수 있다.
+const blockable=(db,mode)=>{const stop=sql=>mode.on==='all'||mode.on==='write'&&!/^\s*(SELECT|WITH)/i.test(sql),no=()=>{mode.tried++;throw Error('D1_ERROR: Exceeded daily limit (synthetic)')};
+ const wrap=x=>({sql:x.sql,args:x.args,run:async()=>stop(x.sql)?no():x.run(),all:async()=>stop(x.sql)?no():x.all(),first:async()=>stop(x.sql)?no():x.first(),bind:(...a)=>wrap(x.bind(...a))});
+ return {...db,prepare:sql=>wrap(db.prepare(sql)),batch:async list=>list.some(x=>stop(x.sql))?no():db.batch(list)}};
+// 06:45 KST(뉴욕 16:45)부터 한도가 풀리는 09:00 KST(뉴욕 19:00)까지, 그리고 그 뒤 한 시간을 5분마다 돌린다.
+async function evening({mode='write',watch=[],top=null}){
+ const c=rig('2026-12-30T10:00'),b={on:null,tried:0},plain=c.db;c.db=blockable(plain,b);if(watch.length)await c.store.watch(watch);c.top=top;
+ const log=[];b.on=mode;for(let m=45;m<255;m+=5){const at=ny('2026-12-30T16:00')+m*60000;c.t=at;if(m>=180)b.on=null;const n=b.tried,r=await c.run();log.push({m,status:r.status,asked:c.asked.length,tried:b.tried-n,tops:c.tops})}
+ return {c,plain,log,during:log.filter(x=>x.m<180),after:log.filter(x=>x.m>=180)};
+}
+test('D1에 쓰지 못하면 5분마다 되풀이하지 않고 30분씩 쉬며, 풀리면 이어서 저장한다',async()=>{
+ const codes=Array.from({length:14},(_,i)=>'T'+String.fromCharCode(65+i)),x=await evening({watch:codes});
+ assert.deepEqual(x.during.filter(r=>r.status!=='rest').map(r=>[r.m,r.status]),[[45,'unsaved'],[75,'unsaved'],[105,'unsaved'],[135,'unsaved'],[165,'unsaved']]);
+ assert.ok(x.during.reduce((n,r)=>n+r.asked,0)<=5*US_DAILY.PER_RUN,'바깥 조회는 30분에 한 번 몫뿐');assert.ok(x.during.filter(r=>r.status==='rest').every(r=>r.asked===0&&r.tried===0),'쉬는 동안에는 Yahoo도 D1도 건드리지 않는다');
+ assert.equal(x.after.find(r=>r.status==='ok').m,195,'쉬는 시간이 끝나면 바로');assert.equal(x.plain.raw.prepare("SELECT COUNT(*) n FROM us_daily_v1 WHERE day='2026-12-30'").get().n,14);
+ assert.equal(x.c.storage.m.get(US_DAILY.KEY).saved,14,'저장하지 못한 것은 저장했다고 세지 않는다');
+});
+test('후보를 올리지 못해도 쉬고, 풀리면 한 시간을 더 기다리지 않고 다시 올려 저장한다',async()=>{
+ const top={at:ny('2026-12-30T16:40'),rows:['AAA','BBB'].map(s=>({s,p:10,v:1000,mc:5e9,t:'EQ'}))};
+ for(const watch of [[],['MSFT']]){
+  const x=await evening({watch,top});assert.equal(x.during.filter(r=>r.status==='unsaved').length,5);assert.equal(x.during.reduce((n,r)=>n+r.asked,0),0,'올리지 못했으면 받지도 않는다');assert.equal(x.during.at(-1).tops,5);
+  assert.equal(x.after.find(r=>r.status==='ok').m,195);assert.equal(x.plain.raw.prepare("SELECT COUNT(*) n FROM us_daily_v1 WHERE day='2026-12-30'").get().n,2+watch.length);
+ }
+});
+test('D1을 읽지도 못할 때와, 올릴 목록은 없는데 지난 종목을 지우지 못할 때도 쉰다',async()=>{
+ const x=await evening({mode:'all',watch:['AAPL']});assert.equal(x.during.filter(r=>r.status==='unsaved').length,5);assert.equal(x.during.reduce((n,r)=>n+r.asked,0),0);assert.equal(x.after.find(r=>r.status==='ok').m,195);
+ // 후보를 이미 올린 뒤(그날 두 번째 실행부터)에 읽기가 막힌 때.
+ const c=rig('2026-12-30T17:00'),b={on:null,tried:0};c.db=blockable(c.db,b);c.top={at:c.t,rows:Array.from({length:14},(_,i)=>({s:'T'+String.fromCharCode(65+i),p:10,v:1000,mc:5e9,t:'EQ'}))};
+ assert.equal((await c.run()).saved,12);b.on='all';assert.equal((await c.run('2026-12-30T17:05')).status,'unsaved');assert.equal((await c.run('2026-12-30T17:30')).status,'rest');b.on=null;
+ const r=await c.run('2026-12-30T17:35');assert.deepEqual([r.status,r.saved,c.tops],['ok',2,1]);assert.equal((await c.run('2026-12-30T17:40')).status,'done');
+ // 쉬는 표시는 그날 것이다. 다음 거래일에는 처음부터 다시 본다.
+ b.on='all';c.t=ny('2026-12-31T05:00');await c.run('2026-12-31T05:00');b.on=null;assert.equal((await c.run('2026-12-31T16:45')).status,'ok');
+});
 const GAS='https://script.google.com/macros/s/SYNTHETIC_TEST_DEPLOYMENT/exec',expected={freshTestEnvironment:true,testEnvironment:'nh-staging',gatewayVersion:2,storeEngine:'account-store-v2',scriptHash:'1'.repeat(64),sheetHash:'2'.repeat(64),sourceDigest:'3'.repeat(64)};
 test('공개 읽기: 장 밖에서는 저장본, 장중에는 외부, 외부 실패면 지난 저장본이라고 알린다',async()=>{
  const c=rig('2026-12-30T17:00');await c.store.watch(['AAPL']);await c.run();let up=200;const calls=[],who={isAdmin:true};let info=0;

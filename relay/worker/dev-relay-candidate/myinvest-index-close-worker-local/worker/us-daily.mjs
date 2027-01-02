@@ -83,23 +83,29 @@ export function usDailyPicks(last,at){
  if(!Array.isArray(last?.rows)||!(at-last.at>=-US_DAILY.SKEW_MS&&at-last.at<US_DAILY.PICK_MS))return [];
  return [...new Set(last.rows.filter(x=>x?.t==='EQ'&&(x.mc==null||x.mc>=US_DAILY.PICK_CAP)&&x.p>0&&x.v>0).sort((a,b)=>b.p*b.v-a.p*a.v).map(x=>String(x.s).replace('.','-')).filter(c=>SYMBOL.test(c)))].slice(0,US_DAILY.PICKS);
 }
+const noTable=e=>/no such table/i.test(String(e?.message||e));
 // 예약 실행 한 번(별도 이름 객체 안). 할 일이 없으면 객체 저장소 한 칸만 보고 끝난다.
+// D1에 쓰거나 읽지 못하면(하루 한도 등) 30분 쉰다. 쉬는 표시는 D1이 아니라 객체 저장소에 적으므로 D1이 막혀 있어도 남는다.
 export async function usDailyOp({storage,env,fetchImpl=globalThis.fetch,now=Date.now,usTop}={}){
  const t=now();if(!usQuiet(t))return {status:'open'};
  const day=usSettledDay(t);if(!day)return {status:'held'};
  const old=await storage.get(US_DAILY.KEY),s=old?.day===day?old:{day,tries:{},restAt:0,doneAt:0,seedAt:0,askAt:0,saved:0};
  if(s.restAt>t)return {status:'rest',day};if(s.doneAt&&t-s.doneAt<US_DAILY.RECHECK_MS)return {status:'done',day};
  const store=createUsDaily({db:env.MARKET_D1,now}),keep=()=>storage.put(US_DAILY.KEY,s);
+ const unsaved=async()=>{s.restAt=t+US_DAILY.REST_MS;await keep();return {status:'unsaved',day,saved:0}};
  // 거래일마다 한 번 주도주 후보를 올리고 기한이 지난 종목을 지운다. 목록을 못 받았으면 한 시간 뒤에 다시.
  if(!s.seedAt&&t-s.askAt>=US_DAILY.RECHECK_MS){
   s.askAt=t;let last=null;try{last=await usTop()}catch{}
   const picks=usDailyPicks(last,now());// 방금 받은 목록은 실행을 시작한 시각(t)보다 늦다
-  await store.want(picks,US_DAILY.PICK_MS);
-  // 표가 아직 없으면(보낸 종목도 후보도 없음) 할 일도 없다.
-  try{await store.prune()}catch{s.doneAt=t;await keep();return {status:'done',day,saved:s.saved}}
+  // 못 올렸으면 쉬고 나서 한 시간을 기다리지 않고 다시 올린다.
+  try{await store.want(picks,US_DAILY.PICK_MS);await store.prune()}catch(e){
+   // 표가 아직 없으면(보낸 종목도 후보도 없음) 할 일도 없다.
+   if(!picks.length&&noTable(e)){s.doneAt=t;await keep();return {status:'done',day,saved:s.saved}}
+   s.askAt=0;return unsaved();
+  }
   if(picks.length)s.seedAt=t;
  }
- const list=await store.missing(day,new Set(Object.keys(s.tries).filter(c=>s.tries[c]>=US_DAILY.TRIES)));
+ let list;try{list=await store.missing(day,new Set(Object.keys(s.tries).filter(c=>s.tries[c]>=US_DAILY.TRIES)))}catch{return unsaved()}
  if(!list.length){s.doneAt=t;await keep();return {status:'done',day,saved:s.saved}}
  const good=[],bad=[];let reached=0,i=0;
  await Promise.all(Array.from({length:Math.min(US_DAILY.CONC,list.length)},async()=>{
@@ -111,9 +117,10 @@ export async function usDailyOp({storage,env,fetchImpl=globalThis.fetch,now=Date
     if(v)good.push({code,day,...v});else bad.push(code);
    }catch{bad.push(code)}}
  }));
- await store.save(good);s.saved+=good.length;s.doneAt=0;
+ s.doneAt=0;let kept=true;try{await store.save(good);s.saved+=good.length}catch{kept=false}
  // 원천이 통째로 막혔으면 종목 탓으로 세지 않고 30분 쉰다.
  if(reached)for(const c of bad)s.tries[c]=(s.tries[c]||0)+1;else s.restAt=t+US_DAILY.REST_MS;
+ if(!kept)return unsaved();
  await keep();
  return {status:reached?'ok':'blocked',day,saved:good.length,failed:bad.length};
 }
