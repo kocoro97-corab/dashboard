@@ -1,6 +1,6 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),crypto=require('node:crypto');
-class Sheet{constructor(){this.rows=[]}getLastRow(){return this.rows.length}getDataRange(){return {getValues:()=>this.rows.map(r=>[...r])}}appendRow(r){this.rows.push([...r])}deleteRow(i){this.rows.splice(i-1,1)}
+class Sheet{constructor(){this.rows=[]}getLastRow(){return this.rows.length}getDataRange(){return {getValues:()=>this.rows.map(r=>[...r])}}appendRow(r){this.rows.push([...r])}deleteRows(i,n){this.rows.splice(i-1,n)}
  getRange(row,col,count=1,width=1){const s=this;return {setNumberFormat(){return this},setValues(v){v.forEach((vals,i)=>{s.rows[row+i-1]=s.rows[row+i-1]||[];vals.forEach((x,j)=>s.rows[row+i-1][col+j-1]=x)})},getValues:()=>Array.from({length:count},(_,i)=>Array.from({length:width},(_,j)=>s.rows[row+i-1]?.[col+j-1]??''))}}}
 function ledger(){
  const ctx=vm.createContext({});vm.runInContext(fs.readFileSync(path.join(__dirname,'../gas/TradeLedger.gs'),'utf8'),ctx);

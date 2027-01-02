@@ -1,8 +1,8 @@
 'use strict';
 // 가짜 값만 쓴다. 실제 계좌 자료를 넣지 않는다.
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),crypto=require('node:crypto');
-class Sheet{constructor(){this.rows=[]}getLastRow(){return this.rows.length}getDataRange(){return {getValues:()=>this.rows.map(r=>[...r])}}appendRow(r){this.rows.push([...r])}deleteRow(i){this.rows.splice(i-1,1)}
- getRange(row,col){const s=this;return {setNumberFormat(){return this},setValues(v){v.forEach((vals,i)=>{s.rows[row+i-1]=s.rows[row+i-1]||[];vals.forEach((x,j)=>s.rows[row+i-1][col+j-1]=x)})}}}}
+class Sheet{constructor(){this.rows=[]}getLastRow(){return this.rows.length}getDataRange(){return {getValues:()=>this.rows.map(r=>[...r])}}appendRow(r){this.rows.push([...r])}deleteRows(i,n){this.rows.splice(i-1,n)}
+ getRange(row,col,count=1,width=1){const s=this;return {getValues:()=>Array.from({length:count},(_,i)=>Array.from({length:width},(_,j)=>s.rows[row+i-1]?.[col+j-1]??'')),setNumberFormat(){return this},setValues(v){v.forEach((vals,i)=>{s.rows[row+i-1]=s.rows[row+i-1]||[];vals.forEach((x,j)=>s.rows[row+i-1][col+j-1]=x)})}}}}
 function ledger(){
  const ctx=vm.createContext({});vm.runInContext(fs.readFileSync(path.join(__dirname,'../gas/CashLedger.gs'),'utf8'),ctx);
  const sheet=new Sheet();let n=0;

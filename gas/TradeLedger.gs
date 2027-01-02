@@ -21,33 +21,45 @@ function createTradeLedger_(io){
       return {id,at:x.at,listingId:listing,currency:x.currency,side:x.side,quantity:x.quantity,priceMinor:minor(x.priceMinor),grossMinor:gross,feeMinor:minor(x.feeMinor),taxMinor:minor(x.taxMinor)};
     });
   }
-  function records(user){
-    return sheet().getDataRange().getValues().slice(1).map((r,i)=>({r,index:i+2})).filter(x=>String(x.r[0])===user).map(({r,index})=>({index,
+  // Only the sheet read needs the script lock; parsing, sorting and hashing run after it is released.
+  function raw(s){return (s||sheet()).getDataRange().getValues()}
+  function parse(user,values,first){
+    return values.map((r,i)=>({r,index:i+first})).filter(x=>String(x.r[0])===user).map(({r,index})=>({index,
       id:String(r[1]),at:Number(r[2]),listingId:String(r[3]),currency:String(r[4]),side:String(r[5]),quantity:Number(r[6]),
       priceMinor:r[7]===''?null:String(r[7]),grossMinor:String(r[8]),feeMinor:r[9]===''?null:String(r[9]),taxMinor:r[10]===''?null:String(r[10]),importId:String(r[11]),importedAt:String(r[12])}));
+  }
+  function records(user,s){return parse(user,raw(s).slice(1),2)}
+  function snapshot(user){const values=io.lock(()=>raw());return parse(user,values.slice(1),2)}
+  // Adjacent rows are removed in one call, bottom first, so later row numbers stay valid.
+  function removeRows(s,indexes){
+    const list=indexes.slice().sort((a,b)=>b-a);
+    for(let i=0;i<list.length;){let n=1;while(i+n<list.length&&list[i+n]===list[i]-n)n++;s.deleteRows(list[i]-n+1,n);i+=n}
   }
   function revision(user,rows){return io.hash(user+'|'+rows.length+'|'+rows.map(x=>x.importId+':'+x.id).join(','))}
   function summary(user,rows){
     const imports=new Map();for(const x of rows){const e=imports.get(x.importId)||{importId:x.importId,importedAt:x.importedAt,count:0};e.count++;imports.set(x.importId,e)}
     return {revision:revision(user,rows),total:rows.length,imports:[...imports.values()].sort((a,b)=>b.importedAt.localeCompare(a.importedAt)).slice(0,10)};
   }
-  function state(user){return io.lock(()=>summary(user,records(user)))}
+  function state(user){return summary(user,snapshot(user))}
   function save(user,input,expectedRevision,confirm){
     if(/^\s*[=+@-]/.test(user))throw Error('LEDGER_INVALID');
     const rows=validate(input);
     return io.lock(()=>{
       if(confirm!==true)throw Error('LEDGER_CONFIRM');
-      const existing=records(user);if(expectedRevision!==revision(user,existing))throw Error('LEDGER_CONFLICT');
+      const s=sheet(),existing=records(user,s);if(expectedRevision!==revision(user,existing))throw Error('LEDGER_CONFLICT');
       const known=new Set(existing.map(x=>x.id)),fresh=rows.filter(x=>!known.has(x.id));
       if(existing.length+fresh.length>TRADE_LEDGER_LIMITS.rowsPerUser)throw Error('LEDGER_LIMIT');
       const importId='imp-'+io.uuid(),importedAt=io.now();
+      let added=[];
       if(fresh.length){
-        const s=sheet(),start=s.getLastRow()+1,values=fresh.map(x=>[user,x.id,String(x.at),x.listingId,x.currency,x.side,String(x.quantity),x.priceMinor??'',x.grossMinor,x.feeMinor??'',x.taxMinor??'',importId,importedAt]);
+        const start=s.getLastRow()+1,values=fresh.map(x=>[user,x.id,String(x.at),x.listingId,x.currency,x.side,String(x.quantity),x.priceMinor??'',x.grossMinor,x.feeMinor??'',x.taxMinor??'',importId,importedAt]);
         s.getRange(start,1,values.length,TRADE_LEDGER_COLUMNS.length).setNumberFormat('@');
         s.getRange(start,1,values.length,TRADE_LEDGER_COLUMNS.length).setValues(values);io.flush();
+        // Read back only the rows just written. Nothing else can change while the lock is held.
+        added=parse(user,s.getRange(start,1,values.length,TRADE_LEDGER_COLUMNS.length).getValues(),start);
       }
-      const after=records(user);
-      if(after.filter(x=>x.importId===importId).length!==fresh.length)throw Error('LEDGER_WRITE_FAILED');
+      if(added.length!==fresh.length||added.some((x,i)=>x.id!==fresh[i].id||x.importId!==importId))throw Error('LEDGER_WRITE_FAILED');
+      const after=existing.concat(added);
       return {success:true,added:fresh.length,skipped:rows.length-fresh.length,importId:fresh.length?importId:null,...summary(user,after)};
     });
   }
@@ -55,34 +67,32 @@ function createTradeLedger_(io){
     if(typeof importId!=='string'||!/^imp-[A-Za-z0-9-]{8,48}$/.test(importId))throw Error('LEDGER_INVALID');
     return io.lock(()=>{
       if(confirm!==true)throw Error('LEDGER_CONFIRM');
-      const existing=records(user);if(expectedRevision!==revision(user,existing))throw Error('LEDGER_CONFLICT');
-      const targets=existing.filter(x=>x.importId===importId).map(x=>x.index).sort((a,b)=>b-a);
+      const s=sheet(),existing=records(user,s);if(expectedRevision!==revision(user,existing))throw Error('LEDGER_CONFLICT');
+      const targets=existing.filter(x=>x.importId===importId).map(x=>x.index);
       if(!targets.length)throw Error('LEDGER_NOT_FOUND');
-      const s=sheet();for(const index of targets)s.deleteRow(index);io.flush();
-      const after=records(user);if(after.some(x=>x.importId===importId))throw Error('LEDGER_WRITE_FAILED');
+      removeRows(s,targets);io.flush();
+      const after=records(user,s);if(after.some(x=>x.importId===importId))throw Error('LEDGER_WRITE_FAILED');
       return {success:true,removed:targets.length,...summary(user,after)};
     });
   }
-  function filtered(user,filters){
+  function filtered(rows,filters){
     const f=filters&&typeof filters==='object'?filters:{};
     const from=Number.isSafeInteger(f.from)?f.from:0,to=Number.isSafeInteger(f.to)?f.to:8640000000000000;
     const side=['BUY','SELL'].includes(f.side)?f.side:null,market=['KR','US'].includes(f.market)?f.market:null,listing=typeof f.listingId==='string'&&f.listingId?f.listingId:null;
-    return records(user).filter(x=>x.at>=from&&x.at<to&&(!side||x.side===side)&&(!market||(market==='KR'?x.currency==='KRW':x.currency==='USD'))&&(!listing||x.listingId===listing)).sort((a,b)=>b.at-a.at||a.id.localeCompare(b.id));
+    return rows.filter(x=>x.at>=from&&x.at<to&&(!side||x.side===side)&&(!market||(market==='KR'?x.currency==='KRW':x.currency==='USD'))&&(!listing||x.listingId===listing)).sort((a,b)=>b.at-a.at||a.id.localeCompare(b.id));
   }
   function read(user,{offset=0,pageSize=TRADE_LEDGER_LIMITS.page,filters={},revision:expected}={}){
     if(!Number.isSafeInteger(offset)||offset<0||pageSize!==TRADE_LEDGER_LIMITS.page)throw Error('LEDGER_INVALID');
-    return io.lock(()=>{
-      const all=records(user),rev=io.hash(revision(user,all)+'|'+JSON.stringify(filters||{}));
-      if(offset&&expected!==rev)return {success:true,status:'stale',reason:'REVISION_CHANGED'};
-      const rows=filtered(user,filters),asOf=io.clock(),page=rows.slice(offset,offset+pageSize);
-      return {success:true,status:'ready',schemaVersion:1,revision:rev,total:rows.length,asOf,expiresAt:asOf+30000,nextOffset:offset+page.length<rows.length?offset+page.length:null,
-        rows:page.map(x=>({id:x.id,at:x.at,listingId:x.listingId,currency:x.currency,side:x.side,quantity:x.quantity,priceMinor:null,grossMinor:x.grossMinor,feeMinor:x.feeMinor,taxMinor:x.taxMinor}))};
-    });
+    const all=snapshot(user),rev=io.hash(revision(user,all)+'|'+JSON.stringify(filters||{}));
+    if(offset&&expected!==rev)return {success:true,status:'stale',reason:'REVISION_CHANGED'};
+    const rows=filtered(all,filters),asOf=io.clock(),page=rows.slice(offset,offset+pageSize);
+    return {success:true,status:'ready',schemaVersion:1,revision:rev,total:rows.length,asOf,expiresAt:asOf+30000,nextOffset:offset+page.length<rows.length?offset+page.length:null,
+      rows:page.map(x=>({id:x.id,at:x.at,listingId:x.listingId,currency:x.currency,side:x.side,quantity:x.quantity,priceMinor:null,grossMinor:x.grossMinor,feeMinor:x.feeMinor,taxMinor:x.taxMinor}))};
   }
   // Whole ledger for in-browser analysis (memory only on the client).
   function all(user){
-    return io.lock(()=>{const rows=records(user).sort((a,b)=>a.at-b.at||a.id.localeCompare(b.id)),recent=rows.slice(-TRADE_LEDGER_LIMITS.analysis);
-      return {success:true,schemaVersion:1,...summary(user,rows),truncated:recent.length<rows.length,asOf:io.clock(),trades:recent.map(x=>({id:x.id,at:x.at,listingId:x.listingId,currency:x.currency,side:x.side,quantity:x.quantity,priceMinor:x.priceMinor,grossMinor:x.grossMinor,feeMinor:x.feeMinor,taxMinor:x.taxMinor,importId:x.importId}))}});
+    const rows=snapshot(user).sort((a,b)=>a.at-b.at||a.id.localeCompare(b.id)),recent=rows.slice(-TRADE_LEDGER_LIMITS.analysis);
+    return {success:true,schemaVersion:1,...summary(user,rows),truncated:recent.length<rows.length,asOf:io.clock(),trades:recent.map(x=>({id:x.id,at:x.at,listingId:x.listingId,currency:x.currency,side:x.side,quantity:x.quantity,priceMinor:x.priceMinor,grossMinor:x.grossMinor,feeMinor:x.feeMinor,taxMinor:x.taxMinor,importId:x.importId}))};
   }
   return {validate,save,undo,read,all,state};
 }

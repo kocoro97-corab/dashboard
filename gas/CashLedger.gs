@@ -34,32 +34,44 @@ function createCashLedger_(io){
       return {id,at:x.at,kind:x.kind,listingId:listing,currency:x.currency,amountMinor:amount,label:cleanLabel(x.label)};
     });
   }
-  function records(user){
-    return sheet().getDataRange().getValues().slice(1).map((r,i)=>({r,index:i+2})).filter(x=>String(x.r[0])===user).map(({r,index})=>({index,
+  // Only the sheet read needs the script lock; parsing, sorting and hashing run after it is released.
+  function raw(s){return (s||sheet()).getDataRange().getValues()}
+  function parse(user,values,first){
+    return values.map((r,i)=>({r,index:i+first})).filter(x=>String(x.r[0])===user).map(({r,index})=>({index,
       id:String(r[1]),at:Number(r[2]),kind:String(r[3]),listingId:String(r[4]||''),currency:String(r[5]),amountMinor:String(r[6]),label:String(r[7]||''),importId:String(r[8]),importedAt:String(r[9])}));
+  }
+  function records(user,s){return parse(user,raw(s).slice(1),2)}
+  function snapshot(user){const values=io.lock(()=>raw());return parse(user,values.slice(1),2)}
+  // Adjacent rows are removed in one call, bottom first, so later row numbers stay valid.
+  function removeRows(s,indexes){
+    const list=indexes.slice().sort((a,b)=>b-a);
+    for(let i=0;i<list.length;){let n=1;while(i+n<list.length&&list[i+n]===list[i]-n)n++;s.deleteRows(list[i]-n+1,n);i+=n}
   }
   function revision(user,rows){return io.hash('cash|'+user+'|'+rows.length+'|'+rows.map(x=>x.importId+':'+x.id).join(','))}
   function summary(user,rows){
     const imports=new Map();for(const x of rows){const e=imports.get(x.importId)||{importId:x.importId,importedAt:x.importedAt,count:0};e.count++;imports.set(x.importId,e)}
     return {revision:revision(user,rows),total:rows.length,imports:[...imports.values()].sort((a,b)=>b.importedAt.localeCompare(a.importedAt)).slice(0,10)};
   }
-  function state(user){return io.lock(()=>summary(user,records(user)))}
+  function state(user){return summary(user,snapshot(user))}
   function save(user,input,expectedRevision,confirm){
     if(/^\s*[=+@-]/.test(user))throw Error('CASH_INVALID');
     const rows=validate(input);
     return io.lock(()=>{
       if(confirm!==true)throw Error('CASH_CONFIRM');
-      const existing=records(user);if(expectedRevision!==revision(user,existing))throw Error('CASH_CONFLICT');
+      const s=sheet(),existing=records(user,s);if(expectedRevision!==revision(user,existing))throw Error('CASH_CONFLICT');
       const known=new Set(existing.map(x=>x.id)),fresh=rows.filter(x=>!known.has(x.id));
       if(existing.length+fresh.length>CASH_LEDGER_LIMITS.rowsPerUser)throw Error('CASH_LIMIT');
       const importId='cim-'+io.uuid(),importedAt=io.now();
+      let added=[];
       if(fresh.length){
-        const s=sheet(),start=s.getLastRow()+1,values=fresh.map(x=>[user,x.id,String(x.at),x.kind,x.listingId,x.currency,x.amountMinor,x.label,importId,importedAt]);
+        const start=s.getLastRow()+1,values=fresh.map(x=>[user,x.id,String(x.at),x.kind,x.listingId,x.currency,x.amountMinor,x.label,importId,importedAt]);
         s.getRange(start,1,values.length,CASH_LEDGER_COLUMNS.length).setNumberFormat('@');
         s.getRange(start,1,values.length,CASH_LEDGER_COLUMNS.length).setValues(values);io.flush();
+        // Read back only the rows just written. Nothing else can change while the lock is held.
+        added=parse(user,s.getRange(start,1,values.length,CASH_LEDGER_COLUMNS.length).getValues(),start);
       }
-      const after=records(user);
-      if(after.filter(x=>x.importId===importId).length!==fresh.length)throw Error('CASH_WRITE_FAILED');
+      if(added.length!==fresh.length||added.some((x,i)=>x.id!==fresh[i].id||x.importId!==importId))throw Error('CASH_WRITE_FAILED');
+      const after=existing.concat(added);
       return {success:true,added:fresh.length,skipped:rows.length-fresh.length,importId:fresh.length?importId:null,...summary(user,after)};
     });
   }
@@ -67,19 +79,19 @@ function createCashLedger_(io){
     if(typeof importId!=='string'||!/^cim-[A-Za-z0-9-]{8,48}$/.test(importId))throw Error('CASH_INVALID');
     return io.lock(()=>{
       if(confirm!==true)throw Error('CASH_CONFIRM');
-      const existing=records(user);if(expectedRevision!==revision(user,existing))throw Error('CASH_CONFLICT');
-      const targets=existing.filter(x=>x.importId===importId).map(x=>x.index).sort((a,b)=>b-a);
+      const s=sheet(),existing=records(user,s);if(expectedRevision!==revision(user,existing))throw Error('CASH_CONFLICT');
+      const targets=existing.filter(x=>x.importId===importId).map(x=>x.index);
       if(!targets.length)throw Error('CASH_NOT_FOUND');
-      const s=sheet();for(const index of targets)s.deleteRow(index);io.flush();
-      const after=records(user);if(after.some(x=>x.importId===importId))throw Error('CASH_WRITE_FAILED');
+      removeRows(s,targets);io.flush();
+      const after=records(user,s);if(after.some(x=>x.importId===importId))throw Error('CASH_WRITE_FAILED');
       return {success:true,removed:targets.length,...summary(user,after)};
     });
   }
   // Whole ledger for in-browser calculation (memory only on the client).
   function all(user){
-    return io.lock(()=>{const rows=records(user).sort((a,b)=>a.at-b.at||a.id.localeCompare(b.id)),recent=rows.slice(-CASH_LEDGER_LIMITS.analysis);
-      return {success:true,schemaVersion:1,...summary(user,rows),truncated:recent.length<rows.length,asOf:io.clock(),
-        events:recent.map(x=>({id:x.id,at:x.at,kind:x.kind,listingId:x.listingId||null,currency:x.currency,amountMinor:x.amountMinor,label:x.label}))}});
+    const rows=snapshot(user).sort((a,b)=>a.at-b.at||a.id.localeCompare(b.id)),recent=rows.slice(-CASH_LEDGER_LIMITS.analysis);
+    return {success:true,schemaVersion:1,...summary(user,rows),truncated:recent.length<rows.length,asOf:io.clock(),
+      events:recent.map(x=>({id:x.id,at:x.at,kind:x.kind,listingId:x.listingId||null,currency:x.currency,amountMinor:x.amountMinor,label:x.label}))};
   }
   return {validate,save,undo,all,state};
 }

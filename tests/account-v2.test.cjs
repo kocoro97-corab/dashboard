@@ -3,7 +3,7 @@ const read=name=>fs.readFileSync(path.join(__dirname,'..',name),'utf8');
 const row=()=>({accountType:'ISA',code:'000001',name:'Synthetic instrument',quantity:2,avgPrice:10,source:'manual'});
 function store(){
   const rows=[['header']],legacy=new Map();let failure=null,locked=false,id=0;
-  const sheet={getDataRange:()=>({getValues:()=>rows.map(r=>[...r])}),getLastRow:()=>rows.length,getRange:(start)=>({setNumberFormat(){return this},setValues(values){const r=values[0];const mode=failure;
+  const sheet={getDataRange:()=>({getValues:()=>rows.map(r=>[...r])}),getLastRow:()=>rows.length,getRange:(start,column=1,count=1,width=9)=>({setNumberFormat(){return this},getValues:()=>Array.from({length:count},(_,i)=>Array.from({length:width},(_,j)=>rows[start+i-1]?.[column+j-1]??'')),setValues(values){const r=values[0];const mode=failure;
     if(mode==='prepare-before'&&r[2]==='PREPARE'){failure=null;throw Error('synthetic')}
     if(mode==='prepare-partial'&&r[2]==='PREPARE'){failure=null;rows[start-1]=r.slice(0,6);throw Error('synthetic')}
     if(mode==='commit-before'&&r[2]==='COMMIT'){failure=null;throw Error('synthetic')}
