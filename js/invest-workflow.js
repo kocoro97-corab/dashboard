@@ -210,9 +210,11 @@ async function search(query){
 }
 const positive=v=>Number.isFinite(v)&&v>0;
 const recentObservation=(stamp,now)=>positive(stamp)&&stamp<=now+300000&&now-stamp<=4*86400000;
+// 연휴가 길면 직전 거래일의 일봉도 4일을 넘긴다. 그 뒤로 장이 열리지 않았으면 그보다 새로운 일봉이 없으므로 쓴다(테마 등락에는 쓰지 않는다).
+const latestBar=(analysis,now)=>root.MYInvestMarketRestV1?.latestBar?.(/^[0-9][0-9A-Z]{5}$/.test(analysis.symbol)?'KR':'US',analysis.observedAt,analysis.receivedAt,now)===true;
 function verifiedAnalysis(analysis,selection,now){
  return valid(selection?.symbol)&&analysis?.symbol===selection.symbol&&!!analysis.exchange&&
-  Array.isArray(analysis.bars)&&analysis.bars.length>=60&&recentObservation(analysis.observedAt,now);
+  Array.isArray(analysis.bars)&&analysis.bars.length>=60&&(recentObservation(analysis.observedAt,now)||latestBar(analysis,now));
 }
 // The saved KRX close proves the current official value, not a prior close.
 // Never combine it with an unrelated quote's price, delta or session.
