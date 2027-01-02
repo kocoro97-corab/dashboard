@@ -86,6 +86,17 @@ test('주도주 후보: 주식만, 시총 20억 달러 이상(모르면 포함),
  const c=rig('2026-12-30T17:00');c.top=Error('X');assert.equal((await c.run()).status,'done');await c.run('2026-12-30T17:30');assert.equal(c.tops,1);
  c.top={at,rows:[row('AAA')]};const r=await c.run('2026-12-30T18:05');assert.equal(r.saved,1);assert.equal(c.tops,2);await c.run('2026-12-30T19:30');await c.run('2026-12-30T21:00');assert.equal(c.tops,2);
 });
+test('방금 새로 받은 목록에서도 후보가 남는다: 목록 시각이 실행 시작보다 늦고, 목록을 적은 쪽 시계가 조금 앞서도 된다',async()=>{
+ const row=s=>({s,p:10,v:1000,mc:5e9,t:'EQ'}),at=ny('2026-12-30T17:00');
+ // 받는 데 3초가 걸리고, 목록 시각은 받은 순간(앞선 시계면 그보다 늦은 시각)이다.
+ for(const skew of [0,40,US_DAILY.SKEW_MS]){
+  const c=rig('2026-12-30T17:00');Object.defineProperty(c,'top',{get(){c.t+=3000;return {at:c.t+skew,rows:[row('AAA'),row('BRK.B')]}}});
+  const r=await c.run();assert.deepEqual([r.status,r.saved,c.tops],['ok',2,1],'시계 차이 '+skew);assert.deepEqual([...c.asked].sort(),['AAA','BRK-B']);
+  assert.match((await c.store.fresh(usDailyUrl('BRK-B'))).body,/"symbol":"BRK-B"/);
+  await c.run('2026-12-30T18:30');assert.equal(c.tops,1,'그 거래일에는 다시 묻지 않는다');
+ }
+ assert.deepEqual(usDailyPicks({at:at+US_DAILY.SKEW_MS+1,rows:[row('AAA')]},at),[],'먼 앞날의 시각은 믿지 않는다');assert.deepEqual(usDailyPicks({rows:[row('AAA')]},at),[]);
+});
 const GAS='https://script.google.com/macros/s/SYNTHETIC_TEST_DEPLOYMENT/exec',expected={freshTestEnvironment:true,testEnvironment:'nh-staging',gatewayVersion:2,storeEngine:'account-store-v2',scriptHash:'1'.repeat(64),sheetHash:'2'.repeat(64),sourceDigest:'3'.repeat(64)};
 test('공개 읽기: 장 밖에서는 저장본, 장중에는 외부, 외부 실패면 지난 저장본이라고 알린다',async()=>{
  const c=rig('2026-12-30T17:00');await c.store.watch(['AAPL']);await c.run();let up=200;const calls=[],who={isAdmin:true};let info=0;

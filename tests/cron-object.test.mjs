@@ -34,6 +34,18 @@ test('미국 일봉은 따로 된 객체가 받는다',async()=>{
  assert.equal((await w.tick()).usDaily,'ok');assert.equal(w.logs[0].us,'ok/1');assert.equal(w.db.raw.prepare('SELECT day FROM us_daily_v1').get().day,'2026-12-30');
  assert.ok(w.actors.get('us-daily-v1').storage.m.has('us-daily-v1'));assert.ok(!w.actors.get('cron-v1').storage.m.has('us-daily-v1'));
 });
+test('표도 저장된 목록도 없는 첫 실행: 목록을 새로 받아 표를 만들고, 12종목씩 나눠 그 자리에서 저장까지 이어진다',async()=>{
+ const w=world(),f=globalThis.fetch,d=Date.now,l=console.log,names=Array.from({length:30},(_,i)=>'T'+String.fromCharCode(65+i%26)+(i>25?'B':'A'));
+ // 시계가 실제처럼 흐른다(부를 때마다 1ms). 목록 시각은 목록 객체가 적는다.
+ let t=AT,peak=0;const asked=[];Date.now=()=>t++;console.log=x=>w.logs.push(JSON.parse(x));
+ globalThis.fetch=async u=>{const s=String(u);
+  if(s.includes('/screener/predefined/'))return Response.json({finance:{result:[{quotes:names.map((symbol,i)=>({symbol,quoteType:'EQUITY',shortName:symbol,regularMarketPrice:100,regularMarketChangePercent:1,regularMarketVolume:1e6-i,marketCap:5e9,regularMarketTime:AT/1000-7200}))}]}});
+  const m=/chart\/([A-Z]+)\?interval=1d&range=1y/.exec(s);if(m){asked.push(m[1]);peak++}
+  return new Response(m?chartText(m[1],'2026-12-30'):'{"chart":{"result":[]}}',{status:200})};
+ try{for(let i=0;i<4;i++){t=AT+i*300000;peak=0;await entry.scheduled({cron:CRON,scheduledTime:AT+i*300000},w.env,{waitUntil(){}});assert.ok(peak<=12)}}finally{globalThis.fetch=f;Date.now=d;console.log=l}
+ assert.deepEqual(w.logs.map(x=>x.us),['ok/12','ok/12','ok/6','done/30']);assert.deepEqual([...asked].sort(),[...names].sort(),'종목마다 한 번');
+ assert.equal(w.db.raw.prepare("SELECT COUNT(*) n FROM us_daily_v1 WHERE day='2026-12-30' AND y1 IS NOT NULL AND m3 IS NOT NULL").get().n,30);
+});
 test('객체가 옛 버전이면 예전처럼 여기서 돌린다',async()=>{const w=world({Gate:Old}),r=await w.tick();assert.equal(r.publicWarm,'ok');assert.equal(r.usDaily,'failed');assert.equal(w.warm(),w.hosts.filter(u=>u.includes('range=1d')).length);assert.ok(w.warm()>10)});
 test('연결이 끊기면 한 번 더 부른다: 시작 전이면 객체가, 이미 시작했으면 다시 하지 않는다. 두 번 다 안 되면 직접',async()=>{
  for(const [when,want,cronCalls] of [['before','ok',2],['after','dup',2],['always','ok',2]]){

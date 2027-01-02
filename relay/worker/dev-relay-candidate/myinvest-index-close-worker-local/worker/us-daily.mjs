@@ -7,7 +7,7 @@
 //   코드만 둔다. 수량·금액·계좌·누가 보냈는지는 받지도 저장하지도 않는다.
 import {usAfterClose,usSession,usTradingDay} from './us-top.mjs';
 const DAY=86400000,ZONE='America/New_York';
-export const US_DAILY=Object.freeze({OBJECT:'us-daily-v1',KEY:'us-daily-v1',SETTLE:45,ROWS_MAX:300,WATCH_MAX:60,WATCH_MS:30*DAY,PICKS:60,PICK_MS:4*DAY,PICK_CAP:2e9,
+export const US_DAILY=Object.freeze({OBJECT:'us-daily-v1',KEY:'us-daily-v1',SETTLE:45,ROWS_MAX:300,WATCH_MAX:60,WATCH_MS:30*DAY,PICKS:60,PICK_MS:4*DAY,PICK_CAP:2e9,SKEW_MS:60000,
  PER_RUN:12,CONC:4,TRIES:3,REST_MS:30*60000,RECHECK_MS:60*60000,STALE_MS:10*DAY,BODY_MAX:256*1024,READ_MS:1500});
 const SCHEMA='CREATE TABLE IF NOT EXISTS us_daily_v1 (code TEXT PRIMARY KEY, until INTEGER NOT NULL, day TEXT, at INTEGER, y1 TEXT, m3 TEXT)';
 const SYMBOL=/^[A-Z]{1,5}(?:-[A-Z])?$/;
@@ -78,8 +78,9 @@ export function createUsDaily({db,now=Date.now}={}){
  return Object.freeze({fresh,fallback,want,watch,prune,missing,save});
 }
 // 미국 공개 목록의 저장본에서 일봉이 필요한 주도주 후보: 주식만, 시가총액 20억 달러 이상(모르면 둔다), 거래대금 큰 순.
+// 목록의 시각은 다른 객체가 적으므로 시계가 조금 앞설 수 있다: 1분까지는 지금 것으로 본다.
 export function usDailyPicks(last,at){
- if(!Array.isArray(last?.rows)||!(at-last.at>=0&&at-last.at<US_DAILY.PICK_MS))return [];
+ if(!Array.isArray(last?.rows)||!(at-last.at>=-US_DAILY.SKEW_MS&&at-last.at<US_DAILY.PICK_MS))return [];
  return [...new Set(last.rows.filter(x=>x?.t==='EQ'&&(x.mc==null||x.mc>=US_DAILY.PICK_CAP)&&x.p>0&&x.v>0).sort((a,b)=>b.p*b.v-a.p*a.v).map(x=>String(x.s).replace('.','-')).filter(c=>SYMBOL.test(c)))].slice(0,US_DAILY.PICKS);
 }
 // 예약 실행 한 번(별도 이름 객체 안). 할 일이 없으면 객체 저장소 한 칸만 보고 끝난다.
@@ -92,7 +93,8 @@ export async function usDailyOp({storage,env,fetchImpl=globalThis.fetch,now=Date
  // 거래일마다 한 번 주도주 후보를 올리고 기한이 지난 종목을 지운다. 목록을 못 받았으면 한 시간 뒤에 다시.
  if(!s.seedAt&&t-s.askAt>=US_DAILY.RECHECK_MS){
   s.askAt=t;let last=null;try{last=await usTop()}catch{}
-  const picks=usDailyPicks(last,t);await store.want(picks,US_DAILY.PICK_MS);
+  const picks=usDailyPicks(last,now());// 방금 받은 목록은 실행을 시작한 시각(t)보다 늦다
+  await store.want(picks,US_DAILY.PICK_MS);
   // 표가 아직 없으면(보낸 종목도 후보도 없음) 할 일도 없다.
   try{await store.prune()}catch{s.doneAt=t;await keep();return {status:'done',day,saved:s.saved}}
   if(picks.length)s.seedAt=t;
