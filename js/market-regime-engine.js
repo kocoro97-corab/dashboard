@@ -55,7 +55,8 @@ function validateQuote(raw,symbol,now,zone,{requirePrevious=true}={}){
  if(receivedAt>now+5*MINUTE||observedAt>now+5*MINUTE)return {symbol,usable:false,reason:'미래 시각 오류'};
  if(now-receivedAt>QUOTE_FRESHNESS_MS)return {symbol,usable:false,reason:'수신시각 오래됨'};
  const age=now-observedAt;
- if(age>4*DAY)return {symbol,usable:false,reason:'원천시각 오래됨'};
+ // 연휴가 길어 4일이 지났어도 그 뒤로 정규장이 열리지 않은 직전 거래일 마감이면 그보다 새로운 값이 없다.
+ if(age>4*DAY&&!root.MYInvestMarketRestV1?.latestClose?.(symbol,observedAt,now))return {symbol,usable:false,reason:'원천시각 오래됨'};
  if(observedAt>receivedAt+5*MINUTE)return {symbol,usable:false,reason:'원천·수신시각 불일치'};
  return {symbol,usable:true,delta,value,previous,observedAt,receivedAt,
   asOf:iso(observedAt),received:iso(receivedAt),source:cleanSource(raw.source),
