@@ -78,11 +78,12 @@ function createExternalAccountCatalog_(io){
   function text(value,max){if(typeof value!=='string')throw Error('STORE_INVALID');const normalized=value.normalize('NFKC').trim();if(!normalized||normalized.length>max||/^[=+@-]/.test(normalized)||/[\x00-\x1f]/.test(normalized)||/\d{10,}/.test(normalized))throw Error('STORE_INVALID');return normalized}
   function id(value){if(typeof value!=='string'||!/^(?:legacy-(?:ISA|PENSION|IRP|GENERAL)|ext-[A-Za-z0-9-]{8,48})$/.test(value))throw Error('STORE_INVALID');return value}
   const key=user=>'EXT_ACCOUNT_CATALOG_V1_'+io.hash(user);
-  function state(user){
+  // `verify` checks every journal record first; only saving needs it.
+  function state(user,verify){
     const raw=io.properties.getProperty(key(user));let saved={version:1,accounts:[],brokers:[]};
     if(raw){try{saved=JSON.parse(raw)}catch{throw Error('STORE_SCHEMA')}}
     if(saved.version!==1||!Array.isArray(saved.accounts)||!Array.isArray(saved.brokers))throw Error('STORE_SCHEMA');
-    const holdings=io.holdings(user),active=new Map(saved.accounts.filter(x=>!x.archived).map(x=>[x.id,{...x}]));
+    const holdings=io.holdings(user,verify===true),active=new Map(saved.accounts.filter(x=>!x.archived).map(x=>[x.id,{...x}]));
     for(const row of holdings){const accountId=row.accountId||'legacy-'+row.accountType;if(active.has(accountId))continue;
       const old=saved.accounts.find(x=>x.id===accountId);
       active.set(accountId,old?{...old,archived:false,recovered:true}:{id:accountId,broker:'',accountName:({ISA:'기존 ISA',PENSION:'기존 연금저축',IRP:'기존 IRP',GENERAL:'기존 일반계좌'})[row.accountType]||'복구 계좌',accountType:row.accountType,updatedAt:null,recovered:true});
@@ -91,7 +92,7 @@ function createExternalAccountCatalog_(io){
   }
   function read(user){return io.lock(()=>{const s=state(user);return {accounts:s.accounts,brokers:s.brokers,revision:s.revision,catalogVersion:1}})}
   function save(user,accounts,brokers,revision,confirm){return io.lock(()=>{
-    const before=state(user);if(confirm!==true)throw Error('STORE_CONFIRM');if(revision!==before.revision)throw Error('STORE_CONFLICT');
+    const before=state(user,true);if(confirm!==true)throw Error('STORE_CONFIRM');if(revision!==before.revision)throw Error('STORE_CONFLICT');
     if(!Array.isArray(accounts)||accounts.length>30||!Array.isArray(brokers)||brokers.length>30)throw Error('STORE_INVALID');
     const names=brokers.map(x=>text(x,30));if(new Set(names.map(x=>x.toLocaleLowerCase())).size!==names.length)throw Error('STORE_DUPLICATE');
     const seen=new Set(),next=accounts.map(x=>{
@@ -115,6 +116,6 @@ function createExternalAccountCatalog_(io){
   })}
   return {read,save,inspectUnderLock:state};
 }
-function externalAccountCatalog_(){return createExternalAccountCatalog_({properties:PropertiesService.getScriptProperties(),hash:value=>Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,value).map(b=>('0'+(b&255).toString(16)).slice(-2)).join(''),holdings:user=>accountStoreV2_().inspectUnderLock(user).holdings,lock:securityWithLock_,now:()=>new Date().toISOString()})}
+function externalAccountCatalog_(){return createExternalAccountCatalog_({properties:PropertiesService.getScriptProperties(),hash:value=>Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,value).map(b=>('0'+(b&255).toString(16)).slice(-2)).join(''),holdings:(user,verify)=>{const store=accountStoreV2_();return (verify?store.verifyUnderLock(user):store.inspectUnderLock(user)).holdings},lock:securityWithLock_,now:()=>new Date().toISOString()})}
 function handleExternalAccountCatalog_(token){const user=sessionUser_(token);if(!user)return jsonResponse({success:false,code:'AUTH_REQUIRED'});try{return jsonResponse({success:true,...externalAccountCatalog_().read(user)})}catch(error){return externalStoreError_(error)}}
 function handleSaveExternalAccountCatalog_(token,accounts,brokers,revision,confirm){const user=sessionUser_(token);if(!user)return jsonResponse({success:false,code:'AUTH_REQUIRED'});try{return jsonResponse(externalAccountCatalog_().save(user,accounts,brokers,revision,confirm))}catch(error){return externalStoreError_(error)}}

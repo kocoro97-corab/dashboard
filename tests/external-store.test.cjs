@@ -34,6 +34,18 @@ test('optional account IDs preserve distinct brokers and survive readback/recove
   assert.equal(s.save([],{version:1}).success,true);const id=s.ctx.handleExternalHistory('alice-token').history[0].snapshotId;
   assert.equal(s.ctx.handleRestoreExternalHoldings('alice-token',id,s.read().revision,true).success,true);assert.equal(s.read().holdings[1].accountId,rows[1].accountId);
 });
+test('계좌 이름 저장: 쓰기 전에 오래된 보유 기록까지 모두 확인하고, 이름 보기는 최근 기록만 읽는다',()=>{
+  const s=store(),names=(revision,accountName)=>s.ctx.handleSaveExternalAccountCatalog_('alice-token',[{id:'legacy-ISA',accountType:'ISA',accountName,broker:'Synthetic Broker'}],['Synthetic Broker'],revision,true);
+  for(let i=0;i<40;i++)assert.equal(s.save([{...row('ISA'),quantity:i+1}]).success,true);
+  const journal=s.sheet('AccountStoreV2'),whole=journal.getDataRange;let reads=0;journal.getDataRange=function(){reads++;return whole.call(this)};
+  const catalog=s.ctx.handleExternalAccountCatalog_('alice-token');assert.equal(catalog.success,true);assert.equal(reads,0);
+  const saved=names(catalog.revision,'Synthetic one');assert.equal(saved.success,true);assert.equal(reads,1);
+  // 가장 오래된 저장의 본문만 망가뜨린다. 보기는 되지만 아무것도 새로 쓰지 않아야 한다.
+  const first=journal.rows.find(r=>r[2]==='PREPARE');first[7]='[]';const size=journal.rows.length;
+  const shown=s.ctx.handleExternalAccountCatalog_('alice-token');assert.equal(shown.success,true);assert.equal(shown.revision,saved.revision);assert.equal(s.read().holdings[0].quantity,40);
+  const refused=names(shown.revision,'Synthetic two');assert.equal(refused.success,false);assert.equal(refused.code,'STORE_SCHEMA');
+  const after=s.ctx.handleExternalAccountCatalog_('alice-token');assert.equal(after.revision,saved.revision);assert.equal(after.accounts[0].accountName,'Synthetic one');assert.equal(journal.rows.length,size);
+});
 test('legacy account aliases do not bypass per-account duplicate validation',()=>{
   const s=store();assert.equal(s.save([row('ISA'),{...row('ISA'),accountId:'legacy-ISA'}],{version:1}).code,'STORE_DUPLICATE');
   assert.equal(s.save([{...row('ISA'),accountId:'legacy-IRP'}],{version:1}).code,'STORE_INVALID');

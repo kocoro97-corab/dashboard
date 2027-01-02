@@ -76,5 +76,5 @@ function createAccountStoreV2_(io) {
     if(!snapshot)throw Error('STORE_NOT_FOUND');
     return commit(user,io.validate(snapshot.holdings,true),expectedRevision,confirmReplace,'restore');
   }
-  return {read:user=>io.lock(()=>recent(user)),inspectUnderLock:recent,commit:commit,restore:restore};
+  return {read:user=>io.lock(()=>recent(user)),inspectUnderLock:recent,verifyUnderLock:state,commit:commit,restore:restore};
 }
